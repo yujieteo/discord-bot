@@ -8,7 +8,7 @@
     in {
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
-          packages = [ (pkgs.python3.withPackages (ps: [ ps.discordpy ])) pkgs.ruff pkgs.pyright ];
+          packages = [ (pkgs.python3.withPackages (ps: [ ps.discordpy ps.pytest ])) pkgs.ruff pkgs.pyright ];
         };
       });
     };

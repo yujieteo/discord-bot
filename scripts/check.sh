@@ -6,3 +6,4 @@ ruff check $files
 ruff format --check $files
 pyright $files
 python scripts/no_comments.py $files
+python -m pytest -q
