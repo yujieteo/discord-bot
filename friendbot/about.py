@@ -1,6 +1,7 @@
 import platform
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -106,7 +107,9 @@ def invite_url(app_id: int | None) -> str:
     return f"https://discord.com/oauth2/authorize?client_id={client_id}&scope=bot"
 
 
-async def about_message(bot: commands.Bot, version: str, url: str) -> str:
+async def about_message(
+    bot: commands.Bot, version: str, url: str, capy: str | None = None
+) -> str:
     rows = [
         ("Owner", OWNER),
         ("Version", version),
@@ -121,17 +124,29 @@ async def about_message(bot: commands.Bot, version: str, url: str) -> str:
         ("Kernel", safe(kernel)),
         ("Model", await safe_model(url)),
     ]
+    if capy is not None:
+        rows.append(("Capy", capy))
     return messages.about_text(rows, invite_url(bot.application_id))
 
 
 class About(commands.Cog):
-    def __init__(self, bot: commands.Bot, url: str | None = None) -> None:
+    def __init__(
+        self,
+        bot: commands.Bot,
+        capy: Callable[[int], str] | None = None,
+        url: str | None = None,
+    ) -> None:
         self.bot = bot
+        self.capy = capy
         self.url = url or llm_url()
         self.version = git_version()
         safe(cpu_usage)
 
     @commands.command()
     async def about(self, ctx: commands.Context[commands.Bot]) -> None:
-        text = await about_message(self.bot, self.version, self.url)
+        capy = None
+        read, guild = self.capy, ctx.guild
+        if read is not None and guild is not None:
+            capy = safe(lambda: read(guild.id))
+        text = await about_message(self.bot, self.version, self.url, capy)
         await ctx.send(text, suppress_embeds=True)

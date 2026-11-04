@@ -11,6 +11,7 @@ from friendbot.about import About
 from friendbot.ask import Ask
 from friendbot.awards import Awards
 from friendbot.boss import Boss
+from friendbot.capy import Capy
 from friendbot.choose import Choose
 from friendbot.court import Court
 from friendbot.dice import Dice
@@ -71,7 +72,10 @@ class FriendBot(commands.Bot):
         await self.add_cog(Court(self.store, rng, ask))
         await self.add_cog(Missions(self.store, rng))
         await self.add_cog(Boss(self.store))
-        await self.add_cog(About(self))
+        capy = Capy(self, self.store, rng, ask)
+        ask.status = capy.status_for
+        await self.add_cog(capy)
+        await self.add_cog(About(self, capy.summary_for))
         await self.tree.sync()
 
     async def on_ready(self) -> None:
