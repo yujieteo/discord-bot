@@ -10,14 +10,9 @@ from friendbot import messages
 from friendbot.about import About
 from friendbot.ask import Ask
 from friendbot.awards import Awards
-from friendbot.boss import Boss
 from friendbot.capy import Capy
-from friendbot.choose import Choose
 from friendbot.court import Court
-from friendbot.dice import Dice
 from friendbot.duels import Duels
-from friendbot.eightball import EightBall
-from friendbot.missions import Missions
 from friendbot.profiles import Profiles
 from friendbot.storage import Store
 
@@ -61,17 +56,12 @@ class FriendBot(commands.Bot):
 
     async def setup_hook(self) -> None:
         rng = random.Random()  # noqa: S311
-        await self.add_cog(EightBall(self.store, rng))
-        await self.add_cog(Choose(rng))
-        await self.add_cog(Dice(rng))
         await self.add_cog(Awards(self.store))
         await self.add_cog(Duels(self.store, rng))
         await self.add_cog(Profiles(self.store))
         ask = Ask()
         await self.add_cog(ask)
         await self.add_cog(Court(self.store, rng, ask))
-        await self.add_cog(Missions(self.store, rng))
-        await self.add_cog(Boss(self.store))
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
         await self.add_cog(capy)

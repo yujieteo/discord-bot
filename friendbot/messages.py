@@ -8,30 +8,8 @@ ASLEEP_JUDGE = "💤 The judge is asleep. The court dismisses the case."
 FALLBACK_TEXT = "Capy brain is fuzzy. No proof of innocence, so guilty. Splish."
 ASLEEP_REPLY = "💤 Capy brain is asleep. Try later."
 EMPTY_REPLY = "Capy hears nothing. Ask something?"
-EIGHTBALL_USAGE = "🎱 Use `?8ball <question>`."
-EIGHTBALL_EMPTY = (
-    "🎱 The 8-ball has no answers yet. The owner can use `?8ball add <answer>`."
-)
-ANSWER_ADDED = "🎱 Answer added."
-ANSWER_EXISTS = "🎱 That answer already exists."
-ANSWER_REMOVED = "🎱 Answer removed."
-ANSWER_MISSING = "🎱 No such answer."
-ANSWER_LIST_EMPTY = "🎱 The answer list is empty."
-CHOOSE_USAGE = "Use `?choose <option>, <option>`."
-ROLL_USAGE = "🎲 Use `?roll <count>d<sides>`. Example: `?roll 2d6`."
 AWARD_REMOVED = "🏅 Award removed."
 AWARD_MISSING = "🏅 You cannot remove this award, or it does not exist."
-MISSIONS_NONE = "🕵️ There are no missions yet. The owner can add some."
-MISSION_DM_FAILED = "🕵️ I cannot send you a DM. Open your DMs and try again."
-MISSION_SENT = "🕵️ I sent your mission by DM."
-MISSION_REMOVED = "🕵️ Mission removed."
-MISSION_MISSING = "🕵️ No such mission."
-MISSION_LIST_EMPTY = "🕵️ The mission list is empty."
-NO_WITNESS = "🕵️ I found no witness in this server."
-CLAIM_USED = "🕵️ You already made your claim today."
-ONLY_WITNESS = "Only the witness can press this."
-BOSS_NONE = "🐉 There is no boss yet. The owner can use `?boss start`."
-BOSS_NOT_THERE = "🐉 There is no boss to hit. The owner can use `?boss start`."
 NOT_OWNER = "Only the owner can do that."
 GUILD_ONLY = "Use this command in a server."
 BAD_ARGUMENT = "Check the command. Mention a friend like @Alex or give a number."
@@ -139,108 +117,6 @@ def award_given(name: str, award: str) -> str:
     return f"🏅 {name} received the award **{award}**."
 
 
-def answer_length(limit: int) -> str:
-    return f"🎱 An answer must have 1 to {limit} characters."
-
-
-def dice_count(limit: int) -> str:
-    return f"🎲 Dice count must be from 1 to {limit}."
-
-
-def dice_sides(low: int, high: int) -> str:
-    return f"🎲 Dice sides must be from {low} to {high}."
-
-
-def roll_text(results: list[int]) -> str:
-    return f"🎲 **Total: {sum(results)}**\nRolls: {', '.join(map(str, results))}"
-
-
-def eight_ball_text(answer: str) -> str:
-    return f"🎱 {answer}"
-
-
-def mission_text(text: str, target: str | None) -> str:
-    if target is None:
-        return f"> {text}"
-    if "{target}" in text:
-        return "> " + text.replace("{target}", target)
-    return f"> {text}\nTarget: {target}"
-
-
-def mission_secret(day: str, mission: str) -> str:
-    return f"🕵️ Your secret mission for {day}:\n{mission}"
-
-
-def mission_length(limit: int) -> str:
-    return f"🕵️ A mission must have 1 to {limit} characters."
-
-
-def mission_added(number: int) -> str:
-    return f"🕵️ Mission {number} added."
-
-
-def claim_request(claimant: str, day: str, mission: str) -> str:
-    return (
-        f"🕵️ {claimant} claims to have done the secret mission for {day}:\n"
-        f"{mission}\nDo you approve? Keep the mission secret."
-    )
-
-
-def claim_asked(witness: str, claimant: str) -> str:
-    return (
-        f"🕵️ {claimant} claims to have done the secret mission today."
-        f" I asked {witness} by DM to approve or reject it."
-    )
-
-
-def witness_dm_failed(witness: str) -> str:
-    return (
-        f"🕵️ I cannot send a DM to {witness}. You still have your claim for today."
-        " Try again later."
-    )
-
-
-def claim_result(witness: str, claimant: str, *, approved: bool) -> str:
-    mark = "✅ approved" if approved else "❌ rejected"
-    return f"🕵️ {witness} {mark} the mission claim of {claimant}."
-
-
-def claim_timeout(claimant: str) -> str:
-    return f"🕵️ No answer in 24 hours. The claim of {claimant} counts as rejected."
-
-
-def boss_hp_range(limit: int) -> str:
-    return f"🐉 Boss HP must be from 1 to {limit}."
-
-
-def boss_started(hp: int) -> str:
-    return f"🐉 A new boss appears with {hp} HP. Count from 1 with `?hitboss 1`."
-
-
-def boss_number_range(limit: int) -> str:
-    return f"🐉 Use a whole number from 0 to {limit}."
-
-
-def boss_state(*, alive: bool, hp: int, max_hp: int, next_number: int, top: str) -> str:
-    status = "alive" if alive else "defeated"
-    return (
-        f"## 🐉 Boss\n- **Status:** {status}\n- **HP:** {hp}/{max_hp}\n"
-        f"- **Next number:** {next_number}\n- **Top damage:** {top}\n"
-        "Use `?hitboss <number>` to hit the boss."
-    )
-
-
-def boss_chain_broken(name: str, reason: str, hp: int) -> str:
-    return (
-        f"🐉 {name} broke the chain: {reason}."
-        f" The next number is 1. The boss has {hp} HP."
-    )
-
-
-def boss_defeated(name: str, top: str) -> str:
-    return f"## 🐉 The boss falls\n{name} made the last count.\n**Top 3 damage:** {top}"
-
-
 def hp_bar(hp: int, max_hp: int, width: int = 10) -> str:
     filled = -(-hp * width // max_hp)
     return "█" * filled + "░" * (width - filled)
@@ -278,8 +154,6 @@ def profile_text(  # noqa: PLR0913
     *,
     duels: str,
     rivalries: list[str],
-    missions: int,
-    boss_kills: int,
     court: str,
     death_marks: int,
     awards: list[str],
@@ -288,8 +162,6 @@ def profile_text(  # noqa: PLR0913
     if rivalries:
         lines.append("**Rivalries:**")
         lines.extend(rivalries)
-    lines.append(f"🕵️ **Missions:** {missions}")
-    lines.append(f"🐉 **Boss kills:** {boss_kills}")
     lines.append(f"⚖️ **Court:** {court}")
     lines.append(f"💀 **Death marks:** {death_marks}")
     if awards:
@@ -436,8 +308,6 @@ def sample_messages() -> dict[str, str]:
             "Sam",
             duels="Wins 3, Losses 1",
             rivalries=[rivalry_item("<@2>", 3, 1, "won")],
-            missions=2,
-            boss_kills=1,
             court="NOT GUILTY 0, GUILTY 2, GUILTY DEATH PENALTY 0",
             death_marks=0,
             awards=[award_item("Best Nap", "<@2>", "2026-11-04")],
@@ -459,34 +329,5 @@ def sample_messages() -> dict[str, str]:
         death_text=death_text("The court sends Alex into a giant pudding. Splat."),
         award_length=award_length(100),
         award_given=award_given("Alex", "Best Nap"),
-        answer_length=answer_length(200),
-        dice_count=dice_count(100),
-        dice_sides=dice_sides(2, 1000),
-        roll_text=roll_text([3, 4]),
-        eight_ball_text=eight_ball_text("Yes. Chill."),
-        mission_secret=mission_secret(
-            "2026-11-04", mission_text("Say splish twice.", "Alex")
-        ),
-        mission_placeholder=mission_secret(
-            "2026-11-04", mission_text("Say splish to {target} twice.", "Alex")
-        ),
-        mission_length=mission_length(200),
-        mission_added=mission_added(3),
-        claim_request=claim_request(
-            "Sam", "2026-11-04", mission_text("Say splish twice.", "Alex")
-        ),
-        claim_asked=claim_asked("Bo", "Sam"),
-        witness_dm_failed=witness_dm_failed("Bo"),
-        claim_approved=claim_result("Bo", "Sam", approved=True),
-        claim_rejected=claim_result("Bo", "Sam", approved=False),
-        claim_timeout=claim_timeout("Sam"),
-        boss_hp_range=boss_hp_range(1_000_000),
-        boss_started=boss_started(1000),
-        boss_number_range=boss_number_range(10**9),
-        boss_state=boss_state(
-            alive=True, hp=700, max_hp=1000, next_number=5, top="<@1> 30, <@2> 10"
-        ),
-        boss_chain_broken=boss_chain_broken("Sam", "wrong number", 700),
-        boss_defeated=boss_defeated("Sam", "<@1> 600, <@2> 400"),
     )
     return samples
