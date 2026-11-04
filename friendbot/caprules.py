@@ -27,7 +27,7 @@ LOSS_HP = -3
 DIARY_START_HOUR = 10
 DIARY_END_HOUR = 22
 CHAT_CHANCE = 0.37
-CHAT_GAP = 30 * 60
+CHAT_GAP = 15 * 60
 ADJECTIVES = (
     "Chill",
     "Fluffy",
