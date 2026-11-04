@@ -21,8 +21,18 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 - `?claim`: claim today's mission, once per day (also when rejected). The day resets at 00:00 Asia/Singapore. The bot picks a witness (a friend who used the bot before, else any member), who is never your target, and sends the witness your mission text and target by DM. The witness approves or rejects with buttons in that DM within 24 hours. The channel sees the result, but not the mission text. If the bot cannot send the DM, you keep your claim for that day. An approved claim gives 1 mission credit.
 - `?court @defendant <claim>`: open a case. The defendant answers with `?defend <one sentence>` within 10 minutes (else "The defendant gave no defence."). The local model judges and leans towards guilty (a weak or missing defence means `GUILTY`, and a bad parse also gives `GUILTY`): `NOT GUILTY`, `GUILTY` or `GUILTY DEATH PENALTY` with an explanation of at most 2 sentences. A death penalty gives a fictional execution message and a death mark. Open cases are kept in memory and are lost on restart.
 - `?boss`: boss HP, next number and top damage. `?boss start [hp]`: owner only, default 1000 HP. `?hitboss <number>`: in any channel, the next number (starting at 1) deals that much damage. A wrong number or 2 counts in a row from the same friend resets the next number to 1; damage stays. The friend with the last count gets a boss kill.
-- `?about`: bot facts measured at run time (version, guilds, members, commands, uptime, CPU, memory, Python, OS, kernel, `?ask` model) and an invite link. A value that cannot be read shows `unknown`.
-- `?ask <text>`: chat with capyslop, a capybara, through a local LLM at `LLM_URL` (default `http://127.0.0.1:8080`, llama.cpp `llama-server`). Reply to a capyslop answer to continue (up to 6 messages, nothing stored). One question runs at a time; waiting ones get a ⏳ reaction.
+- `?about`: bot facts measured at run time (version, guilds, members, commands, uptime, CPU, memory, Python, OS, kernel, `?ask` model, and the capy of this server) and an invite link. A value that cannot be read shows `unknown`.
+- `?ask <text>`: chat with capyslop, a capybara, through a local LLM at `LLM_URL` (default `http://127.0.0.1:8080`, llama.cpp `llama-server`). Reply to a capyslop answer to continue (up to 6 messages, nothing stored). One question runs at a time; waiting ones get a ⏳ reaction. In a server, the reply shows the capy HP, mood, level name, wish, and favourite and worst gift.
+
+### Capy pet (one per server)
+
+- A new capy has 100 HP. HP stays from 1 to 300. Capy loses 1 HP for each full 2 hours, also while the bot is offline (the bot calculates it when it reads the capy).
+- `?givecapy <gift>`: give capy a gift (1-100 characters, no limit on count). The local model gives a funniness score from 0 to 10, a real-food flag, a wish match and a short reaction. The bot then draws the HP: a base of `2 × score − 8` (+5 for real food), plus a Pareto tail that gets heavier as the score goes up, plus a small random step. A wish match doubles a positive gift. Each gift gives −10 to +50 HP. When the model is down or its reply cannot be read twice, the score is 5.
+- `?wants`: the current wish of capy. A gift that matches the wish gets the bonus, and capy then picks a new wish.
+- `?play`: a random short game: fetch (type `fetch` in 8 s), a riddle (30 s), or guess the number from 1 to 10 (3 tries). A win gives +10 HP, a loss −3 HP.
+- `?capy`: HP bar, level, mood, wish, favourite and worst gift, and the top 5 feeders by total gift HP.
+- Mood: the HP sets the base (miserable, grumpy, okay, happy, joyful, ecstatic). The total HP of the last 3 gifts and games moves it 1 step up (+30 or more) or down (−5 or less).
+- Level: `1 + (total positive gift HP) // 100`. The name uses one adjective for each 1 bit in the binary level number (level 5 = 101 = **Chonky Chill Capy**). The bot announces a level up in the channel of the gift.
 
 ## Message style (ASD-STE100)
 

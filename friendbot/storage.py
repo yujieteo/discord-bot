@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from friendbot.bossrules import Chain, Kind, apply_count
+from friendbot.caprules import START_HP, clamp_hp, decay
+from friendbot.messages import WISHES
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS answers (
@@ -70,6 +72,20 @@ CREATE TABLE IF NOT EXISTS boss_kills (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS capy (
+    guild_id INTEGER PRIMARY KEY,
+    hp INTEGER NOT NULL,
+    since INTEGER NOT NULL,
+    wish TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS capy_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    hp INTEGER NOT NULL
+);
 """
 
 
@@ -115,6 +131,20 @@ class BossResult:
     damage: int
     expected: int
     state: BossState
+
+
+@dataclass(frozen=True)
+class CapyState:
+    hp: int
+    wish: str
+
+
+@dataclass(frozen=True)
+class CapyEvent:
+    user_id: int
+    kind: str
+    text: str
+    hp: int
 
 
 class Store:
@@ -369,3 +399,74 @@ class Store:
             "SELECT COUNT(*) FROM boss_kills WHERE user_id = ?", (user,)
         ).fetchone()
         return int(row[0])
+
+    def capy_state(self, guild: int, now: int) -> CapyState:
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO capy (guild_id, hp, since, wish)"
+                " VALUES (?, ?, ?, ?)",
+                (guild, START_HP, now, WISHES[0]),
+            )
+            row = self.db.execute(
+                "SELECT hp, since, wish FROM capy WHERE guild_id = ?", (guild,)
+            ).fetchone()
+            hp, since = decay(int(row[0]), int(row[1]), now)
+            self.db.execute(
+                "UPDATE capy SET hp = ?, since = ? WHERE guild_id = ?",
+                (hp, since, guild),
+            )
+        return CapyState(hp, str(row[2]))
+
+    def capy_event(self, guild: int, event: CapyEvent, now: int) -> int:
+        state = self.capy_state(guild, now)
+        hp = clamp_hp(state.hp + event.hp)
+        with self.db:
+            self.db.execute("UPDATE capy SET hp = ? WHERE guild_id = ?", (hp, guild))
+            self.db.execute(
+                "INSERT INTO capy_log (guild_id, user_id, kind, text, hp)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (guild, event.user_id, event.kind, event.text, event.hp),
+            )
+        return hp
+
+    def capy_set_wish(self, guild: int, wish: str) -> None:
+        with self.db:
+            self.db.execute(
+                "UPDATE capy SET wish = ? WHERE guild_id = ?", (wish, guild)
+            )
+
+    def capy_eaten(self, guild: int) -> int:
+        row = self.db.execute(
+            "SELECT COALESCE(SUM(MAX(hp, 0)), 0) FROM capy_log"
+            " WHERE guild_id = ? AND kind = 'gift'",
+            (guild,),
+        ).fetchone()
+        return int(row[0])
+
+    def capy_top(self, guild: int, limit: int) -> list[tuple[int, int]]:
+        rows = self.db.execute(
+            "SELECT user_id, SUM(hp) AS given FROM capy_log"
+            " WHERE guild_id = ? AND kind = 'gift'"
+            " GROUP BY user_id ORDER BY given DESC, user_id LIMIT ?",
+            (guild, limit),
+        ).fetchall()
+        return [(int(r[0]), int(r[1])) for r in rows]
+
+    def capy_recent(self, guild: int, limit: int) -> list[CapyEvent]:
+        rows = self.db.execute(
+            "SELECT user_id, kind, text, hp FROM capy_log WHERE guild_id = ?"
+            " ORDER BY id DESC LIMIT ?",
+            (guild, limit),
+        ).fetchall()
+        return [CapyEvent(int(r[0]), str(r[1]), str(r[2]), int(r[3])) for r in rows]
+
+    def capy_extreme_gift(self, guild: int, *, best: bool) -> CapyEvent | None:
+        order = "DESC" if best else "ASC"
+        row = self.db.execute(
+            "SELECT user_id, kind, text, hp FROM capy_log"  # noqa: S608
+            f" WHERE guild_id = ? AND kind = 'gift' ORDER BY hp {order}, id LIMIT 1",
+            (guild,),
+        ).fetchone()
+        if row is None:
+            return None
+        return CapyEvent(int(row[0]), str(row[1]), str(row[2]), int(row[3]))

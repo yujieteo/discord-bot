@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from http import HTTPStatus
 from typing import Any
 
@@ -56,8 +56,11 @@ def cut_reply(text: str, limit: int = DISCORD_LIMIT) -> str:
     return text[: limit - 1].rstrip() + "\N{HORIZONTAL ELLIPSIS}"
 
 
-def build_messages(chain: Sequence[tuple[bool, str]]) -> list[dict[str, str]]:
-    messages = [{"role": "system", "content": PERSONA}]
+def build_messages(
+    chain: Sequence[tuple[bool, str]], status: str = ""
+) -> list[dict[str, str]]:
+    system = f"{PERSONA}\n{status}" if status else PERSONA
+    messages = [{"role": "system", "content": system}]
     for is_bot, text in chain[-MAX_CHAIN:]:
         role = "assistant" if is_bot else "user"
         if messages[-1]["role"] == role:
@@ -125,6 +128,7 @@ class Ask(commands.Cog):
         self.url = url or llm_url()
         self.lock = asyncio.Lock()
         self.session: aiohttp.ClientSession | None = None
+        self.status: Callable[[int], str] | None = None
 
     async def cog_unload(self) -> None:
         if self.session:
@@ -177,10 +181,15 @@ class Ask(commands.Cog):
                 await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
         await ctx.reply(reply, allowed_mentions=none)
 
+    def status_text(self, ctx: commands.Context[commands.Bot]) -> str:
+        if self.status is None or ctx.guild is None:
+            return ""
+        return self.status(ctx.guild.id)
+
     async def answer(self, ctx: commands.Context[commands.Bot]) -> str:
         async with ctx.typing():
             chain = await walk_chain(ctx.message, ctx.me)
-            chat = build_messages(chain)
+            chat = build_messages(chain, self.status_text(ctx))
             try:
                 reply = to_discord(await self.request(chat))
 
