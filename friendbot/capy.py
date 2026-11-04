@@ -40,11 +40,11 @@ from friendbot.caprules import (
     spin_numbers,
 )
 from friendbot.court import THINK_PATTERN, cut_explanation, split_sentences
-from friendbot.duels import Sleep, play_frames
+from friendbot.frames import Sleep, play_frames
 from friendbot.limits import can_post
 from friendbot.lint import Report, describe, polish
 from friendbot.news import gift_news
-from friendbot.storage import CapyEvent, CapyState, Dream, Faint, Store
+from friendbot.storage import CapyEvent, CapyState, Dream, Store
 from friendbot.voice import Voice
 
 log = logging.getLogger(__name__)
@@ -282,6 +282,7 @@ class Capy(commands.Cog):
 
     @tasks.loop(minutes=BEG_MINUTES)
     async def capy_loop(self) -> None:
+        self.store.cleanup_retirement()
         now = int(time.time())
         await self.send_begs(now)
         await self.send_faint_lines(now)
@@ -330,12 +331,6 @@ class Capy(commands.Cog):
                     else messages.capy_wake_sad(f"<@{faint.user_id}>")
                 )
                 await self.post(faint.channel_id, text)
-            for faint in self.store.capy_faints(guild, now, sue=True):
-                self.store.capy_mark_faint(faint.id, sue=True)
-                text = self.sue_text(faint, now)
-                if text is not None and faint.user_id is not None:
-                    actions = [menus.sue(faint.user_id)]
-                    await self.post(faint.channel_id, text, actions)
 
     async def send_dreams(self, now: int) -> None:
         for guild, _, _ in self.store.capy_begs():
@@ -459,31 +454,6 @@ class Capy(commands.Cog):
             )
         except discord.HTTPException:
             log.exception("Capy chat reply failed")
-
-    def sue_text(self, faint: Faint, now: int) -> str | None:
-        killer = faint.user_id
-        if killer is None or not self.store.capy_has_grudge(
-            faint.guild_id, killer, now
-        ):
-            return None
-        friend = self.neutral_friend(faint.guild_id, killer)
-        if friend is None:
-            return None
-        return messages.sue_hint(f"<@{friend}>", f"<@{killer}>")
-
-    def neutral_friend(self, guild_id: int, killer: int) -> int | None:
-        guild = self.bot.get_guild(guild_id)
-        if guild is None:
-            return None
-        friends = [
-            (user, kills)
-            for user, kills in self.store.capy_feeders(guild_id)
-            if user != killer and guild.get_member(user) is not None
-        ]
-        if not friends:
-            return None
-        fewest = min(kills for _, kills in friends)
-        return self.rng.choice([user for user, kills in friends if kills == fewest])
 
     def snapshot(self, guild: int) -> Snapshot:
         return snapshot(self.store, guild, int(time.time()))

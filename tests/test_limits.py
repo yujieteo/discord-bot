@@ -10,7 +10,6 @@ from discord.ext import commands, tasks
 from friendbot import limits
 from friendbot.app import FriendBot
 from friendbot.capy import Capy
-from friendbot.ipo import news_channel
 from friendbot.limits import ALL_BOTS, CAPYSLOP_ONLY, TEXACKERS, can_post
 from friendbot.storage import Store
 
@@ -20,8 +19,6 @@ if TYPE_CHECKING:
     import discord
 
     from friendbot.ask import Ask
-    from friendbot.ipo import Ipos
-    from friendbot.predict import Predict
 
 OTHER = 5
 
@@ -62,26 +59,6 @@ def test_bot_hides_blocked_channels_and_skips_their_commands(
         message = SimpleNamespace(channel=found[number])
         asyncio.run(bot.process_commands(cast("discord.Message", message)))
     assert ran == [CAPYSLOP_ONLY]
-
-
-def test_news_skips_blocked_system_channel() -> None:
-    store = Store(":memory:")
-
-    def get_channel(_: int) -> None:
-        return None
-
-    def guild(system: SimpleNamespace) -> "discord.Guild":
-        return cast(
-            "discord.Guild",
-            SimpleNamespace(
-                id=TEXACKERS, get_channel=get_channel, system_channel=system
-            ),
-        )
-
-    blocked = channel(TEXACKERS, OTHER)
-    open_channel = channel(TEXACKERS, ALL_BOTS)
-    assert news_channel(store, guild(blocked)) is None
-    assert news_channel(store, guild(open_channel)) is open_channel
 
 
 def test_capy_stays_silent_in_blocked_channel() -> None:
@@ -140,7 +117,7 @@ def test_every_prefix_command_is_silent_in_a_blocked_channel(
 ) -> None:
     bot = loaded_bot(monkeypatch)
     names = sorted({c.qualified_name for c in bot.walk_commands()})
-    assert len(names) > 20
+    assert len(names) >= 15
     ran: list[str] = []
 
     async def invoke(_: commands.Bot, ctx: commands.Context[commands.Bot]) -> None:
@@ -219,9 +196,5 @@ def test_scheduled_posts_skip_blocked_channels(monkeypatch: pytest.MonkeyPatch) 
         return spy
 
     monkeypatch.setattr(commands.Bot, "get_channel", lookup)
-    guild = SimpleNamespace(id=TEXACKERS, get_channel=lookup, system_channel=spy)
     asyncio.run(cast("Capy", bot.get_cog("Capy")).post(OTHER, "hello"))
-    asyncio.run(cast("Predict", bot.get_cog("Predict")).post(OTHER, "hello"))
-    found = cast("discord.Guild", guild)
-    asyncio.run(cast("Ipos", bot.get_cog("Ipos")).post(found, "hello"))
     assert spy.sent == []

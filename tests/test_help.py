@@ -36,16 +36,12 @@ def test_every_command_has_help() -> None:
     names = {c.qualified_name for c in found}
     assert {"givecapy", "play", "wants", "capy", "ask", "about", "museum"} <= names
     assert {"aura", "auraboard"} <= names
-    assert {"buy", "sell", "portfolio", "market", "kalshi", "bet", "bets"} <= names
-    assert {"short", "cover", "bid"} <= names
-    assert {"markets", "trade", "propose", "evidence"} <= names
     assert [c.qualified_name for c in found if not c.help] == []
 
 
-def test_help_says_csd_is_play_money() -> None:
+def test_help_describes_retained_bot() -> None:
     bot = app.FriendBot(Store(":memory:"))
     assert bot.description == messages.BOT_DESCRIPTION
-    assert messages.PLAY_MONEY in bot.description
 
 
 def rendered_help(
@@ -83,7 +79,7 @@ def test_help_lists_every_command_in_one_short_message(
     assert len(sent) == 1
     text = sent[0]
     names = {c.qualified_name for c in bot.walk_commands()}
-    assert len(names) > 20
+    assert len(names) >= 15
     assert [n for n in names if f"`?{n}`" not in text] == []
     assert len(text) <= 2000
 
@@ -100,7 +96,7 @@ def test_help_for_one_command_keeps_the_full_text(
 
 def test_help_passes_goosemarklint(monkeypatch: pytest.MonkeyPatch) -> None:
     _, overview = rendered_help(monkeypatch)
-    _, one = rendered_help(monkeypatch, "bet")
+    _, one = rendered_help(monkeypatch, "court")
 
     async def errors(text: str) -> list[str]:
         report = await lint_text(text)
@@ -123,11 +119,11 @@ def test_help_card_pages_through_each_topic_with_full_help(
     view = asyncio.run(make())
     assert view.topics[0] == OVERVIEW
     assert len(view.pages) == len(view.topics) > 2
-    market = view.pages[view.topics.index("📈 Market")]
-    command = bot.get_command("buy")
+    court = view.pages[view.topics.index("⚖️ Court")]
+    command = bot.get_command("court")
     assert command is not None
     assert command.help
-    assert command.help in market
+    assert command.help in court
 
     async def errors(text: str) -> list[str]:
         report = await lint_text(text)

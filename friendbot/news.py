@@ -5,9 +5,5 @@ def gift_news(name: str, gift: str, change: int, *, fainted: bool) -> str:
     return text
 
 
-def duel_news(winner: str, loser: str) -> str:
-    return f"{winner} won a duel against {loser}."
-
-
 def verdict_news(name: str, verdict: str, claim: str) -> str:
     return f'The court gave {name} the verdict {verdict} for "{claim}".'

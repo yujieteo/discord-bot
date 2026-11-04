@@ -9,19 +9,8 @@ from friendbot.ui import Card, colour_of, show
 
 TOPICS: dict[str, tuple[str, ...]] = {
     "🦫 Capy": ("capy", "givecapy", "play", "wants", "museum"),
-    "📈 Market": (
-        "market",
-        "buy",
-        "sell",
-        "short",
-        "cover",
-        "bid",
-        "portfolio",
-        "forbes",
-    ),
-    "🎲 Bets": ("kalshi", "bet", "bets", "markets", "trade", "propose", "evidence"),
     "⚖️ Court": ("court", "defend"),
-    "⚔️ Friends": ("duel", "aura", "auraboard", "award", "unaward", "profile"),
+    "⚔️ Friends": ("aura", "auraboard", "award", "unaward", "profile"),
 }
 OTHER = "💬 Other"
 OVERVIEW = "📖 All commands"

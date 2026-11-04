@@ -1,0 +1,187 @@
+import argparse
+import hashlib
+import json
+import os
+import sqlite3
+import stat
+import tempfile
+import time
+from pathlib import Path
+
+RETIRED = (
+    "wallets",
+    "market_stocks",
+    "market_history",
+    "market_ticks",
+    "market_events",
+    "market_shares",
+    "market_buys",
+    "market_shorts",
+    "market_channels",
+    "ipos",
+    "ipo_bids",
+    "bets",
+    "predict_markets",
+    "predict_positions",
+    "predict_evidence",
+    "records",
+    "rivalries",
+)
+RETENTION = 7 * 24 * 60 * 60
+METADATA = "economy_retirement"
+BACKUP = "verified.sqlite3"
+
+
+def tables(db: sqlite3.Connection) -> set[str]:
+    return {
+        str(r[0])
+        for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+
+
+def require_retired(db: sqlite3.Connection) -> None:
+    if tables(db).intersection(RETIRED):
+        msg = "Stop the bot and run the approved offline retirement migration first."
+        raise RuntimeError(msg)
+
+
+def backup_dir(path: Path) -> Path:
+    return path.parent / f".{path.name}-economy-retirement"
+
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def logical_digest(db: sqlite3.Connection) -> str:
+    return hashlib.sha256("\n".join(db.iterdump()).encode()).hexdigest()
+
+
+def inspect(db: sqlite3.Connection) -> dict[str, int | float]:
+    found = tables(db).intersection(RETIRED)
+    result: dict[str, int | float] = {}
+    for table in sorted(found):
+        result[table] = int(db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])  # noqa: S608
+    if "wallets" in found:
+        result["cash"] = float(
+            db.execute("SELECT COALESCE(SUM(cash), 0) FROM wallets").fetchone()[0]
+        )
+    return result
+
+
+def migrate(path: Path) -> dict[str, int | float]:
+    with sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True) as db:
+        if METADATA in tables(db):
+            require_retired(db)
+            return {}
+        db.execute("PRAGMA secure_delete=ON")
+        db.execute("BEGIN IMMEDIATE")
+        counts = inspect(db)
+        if not tables(db).intersection(RETIRED):
+            return counts
+        folder = backup_dir(path)
+        folder.mkdir(mode=0o700)
+        backup = folder / BACKUP
+        fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+        with (
+            sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True) as source,
+            sqlite3.connect(backup) as copy,
+        ):
+            source.backup(copy)
+        with sqlite3.connect(backup) as copy:
+            if copy.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+                msg = "Backup integrity check failed; active tables were not deleted."
+                raise RuntimeError(msg)
+            with (
+                tempfile.TemporaryDirectory(dir=folder) as scratch,
+                sqlite3.connect(Path(scratch) / "restored.sqlite3") as restored,
+            ):
+                copy.backup(restored)
+                if restored.execute("PRAGMA integrity_check").fetchone() != (
+                    "ok",
+                ) or logical_digest(restored) != logical_digest(db):
+                    msg = "Restore differs; active tables were not deleted."
+                    raise RuntimeError(msg)
+        with backup.open("rb") as stream:
+            os.fsync(stream.fileno())
+        for directory in (folder, folder.parent):
+            fd = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        db.execute(
+            "CREATE TABLE economy_retirement (id INTEGER PRIMARY KEY CHECK(id=1),"
+            " backup_sha256 TEXT NOT NULL, deployed_at INTEGER,"
+            " expired INTEGER NOT NULL DEFAULT 0)"
+        )
+        db.execute(
+            "INSERT INTO economy_retirement (id, backup_sha256) VALUES (1, ?)",
+            (digest(backup),),
+        )
+        for table in RETIRED:
+            db.execute(f'DROP TABLE IF EXISTS "{table}"')
+        db.commit()
+        return counts
+
+
+def mark_deployed(db: sqlite3.Connection, now: int) -> None:
+    require_retired(db)
+    if METADATA in tables(db):
+        with db:
+            db.execute(
+                "UPDATE economy_retirement SET deployed_at = ?"
+                " WHERE id=1 AND deployed_at IS NULL",
+                (now,),
+            )
+
+
+def cleanup(db: sqlite3.Connection, path: Path, now: int) -> bool:
+    if METADATA not in tables(db):
+        return False
+    row = db.execute(
+        "SELECT backup_sha256, deployed_at, expired FROM economy_retirement WHERE id=1"
+    ).fetchone()
+    if row is None or row[1] is None or row[2] or now < int(row[1]) + RETENTION:
+        return False
+    folder = backup_dir(path)
+    backup = folder / BACKUP
+    if folder.is_symlink() or backup.is_symlink():
+        msg = "Refusing migration-backup cleanup through a symbolic link."
+        raise RuntimeError(msg)
+    if backup.exists():
+        if not stat.S_ISREG(backup.stat().st_mode) or digest(backup) != row[0]:
+            msg = "Migration backup changed; refusing to delete an unknown file."
+            raise RuntimeError(msg)
+        backup.unlink()
+    with db:
+        db.execute("UPDATE economy_retirement SET expired=1 WHERE id=1")
+    return True
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Offline retirement; stop all bot writers before migrate."
+    )
+    parser.add_argument("action", choices=("inspect", "migrate", "deployed", "cleanup"))
+    parser.add_argument("--db", type=Path, required=True)
+    args = parser.parse_args()
+    path = Path(args.db).expanduser().resolve()
+    if args.action == "migrate":
+        print(json.dumps(migrate(path), sort_keys=True))
+        return
+    with sqlite3.connect(
+        f"{path.as_uri()}?mode={'ro' if args.action == 'inspect' else 'rw'}", uri=True
+    ) as db:
+        now = int(time.time())
+        if args.action == "inspect":
+            print(json.dumps(inspect(db), sort_keys=True))
+        elif args.action == "deployed":
+            mark_deployed(db, now)
+        else:
+            print(json.dumps({"expired": cleanup(db, path, now)}))
+
+
+if __name__ == "__main__":
+    main()
