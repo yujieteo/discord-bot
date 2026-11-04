@@ -65,7 +65,7 @@ def test_news_skips_blocked_system_channel() -> None:
     def get_channel(_: int) -> None:
         return None
 
-    def guild(system: SimpleNamespace) -> discord.Guild:
+    def guild(system: SimpleNamespace) -> "discord.Guild":
         return cast(
             "discord.Guild",
             SimpleNamespace(
