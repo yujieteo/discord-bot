@@ -66,6 +66,7 @@ class FriendBot(commands.Bot):
         await self.add_cog(Court(self.store, rng, ask))
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
+        ask.dream = capy.reply_dream
         await self.add_cog(capy)
         await self.add_cog(About(self, capy.summary_for))
         await self.tree.sync()

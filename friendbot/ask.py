@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from http import HTTPStatus
 from typing import Any
 
@@ -138,6 +138,9 @@ class Ask(commands.Cog):
         self.lock = asyncio.Lock()
         self.session: aiohttp.ClientSession | None = None
         self.status: Callable[[int, int], str] | None = None
+        self.dream: (
+            Callable[[commands.Context[commands.Bot]], Awaitable[bool]] | None
+        ) = None
 
     async def cog_unload(self) -> None:
         if self.session:
@@ -180,6 +183,8 @@ class Ask(commands.Cog):
         none = discord.AllowedMentions.none()
         if not text.strip():
             await ctx.reply(EMPTY_REPLY, allowed_mentions=none)
+            return
+        if self.dream is not None and await self.dream(ctx):
             return
         waiting = self.lock.locked()
         if waiting:

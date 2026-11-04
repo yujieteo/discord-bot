@@ -397,7 +397,7 @@ def test_apply_gift_faint_and_asleep() -> None:
     asleep = capy.apply_gift(1, 8, "a melon", melon, 10).frames
     assert asleep == [messages.capy_asleep(60)]
     assert capy.store.capy_combo(1).user == 7
-    assert capy.asleep_reply(1) == messages.capy_asleep(60)
+    assert capy.dream_reply_frames(1) is not None
     assert capy.store.capy_kills_for(8, 1) == 0
     assert capy.store.capy_state(1, now).xp == caprules.START_XP
 

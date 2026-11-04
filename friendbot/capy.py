@@ -14,6 +14,7 @@ from friendbot.ask import DISCORD_STYLE, Ask, LlmError
 from friendbot.capgames import Step, pick_game
 from friendbot.caprules import (
     COMBO_MULTIPLIERS,
+    FAINT_SECONDS,
     MAX_SCORE,
     NEUTRAL_SCORE,
     SUE_MAX,
@@ -21,6 +22,7 @@ from friendbot.caprules import (
     chat_due,
     combo_hp,
     diary_slot,
+    dream_due,
     gift_hp,
     gift_range,
     gift_xp,
@@ -35,11 +37,11 @@ from friendbot.caprules import (
     scale,
     spin_numbers,
 )
-from friendbot.court import THINK_PATTERN, cut_explanation
+from friendbot.court import THINK_PATTERN, cut_explanation, split_sentences
 from friendbot.duels import Sleep, play_frames
 from friendbot.lint import Report, describe, polish
 from friendbot.news import gift_news
-from friendbot.storage import CapyEvent, CapyState, Faint, Store
+from friendbot.storage import CapyEvent, CapyState, Dream, Faint, Store
 from friendbot.voice import Voice
 
 log = logging.getLogger(__name__)
@@ -53,6 +55,8 @@ RECENT_EVENTS = 3
 HUNGRY_HP = 40
 BEG_MINUTES = 5
 SPIN_SECONDS = 0.7
+DREAM_FRAME_SECONDS = 1.0
+DREAM_MUSEUM = 3
 
 GIFT_PROMPT = (
     "You are capyslop, a deadpan and sincere capybara in a Discord server. "
@@ -216,6 +220,28 @@ def asleep_text(state: CapyState, now: int) -> str | None:
     return messages.capy_asleep(minutes_left(state.wake, now))
 
 
+def dream_parts(text: str) -> list[str]:
+    parts = split_sentences(text)
+    if len(parts) > 1:
+        return parts
+    words = text.split()
+    half = len(words) // 2
+    if not half:
+        return [text]
+    return [" ".join(words[:half]), " ".join(words[half:])]
+
+
+def dream_frames(minutes: int, text: str) -> list[str]:
+    parts = dream_parts(text)
+    frames = [messages.dream_reply(minutes, messages.DREAM_START)]
+    for count in range(1, len(parts) + 1):
+        shown = " ".join(parts[:count])
+        if count < len(parts):
+            shown += messages.DREAM_MORE
+        frames.append(messages.dream_reply(minutes, shown))
+    return frames
+
+
 def gift_text(event: CapyEvent | None) -> str:
     if event is None:
         return messages.NONE_YET
@@ -257,6 +283,7 @@ class Capy(commands.Cog):
         now = int(time.time())
         await self.send_begs(now)
         await self.send_faint_lines(now)
+        await self.send_dreams(now)
         await self.send_diaries(now, datetime.fromtimestamp(now).astimezone())
 
     @capy_loop.before_loop
@@ -300,6 +327,78 @@ class Capy(commands.Cog):
                 text = self.sue_text(faint, now)
                 if text is not None:
                     await self.post(faint.channel_id, text)
+
+    async def send_dreams(self, now: int) -> None:
+        for guild, _, _ in self.store.capy_begs():
+            await self.dream_if_due(guild, now)
+
+    async def dream_if_due(self, guild: int, now: int) -> None:
+        wake = self.store.capy_state(guild, now).wake
+        if wake is None:
+            return
+        last = self.store.capy_dream(guild)
+        if not dream_due(None if last is None else (last.wake, last.at), wake, now):
+            return
+        text = await self.voice.dream(
+            self.dream_facts(guild, wake, now), messages.DREAM_LINES
+        )
+        self.store.capy_set_dream(guild, Dream(wake, now, text))
+
+    def dream_facts(self, guild: int, wake: int, now: int) -> list[str]:
+        local = datetime.fromtimestamp(now).astimezone()
+        midnight = int(
+            local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        )
+        facts = self.store.capy_news(guild, midnight, now)
+        killer = self.store.capy_killer(guild, wake - FAINT_SECONDS)
+        name = None if killer is None else self.member_name(guild, killer)
+        if name is not None:
+            facts.append(f"{name} gave you the gift that made you faint.")
+        museum = [gift.text for gift in self.store.capy_museum(guild, MUSEUM_SIZE)]
+        picks = self.rng.sample(museum, min(DREAM_MUSEUM, len(museum)))
+        facts += [f'"{text}" is a gift in your museum.' for text in picks]
+        return facts
+
+    def member_name(self, guild_id: int, user: int) -> str | None:
+        guild = self.bot.get_guild(guild_id)
+        member = None if guild is None else guild.get_member(user)
+        return None if member is None else member.display_name
+
+    def dream_reply_frames(self, guild: int) -> list[str] | None:
+        now = int(time.time())
+        wake = self.store.capy_state(guild, now).wake
+        if wake is None:
+            return None
+        last = self.store.capy_dream(guild)
+        if last is not None and last.wake == wake:
+            text = last.text
+        else:
+            text = self.rng.choice(messages.DREAM_LINES)
+        return dream_frames(minutes_left(wake, now), text)
+
+    async def reply_dream(self, ctx: commands.Context[commands.Bot]) -> bool:
+        frames = None if ctx.guild is None else self.dream_reply_frames(ctx.guild.id)
+        if frames is None:
+            return False
+        await self.reply_frames(ctx, frames, DREAM_FRAME_SECONDS)
+        return True
+
+    async def reply_frames(
+        self, ctx: commands.Context[commands.Bot], frames: list[str], delay: float
+    ) -> None:
+        none = discord.AllowedMentions.none()
+        holder: list[discord.Message] = []
+
+        async def post(text: str) -> None:
+            holder.append(await ctx.reply(text, allowed_mentions=none))
+
+        async def edit(text: str) -> None:
+            await holder[0].edit(content=text, allowed_mentions=none)
+
+        try:
+            await play_frames(frames, post, edit, self.sleep, delay)
+        except discord.HTTPException:
+            log.exception("Capy reply update failed")
 
     async def send_diaries(self, now: int, local: datetime) -> None:
         today = local.date().isoformat()
@@ -408,10 +507,6 @@ class Capy(commands.Cog):
         reaction = await polish(parsed.reaction, retry)
         return GiftJudgement(parsed.score, parsed.food, parsed.wish, reaction)
 
-    def asleep_reply(self, guild: int) -> str | None:
-        now = int(time.time())
-        return asleep_text(self.store.capy_state(guild, now), now)
-
     def apply_gift(  # noqa: PLR0913
         self,
         guild: int,
@@ -491,9 +586,7 @@ class Capy(commands.Cog):
             await ctx.reply(messages.gift_length(MAX_GIFT), allowed_mentions=none)
             return
         guild = guild_id(ctx)
-        asleep = self.asleep_reply(guild)
-        if asleep is not None:
-            await ctx.reply(asleep, allowed_mentions=none)
+        if await self.reply_dream(ctx):
             return
         wish = self.snapshot(guild).wish
         name = ctx.author.display_name
@@ -515,26 +608,15 @@ class Capy(commands.Cog):
                 words = await self.voice.last_words(gift, name, messages.LAST_WORDS)
                 frames[-1] += "\n" + messages.last_words(words)
         self.store.capy_set_channel(guild, ctx.channel.id)
-        holder: list[discord.Message] = []
-
-        async def post(text: str) -> None:
-            holder.append(await ctx.reply(text, allowed_mentions=none))
-
-        async def edit(text: str) -> None:
-            await holder[0].edit(content=text, allowed_mentions=none)
-
-        try:
-            await play_frames(frames, post, edit, self.sleep, SPIN_SECONDS)
-        except discord.HTTPException:
-            log.exception("Gift reveal update failed")
+        await self.reply_frames(ctx, frames, SPIN_SECONDS)
+        if result.fainted:
+            await self.dream_if_due(guild, int(time.time()))
 
     @commands.command(help="Play a short game with capy.")
     @commands.guild_only()
     async def play(self, ctx: commands.Context[commands.Bot]) -> None:
         guild = guild_id(ctx)
-        asleep = self.asleep_reply(guild)
-        if asleep is not None:
-            await ctx.send(asleep)
+        if await self.reply_dream(ctx):
             return
         key = (guild, ctx.author.id)
         if key in self.players:
@@ -545,9 +627,7 @@ class Capy(commands.Cog):
             step = await self.run_game(ctx)
         finally:
             self.players.discard(key)
-        asleep = self.asleep_reply(guild)
-        if asleep is not None:
-            await ctx.send(asleep)
+        if await self.reply_dream(ctx):
             return
         now = int(time.time())
         number = self.store.capy_state(guild, now).level
