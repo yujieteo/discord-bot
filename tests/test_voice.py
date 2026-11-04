@@ -10,8 +10,8 @@ import pytest
 
 from friendbot import messages
 from friendbot.ask import Ask, LlmError
-from friendbot.capy import Capy
 from friendbot.caprules import CHAT_GAP, chat_due, diary_slot
+from friendbot.capy import Capy
 from friendbot.storage import NEGLECT_NEWS, Store
 from friendbot.voice import MAX_WISH, Voice, clean_wish, first_sentences
 
