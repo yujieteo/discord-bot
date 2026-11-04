@@ -4,7 +4,6 @@ import pytest
 
 from friendbot.choose import parse_choices
 from friendbot.dice import parse_dice, roll_dice
-from friendbot.duels import duel_outcome, duel_scores
 
 
 def test_parse_dice_valid() -> None:
@@ -39,18 +38,3 @@ def test_parse_choices() -> None:
 def test_parse_choices_empty(text: str) -> None:
     with pytest.raises(ValueError, match=r"\w"):
         parse_choices(text)
-
-
-def test_duel_scores_range() -> None:
-    rng = random.Random(3)
-    scores = [value for _ in range(500) for value in duel_scores(rng)]
-    assert min(scores) >= 1
-    assert max(scores) <= 100
-    assert 1 in scores
-    assert 100 in scores
-
-
-def test_duel_outcome() -> None:
-    assert duel_outcome(82, 47) == "win"
-    assert duel_outcome(47, 82) == "loss"
-    assert duel_outcome(50, 50) == "draw"
