@@ -110,7 +110,7 @@ def test_rug_pull_is_stored_and_shown() -> None:
     assert store.market_stocks(1)[10].price < START_PRICE * 0.2
     lines = event_lines(store, 1, {10: ":capy:"}, 4 * 900)
     assert len(lines) == 1
-    assert "Rug pull" in lines[0]
+    assert "rug pull" in lines[0]
     assert event_lines(store, 1, {10: ":capy:"}, 4 * 900 + 2 * 86400) == []
 
 

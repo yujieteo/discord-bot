@@ -552,9 +552,10 @@ def market_trade(
     emoji: str, count: int, price: float, cash: float, *, sell: bool
 ) -> str:
     verb = "sold" if sell else "bought"
+    vibe = "not financial advice." if sell else "stonks fr."
     return (
-        f"📈 You {verb} {count} shares of {emoji} at {csd(price)} each."
-        f" You have {csd(cash)}."
+        f"📈 you {verb} {count} shares of {emoji} at {csd(price)} each."
+        f" you have {csd(cash)}. {vibe}"
     )
 
 
@@ -564,8 +565,8 @@ def market_line(emoji: str, chart: str, price: float, change: float) -> str:
 
 def market_event(emoji: str, change: float) -> str:
     if change > 0:
-        return f"🚀 Pump: {emoji} went up {change:.0%}."
-    return f"🧨 Rug pull: {emoji} fell {-change:.0%}."
+        return f"🚀 pump. {emoji} went up {change:.0%}. capy did not expect this."
+    return f"🧨 rug pull. {emoji} fell {-change:.0%}. capy saw it happen."
 
 
 def rich_item(rank: int, friend: str, total: float) -> str:
@@ -637,8 +638,8 @@ def bet_no_cash(cost: float, cash: float) -> str:
 
 def bet_placed(count: int, side: str, ticker: str, price: float, cash: float) -> str:
     return (
-        f"🎰 You bought {count} {side.upper()} contracts of `{ticker}`"
-        f" at {csd(price)} each. You have {csd(cash)}."
+        f"🎰 you bought {count} {side.upper()} contracts of `{ticker}`"
+        f" at {csd(price)} each. you have {csd(cash)}. we ball."
     )
 
 
@@ -656,10 +657,19 @@ def bet_list(name: str, items: list[str]) -> str:
 
 def bet_result(friend: str, ticker: str, result: str, side: str, payout: float) -> str:
     if result not in {"yes", "no"}:
-        return f"🎰 `{ticker}` has no result. {friend} gets {csd(payout)} back."
+        return (
+            f"🎰 `{ticker}` has no result. {friend} gets {csd(payout)} back."
+            " nothing ever happens."
+        )
     if result == side:
-        return f"🎰 `{ticker}` ended {result.upper()}. {friend} wins {csd(payout)}!"
-    return f"🎰 `{ticker}` ended {result.upper()}. The bet of {friend} lost."
+        return (
+            f"🎰 `{ticker}` ended {result.upper()}. {friend} wins {csd(payout)}."
+            " capy will remember this."
+        )
+    return (
+        f"🎰 `{ticker}` ended {result.upper()}. the bet of {friend} lost."
+        " rip, it is so over."
+    )
 
 
 def sample_messages() -> dict[str, str]:
