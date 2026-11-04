@@ -19,7 +19,9 @@ log = logging.getLogger(__name__)
 
 START_PRICE = 100.0
 MIN_PRICE = 1.0
-DEMAND = 1.0
+MAX_PRICE = 1e15
+DEMAND = 3.0
+PUMP_MIN_RISE = 1.25
 MESSAGE_USES = 5
 CENT = 0.01
 EMOJI_TAG = re.compile(r"<a?:\w+:(\d+)>")
@@ -65,8 +67,12 @@ def next_price(price: float, uses: int, average: float, noise: float) -> float:
     demand = ((uses + 1) / (average + 1)) ** DEMAND
     new = price * demand * noise
     if uses > average:
-        new = max(price * demand * max(noise, 1.0), price + CENT)
-    return max(MIN_PRICE, round(new, 2))
+        new = max(price * demand * max(noise, 1.0), price * PUMP_MIN_RISE, price + CENT)
+    return clamp(new)
+
+
+def clamp(price: float) -> float:
+    return min(MAX_PRICE, max(MIN_PRICE, round(price, 2)))
 
 
 def message_uses(text: str, emojis: set[int]) -> Counter[int]:
@@ -101,7 +107,7 @@ def index_price(
     if not total:
         return index
     moved = sum(cap * new[e] / old[e] for e, cap in caps.items())
-    return max(MIN_PRICE, round(index * moved / total, 2))
+    return clamp(index * moved / total)
 
 
 def tick(store: Store, guild: int, number: int, rng: random.Random) -> bool:
@@ -118,7 +124,7 @@ def tick(store: Store, guild: int, number: int, rng: random.Random) -> bool:
         price = next_price(stock.price, stock.uses, average, noise(rng))
         jump = shock(rng)
         if jump is not None:
-            price = max(MIN_PRICE, round(price * jump, 2))
+            price = clamp(price * jump)
             event = Event(stock.emoji, price / stock.price - 1, number * TICK_SECONDS)
             store.market_add_event(guild, event)
         prices[stock.emoji] = price

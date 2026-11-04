@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 from friendbot import messages
 from friendbot.market import (
     INDEX_ID,
+    MAX_PRICE,
     MIN_PRICE,
     START_PRICE,
     Market,
@@ -45,7 +46,14 @@ def test_price_follows_use_against_the_average() -> None:
     assert next_price(100, 0, 9, 1.0) < 100
     assert next_price(100, 4, 4, 1.1) == 110
     assert next_price(1.2, 0, 1000, 0.5) == MIN_PRICE
-    assert next_price(100, 19, 9, 1.0) == 200
+    assert next_price(100, 19, 9, 1.0) == 800
+    assert next_price(100, 29, 9, 1.0) == 2700
+
+
+def test_a_pump_rises_at_least_a_quarter_and_stops_at_max_price() -> None:
+    assert next_price(100, 2, 1.9, 0.5) == 125
+    assert next_price(MAX_PRICE / 2, 1000, 0, 1.0) == MAX_PRICE
+    assert next_price(MAX_PRICE, 1000, 0, 1.0) == MAX_PRICE
 
 
 def test_a_pump_never_lowers_the_price() -> None:
@@ -56,7 +64,7 @@ def test_a_pump_never_lowers_the_price() -> None:
         uses = int(average) + 1
         drawn = noise(rng) * rng.uniform(0.1, 1.0)
         pumped = next_price(price, uses, average, drawn)
-        assert pumped > price
+        assert pumped >= round(price * 1.25, 2)
         assert next_price(price, uses + 5, average, drawn) > pumped
 
 
