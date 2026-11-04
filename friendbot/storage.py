@@ -3,9 +3,8 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
 
-Outcome = Literal["win", "loss", "draw"]
+from friendbot.bossrules import Chain, Kind, apply_count
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS answers (
@@ -24,6 +23,47 @@ CREATE TABLE IF NOT EXISTS records (
     losses INTEGER NOT NULL DEFAULT 0,
     draws INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS rivalries (
+    low INTEGER NOT NULL,
+    high INTEGER NOT NULL,
+    low_wins INTEGER NOT NULL DEFAULT 0,
+    high_wins INTEGER NOT NULL DEFAULT 0,
+    last_winner INTEGER,
+    PRIMARY KEY (low, high)
+);
+CREATE TABLE IF NOT EXISTS missions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mission_claims (
+    user_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    witness INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    PRIMARY KEY (user_id, day)
+);
+CREATE TABLE IF NOT EXISTS verdicts (
+    user_id INTEGER NOT NULL,
+    verdict TEXT NOT NULL,
+    n INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, verdict)
+);
+CREATE TABLE IF NOT EXISTS boss (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    hp INTEGER NOT NULL DEFAULT 0,
+    max_hp INTEGER NOT NULL DEFAULT 0,
+    next_number INTEGER NOT NULL DEFAULT 1,
+    last_user INTEGER,
+    active INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS boss_damage (
+    user_id INTEGER PRIMARY KEY,
+    damage INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS boss_kills (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL
+);
 """
 
 
@@ -39,6 +79,36 @@ class Record:
     wins: int
     losses: int
     draws: int
+
+
+@dataclass(frozen=True)
+class Rivalry:
+    opponent: int
+    wins: int
+    losses: int
+    last_won: bool | None
+
+
+@dataclass(frozen=True)
+class Mission:
+    id: int
+    text: str
+
+
+@dataclass(frozen=True)
+class BossState:
+    hp: int
+    max_hp: int
+    next_number: int
+    active: bool
+
+
+@dataclass(frozen=True)
+class BossResult:
+    kind: Kind
+    damage: int
+    expected: int
+    state: BossState
 
 
 class Store:
@@ -102,14 +172,11 @@ class Store:
         ).fetchall()
         return [Award(str(r[0]), int(r[1]), str(r[2])) for r in rows]
 
-    def record_duel(self, challenger: int, opponent: int, outcome: Outcome) -> None:
-        columns = {
-            "win": ("wins", "losses"),
-            "loss": ("losses", "wins"),
-            "draw": ("draws", "draws"),
-        }[outcome]
+    def record_duel(self, winner: int, loser: int) -> None:
+        low, high = min(winner, loser), max(winner, loser)
+        win_column = "low_wins" if winner == low else "high_wins"
         with self.db:
-            for user, column in zip((challenger, opponent), columns, strict=True):
+            for user, column in ((winner, "wins"), (loser, "losses")):
                 self.db.execute(
                     "INSERT OR IGNORE INTO records (user_id) VALUES (?)", (user,)
                 )
@@ -117,6 +184,35 @@ class Store:
                     f"UPDATE records SET {column} = {column} + 1 WHERE user_id = ?",  # noqa: S608
                     (user,),
                 )
+            self.db.execute(
+                "INSERT OR IGNORE INTO rivalries (low, high) VALUES (?, ?)",
+                (low, high),
+            )
+            self.db.execute(
+                f"UPDATE rivalries SET {win_column} = {win_column} + 1,"  # noqa: S608
+                " last_winner = ? WHERE low = ? AND high = ?",
+                (winner, low, high),
+            )
+
+    def rivalry(self, user: int, opponent: int) -> Rivalry:
+        low, high = min(user, opponent), max(user, opponent)
+        row = self.db.execute(
+            "SELECT low_wins, high_wins, last_winner FROM rivalries"
+            " WHERE low = ? AND high = ?",
+            (low, high),
+        ).fetchone()
+        if row is None:
+            return Rivalry(opponent, 0, 0, None)
+        mine, theirs = (row[0], row[1]) if user == low else (row[1], row[0])
+        last = None if row[2] is None else row[2] == user
+        return Rivalry(opponent, int(mine), int(theirs), last)
+
+    def rivalries_for(self, user: int) -> list[Rivalry]:
+        rows = self.db.execute(
+            "SELECT low, high FROM rivalries WHERE low = ? OR high = ? ORDER BY rowid",
+            (user, user),
+        ).fetchall()
+        return [self.rivalry(user, int(r[1] if r[0] == user else r[0])) for r in rows]
 
     def record_for(self, user: int) -> Record:
         row = self.db.execute(
@@ -125,3 +221,124 @@ class Store:
         if row is None:
             return Record(0, 0, 0)
         return Record(int(row[0]), int(row[1]), int(row[2]))
+
+    def known_users(self) -> set[int]:
+        rows = self.db.execute(
+            "SELECT user_id FROM records UNION SELECT recipient FROM awards"
+            " UNION SELECT sender FROM awards UNION SELECT user_id FROM mission_claims"
+            " UNION SELECT user_id FROM verdicts"
+        ).fetchall()
+        return {int(r[0]) for r in rows}
+
+    def add_mission(self, text: str) -> int:
+        with self.db:
+            cursor = self.db.execute("INSERT INTO missions (text) VALUES (?)", (text,))
+        return int(cursor.lastrowid or 0)
+
+    def remove_mission(self, mission_id: int) -> bool:
+        with self.db:
+            cursor = self.db.execute("DELETE FROM missions WHERE id = ?", (mission_id,))
+        return cursor.rowcount == 1
+
+    def list_missions(self) -> list[Mission]:
+        rows = self.db.execute("SELECT id, text FROM missions ORDER BY id").fetchall()
+        return [Mission(int(r[0]), str(r[1])) for r in rows]
+
+    def start_claim(self, user: int, day: str, witness: int) -> bool:
+        with self.db:
+            cursor = self.db.execute(
+                "INSERT OR IGNORE INTO mission_claims (user_id, day, witness)"
+                " VALUES (?, ?, ?)",
+                (user, day, witness),
+            )
+        return cursor.rowcount == 1
+
+    def resolve_claim(self, user: int, day: str, *, approved: bool) -> bool:
+        with self.db:
+            cursor = self.db.execute(
+                "UPDATE mission_claims SET status = ?"
+                " WHERE user_id = ? AND day = ? AND status = 'pending'",
+                ("approved" if approved else "rejected", user, day),
+            )
+        return cursor.rowcount == 1
+
+    def missions_done(self, user: int) -> int:
+        row = self.db.execute(
+            "SELECT COUNT(*) FROM mission_claims WHERE user_id = ?"
+            " AND status = 'approved'",
+            (user,),
+        ).fetchone()
+        return int(row[0])
+
+    def record_verdict(self, user: int, verdict: str) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO verdicts (user_id, verdict, n) VALUES (?, ?, 1)"
+                " ON CONFLICT (user_id, verdict) DO UPDATE SET n = n + 1",
+                (user, verdict),
+            )
+
+    def verdicts_for(self, user: int) -> dict[str, int]:
+        rows = self.db.execute(
+            "SELECT verdict, n FROM verdicts WHERE user_id = ? ORDER BY verdict",
+            (user,),
+        ).fetchall()
+        return {str(r[0]): int(r[1]) for r in rows}
+
+    def start_boss(self, hp: int) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO boss (id, hp, max_hp, next_number, last_user, active)"
+                " VALUES (1, ?, ?, 1, NULL, 1) ON CONFLICT (id) DO UPDATE SET"
+                " hp = excluded.hp, max_hp = excluded.max_hp, next_number = 1,"
+                " last_user = NULL, active = 1",
+                (hp, hp),
+            )
+            self.db.execute("DELETE FROM boss_damage")
+
+    def boss_state(self) -> BossState | None:
+        row = self.db.execute(
+            "SELECT hp, max_hp, next_number, active FROM boss WHERE id = 1"
+        ).fetchone()
+        if row is None:
+            return None
+        return BossState(int(row[0]), int(row[1]), int(row[2]), bool(row[3]))
+
+    def boss_count(self, user: int, number: int) -> BossResult | None:
+        state = self.boss_state()
+        if state is None or not state.active:
+            return None
+        row = self.db.execute("SELECT last_user FROM boss WHERE id = 1").fetchone()
+        chain = Chain(state.hp, state.next_number, row[0])
+        after, kind, damage = apply_count(chain, user, number)
+        active = after.hp > 0
+        with self.db:
+            self.db.execute(
+                "UPDATE boss SET hp = ?, next_number = ?, last_user = ?, active = ?"
+                " WHERE id = 1",
+                (after.hp, after.next_number, after.last_user, int(active)),
+            )
+            if damage:
+                self.db.execute(
+                    "INSERT INTO boss_damage (user_id, damage) VALUES (?, ?)"
+                    " ON CONFLICT (user_id) DO UPDATE SET damage = damage + ?",
+                    (user, damage, damage),
+                )
+            if kind == "defeated":
+                self.db.execute("INSERT INTO boss_kills (user_id) VALUES (?)", (user,))
+        new = BossState(after.hp, state.max_hp, after.next_number, active)
+        return BossResult(kind, damage, chain.next_number, new)
+
+    def boss_top(self, limit: int) -> list[tuple[int, int]]:
+        rows = self.db.execute(
+            "SELECT user_id, damage FROM boss_damage ORDER BY damage DESC, user_id"
+            " LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [(int(r[0]), int(r[1])) for r in rows]
+
+    def boss_kills_for(self, user: int) -> int:
+        row = self.db.execute(
+            "SELECT COUNT(*) FROM boss_kills WHERE user_id = ?", (user,)
+        ).fetchone()
+        return int(row[0])

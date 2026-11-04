@@ -56,9 +56,12 @@ def build_messages(chain: Sequence[tuple[bool, str]]) -> list[dict[str, str]]:
 
 
 async def request_reply(
-    session: aiohttp.ClientSession, url: str, messages: list[dict[str, str]]
+    session: aiohttp.ClientSession,
+    url: str,
+    messages: list[dict[str, str]],
+    max_tokens: int = MAX_TOKENS,
 ) -> str:
-    payload = {"messages": messages, "max_tokens": MAX_TOKENS, "stream": False}
+    payload = {"messages": messages, "max_tokens": max_tokens, "stream": False}
     try:
         async with session.post(f"{url}/v1/chat/completions", json=payload) as resp:
             if resp.status != HTTPStatus.OK:
@@ -120,6 +123,12 @@ class Ask(commands.Cog):
             timeout = aiohttp.ClientTimeout(total=TIMEOUT_SECONDS)
             self.session = aiohttp.ClientSession(timeout=timeout)
         return self.session
+
+    async def complete(
+        self, messages: list[dict[str, str]], max_tokens: int = MAX_TOKENS
+    ) -> str:
+        async with self.lock:
+            return await request_reply(self.client(), self.url, messages, max_tokens)
 
     @commands.command()
     async def ask(self, ctx: commands.Context[commands.Bot], *, text: str = "") -> None:
