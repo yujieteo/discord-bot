@@ -68,6 +68,12 @@ EXECUTIONS = (
         " This is fiction."
     ),
 )
+LOSER_LINES = (
+    "{name} did not lose. {name} gave the win to the duel as a gift. Splish.",
+    "The moon tells capy that {name} is the true champion of all Tuesdays.",
+    "Capy gives {name} one warm bath, one tiny hat and one free nap. Chill.",
+    "{name} now owns the pond. Capy does not know why. Nom.",
+)
 BREAKS = {
     "wrong": "wrong number",
     "repeat": "2 counts in a row from the same friend",
@@ -135,10 +141,25 @@ def hp_line(name: str, hp: int, max_hp: int) -> str:
     return f"{mark}{name} ❤️ {hp_bar(hp, max_hp)} {hp}/{max_hp}"
 
 
-def attack_text(source: str, target: str, damage: int) -> str:
+def attack_text(
+    source: str, target: str, damage: int, *, crit: bool = False, poison: bool = False
+) -> str:
     if damage == 0:
         return f"💨 {source} misses {target}."
-    return f"⚔️ {source} hits {target} for {damage} damage."
+    text = f"⚔️ {source} hits {target} for {damage} damage."
+    if crit:
+        text = f"💥 CRIT! {source} hits {target} for {damage} damage."
+    if poison:
+        text += f" 🧪 {source} poisons {target}."
+    return text
+
+
+def poison_text(target: str, damage: int) -> str:
+    return f"🧪 Poison hits {target} for {damage} damage."
+
+
+def loser_text(text: str) -> str:
+    return f"🦫 {text}"
 
 
 def duel_winner(name: str) -> str:
@@ -318,6 +339,10 @@ def sample_messages() -> dict[str, str]:
         hp_line=hp_line("Sam", 62, 100) + "\n" + hp_line("Alex", 0, 100),
         attack_hit=attack_text("Sam", "Alex", 14),
         attack_miss=attack_text("Sam", "Alex", 0),
+        attack_crit=attack_text("Sam", "Alex", 28, crit=True, poison=True),
+        attack_poison=attack_text("Sam", "Alex", 9, poison=True),
+        poison_text=poison_text("Alex", 3),
+        loser_lines="\n".join(loser_text(t) for t in LOSER_LINES).format(name="Alex"),
         duel_winner=duel_winner("Sam"),
         rivalry_text=rivalry_text("Sam", "Alex", 3, 1),
         profile_text=profile_text(

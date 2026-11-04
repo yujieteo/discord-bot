@@ -245,8 +245,13 @@ class StubAsk(Ask):
         super().__init__("http://stub")
         self.replies = replies
 
-    async def request(self, chat: list[dict[str, str]], max_tokens: int = 120) -> str:
-        del chat, max_tokens
+    async def request(
+        self,
+        chat: list[dict[str, str]],
+        max_tokens: int = 120,
+        temperature: float | None = None,
+    ) -> str:
+        del chat, max_tokens, temperature
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply

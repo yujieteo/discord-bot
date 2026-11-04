@@ -1,9 +1,14 @@
 import asyncio
 import random
 
+from friendbot.ask import Ask, LlmError
 from friendbot.duels import (
+    LOSER_TEMPERATURE,
+    POISON_DAMAGE,
+    POISON_TURNS,
     Attack,
     Fight,
+    LoserLine,
     attack_line,
     build_frames,
     hp_after,
@@ -12,6 +17,7 @@ from friendbot.duels import (
     rivalry_line,
     simulate_fight,
 )
+from friendbot.messages import LOSER_LINES
 from friendbot.storage import Rivalry
 
 NAMES = ("Sam", "Alex")
@@ -21,20 +27,61 @@ FIGHT = Fight(
 )
 
 
+def check_fight(fight: Fight) -> None:
+    hp = [100, 100]
+    poisoned = [0, 0]
+    turn = fight.attacks[0].attacker
+    for attack in fight.attacks:
+        target = 1 - attack.attacker
+        if attack.tick:
+            assert target == turn
+            assert attack.damage == POISON_DAMAGE
+            assert poisoned[target] > 0
+            poisoned[target] -= 1
+        else:
+            assert attack.attacker == turn
+            assert 0 <= attack.damage <= 40
+            if attack.damage == 0:
+                assert not attack.crit
+                assert not attack.poison
+            if attack.crit:
+                assert attack.damage % 2 == 0
+            else:
+                assert attack.damage <= 20
+            if attack.poison:
+                poisoned[target] = POISON_TURNS
+            turn = target
+        hp[target] = max(0, hp[target] - attack.damage)
+        assert attack.hp_after == hp[target]
+    assert fight.attacks[-1].hp_after == 0
+    assert all(a.hp_after > 0 for a in fight.attacks[:-1])
+    assert fight.winner == fight.attacks[-1].attacker
+
+
 def test_fight_rules_over_many_seeds() -> None:
-    for seed in range(200):
-        fight = simulate_fight(random.Random(seed))
-        hp = [100, 100]
-        for index, attack in enumerate(fight.attacks):
-            assert 0 <= attack.damage <= 20
-            if index:
-                assert attack.attacker != fight.attacks[index - 1].attacker
-            target = 1 - attack.attacker
-            hp[target] -= attack.damage
-            assert attack.hp_after == max(0, hp[target])
-        assert fight.attacks[-1].hp_after == 0
-        assert all(a.hp_after > 0 for a in fight.attacks[:-1])
-        assert fight.winner == fight.attacks[-1].attacker
+    for seed in range(500):
+        check_fight(simulate_fight(random.Random(seed)))
+
+
+def test_crit_poison_and_ticks_happen() -> None:
+    attacks = [
+        a for seed in range(500) for a in simulate_fight(random.Random(seed)).attacks
+    ]
+    hits = [a for a in attacks if not a.tick and a.damage]
+    assert 0.08 < sum(a.crit for a in hits) / len(hits) < 0.12
+    assert 0.08 < sum(a.poison for a in hits) / len(hits) < 0.12
+    assert any(a.tick for a in attacks)
+
+
+def test_poison_tick_can_end_fight() -> None:
+    ends = [simulate_fight(random.Random(s)).attacks[-1] for s in range(3000)]
+    assert any(a.tick for a in ends)
+
+
+def test_each_side_wins_half() -> None:
+    fights = 20_000
+    wins = sum(simulate_fight(random.Random(seed)).winner for seed in range(fights))
+    assert abs(wins / fights - 0.5) <= 0.015
 
 
 def test_fight_is_reproducible() -> None:
@@ -49,6 +96,15 @@ def test_first_attacker_is_random() -> None:
 def test_attack_lines() -> None:
     assert attack_line(Attack(0, 14, 86), NAMES) == "⚔️ Sam hits Alex for 14 damage."
     assert attack_line(Attack(1, 0, 86), NAMES) == "💨 Alex misses Sam."
+
+
+def test_crit_poison_and_tick_lines() -> None:
+    crit = Attack(0, 28, 72, crit=True, poison=True)
+    assert attack_line(crit, NAMES) == (
+        "💥 CRIT! Sam hits Alex for 28 damage. 🧪 Sam poisons Alex."
+    )
+    tick = Attack(0, 3, 69, tick=True)
+    assert attack_line(tick, NAMES) == "🧪 Poison hits Alex for 3 damage."
 
 
 def test_rivalry_line() -> None:
@@ -129,3 +185,36 @@ def test_play_frames_posts_once_then_edits_with_delay() -> None:
         ("sleep", 1.5),
         ("edit", "c"),
     ]
+
+
+class FakeAsk(Ask):
+    def __init__(self, replies: list[str | None]) -> None:
+        super().__init__("http://127.0.0.1:1")
+        self.replies = replies
+        self.calls: list[tuple[int, float | None, int]] = []
+
+    async def request(
+        self,
+        chat: list[dict[str, str]],
+        max_tokens: int = 120,
+        temperature: float | None = None,
+    ) -> str:
+        self.calls.append((max_tokens, temperature, len(chat)))
+        reply = self.replies.pop(0)
+        if reply is None:
+            msg = "down"
+            raise LlmError(msg)
+        return reply
+
+
+def test_loser_line_uses_model_first_sentence() -> None:
+    ask = FakeAsk(["Alex is now a cloud of soup. More text here."])
+    line = asyncio.run(LoserLine(ask, random.Random(1))("Alex"))
+    assert line == "🦫 Alex is now a cloud of soup."
+    assert ask.calls == [(60, LOSER_TEMPERATURE, 2)]
+
+
+def test_loser_line_falls_back_when_model_is_down() -> None:
+    line = asyncio.run(LoserLine(FakeAsk([None]), random.Random(1))("Alex"))
+    fixed = {"🦫 " + t.format(name="Alex") for t in LOSER_LINES}
+    assert line in fixed

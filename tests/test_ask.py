@@ -85,6 +85,7 @@ def test_request_reply_success() -> None:
 
     assert asyncio.run(call(handler)) == "nom."
     assert seen[0]["max_tokens"] == 120
+    assert "temperature" not in seen[0]
     assert seen[0]["messages"][-1] == {"role": "user", "content": "hi"}
 
 
@@ -103,6 +104,26 @@ def test_request_reply_errors(response: web.Response) -> None:
 
     with pytest.raises(LlmError):
         asyncio.run(call(handler))
+
+
+def test_request_reply_sends_temperature() -> None:
+    seen: list[dict[str, Any]] = []
+
+    async def handler(request: web.Request) -> web.Response:
+        seen.append(await request.json())
+        return web.json_response({"choices": [{"message": {"content": "nom"}}]})
+
+    async def run() -> str:
+        runner, url = await serve(handler)
+        try:
+            async with aiohttp.ClientSession() as session:
+                return await request_reply(session, url, [], 60, 1.2)
+        finally:
+            await runner.cleanup()
+
+    assert asyncio.run(run()) == "nom"
+    assert seen[0]["temperature"] == 1.2
+    assert seen[0]["max_tokens"] == 60
 
 
 def test_request_reply_unreachable() -> None:
