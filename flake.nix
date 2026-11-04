@@ -26,7 +26,7 @@
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
           packages = [
-            (pkgs.python3.withPackages (ps: [ ps.discordpy ps.pytest ]))
+            (pkgs.python3.withPackages (ps: [ ps.discordpy ps.psutil ps.types-psutil ps.pytest ]))
             pkgs.ruff
             pkgs.pyright
             (lint pkgs)

@@ -7,6 +7,7 @@ import discord
 from discord.ext import commands
 
 from friendbot import messages
+from friendbot.about import About
 from friendbot.ask import Ask
 from friendbot.awards import Awards
 from friendbot.boss import Boss
@@ -70,6 +71,7 @@ class FriendBot(commands.Bot):
         await self.add_cog(Court(self.store, rng, ask))
         await self.add_cog(Missions(self.store, rng))
         await self.add_cog(Boss(self.store))
+        await self.add_cog(About(self))
         await self.tree.sync()
 
     async def on_ready(self) -> None:
