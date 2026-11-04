@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from friendbot.bossrules import Chain, Kind, apply_count
-from friendbot.caprules import START_HP, clamp_hp, decay
+from friendbot.caprules import START_HP, clamp_hp, decay, level, max_hp
 from friendbot.messages import WISHES
 
 SCHEMA = """
@@ -137,6 +137,7 @@ class BossResult:
 class CapyState:
     hp: int
     wish: str
+    level: int
 
 
 @dataclass(frozen=True)
@@ -410,23 +411,25 @@ class Store:
             row = self.db.execute(
                 "SELECT hp, since, wish FROM capy WHERE guild_id = ?", (guild,)
             ).fetchone()
-            hp, since = decay(int(row[0]), int(row[1]), now)
+            number = level(self.capy_eaten(guild))
+            hp, since = decay(int(row[0]), int(row[1]), now, number)
             self.db.execute(
                 "UPDATE capy SET hp = ?, since = ? WHERE guild_id = ?",
                 (hp, since, guild),
             )
-        return CapyState(hp, str(row[2]))
+        return CapyState(hp, str(row[2]), number)
 
     def capy_event(self, guild: int, event: CapyEvent, now: int) -> int:
         state = self.capy_state(guild, now)
-        hp = clamp_hp(state.hp + event.hp)
         with self.db:
-            self.db.execute("UPDATE capy SET hp = ? WHERE guild_id = ?", (hp, guild))
             self.db.execute(
                 "INSERT INTO capy_log (guild_id, user_id, kind, text, hp)"
                 " VALUES (?, ?, ?, ?, ?)",
                 (guild, event.user_id, event.kind, event.text, event.hp),
             )
+            top = max_hp(level(self.capy_eaten(guild)))
+            hp = clamp_hp(state.hp + event.hp, top)
+            self.db.execute("UPDATE capy SET hp = ? WHERE guild_id = ?", (hp, guild))
         return hp
 
     def capy_set_wish(self, guild: int, wish: str) -> None:

@@ -2,18 +2,22 @@ import random
 
 START_HP = 100
 MIN_HP = 1
-MAX_HP = 300
+BASE_MAX_HP = 300
+TOP_MAX_HP = 200_000
+MAX_LEVEL = 110
 DECAY_SECONDS = 10 * 60
-DECAY_HP = 20
-GIFT_MIN = -10
+DECAY_STEPS = 12
+GIFT_MIN = -300
 GIFT_MAX = 50
 MAX_SCORE = 10
 NEUTRAL_SCORE = 5
 FOOD_BONUS = 5
-TAIL_SCALE = 5
+GIFT_CENTRE = 9
+SCORE_STEP = 4
+LOSS_SCALE = 5
+LOSS_ALPHA = 1.5
 WIN_HP = 10
 LOSS_HP = -3
-HP_PER_LEVEL = 100
 ADJECTIVES = (
     "Chill",
     "Fluffy",
@@ -36,37 +40,66 @@ def clamp(value: int, low: int, high: int) -> int:
     return max(low, min(high, value))
 
 
-def clamp_hp(hp: int) -> int:
-    return clamp(hp, MIN_HP, MAX_HP)
+def osrs_xp(number: int) -> int:
+    return sum(int(n + 300 * 2 ** (n / 7)) for n in range(1, number)) // 4
 
 
-def decay(hp: int, since: int, now: int) -> tuple[int, int]:
+TOP_XP = osrs_xp(MAX_LEVEL)
+LEVEL_HP = tuple(
+    -(-osrs_xp(number) * TOP_MAX_HP // TOP_XP) for number in range(1, MAX_LEVEL + 1)
+)
+
+
+def level_hp(number: int) -> int:
+    return LEVEL_HP[clamp(number, 1, MAX_LEVEL) - 1]
+
+
+def max_hp(number: int) -> int:
+    return max(BASE_MAX_HP, level_hp(number))
+
+
+def clamp_hp(hp: int, top: int) -> int:
+    return clamp(hp, MIN_HP, top)
+
+
+def decay_hp(number: int) -> int:
+    return -(-(max_hp(number) - MIN_HP) // DECAY_STEPS)
+
+
+def decay(hp: int, since: int, now: int, number: int) -> tuple[int, int]:
     steps = max(0, now - since) // DECAY_SECONDS
     if steps == 0:
         return hp, since
-    return clamp_hp(hp - DECAY_HP * steps), since + steps * DECAY_SECONDS
+    hp = max(MIN_HP, hp - decay_hp(number) * steps)
+    return hp, since + steps * DECAY_SECONDS
 
 
-def tail_alpha(score: int) -> float:
-    return 4.0 - 0.25 * clamp(score, 0, MAX_SCORE)
+def scale(value: int, number: int) -> int:
+    return round(value * max_hp(number) / BASE_MAX_HP)
 
 
-def gift_hp(score: int, *, food: bool, wish: bool, rng: random.Random) -> int:
+def gift_bounds(number: int) -> tuple[int, int]:
+    return scale(GIFT_MIN, number), scale(GIFT_MAX, number)
+
+
+def gift_hp(
+    score: int, *, food: bool, wish: bool, number: int, rng: random.Random
+) -> int:
     score = clamp(score, 0, MAX_SCORE)
-    base = -8 + 2 * score + (FOOD_BONUS if food else 0)
-    tail = TAIL_SCALE * (rng.paretovariate(tail_alpha(score)) - 1)
-    hp = round(base + tail) + rng.randint(-3, 3)
+    centre = GIFT_CENTRE + SCORE_STEP * score + (FOOD_BONUS if food else 0)
+    loss = LOSS_SCALE * (rng.paretovariate(LOSS_ALPHA) - 1)
+    hp = round(centre - loss) + rng.randint(-3, 3)
     if wish and hp > 0:
         hp *= 2
-    return clamp(hp, GIFT_MIN, GIFT_MAX)
+    return scale(clamp(hp, GIFT_MIN, GIFT_MAX), number)
 
 
-def play_hp(*, won: bool) -> int:
-    return WIN_HP if won else LOSS_HP
+def play_hp(*, won: bool, number: int) -> int:
+    return scale(WIN_HP if won else LOSS_HP, number)
 
 
 def level(eaten: int) -> int:
-    return 1 + max(0, eaten) // HP_PER_LEVEL
+    return sum(eaten >= need for need in LEVEL_HP[1:]) + 1
 
 
 def level_name(number: int) -> str:
@@ -78,11 +111,11 @@ def level_name(number: int) -> str:
     return " ".join([*reversed(words), "Capy"])
 
 
-def mood(hp: int, recent: list[int]) -> str:
-    index = sum(hp > limit for limit in MOOD_HP)
+def mood(hp: int, recent: list[int], number: int) -> str:
+    index = sum(hp > scale(limit, number) for limit in MOOD_HP)
     change = sum(recent)
-    if change >= RECENT_GOOD:
+    if change >= scale(RECENT_GOOD, number):
         index += 1
-    elif change <= RECENT_BAD:
+    elif change <= scale(RECENT_BAD, number):
         index -= 1
     return MOODS[clamp(index, 0, len(MOODS) - 1)]
