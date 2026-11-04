@@ -44,6 +44,34 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 - Mood: the HP sets the base (miserable, grumpy, okay, happy, joyful, ecstatic). The total HP of the last 3 gifts and games moves it 1 step up (+30 or more) or down (−5 or less).
 - Level: from the XP total in SQLite, on the real OSRS XP table scaled so level 110 needs 200,000 XP. Level L needs `ceil(xp(L) × 200000 / xp(110))` XP, where `xp(L) = floor(Σ_{n=1}^{L−1} floor(n + 300 × 2^(n/7)) / 4)` and `xp(110) = 38,737,661`. Level 15 needs 13 XP, level 99 needs 67,296 and level 110 needs 200,000. The level cap is 110. The level sets the max HP and the scale. The name uses one adjective for each 1 bit in the binary level number (level 5 = 101 = **Chonky Chill Capy**). The bot announces a level up in the channel of the gift.
 
+### CSD wallet (one per server)
+
+- CSD is play money. The label is 1 CSD = 1 USD, but you cannot change CSD into real money or prizes. `?help` and `?portfolio` say this.
+- The emoji market and Kalshi bets use the same wallet. The wallet is separate from capy: it has no HP, XP or capy link.
+- Each friend starts with 1,000 CSD when the bot first reads their wallet. The salary is 200,000 CSD each year, paid for each full hour (200,000 / 8,760 = 22.83 CSD). The bot calculates the pay when it reads the wallet, so no loop is necessary and a restart keeps it. Cash, pay time and total pay are in SQLite.
+- Net worth is cash + shares at the current price + open bets at the current bid. Profit is net worth − (1,000 + all salary).
+
+### Emoji market (one per server)
+
+- Each custom emoji of the server is a stock. Unicode emoji are not stocks. A new emoji starts at 100 CSD.
+- Use: each reaction with a custom emoji of this server adds 1 use to that emoji. Reactions from bots do not count.
+- Price: a loop checks each 5 minutes and updates the prices once in each 15 minutes. The new price is `price × ((uses + 1) / (average + 1))^0.3 × noise`. `uses` is the count since the last update, and `average` is the mean count of the last 96 updates (24 h, 0 before the first update). `noise` is like the S&P 500: lognormal with 7% drift and 16% volatility each year, scaled to 15 minutes (`exp((0.07 − 0.16²/2) × dt + 0.16 × √dt × Z)`, `dt` = 15 min / 1 year). The price is never less than 1 CSD. The bot does not replay updates that it missed while offline.
+- Fake events (the server is small): at each update, each emoji has a pump chance and a rug pull chance of 0.5% each hour (0.125% each update). A pump multiplies the price by 1.5 to 4. A rug pull takes 80% to 95% off the price. `?market` shows the events of the last 24 h.
+- Index (`index`): one stock for all emoji, cap-weighted like the S&P 500. The weight of an emoji is `price × (1,000 + shares that friends hold)`. At each update the index moves by the weighted mean change of its emoji, so a new emoji does not make it jump. It starts at 100 CSD.
+- Prices, uses, price history, events, wallets and shares are in SQLite, so a restart keeps them.
+- `?buy <emoji|index> <count>` and `?sell <emoji|index> <count>`: trade shares at the current price. The emoji is the emoji itself or its name (`:capy:`). An unknown emoji, a count of 0 or less, a count that is not a number, a buy that costs more than your cash and a sale of more shares than you have get a short help line and change nothing.
+- `?portfolio [@friend]`: cash, shares with their value, open bets, net worth and profit. A bot gets a short help line.
+- `?market`: one message with the index and the 5 top movers (largest change from the last update), each with a text chart of the last 16 prices. The bot edits the message 3 times, each 1 s, and draws more of the chart each time. The last version adds the pumps and rug pulls of the last 24 h and the 3 richest friends by net worth.
+
+### Kalshi bets (one wallet per server)
+
+- The bot reads the public market data of [Kalshi](https://kalshi.com) (`https://api.elections.kalshi.com/trade-api/v2`). This API needs no key. The bot makes no real trade on Kalshi.
+- `?kalshi <words>`: up to 5 open markets whose series title has all the words, with the yes and no ask prices. The bot keeps the series list for 6 h and each market for 1 min. Each request has a 20 s timeout.
+- `?bet <ticker> yes|no <CSD>`: buy whole contracts at the current yes or no ask price. A contract pays 1 CSD if it wins. An unknown ticker, a closed market, an amount less than 1 contract and a bet that costs more than your cash get a short line and change nothing.
+- `?bets [@friend]`: open bets with the count, the buy price and the current bid.
+- A loop checks the open bets each 5 minutes and updates their current bid. When Kalshi settles a market, the bot pays 1 CSD for each winning contract and posts the result in the channel of the bet. A market with no yes or no result gives the cost back.
+- When Kalshi does not answer, `?kalshi` and `?bet` get a short line and the bot makes no bet. Tests use a fake API and never the network.
+
 ## Message style (ASD-STE100)
 
 - Every fixed message is in `friendbot/messages.py`. `tests/test_messages.py` runs [goosemarklint](https://github.com/yujieteo/goosemarklint) on all of them and fails on an error or when the binary is missing.
@@ -54,6 +82,6 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 
 ## Setup notes
 
-- Enable the **Message Content Intent** and the **Server Members Intent** in the developer portal: Bot, Privileged Gateway Intents.
+- Enable the **Message Content Intent** and the **Server Members Intent** in the developer portal: Bot, Privileged Gateway Intents. The emoji market uses the reaction and emoji intents. They are in the default intents and need no portal setting. Kalshi bets need outbound HTTPS to `api.elections.kalshi.com`.
 - Data is stored in SQLite at `DISCORD_BOT_DB` (default `~/.local/share/discord-bot/bot.db`, created on first start, outside the repository).
 - Layout: `bot.py` is the entry point. `friendbot/` has one module per feature plus `storage.py`. Tests are in `tests/`.

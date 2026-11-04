@@ -2,7 +2,8 @@ from typing import Any
 
 from discord.ext import commands
 
-from friendbot import app
+from friendbot import app, messages
+from friendbot.storage import Store
 
 
 def all_commands() -> list[commands.Command[Any, ..., Any]]:
@@ -22,4 +23,11 @@ def test_every_command_has_help() -> None:
     names = {c.qualified_name for c in found}
     assert {"givecapy", "play", "wants", "capy", "ask", "about", "museum"} <= names
     assert {"aura", "auraboard"} <= names
+    assert {"buy", "sell", "portfolio", "market", "kalshi", "bet", "bets"} <= names
     assert [c.qualified_name for c in found if not c.help] == []
+
+
+def test_help_says_csd_is_play_money() -> None:
+    bot = app.FriendBot(Store(":memory:"))
+    assert bot.description == messages.BOT_DESCRIPTION
+    assert messages.PLAY_MONEY in bot.description

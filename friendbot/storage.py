@@ -124,6 +124,60 @@ CREATE TABLE IF NOT EXISTS aura_titles (
     description TEXT NOT NULL,
     at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS market_stocks (
+    guild_id INTEGER NOT NULL,
+    emoji_id INTEGER NOT NULL,
+    price REAL NOT NULL,
+    uses INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, emoji_id)
+);
+CREATE TABLE IF NOT EXISTS market_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    emoji_id INTEGER NOT NULL,
+    tick INTEGER NOT NULL,
+    price REAL NOT NULL,
+    uses INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS market_ticks (
+    guild_id INTEGER PRIMARY KEY,
+    tick INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS market_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    emoji_id INTEGER NOT NULL,
+    change REAL NOT NULL,
+    at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS market_shares (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    emoji_id INTEGER NOT NULL,
+    n INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, user_id, emoji_id)
+);
+CREATE TABLE IF NOT EXISTS wallets (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    cash REAL NOT NULL,
+    earned REAL NOT NULL,
+    paid_at INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS bets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    ticker TEXT NOT NULL,
+    title TEXT NOT NULL,
+    side TEXT NOT NULL,
+    n INTEGER NOT NULL,
+    price REAL NOT NULL,
+    mark REAL NOT NULL,
+    open INTEGER NOT NULL DEFAULT 1
+);
 """
 NEGLECT_NEWS = "Capy fainted from hunger. Nobody gave capy food."
 NEW_COLUMNS = {
@@ -209,6 +263,46 @@ class AuraTitle:
     score: int
     description: str
     at: int
+
+
+@dataclass(frozen=True)
+class Stock:
+    emoji: int
+    price: float
+    uses: int
+
+
+@dataclass(frozen=True)
+class Tick:
+    price: float
+    uses: int
+
+
+@dataclass(frozen=True)
+class Wallet:
+    cash: float
+    earned: float
+
+
+@dataclass(frozen=True)
+class Event:
+    emoji: int
+    change: float
+    at: int
+
+
+@dataclass(frozen=True)
+class Bet:
+    id: int
+    guild: int
+    user: int
+    channel: int
+    ticker: str
+    title: str
+    side: str
+    count: int
+    price: float
+    mark: float
 
 
 class Store:
@@ -676,3 +770,201 @@ class Store:
             AuraTitle(int(r[0]), str(r[1]), int(r[2]), str(r[3]), int(r[4]))
             for r in rows
         ]
+
+    def market_add_stocks(self, guild: int, emojis: list[int], price: float) -> None:
+        with self.db:
+            self.db.executemany(
+                "INSERT OR IGNORE INTO market_stocks (guild_id, emoji_id, price)"
+                " VALUES (?, ?, ?)",
+                [(guild, e, price) for e in emojis],
+            )
+
+    def market_use(self, guild: int, emoji: int) -> None:
+        with self.db:
+            self.db.execute(
+                "UPDATE market_stocks SET uses = uses + 1"
+                " WHERE guild_id = ? AND emoji_id = ?",
+                (guild, emoji),
+            )
+
+    def market_stocks(self, guild: int) -> dict[int, Stock]:
+        rows = self.db.execute(
+            "SELECT emoji_id, price, uses FROM market_stocks WHERE guild_id = ?",
+            (guild,),
+        ).fetchall()
+        return {int(r[0]): Stock(int(r[0]), float(r[1]), int(r[2])) for r in rows}
+
+    def market_history(self, guild: int, emoji: int, limit: int) -> list[Tick]:
+        rows = self.db.execute(
+            "SELECT price, uses FROM market_history WHERE guild_id = ?"
+            " AND emoji_id = ? ORDER BY id DESC LIMIT ?",
+            (guild, emoji, limit),
+        ).fetchall()
+        return [Tick(float(r[0]), int(r[1])) for r in reversed(rows)]
+
+    def market_last_tick(self, guild: int) -> int | None:
+        row = self.db.execute(
+            "SELECT tick FROM market_ticks WHERE guild_id = ?", (guild,)
+        ).fetchone()
+        return None if row is None else int(row[0])
+
+    def market_tick(self, guild: int, tick: int, prices: dict[int, float]) -> None:
+        with self.db:
+            for emoji, price in prices.items():
+                self.db.execute(
+                    "INSERT INTO market_history (guild_id, emoji_id, tick, price, uses)"
+                    " SELECT guild_id, emoji_id, ?, ?, uses FROM market_stocks"
+                    " WHERE guild_id = ? AND emoji_id = ?",
+                    (tick, price, guild, emoji),
+                )
+                self.db.execute(
+                    "UPDATE market_stocks SET price = ?, uses = 0"
+                    " WHERE guild_id = ? AND emoji_id = ?",
+                    (price, guild, emoji),
+                )
+            self.db.execute(
+                "INSERT OR REPLACE INTO market_ticks (guild_id, tick) VALUES (?, ?)",
+                (guild, tick),
+            )
+
+    def market_add_event(self, guild: int, event: Event) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO market_events (guild_id, emoji_id, change, at)"
+                " VALUES (?, ?, ?, ?)",
+                (guild, event.emoji, event.change, event.at),
+            )
+
+    def market_events(self, guild: int, since: int, limit: int) -> list[Event]:
+        rows = self.db.execute(
+            "SELECT emoji_id, change, at FROM market_events"
+            " WHERE guild_id = ? AND at >= ? ORDER BY id DESC LIMIT ?",
+            (guild, since, limit),
+        ).fetchall()
+        return [Event(int(r[0]), float(r[1]), int(r[2])) for r in rows]
+
+    def market_shares(self, guild: int, user: int) -> dict[int, int]:
+        rows = self.db.execute(
+            "SELECT emoji_id, n FROM market_shares"
+            " WHERE guild_id = ? AND user_id = ? AND n > 0",
+            (guild, user),
+        ).fetchall()
+        return {int(r[0]): int(r[1]) for r in rows}
+
+    def market_held(self, guild: int) -> dict[int, int]:
+        rows = self.db.execute(
+            "SELECT emoji_id, SUM(n) FROM market_shares WHERE guild_id = ?"
+            " GROUP BY emoji_id",
+            (guild,),
+        ).fetchall()
+        return {int(r[0]): int(r[1]) for r in rows}
+
+    def market_trade(
+        self, guild: int, user: int, emoji: int, shares: int, cash: float
+    ) -> None:
+        with self.db:
+            self.set_cash(guild, user, cash)
+            self.db.execute(
+                "INSERT OR REPLACE INTO market_shares (guild_id, user_id, emoji_id, n)"
+                " VALUES (?, ?, ?, ?)",
+                (guild, user, emoji, shares),
+            )
+
+    def wallet(  # noqa: PLR0913
+        self,
+        guild: int,
+        user: int,
+        now: int,
+        *,
+        start: float,
+        rate: float,
+        period: int,
+    ) -> Wallet:
+        row = self.db.execute(
+            "SELECT cash, earned, paid_at FROM wallets"
+            " WHERE guild_id = ? AND user_id = ?",
+            (guild, user),
+        ).fetchone()
+        if row is None:
+            cash, earned, paid_at = start, start, now
+        else:
+            cash, earned, paid_at = float(row[0]), float(row[1]), int(row[2])
+        periods = max(0, (now - paid_at) // period)
+        if row is None or periods:
+            pay = periods * rate
+            cash, earned = round(cash + pay, 2), round(earned + pay, 2)
+            with self.db:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO wallets"
+                    " (guild_id, user_id, cash, earned, paid_at)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (guild, user, cash, earned, paid_at + periods * period),
+                )
+        return Wallet(cash, earned)
+
+    def set_cash(self, guild: int, user: int, cash: float) -> None:
+        self.db.execute(
+            "UPDATE wallets SET cash = ? WHERE guild_id = ? AND user_id = ?",
+            (cash, guild, user),
+        )
+
+    def wallet_users(self, guild: int) -> list[int]:
+        rows = self.db.execute(
+            "SELECT user_id FROM wallets WHERE guild_id = ?", (guild,)
+        ).fetchall()
+        return [int(r[0]) for r in rows]
+
+    def add_bet(self, bet: Bet, cash: float) -> None:
+        with self.db:
+            self.set_cash(bet.guild, bet.user, cash)
+            self.db.execute(
+                "INSERT INTO bets (guild_id, user_id, channel_id, ticker, title,"
+                " side, n, price, mark) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    bet.guild,
+                    bet.user,
+                    bet.channel,
+                    bet.ticker,
+                    bet.title,
+                    bet.side,
+                    bet.count,
+                    bet.price,
+                    bet.mark,
+                ),
+            )
+
+    def open_bets(self, guild: int | None = None, user: int | None = None) -> list[Bet]:
+        rows = self.db.execute(
+            "SELECT id, guild_id, user_id, channel_id, ticker, title, side, n,"
+            " price, mark FROM bets WHERE open = 1"
+            " AND (? IS NULL OR guild_id = ?) AND (? IS NULL OR user_id = ?)"
+            " ORDER BY id",
+            (guild, guild, user, user),
+        ).fetchall()
+        return [
+            Bet(
+                int(r[0]),
+                int(r[1]),
+                int(r[2]),
+                int(r[3]),
+                str(r[4]),
+                str(r[5]),
+                str(r[6]),
+                int(r[7]),
+                float(r[8]),
+                float(r[9]),
+            )
+            for r in rows
+        ]
+
+    def mark_bets(self, ticker: str, side: str, mark: float) -> None:
+        with self.db:
+            self.db.execute(
+                "UPDATE bets SET mark = ? WHERE ticker = ? AND side = ? AND open = 1",
+                (mark, ticker, side),
+            )
+
+    def close_bet(self, bet: Bet, cash: float) -> None:
+        with self.db:
+            self.set_cash(bet.guild, bet.user, cash)
+            self.db.execute("UPDATE bets SET open = 0 WHERE id = ?", (bet.id,))

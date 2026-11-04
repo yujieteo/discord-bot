@@ -14,6 +14,8 @@ from friendbot.awards import Awards
 from friendbot.capy import Capy
 from friendbot.court import Court
 from friendbot.duels import Duels
+from friendbot.kalshi import Bets, Kalshi
+from friendbot.market import Market
 from friendbot.profiles import Profiles
 from friendbot.storage import Store
 
@@ -50,6 +52,7 @@ class FriendBot(commands.Bot):
         intents.members = True
         super().__init__(
             command_prefix="?",
+            description=messages.BOT_DESCRIPTION,
             intents=intents,
             allowed_mentions=discord.AllowedMentions.none(),
         )
@@ -68,6 +71,8 @@ class FriendBot(commands.Bot):
         ask.status = capy.status_for
         ask.dream = capy.reply_dream
         await self.add_cog(capy)
+        await self.add_cog(Market(self, self.store, rng))
+        await self.add_cog(Bets(self, self.store, Kalshi()))
         await self.add_cog(About(self, capy.summary_for))
         await self.tree.sync()
 
