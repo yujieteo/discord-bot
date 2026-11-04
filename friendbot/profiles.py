@@ -14,6 +14,7 @@ class ProfileData:
     awards: list[Award]
     rivalries: list[Rivalry]
     verdicts: dict[str, int]
+    capy_kills: int
 
 
 def format_rivalry(rivalry: Rivalry) -> str:
@@ -35,6 +36,7 @@ def format_profile(name: str, data: ProfileData) -> str:
         rivalries=[format_rivalry(r) for r in data.rivalries],
         court=court,
         death_marks=data.verdicts.get(DEATH, 0),
+        capy_kills=data.capy_kills,
         awards=[
             messages.award_item(a.name, f"<@{a.sender}>", a.given_on)
             for a in data.awards
@@ -46,7 +48,7 @@ class Profiles(commands.Cog):
     def __init__(self, store: Store) -> None:
         self.store = store
 
-    @commands.command(help="Show the stats of a friend.")
+    @commands.command(help="Show the stats of a friend, with the capy kills.")
     async def profile(
         self,
         ctx: commands.Context[commands.Bot],
@@ -59,6 +61,7 @@ class Profiles(commands.Cog):
             self.store.awards_for(uid),
             self.store.rivalries_for(uid),
             self.store.verdicts_for(uid),
+            self.store.capy_kills_for(uid, ctx.guild.id if ctx.guild else None),
         )
         await ctx.send(
             format_profile(member.display_name, data),

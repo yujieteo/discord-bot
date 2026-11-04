@@ -24,7 +24,7 @@ def test_beg_backoff_is_1_2_4_8_then_8_hours() -> None:
     now = 1000
     times: list[int] = []
     while len(times) < 7:
-        due = next_beg(LOW, TOP, beg, now)
+        due = next_beg(LOW, beg, now)
         if due is not None:
             times.append(now)
             beg = due
@@ -35,10 +35,10 @@ def test_beg_backoff_is_1_2_4_8_then_8_hours() -> None:
 
 
 def test_no_beg_at_or_above_20_percent() -> None:
-    assert next_beg(60, TOP, Beg(None, 0), 0) is None
-    assert next_beg(TOP, TOP, Beg(0, 3), 100 * HOUR) is None
-    assert next_beg(LOW, TOP, Beg(0, 0), HOUR - 1) is None
-    assert next_beg(LOW, TOP, Beg(0, 0), HOUR) == Beg(HOUR, 1)
+    assert next_beg(60, Beg(None, 0), 0) is None
+    assert next_beg(TOP, Beg(0, 3), 100 * HOUR) is None
+    assert next_beg(LOW, Beg(0, 0), HOUR - 1) is None
+    assert next_beg(LOW, Beg(0, 0), HOUR) == Beg(HOUR, 1)
 
 
 def test_store_beg_state_and_reset_above_20_percent() -> None:
@@ -101,6 +101,15 @@ def test_send_begs_once_and_survives_restart(
     assert "1/300 HP" in channel.sent[0]
     asyncio.run(fake_capy(channel, store).send_begs(start + HOUR))
     assert len(channel.sent) == 2
+
+
+def test_no_beg_while_fainted(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = hungry_store()
+    store.capy_event(1, CapyEvent(5, "gift", "rock", -500), 0)
+    channel = FakeChannel(monkeypatch)
+    asyncio.run(fake_capy(channel, store).send_begs(caprules.HOUR - 1))
+    assert channel.sent == []
+    assert store.capy_begs() == [(1, 10, Beg(None, 0))]
 
 
 def test_send_begs_skips_missing_channel() -> None:

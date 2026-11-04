@@ -185,6 +185,7 @@ def profile_text(  # noqa: PLR0913
     rivalries: list[str],
     court: str,
     death_marks: int,
+    capy_kills: int,
     awards: list[str],
 ) -> str:
     lines = [f"## 👤 {name}", f"⚔️ **Duels:** {duels}"]
@@ -193,6 +194,7 @@ def profile_text(  # noqa: PLR0913
         lines.extend(rivalries)
     lines.append(f"⚖️ **Court:** {court}")
     lines.append(f"💀 **Death marks:** {death_marks}")
+    lines.append(f"🦫 **Capy kills:** {capy_kills}")
     if awards:
         lines.append("🏅 **Awards:**")
         lines.extend(awards)
@@ -219,6 +221,29 @@ def wish_granted(new_wish: str) -> str:
 
 def level_up(number: int, name: str) -> str:
     return f"🎉 Capy grows to level {number}: **{name}**!"
+
+
+def xp_gain(xp: int) -> str:
+    return f"✨ +{xp} XP."
+
+
+def xp_line(xp: int, need: int, number: int) -> str:
+    return f"{xp:,} XP. Level {number} needs {need:,} XP more."
+
+
+def xp_max(xp: int) -> str:
+    return f"{xp:,} XP. This is the top level."
+
+
+def capy_faint(name: str, kills: int) -> str:
+    return (
+        f"💀 Capy faints! The gift from {name} took the last HP."
+        f" Capy kills of {name}: {kills}. Capy wakes up after 1 hour."
+    )
+
+
+def capy_asleep(minutes: int) -> str:
+    return f"💤 Capy fainted and sleeps. Capy wakes up in {minutes} minutes."
 
 
 def play_result(text: str, gift: int, hp: int, max_hp: int) -> str:
@@ -273,16 +298,21 @@ def capy_board(  # noqa: PLR0913
     number: int,
     hp: int,
     max_hp: int,
+    xp: str,
     mood: str,
     wish: str,
     best: str,
     worst: str,
     top: list[str],
+    killers: list[str],
+    asleep: int | None,
 ) -> str:
-    lines = [
-        f"## 🦫 {name}",
-        f"❤️ {hp_bar(hp, max_hp)} {hp}/{max_hp} HP",
+    lines = [f"## 🦫 {name}", f"❤️ {hp_bar(hp, max_hp)} {hp}/{max_hp} HP"]
+    if asleep is not None:
+        lines.append(capy_asleep(asleep))
+    lines += [
         f"- **Level:** {number}",
+        f"- **XP:** {xp}",
         f"- **Mood:** {mood}",
         f"- **Wish:** {wish}",
         f"- **Favourite gift:** {best}",
@@ -290,12 +320,18 @@ def capy_board(  # noqa: PLR0913
         "🏆 **Top feeders:**",
     ]
     lines.extend(top or [f"- {NONE_YET}"])
+    lines.append("💀 **Top killers:**")
+    lines.extend(killers or [f"- {NONE_YET}"])
     lines.append("Use `?givecapy <gift>` and `?play`.")
     return "\n".join(lines)[:2000]
 
 
 def feeder_item(rank: int, name: str, hp: int) -> str:
     return f"{rank}. {name}: {signed(hp)} HP"
+
+
+def killer_item(rank: int, name: str, kills: int) -> str:
+    return f"{rank}. {name}: {kills} capy kills"
 
 
 def sample_messages() -> dict[str, str]:
@@ -312,6 +348,11 @@ def sample_messages() -> dict[str, str]:
         gift_bad=gift_result("Capy does not eat rocks.", -7, 93, 300),
         wish_granted=wish_granted("a tiny hat"),
         level_up=level_up(5, "Chonky Chill Capy"),
+        xp_gain=xp_gain(7),
+        xp_line=xp_line(13, 2, 16),
+        xp_max=xp_max(200_000),
+        capy_faint=capy_faint("Sam", 3),
+        capy_asleep=capy_asleep(42),
         play_win=play_result(FETCH_WIN, 10, 110, 300),
         play_loss=play_result(TOO_SLOW, -3, 97, 300),
         riddle_start=riddle_start(RIDDLES[0][0]),
@@ -330,11 +371,14 @@ def sample_messages() -> dict[str, str]:
             number=3,
             hp=150,
             max_hp=300,
+            xp=xp_line(13, 2, 16),
             mood="happy",
             wish="a watermelon",
             best=gift_item("Sam", "a melon", 40),
             worst=gift_item("Alex", "a rock", -10),
             top=[feeder_item(1, "Sam", 80), feeder_item(2, "Alex", 12)],
+            killers=[killer_item(1, "Alex", 2)],
+            asleep=42,
         ),
         hp_line=hp_line("Sam", 62, 100) + "\n" + hp_line("Alex", 0, 100),
         attack_hit=attack_text("Sam", "Alex", 14),
@@ -351,6 +395,7 @@ def sample_messages() -> dict[str, str]:
             rivalries=[rivalry_item("<@2>", 3, 1, "won")],
             court="NOT GUILTY 0, GUILTY 2, GUILTY DEATH PENALTY 0",
             death_marks=0,
+            capy_kills=1,
             awards=[award_item("Best Nap", "<@2>", "2026-11-04")],
         ),
         about_text=about_text(

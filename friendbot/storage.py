@@ -4,13 +4,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from friendbot.caprules import (
+    FAINT_SECONDS,
+    MAX_HP,
+    MIN_HP,
     START_HP,
+    START_XP,
+    WAKE_HP,
     Beg,
-    clamp_hp,
+    clamp,
     decay,
     hungry,
     level,
-    max_hp,
 )
 from friendbot.messages import WISHES
 
@@ -56,6 +60,12 @@ CREATE TABLE IF NOT EXISTS capy_log (
     text TEXT NOT NULL,
     hp INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS capy_kills (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    n INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS capy_beg (
     guild_id INTEGER PRIMARY KEY,
     channel_id INTEGER NOT NULL,
@@ -63,6 +73,10 @@ CREATE TABLE IF NOT EXISTS capy_beg (
     step INTEGER NOT NULL DEFAULT 0
 );
 """
+CAPY_COLUMNS = {
+    "xp": f"xp INTEGER NOT NULL DEFAULT {START_XP}",
+    "fainted": "fainted INTEGER",
+}
 
 
 @dataclass(frozen=True)
@@ -91,7 +105,12 @@ class Rivalry:
 class CapyState:
     hp: int
     wish: str
-    level: int
+    xp: int
+    wake: int | None
+
+    @property
+    def level(self) -> int:
+        return level(self.xp)
 
 
 @dataclass(frozen=True)
@@ -108,6 +127,11 @@ class Store:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path)
         self.db.executescript(SCHEMA)
+        have = {str(r[1]) for r in self.db.execute("PRAGMA table_info(capy)")}
+        with self.db:
+            for name, column in CAPY_COLUMNS.items():
+                if name not in have:
+                    self.db.execute(f"ALTER TABLE capy ADD COLUMN {column}")
 
     def add_award(
         self, recipient: int, name: str, sender: int, today: str | None = None
@@ -219,38 +243,69 @@ class Store:
     def capy_state(self, guild: int, now: int) -> CapyState:
         with self.db:
             self.db.execute(
-                "INSERT OR IGNORE INTO capy (guild_id, hp, since, wish)"
-                " VALUES (?, ?, ?, ?)",
-                (guild, START_HP, now, WISHES[0]),
+                "INSERT OR IGNORE INTO capy (guild_id, hp, since, wish, xp)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (guild, START_HP, now, WISHES[0], START_XP),
             )
             row = self.db.execute(
-                "SELECT hp, since, wish FROM capy WHERE guild_id = ?", (guild,)
+                "SELECT hp, since, wish, xp, fainted FROM capy WHERE guild_id = ?",
+                (guild,),
             ).fetchone()
-            number = level(self.capy_eaten(guild))
-            hp, since = decay(int(row[0]), int(row[1]), now, number)
+            hp, since, fainted = int(row[0]), int(row[1]), row[4]
+            if fainted is not None:
+                wake = int(fainted) + FAINT_SECONDS
+                if now < wake:
+                    return CapyState(0, str(row[2]), int(row[3]), wake)
+                hp, since = WAKE_HP, wake
+            hp, since = decay(hp, since, now)
             self.db.execute(
-                "UPDATE capy SET hp = ?, since = ? WHERE guild_id = ?",
+                "UPDATE capy SET hp = ?, since = ?, fainted = NULL WHERE guild_id = ?",
                 (hp, since, guild),
             )
-        return CapyState(hp, str(row[2]), number)
+        return CapyState(hp, str(row[2]), int(row[3]), None)
 
-    def capy_event(self, guild: int, event: CapyEvent, now: int) -> int:
+    def capy_event(self, guild: int, event: CapyEvent, now: int, xp: int = 0) -> int:
         state = self.capy_state(guild, now)
+        low = 0 if event.kind == "gift" else MIN_HP
+        hp = clamp(state.hp + event.hp, low, MAX_HP)
         with self.db:
             self.db.execute(
                 "INSERT INTO capy_log (guild_id, user_id, kind, text, hp)"
                 " VALUES (?, ?, ?, ?, ?)",
                 (guild, event.user_id, event.kind, event.text, event.hp),
             )
-            top = max_hp(level(self.capy_eaten(guild)))
-            hp = clamp_hp(state.hp + event.hp, top)
-            self.db.execute("UPDATE capy SET hp = ? WHERE guild_id = ?", (hp, guild))
-            if not hungry(hp, top):
+            self.db.execute(
+                "UPDATE capy SET hp = ?, xp = xp + ?, fainted = ? WHERE guild_id = ?",
+                (hp, xp, now if hp == 0 else None, guild),
+            )
+            if hp == 0:
+                self.db.execute(
+                    "INSERT INTO capy_kills (guild_id, user_id, n) VALUES (?, ?, 1)"
+                    " ON CONFLICT (guild_id, user_id) DO UPDATE SET n = n + 1",
+                    (guild, event.user_id),
+                )
+            if hp == 0 or not hungry(hp):
                 self.db.execute(
                     "UPDATE capy_beg SET last_beg = NULL, step = 0 WHERE guild_id = ?",
                     (guild,),
                 )
         return hp
+
+    def capy_top_killers(self, guild: int, limit: int) -> list[tuple[int, int]]:
+        rows = self.db.execute(
+            "SELECT user_id, n FROM capy_kills WHERE guild_id = ?"
+            " ORDER BY n DESC, user_id LIMIT ?",
+            (guild, limit),
+        ).fetchall()
+        return [(int(r[0]), int(r[1])) for r in rows]
+
+    def capy_kills_for(self, user: int, guild: int | None) -> int:
+        query = "SELECT COALESCE(SUM(n), 0) FROM capy_kills WHERE user_id = ?"
+        params = [user]
+        if guild is not None:
+            query += " AND guild_id = ?"
+            params.append(guild)
+        return int(self.db.execute(query, params).fetchone()[0])
 
     def capy_set_channel(self, guild: int, channel: int) -> None:
         with self.db:
@@ -282,14 +337,6 @@ class Store:
             self.db.execute(
                 "UPDATE capy SET wish = ? WHERE guild_id = ?", (wish, guild)
             )
-
-    def capy_eaten(self, guild: int) -> int:
-        row = self.db.execute(
-            "SELECT COALESCE(SUM(MAX(hp, 0)), 0) FROM capy_log"
-            " WHERE guild_id = ? AND kind = 'gift'",
-            (guild,),
-        ).fetchone()
-        return int(row[0])
 
     def capy_top(self, guild: int, limit: int) -> list[tuple[int, int]]:
         rows = self.db.execute(
