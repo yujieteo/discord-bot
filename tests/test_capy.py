@@ -1,5 +1,7 @@
 import asyncio
 import random
+import statistics
+from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
 import pytest
@@ -64,12 +66,22 @@ def test_gift_hp_stays_in_bounds() -> None:
     assert caprules.gift_bounds(110) == (-200_000, 33_333)
 
 
-def test_neutral_gift_mean_and_fat_left_tail() -> None:
+def share(values: list[int], test: Callable[[int], bool]) -> float:
+    return sum(map(test, values)) / len(values)
+
+
+def test_gift_is_volatile_with_small_mean() -> None:
+    for score in range(11):
+        values = draws(score, n=200_000)
+        assert 0 < sum(values) / len(values) < 10
+        assert share(values, lambda v: v < 0) >= 0.35
     values = draws(caprules.NEUTRAL_SCORE, n=200_000)
-    assert abs(sum(values) / len(values) - 20) <= 1.5
-    deep = sum(v <= -200 for v in values) / len(values)
-    assert 0 < deep < 0.01
-    assert max(values) <= 50
+    assert abs(sum(values) / len(values) - 5) <= 1.5
+    assert share(values, lambda v: v < 0) >= 0.45
+    assert statistics.pstdev(values) >= 40
+    assert share(values, lambda v: v >= 40) >= 0.10
+    assert share(values, lambda v: v <= -100) >= 0.05
+    assert 0 < share(values, lambda v: v <= -200) < 0.03
 
 
 def test_gift_scales_with_level() -> None:
@@ -79,7 +91,6 @@ def test_gift_scales_with_level() -> None:
     assert all(h == round(v * factor) for v, h in zip(low, high, strict=True))
     assert min(high) >= -200_000
     assert max(high) <= 33_333
-    assert abs(sum(high) / len(high) - 13_333) < 1500
 
 
 def test_score_and_food_shift_gift() -> None:
@@ -96,9 +107,9 @@ def test_wish_doubles_positive_gift_before_clamp() -> None:
         rng = random.Random(seed)
         return caprules.gift_hp(score, food=False, wish=wish, number=1, rng=rng)
 
-    plain = gift(6, 3, wish=False)
-    assert plain > 0
-    assert gift(6, 3, wish=True) == min(2 * plain, caprules.GIFT_MAX)
+    win = next(s for s in range(1000) if gift(6, s, wish=False) > 0)
+    plain = gift(6, win, wish=False)
+    assert gift(6, win, wish=True) == min(2 * plain, caprules.GIFT_MAX)
     seed = next(s for s in range(1000) if gift(0, s, wish=False) < 0)
     assert gift(0, seed, wish=True) == gift(0, seed, wish=False)
 
@@ -268,6 +279,15 @@ def test_apply_gift_wish_and_level_up() -> None:
     capy.store.capy_state(1, 0)
     capy.store.capy_event(1, CapyEvent(2, "gift", "cake", 66_000), 0)
     judgement = GiftJudgement(10, food=True, wish=True, reaction="Nom.")
+    need = caprules.LEVEL_HP[99] - 66_000
+    number = caprules.level(66_000)
+
+    def change(seed: int) -> int:
+        rng = random.Random(seed)
+        return caprules.gift_hp(10, food=True, wish=True, number=number, rng=rng)
+
+    seed = next(s for s in range(1000) if change(s) >= need)
+    capy.rng = random.Random(seed)
     text = capy.apply_gift(1, 2, "a watermelon", judgement)
     assert "🌟" in text
     assert "level 100" in text
