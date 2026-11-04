@@ -32,6 +32,7 @@ from friendbot.market import (
 )
 from friendbot.storage import Store
 from friendbot.wallet import HOUR, SALARY_HOUR, START_CSD, richest, wallet, worth
+from tests.said import said
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -278,8 +279,8 @@ class Ctx:
         self.channel = SimpleNamespace(id=55)
         self.replies: list[str] = []
 
-    async def reply(self, text: str, **_: Any) -> None:  # noqa: ANN401
-        self.replies.append(text)
+    async def reply(self, text: str | None = None, **kw: Any) -> None:  # noqa: ANN401
+        self.replies.append(said(text, kw.get("view")))
 
 
 def run_command(cog: Market, name: str, ctx: Ctx, *args: Any) -> None:  # noqa: ANN401

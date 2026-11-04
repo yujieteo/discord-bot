@@ -7,7 +7,7 @@ from datetime import date, datetime, time, timedelta
 import discord
 from discord.ext import commands, tasks
 
-from friendbot import messages
+from friendbot import messages, ui
 from friendbot.ask import DISCORD_STYLE, Ask, LlmError, chill
 from friendbot.caprules import WAKE_HP, scale
 from friendbot.court import THINK_PATTERN
@@ -288,7 +288,7 @@ class Predict(commands.Cog):
             log.warning("No market channel %s", channel_id)
             return
         try:
-            await channel.send(text)
+            await channel.send(view=ui.card(text, ui.BETS))
         except discord.HTTPException:
             log.exception("Market post failed in channel %s", channel_id)
 
@@ -389,7 +389,7 @@ class Predict(commands.Cog):
             for m in self.store.predict_unsettled(guild.id)
             if is_open(self.store, m, at)
         ]
-        await ctx.reply(messages.predict_list(items))
+        await ctx.reply(view=ui.card(messages.predict_list(items), ui.BETS))
 
     @commands.command(
         help="Buy shares in a server market with play CSD: ?trade <id> yes|no <CSD>."
@@ -408,15 +408,15 @@ class Predict(commands.Cog):
         value = parse_amount(amount)
         side = side.lower()
         if not market.lstrip("#").isdigit() or side not in SIDES or value is None:
-            await ctx.reply(messages.TRADE_USAGE)
+            await ctx.reply(view=ui.card(messages.TRADE_USAGE, ui.BETS))
             return
         found = self.store.predict_market(guild.id, int(market.lstrip("#")))
         if found is None:
-            await ctx.reply(messages.PREDICT_UNKNOWN)
+            await ctx.reply(view=ui.card(messages.PREDICT_UNKNOWN, ui.BETS))
             return
         done = trade(self.store, found, ctx.author.id, side, value, at=now())
         if isinstance(done, str):
-            await ctx.reply(done)
+            await ctx.reply(view=ui.card(done, ui.BETS))
             return
         shares, cash = done
         fresh = self.store.predict_market(guild.id, found.id) or found
@@ -428,7 +428,7 @@ class Predict(commands.Cog):
             price(fresh.q_yes, fresh.q_no, side),
             cash=cash,
         )
-        await ctx.reply(text)
+        await ctx.reply(view=ui.card(text, ui.BETS))
 
     @commands.command(
         help="Open a server prediction market: ?propose <question> by <date>."
@@ -444,11 +444,11 @@ class Predict(commands.Cog):
         today = local_day(at)
         parsed = parse_proposal(text, today)
         if parsed is None:
-            await ctx.reply(messages.PROPOSE_USAGE)
+            await ctx.reply(view=ui.card(messages.PROPOSE_USAGE, ui.BETS))
             return
         question, day = parsed
         if day < today:
-            await ctx.reply(messages.PROPOSE_PAST)
+            await ctx.reply(view=ui.card(messages.PROPOSE_PAST, ui.BETS))
             return
         closes = end_of_day(day)
         market = self.store.predict_open(
@@ -460,7 +460,9 @@ class Predict(commands.Cog):
             opened=at,
             closes=closes,
         )
-        await ctx.reply(messages.proposed(market, question, closes))
+        await ctx.reply(
+            view=ui.card(messages.proposed(market, question, closes), ui.BETS)
+        )
 
     @commands.command(
         help="Give evidence to an open market case: ?evidence [id] <text>."
@@ -484,11 +486,15 @@ class Predict(commands.Cog):
         elif len(cases) == 1:
             chosen = next(iter(cases))
         else:
-            await ctx.reply(messages.evidence_pick(sorted(cases)))
+            await ctx.reply(
+                view=ui.card(messages.evidence_pick(sorted(cases)), ui.BETS)
+            )
             return
         text = " ".join(text.split())
         if not 0 < len(text) <= MAX_EVIDENCE:
-            await ctx.reply(messages.evidence_length(MAX_EVIDENCE))
+            await ctx.reply(
+                view=ui.card(messages.evidence_length(MAX_EVIDENCE), ui.BETS)
+            )
             return
         self.store.predict_add_evidence(chosen, ctx.author.id, text)
         await ctx.message.add_reaction("\N{WHITE HEAVY CHECK MARK}")

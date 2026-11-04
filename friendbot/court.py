@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import discord
 from discord.ext import commands
 
-from friendbot import messages
+from friendbot import messages, ui
 from friendbot.ask import COSY, DISCORD_STYLE, Ask, LlmError, chill
 from friendbot.fines import FINES, lawyer_fee, pump_case, sentence
 from friendbot.lint import Report, describe, polish
@@ -184,13 +184,15 @@ class Court(commands.Cog):
     ) -> None:
         claim = claim.strip()
         if defendant.bot or defendant.id == ctx.author.id:
-            await ctx.send(messages.COURT_OTHER)
+            await ctx.send(view=ui.card(messages.COURT_OTHER, ui.COURT))
             return
         if not claim or len(claim) > MAX_CLAIM:
-            await ctx.send(messages.claim_length(MAX_CLAIM))
+            await ctx.send(view=ui.card(messages.claim_length(MAX_CLAIM), ui.COURT))
             return
         if defendant.id in self.cases:
-            await ctx.send(messages.case_open(defendant.display_name))
+            await ctx.send(
+                view=ui.card(messages.case_open(defendant.display_name), ui.COURT)
+            )
             return
         guild = defendant.guild
         at = int(time.time())
@@ -200,7 +202,7 @@ class Court(commands.Cog):
         )
         fee = lawyer_fee(self.store, guild.id, ctx.author.id, at=at)
         if fee <= 0:
-            await ctx.send(messages.COURT_BROKE)
+            await ctx.send(view=ui.card(messages.COURT_BROKE, ui.COURT))
             return
         case = Case(ctx.channel, asyncio.get_running_loop().create_future())
         self.cases[defendant.id] = case
@@ -214,7 +216,7 @@ class Court(commands.Cog):
                 text += "\n" + messages.court_evidence(
                     name, pump.count, pump.price, pump.reactions, pump.bought_at
                 )
-            await ctx.send(text)
+            await ctx.send(view=ui.card(text, ui.COURT))
             try:
                 defence = await asyncio.wait_for(case.defence, DEFENCE_SECONDS)
             except TimeoutError:
@@ -223,11 +225,14 @@ class Court(commands.Cog):
                 evidence = None if pump is None else pump_evidence(pump, name)
                 judgement = await self.judge(claim, defence, evidence)
             if judgement is None:
-                await ctx.send(messages.ASLEEP_JUDGE)
+                await ctx.send(view=ui.card(messages.ASLEEP_JUDGE, ui.COURT))
                 return
             await ctx.send(
-                self.announce(
-                    defendant, ctx.author, judgement, pump, fee=fee, filed=filed
+                view=ui.card(
+                    self.announce(
+                        defendant, ctx.author, judgement, pump, fee=fee, filed=filed
+                    ),
+                    ui.COURT,
                 )
             )
             news = verdict_news(defendant.display_name, judgement.verdict, claim)
@@ -302,10 +307,10 @@ class Court(commands.Cog):
     ) -> None:
         case = self.cases.get(ctx.author.id)
         if case is None or case.defence.done():
-            await ctx.send(messages.NO_DEFENDER_CASE)
+            await ctx.send(view=ui.card(messages.NO_DEFENDER_CASE, ui.COURT))
             return
         if not is_one_sentence(defence):
-            await ctx.send(messages.defend_length(MAX_DEFENCE))
+            await ctx.send(view=ui.card(messages.defend_length(MAX_DEFENCE), ui.COURT))
             return
         case.defence.set_result(defence.strip())
         await ctx.message.add_reaction("\N{WHITE HEAVY CHECK MARK}")

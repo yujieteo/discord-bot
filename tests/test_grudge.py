@@ -12,6 +12,7 @@ from friendbot import caprules, messages
 from friendbot.ask import Ask
 from friendbot.capy import Capy, GiftJudgement
 from friendbot.storage import CapyEvent, Store
+from tests.said import said
 
 if TYPE_CHECKING:
     from discord.ext import commands
@@ -26,8 +27,8 @@ class FakeChannel(discord.abc.Messageable):
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.sent: list[str] = []
 
-        async def send(content: str) -> None:
-            self.sent.append(content)
+        async def send(content: str | None = None, **kw: object) -> None:
+            self.sent.append(said(content, kw.get("view")))
 
         monkeypatch.setattr(self, "send", send)
 

@@ -20,6 +20,7 @@ from friendbot.kalshi import (
 from friendbot.market import INDEX_ID
 from friendbot.storage import Bet, Store
 from friendbot.wallet import START_CSD, wallet, worth
+from tests.said import said
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -175,8 +176,8 @@ class Channel(discord.abc.Messageable):
         self.id = 50
         self.sent: list[str] = []
 
-        async def send(content: str) -> None:
-            self.sent.append(content)
+        async def send(content: str | None = None, **kw: object) -> None:
+            self.sent.append(said(content, kw.get("view")))
 
         monkeypatch.setattr(self, "send", send)
 
@@ -191,8 +192,8 @@ class Ctx:
         self.channel = Channel(monkeypatch)
         self.replies: list[str] = []
 
-    async def reply(self, text: str, **_: Any) -> None:  # noqa: ANN401
-        self.replies.append(text)
+    async def reply(self, text: str | None = None, **kw: Any) -> None:  # noqa: ANN401
+        self.replies.append(said(text, kw.get("view")))
 
 
 def run_command(cog: Bets, name: str, ctx: Ctx, *args: Any, **kw: Any) -> None:  # noqa: ANN401

@@ -10,6 +10,7 @@ import aiohttp
 import discord
 from discord.ext import commands
 
+from friendbot import ui
 from friendbot.ask_errors import LlmError
 from friendbot.discord_md import to_discord
 from friendbot.lint import Report, describe, polish
@@ -141,7 +142,7 @@ async def walk_chain(
     current = message
     while len(turns) < MAX_CHAIN:
         is_bot = current.author.id == bot_user.id
-        text = current.content if is_bot else strip_command(current.content)
+        text = ui.text_of(current) if is_bot else strip_command(current.content)
         if text:
             turns.append((is_bot, text))
         ref = current.reference
@@ -208,7 +209,7 @@ class Ask(commands.Cog):
     async def ask(self, ctx: commands.Context[commands.Bot], *, text: str = "") -> None:
         none = discord.AllowedMentions.none()
         if not text.strip():
-            await ctx.reply(EMPTY_REPLY, allowed_mentions=none)
+            await ctx.reply(view=ui.card(EMPTY_REPLY, ui.CAPY), allowed_mentions=none)
             return
         if self.dream is not None and await self.dream(ctx):
             return
@@ -224,7 +225,7 @@ class Ask(commands.Cog):
         finally:
             if waiting:
                 await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
-        await ctx.reply(reply, allowed_mentions=none)
+        await ctx.reply(view=ui.card(reply, ui.CAPY), allowed_mentions=none)
 
     def status_text(self, ctx: commands.Context[commands.Bot]) -> str:
         if self.status is None or ctx.guild is None:

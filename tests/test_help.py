@@ -10,6 +10,7 @@ from friendbot.app import FriendBot
 from friendbot.limits import ALL_BOTS, TEXACKERS
 from friendbot.lint import lint_text
 from friendbot.storage import Store
+from tests.said import said
 from tests.test_limits import Spy, loaded_bot
 
 if TYPE_CHECKING:
@@ -52,8 +53,10 @@ def rendered_help(
     spy = Spy(TEXACKERS, ALL_BOTS)
     sent: list[str] = []
 
-    async def send(_: commands.Context[Any], text: str) -> None:
-        sent.append(text)
+    async def send(
+        _: commands.Context[Any], text: str | None = None, **kw: object
+    ) -> None:
+        sent.append(said(text, kw.get("view")))
 
     monkeypatch.setattr(commands.Context, "send", send)
     message = SimpleNamespace(

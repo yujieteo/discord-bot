@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import discord
 from discord.ext import commands
 
-from friendbot import messages
+from friendbot import messages, ui
 from friendbot.ask import DEADPAN, Ask
 from friendbot.news import duel_news
 from friendbot.storage import Rivalry, Store
@@ -185,13 +185,15 @@ class Duels(commands.Cog):
         self, ctx: commands.Context[commands.Bot], friend: discord.Member
     ) -> None:
         if friend.bot or friend.id == ctx.author.id:
-            await ctx.send(messages.DUEL_OTHER)
+            await ctx.send(view=ui.card(messages.DUEL_OTHER, ui.FRIENDS))
             return
         if ctx.author.id in self.busy:
-            await ctx.send(messages.DUEL_SELF_BUSY)
+            await ctx.send(view=ui.card(messages.DUEL_SELF_BUSY, ui.FRIENDS))
             return
         if friend.id in self.busy:
-            await ctx.send(messages.duel_busy(friend.display_name))
+            await ctx.send(
+                view=ui.card(messages.duel_busy(friend.display_name), ui.FRIENDS)
+            )
             return
         players = {ctx.author.id, friend.id}
         self.busy |= players
@@ -221,14 +223,14 @@ class Duels(commands.Cog):
         holder: list[discord.Message] = []
 
         async def post(text: str) -> None:
-            holder.append(await ctx.send(text))
+            holder.append(await ctx.send(view=ui.card(text, ui.FRIENDS)))
 
         async def edit(text: str) -> None:
-            await holder[0].edit(content=text)
+            await holder[0].edit(view=ui.card(text, ui.FRIENDS))
 
         try:
             await play_frames(frames, post, edit, self.sleep)
-            await ctx.send(await line)
+            await ctx.send(view=ui.card(await line, ui.FRIENDS))
         except discord.HTTPException:
             log.exception("Duel message update failed")
         finally:

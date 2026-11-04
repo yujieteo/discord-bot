@@ -14,6 +14,7 @@ from friendbot.caprules import CHAT_GAP, chat_due, diary_slot
 from friendbot.capy import Capy
 from friendbot.storage import NEGLECT_NEWS, Store
 from friendbot.voice import MAX_WISH, Voice, clean_wish, first_sentences
+from tests.said import said
 
 if TYPE_CHECKING:
     from discord.ext import commands
@@ -54,8 +55,8 @@ class FakeChannel(discord.abc.Messageable):
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.sent: list[str] = []
 
-        async def send(content: str) -> None:
-            self.sent.append(content)
+        async def send(content: str | None = None, **kw: object) -> None:
+            self.sent.append(said(content, kw.get("view")))
 
         monkeypatch.setattr(self, "send", send)
 
@@ -208,8 +209,8 @@ class FakeMessage:
         self.channel = SimpleNamespace(id=10, guild=self.guild)
         self.replies: list[str] = []
 
-    async def reply(self, content: str, **_: object) -> None:
-        self.replies.append(content)
+    async def reply(self, content: str | None = None, **kw: object) -> None:
+        self.replies.append(said(content, kw.get("view")))
 
 
 def test_chat_answer_is_rare_and_skips_commands(

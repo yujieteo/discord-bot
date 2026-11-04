@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import discord
 from discord.ext import commands, tasks
 
-from friendbot import messages
+from friendbot import messages, ui
 from friendbot.duels import Sleep, play_frames
 from friendbot.fines import record_reaction
 from friendbot.storage import Event, Stock, Store
@@ -327,22 +327,26 @@ class Market(commands.Cog):
         found = find_stock(guild, emoji)
         number = parse_count(count)
         if found is None or number is None:
-            await ctx.reply(messages.MARKET_USAGE, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.MARKET_USAGE, ui.MARKET), allowed_mentions=none
+            )
             return
         if in_ipo(self.store, guild.id, found[0]):
-            await ctx.reply(messages.MARKET_IPO, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.MARKET_IPO, ui.MARKET), allowed_mentions=none
+            )
             return
         self.sync(guild)
         stock = self.store.market_stocks(guild.id)[found[0]]
         done = trade(self.store, guild.id, ctx.author.id, stock, number, sell=sell)
         if isinstance(done, str):
-            await ctx.reply(done, allowed_mentions=none)
+            await ctx.reply(view=ui.card(done, ui.MARKET), allowed_mentions=none)
             return
         text = messages.market_trade(
             found[1], number, stock.price, done.cash, sell=sell
         )
         self.store.market_set_channel(guild.id, ctx.channel.id)
-        await ctx.reply(text, allowed_mentions=none)
+        await ctx.reply(view=ui.card(text, ui.MARKET), allowed_mentions=none)
 
     @commands.command(
         help="Buy shares of a server emoji or the index with play CSD:"
@@ -376,7 +380,9 @@ class Market(commands.Cog):
             return
         who = friend or ctx.author
         if who.bot:
-            await ctx.reply(messages.MARKET_BOT, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.MARKET_BOT, ui.MARKET), allowed_mentions=none
+            )
             return
         self.sync(guild)
         names = names_of(guild)
@@ -410,7 +416,7 @@ class Market(commands.Cog):
             bids=held.bids,
             profit=held.profit,
         )
-        await ctx.reply(text, allowed_mentions=none)
+        await ctx.reply(view=ui.card(text, ui.MARKET), allowed_mentions=none)
 
     @commands.command(help="Show the CSD Forbes 100: the 10 richest friends.")
     @commands.guild_only()
@@ -425,7 +431,7 @@ class Market(commands.Cog):
             )
         ]
         await ctx.reply(
-            messages.forbes_board(items),
+            view=ui.card(messages.forbes_board(items), ui.MARKET),
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
@@ -439,7 +445,9 @@ class Market(commands.Cog):
         if guild is None:
             return
         if not guild.emojis:
-            await ctx.reply(messages.MARKET_EMPTY, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.MARKET_EMPTY, ui.MARKET), allowed_mentions=none
+            )
             return
         self.sync(guild)
         names = {e.id: str(e) for e in guild.emojis}
@@ -456,10 +464,12 @@ class Market(commands.Cog):
         holder: list[discord.Message] = []
 
         async def post(body: str) -> None:
-            holder.append(await ctx.reply(body, allowed_mentions=none))
+            holder.append(
+                await ctx.reply(view=ui.card(body, ui.MARKET), allowed_mentions=none)
+            )
 
         async def edit(body: str) -> None:
-            await holder[0].edit(content=body, allowed_mentions=none)
+            await holder[0].edit(view=ui.card(body, ui.MARKET), allowed_mentions=none)
 
         try:
             await play_frames(

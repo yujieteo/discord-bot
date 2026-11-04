@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import discord
 from discord.ext import commands, tasks
 
-from friendbot import messages
+from friendbot import messages, ui
 from friendbot.limits import can_post
 from friendbot.market import MIN_PRICE, START_PRICE, find_emoji, parse_count
 from friendbot.storage import Bid, Ipo, Store
@@ -105,7 +105,7 @@ class Ipos(commands.Cog):
         if channel is None:
             return
         try:
-            await channel.send(text)
+            await channel.send(view=ui.card(text, ui.MARKET))
         except discord.HTTPException:
             log.exception("IPO post failed")
 
@@ -163,18 +163,25 @@ class Ipos(commands.Cog):
         value = parse_price(price)
         number = parse_count(count)
         if found is None or value is None or number is None or number > IPO_SHARES:
-            await ctx.reply(messages.BID_USAGE, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.BID_USAGE, ui.MARKET), allowed_mentions=none
+            )
             return
         ipos = self.store.ipos(guild.id)
         ipo = next((i for i in ipos if i.emoji == found.id), None)
         if ipo is None or ipo.ends <= now():
-            await ctx.reply(messages.IPO_NONE, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.IPO_NONE, ui.MARKET), allowed_mentions=none
+            )
             return
         done = place_bid(self.store, ipo, ctx.author.id, price=value, count=number)
         if isinstance(done, str):
-            await ctx.reply(done, allowed_mentions=none)
+            await ctx.reply(view=ui.card(done, ui.MARKET), allowed_mentions=none)
             return
         self.store.market_set_channel(guild.id, ctx.channel.id)
         await ctx.reply(
-            messages.bid_placed(str(found), number, value, done), allowed_mentions=none
+            view=ui.card(
+                messages.bid_placed(str(found), number, value, done), ui.MARKET
+            ),
+            allowed_mentions=none,
         )

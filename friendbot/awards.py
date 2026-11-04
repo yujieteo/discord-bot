@@ -1,7 +1,7 @@
 import discord
 from discord.ext import commands
 
-from friendbot import messages
+from friendbot import messages, ui
 from friendbot.storage import Store
 
 MAX_AWARD_NAME = 100
@@ -21,12 +21,18 @@ class Awards(commands.Cog):
     ) -> None:
         name = name.strip()
         if not name or len(name) > MAX_AWARD_NAME:
-            await ctx.send(messages.award_length(MAX_AWARD_NAME))
+            await ctx.send(
+                view=ui.card(messages.award_length(MAX_AWARD_NAME), ui.FRIENDS)
+            )
         elif friend.bot or friend.id == ctx.author.id:
-            await ctx.send(messages.PICK_OTHER)
+            await ctx.send(view=ui.card(messages.PICK_OTHER, ui.FRIENDS))
         else:
             self.store.add_award(friend.id, name, ctx.author.id)
-            await ctx.send(messages.award_given(friend.display_name, name))
+            await ctx.send(
+                view=ui.card(
+                    messages.award_given(friend.display_name, name), ui.FRIENDS
+                )
+            )
 
     @commands.command(help="Remove an award.")
     async def unaward(
@@ -40,4 +46,9 @@ class Awards(commands.Cog):
         removed = self.store.remove_award(
             friend.id, name.strip(), ctx.author.id, is_owner=is_owner
         )
-        await ctx.send(messages.AWARD_REMOVED if removed else messages.AWARD_MISSING)
+        await ctx.send(
+            view=ui.card(
+                messages.AWARD_REMOVED if removed else messages.AWARD_MISSING,
+                ui.FRIENDS,
+            )
+        )
