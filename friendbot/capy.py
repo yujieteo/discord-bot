@@ -40,6 +40,7 @@ from friendbot.caprules import (
 )
 from friendbot.court import THINK_PATTERN, cut_explanation, split_sentences
 from friendbot.duels import Sleep, play_frames
+from friendbot.limits import can_post
 from friendbot.lint import Report, describe, polish
 from friendbot.news import gift_news
 from friendbot.storage import CapyEvent, CapyState, Dream, Faint, Store
@@ -423,6 +424,8 @@ class Capy(commands.Cog):
         guild = message.guild
         text = message.content.strip()
         if guild is None or message.author.bot or not text or text.startswith("?"):
+            return
+        if not can_post(message.channel):
             return
         now = int(time.time())
         roll = self.rng.random()

@@ -10,6 +10,8 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 
 ## Commands (prefix `?`)
 
+- Channel limit: in the TeXackers server, the bot replies to commands and posts (also scheduled posts) only in #capyslop-only and #all-bots. In other channels of that server, it stays silent. `friendbot/limits.py` keeps the allowed channel ids for each guild id. Other servers have no limit.
+
 - `?award @friend <award name>`: give an award. `?unaward @friend <award name>`: the sender removes their own award, the owner removes any.
 - `?duel @friend`: HP fight shown live in one message that the bot edits about every 1.5 s. A friend can be in one duel at a time. Both start at 100 HP, a random friend attacks first, each attack deals 0-20 damage (0 is a miss), and the fight ends at 0 HP. A hit has a 10% chance to be a critical hit (`CRIT`, 2x damage) and a 10% chance to poison the target. Poison takes 3 HP at the start of each of the next 3 turns of the target, and a new poison sets the count back to 3. Both friends have the same chances, so each friend has a 50% chance to win. After the fight, capy says one absurd, kind and deadpan line about the loser from the local model at temperature 1.2, or a fixed line when the model is down. It records wins, losses and the rivalry of the pair. Self-duels and bots are rejected.
 - `?profile @friend`: wins, losses, rivalries, court verdict counts, death marks, capy kills (in this server, or in all servers in a DM) and awards.
