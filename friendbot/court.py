@@ -10,7 +10,7 @@ from discord.ext import commands
 
 from friendbot import messages
 from friendbot.ask import COSY, DISCORD_STYLE, Ask, LlmError, chill
-from friendbot.fines import FINES, pump_case, sentence
+from friendbot.fines import FINES, lawyer_fee, pump_case, sentence
 from friendbot.lint import Report, describe, polish
 from friendbot.news import verdict_news
 from friendbot.storage import Pump, Store
@@ -171,7 +171,7 @@ class Court(commands.Cog):
         return Judgement(parsed.verdict, chill(explanation))
 
     @commands.command(
-        help="Open a court case against a friend. A GUILTY verdict fines them in CSD."
+        help="Open a court case against a friend for a 5% lawyer's fee. The loser pays."
     )
     @commands.guild_only()
     async def court(
@@ -191,14 +191,18 @@ class Court(commands.Cog):
         if defendant.id in self.cases:
             await ctx.send(messages.case_open(defendant.display_name))
             return
+        guild = defendant.guild
+        fee = lawyer_fee(self.store, guild.id, ctx.author.id, at=int(time.time()))
+        if fee <= 0:
+            await ctx.send(messages.COURT_BROKE)
+            return
         case = Case(ctx.channel, asyncio.get_running_loop().create_future())
         self.cases[defendant.id] = case
-        guild = defendant.guild
         pump = pump_case(self.store, guild.id, defendant.id, int(time.time()))
         name = "" if pump is None else emoji_name(guild, pump.emoji)
         try:
             text = messages.court_open(
-                defendant.display_name, ctx.author.display_name, claim
+                defendant.display_name, ctx.author.display_name, claim, fee
             )
             if pump is not None:
                 text += "\n" + messages.court_evidence(
@@ -215,7 +219,9 @@ class Court(commands.Cog):
             if judgement is None:
                 await ctx.send(messages.ASLEEP_JUDGE)
                 return
-            await ctx.send(self.announce(defendant, ctx.author, judgement, pump))
+            await ctx.send(
+                self.announce(defendant, ctx.author, judgement, pump, fee=fee)
+            )
             news = verdict_news(defendant.display_name, judgement.verdict, claim)
             self.store.add_news(defendant.guild.id, int(time.time()), news)
         finally:
@@ -227,6 +233,8 @@ class Court(commands.Cog):
         accuser: discord.abc.User,
         judgement: Judgement,
         pump: Pump | None = None,
+        *,
+        fee: float = 0.0,
     ) -> str:
         self.store.record_verdict(defendant.id, judgement.verdict)
         text = messages.verdict_text(judgement.verdict, judgement.explanation)
@@ -262,6 +270,12 @@ class Court(commands.Cog):
                 sent.fine,
                 death=judgement.verdict == DEATH,
             )
+        else:
+            text += "\n" + messages.court_loser_pays(
+                accuser.display_name, defendant.display_name, sent.loser_pays
+            )
+        if fee > 0:
+            text += "\n" + messages.court_fee(accuser.display_name, fee)
         return text
 
     @commands.command(help="Answer your court case in one sentence.")

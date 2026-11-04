@@ -8,6 +8,8 @@ PUMP_REACTIONS = 5
 PUMP_SECONDS = 3600
 CASE_SECONDS = 24 * 3600
 FINES = {"GUILTY": 0.1, "GUILTY DEATH PENALTY": 0.5}
+LAWYER_FEE = 0.05
+LOSER_PAYS = 0.1
 
 
 @dataclass(frozen=True)
@@ -22,6 +24,7 @@ class Seizure:
 class Sentence:
     seizure: Seizure | None
     fine: float
+    loser_pays: float = 0.0
 
 
 def record_reaction(store: Store, guild: int, user: int, emoji: int, at: int) -> None:
@@ -66,6 +69,16 @@ def transfer(  # noqa: PLR0913
     return taken
 
 
+def lawyer_fee(store: Store, guild: int, plaintiff: int, *, at: int) -> float:
+    amount = round(worth(store, guild, plaintiff, at).total * LAWYER_FEE, 2)
+    if amount <= 0:
+        return 0.0
+    cash = raise_cash(store, guild, plaintiff, amount, at)
+    taken = round(min(amount, cash), 2)
+    store.set_cash(guild, plaintiff, round(cash - taken, 2))
+    return taken
+
+
 def seize(  # noqa: PLR0913
     store: Store, guild: int, defendant: int, accuser: int, emoji: int, *, at: int
 ) -> Seizure | None:
@@ -95,7 +108,9 @@ def sentence(  # noqa: PLR0913
         store.market_judge_pump(pump.id)
     rate = FINES.get(verdict)
     if rate is None:
-        return Sentence(None, 0.0)
+        owed = worth(store, guild, accuser, at).total * LOSER_PAYS
+        paid = transfer(store, guild, accuser, defendant, owed, at=at)
+        return Sentence(None, 0.0, paid)
     seized = None
     if pump is not None:
         seized = seize(store, guild, defendant, accuser, pump.emoji, at=at)

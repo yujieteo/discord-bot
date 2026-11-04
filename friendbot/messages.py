@@ -4,6 +4,7 @@ PICK_OTHER = "Pick another friend. Do not pick yourself or a bot."
 DUEL_OTHER = "⚔️ Duel another friend. Do not pick yourself or a bot."
 DUEL_SELF_BUSY = "⚔️ You are already in a duel. Wait for it to end."
 COURT_OTHER = "⚖️ Pick another friend. Do not pick yourself or a bot."
+COURT_BROKE = "⚖️ *capy looks at your empty wallet.* no money, no lawyer. no case."
 NO_DEFENDER_CASE = "⚖️ You have no case that waits for a defence."
 NO_DEFENCE = "The defendant gave no defence."
 ASLEEP_JUDGE = "💤 The judge is asleep. The court dismisses the case."
@@ -209,10 +210,23 @@ def case_open(name: str) -> str:
     return f"⚖️ {name} already has an open case."
 
 
-def court_open(defendant: str, accuser: str, claim: str) -> str:
+def court_open(defendant: str, accuser: str, claim: str, fee: float) -> str:
     return (
         f"## ⚖️ Court is open\n{defendant}, answer in 10 minutes."
         f" Use `?defend <one sentence>`.\n**Claim by {accuser}:** {claim}"
+        f"\n🧾 *capy puts on a tiny wig.* lawyer's fee: {accuser}"
+        f" pays {fee:,.2f} CSD to capy. capy keeps it."
+    )
+
+
+def court_fee(accuser: str, fee: float) -> str:
+    return f"🧾 {accuser} paid {fee:,.2f} CSD in lawyer's fees. capy ate them."
+
+
+def court_loser_pays(accuser: str, defendant: str, amount: float) -> str:
+    return (
+        f"💸 *capy yawns.* the loser pays 10% of everything."
+        f" {accuser} pays {amount:,.2f} CSD to {defendant}."
     )
 
 
@@ -1044,7 +1058,10 @@ def sample_messages() -> dict[str, str]:
         duel_busy=duel_busy("Alex"),
         claim_length=claim_length(300),
         case_open=case_open("Alex"),
-        court_open=court_open("Alex", "Sam", "Alex ate my pizza."),
+        court_open=court_open("Alex", "Sam", "Alex ate my pizza.", 52.5),
+        court_broke=COURT_BROKE,
+        court_fee=court_fee("Sam", 52.5),
+        court_loser_pays=court_loser_pays("Sam", "Alex", 99.75),
         defend_length=defend_length(300),
         verdict_text=verdict_text(
             "GUILTY", "no proof of a good reason. *sinks into the hot spring.*"
