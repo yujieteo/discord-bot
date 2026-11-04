@@ -107,11 +107,23 @@ CREATE TABLE IF NOT EXISTS capy_diary (
     day TEXT NOT NULL,
     post_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS aura_titles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    score INTEGER NOT NULL,
+    description TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
 """
 NEGLECT_NEWS = "Capy fainted from hunger. Nobody gave capy food."
-CAPY_COLUMNS = {
-    "xp": f"xp INTEGER NOT NULL DEFAULT {START_XP}",
-    "fainted": "fainted INTEGER",
+NEW_COLUMNS = {
+    "capy": {
+        "xp": f"xp INTEGER NOT NULL DEFAULT {START_XP}",
+        "fainted": "fainted INTEGER",
+    },
+    "capy_log": {"score": "score INTEGER", "at": "at INTEGER"},
 }
 
 
@@ -163,6 +175,25 @@ class CapyEvent:
     kind: str
     text: str
     hp: int
+    score: int | None = None
+
+
+@dataclass(frozen=True)
+class MuseumGift:
+    user_id: int
+    text: str
+    score: int
+    hp: int
+    at: int
+
+
+@dataclass(frozen=True)
+class AuraTitle:
+    user_id: int
+    title: str
+    score: int
+    description: str
+    at: int
 
 
 class Store:
@@ -171,11 +202,13 @@ class Store:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path)
         self.db.executescript(SCHEMA)
-        have = {str(r[1]) for r in self.db.execute("PRAGMA table_info(capy)")}
         with self.db:
-            for name, column in CAPY_COLUMNS.items():
-                if name not in have:
-                    self.db.execute(f"ALTER TABLE capy ADD COLUMN {column}")
+            for table, columns in NEW_COLUMNS.items():
+                info = self.db.execute(f"PRAGMA table_info({table})")
+                have = {str(r[1]) for r in info}
+                for name, column in columns.items():
+                    if name not in have:
+                        self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
 
     def add_award(
         self, recipient: int, name: str, sender: int, today: str | None = None
@@ -342,9 +375,17 @@ class Store:
         hp = clamp(state.hp + event.hp, low, top)
         with self.db:
             self.db.execute(
-                "INSERT INTO capy_log (guild_id, user_id, kind, text, hp)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (guild, event.user_id, event.kind, event.text, event.hp),
+                "INSERT INTO capy_log (guild_id, user_id, kind, text, hp, score, at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    guild,
+                    event.user_id,
+                    event.kind,
+                    event.text,
+                    event.hp,
+                    event.score,
+                    now,
+                ),
             )
             self.db.execute(
                 "UPDATE capy SET hp = ?, xp = xp + ?, fainted = ? WHERE guild_id = ?",
@@ -552,3 +593,42 @@ class Store:
                 " VALUES (?, ?, ?)",
                 (guild, day, post_at),
             )
+
+    def capy_museum(self, guild: int, limit: int) -> list[MuseumGift]:
+        rows = self.db.execute(
+            "SELECT user_id, text, score, hp, at FROM capy_log"
+            " WHERE guild_id = ? AND kind = 'gift' AND score IS NOT NULL"
+            " ORDER BY score DESC, hp DESC, id LIMIT ?",
+            (guild, limit),
+        ).fetchall()
+        return [
+            MuseumGift(int(r[0]), str(r[1]), int(r[2]), int(r[3]), int(r[4]))
+            for r in rows
+        ]
+
+    def add_aura_title(self, guild: int, title: AuraTitle) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO aura_titles"
+                " (guild_id, user_id, title, score, description, at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    guild,
+                    title.user_id,
+                    title.title,
+                    title.score,
+                    title.description,
+                    title.at,
+                ),
+            )
+
+    def aura_board(self, guild: int, limit: int) -> list[AuraTitle]:
+        rows = self.db.execute(
+            "SELECT user_id, title, score, description, at FROM aura_titles"
+            " WHERE guild_id = ? ORDER BY id DESC LIMIT ?",
+            (guild, limit),
+        ).fetchall()
+        return [
+            AuraTitle(int(r[0]), str(r[1]), int(r[2]), str(r[3]), int(r[4]))
+            for r in rows
+        ]

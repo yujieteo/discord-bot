@@ -9,6 +9,7 @@ from discord.ext import commands
 from friendbot import messages
 from friendbot.about import About
 from friendbot.ask import Ask
+from friendbot.aura import Aura
 from friendbot.awards import Awards
 from friendbot.capy import Capy
 from friendbot.court import Court
@@ -60,6 +61,7 @@ class FriendBot(commands.Bot):
         ask = Ask()
         await self.add_cog(ask)
         await self.add_cog(Duels(self.store, rng, ask))
+        await self.add_cog(Aura(self.store, rng, ask))
         await self.add_cog(Profiles(self.store))
         await self.add_cog(Court(self.store, rng, ask))
         capy = Capy(self, self.store, rng, ask)

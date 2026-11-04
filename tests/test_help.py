@@ -20,5 +20,6 @@ def all_commands() -> list[commands.Command[Any, ..., Any]]:
 def test_every_command_has_help() -> None:
     found = all_commands()
     names = {c.qualified_name for c in found}
-    assert {"givecapy", "play", "wants", "capy", "ask", "about"} <= names
+    assert {"givecapy", "play", "wants", "capy", "ask", "about", "museum"} <= names
+    assert {"aura", "auraboard"} <= names
     assert [c.qualified_name for c in found if not c.help] == []
