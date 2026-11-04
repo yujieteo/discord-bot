@@ -13,15 +13,9 @@ from friendbot.aura import Aura
 from friendbot.awards import Awards
 from friendbot.capy import Capy
 from friendbot.court import Court
-from friendbot.duels import Duels
 from friendbot.help import Help
-from friendbot.ipo import Ipos
-from friendbot.kalshi import Bets, Kalshi
 from friendbot.limits import can_post
-from friendbot.market import Market
-from friendbot.predict import Predict, position_items
 from friendbot.profiles import Profiles
-from friendbot.shorts import Shorts
 from friendbot.storage import Store
 
 if TYPE_CHECKING:
@@ -72,7 +66,6 @@ class FriendBot(commands.Bot):
         await self.add_cog(Awards(self.store))
         ask = Ask()
         await self.add_cog(ask)
-        await self.add_cog(Duels(self.store, rng, ask))
         await self.add_cog(Aura(self.store, rng, ask))
         await self.add_cog(Profiles(self.store))
         await self.add_cog(Court(self.store, rng, ask))
@@ -80,13 +73,6 @@ class FriendBot(commands.Bot):
         ask.status = capy.status_for
         ask.dream = capy.reply_dream
         await self.add_cog(capy)
-        await self.add_cog(Market(self, self.store, rng))
-        await self.add_cog(Shorts(self, self.store))
-        await self.add_cog(Ipos(self, self.store))
-        bets = Bets(self, self.store, Kalshi())
-        bets.positions = lambda guild, user: position_items(self.store, guild, user)
-        await self.add_cog(bets)
-        await self.add_cog(Predict(self, self.store, ask))
         await self.add_cog(About(self, capy.summary_for))
         await self.tree.sync()
 

@@ -166,57 +166,16 @@ def test_wake_line_names_the_killer_once(monkeypatch: pytest.MonkeyPatch) -> Non
     assert channel.sent == [messages.capy_wake_sad("<@5>")]
 
 
-def test_sue_hint_picks_the_member_with_fewest_kills(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = fed_store(5, 6, 7, 8)
-    kill(store, 6, 0, 0)
-    store.capy_mark_faint(1, sue=True)
-    kill(store, 5, 2 * HOUR, 2 * HOUR + 600)
-    channel = FakeChannel(monkeypatch)
-    capy = fake_capy(channel, store, {5, 6, 7})
-    asyncio.run(capy.send_faint_lines(2 * HOUR + 599))
-    asyncio.run(capy.send_faint_lines(2 * HOUR + 600))
-    asyncio.run(capy.send_faint_lines(2 * HOUR + 900))
-    sues = [t for t in channel.sent if t.startswith("🦫")]
-    assert sues == [messages.sue_hint("<@7>", "<@5>")]
-
-
-def test_sue_hint_still_comes_after_a_gift_that_adds_hp(
+def test_retirement_stops_automatic_sue_suggestions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = fed_store(6)
     kill(store, 5, 0, HOUR + PERIOD)
-    store.capy_event(1, CapyEvent(5, "gift", "melon", 5), HOUR)
     channel = FakeChannel(monkeypatch)
     capy = fake_capy(channel, store, {6})
     asyncio.run(capy.send_faint_lines(HOUR + PERIOD))
-    assert channel.sent == [
-        messages.capy_wake_sad("<@5>"),
-        messages.sue_hint("<@6>", "<@5>"),
-    ]
-
-
-def test_sue_hint_skips_when_the_grudge_ended(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = fed_store(6)
-    kill(store, 5, 0, DAY)
-    channel = FakeChannel(monkeypatch)
-    asyncio.run(fake_capy(channel, store, {6}).send_faint_lines(DAY))
-    assert messages.sue_hint("<@6>", "<@5>") not in channel.sent
-    assert store.capy_faints(1, 2 * DAY, sue=True) == []
-
-
-def test_sue_hint_skips_without_a_neutral_friend(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = fed_store(5, 6)
-    kill(store, 5, 0, 600)
-    channel = FakeChannel(monkeypatch)
-    asyncio.run(fake_capy(channel, store, {5}).send_faint_lines(600))
-    assert channel.sent == []
-    assert store.capy_faints(1, 700, sue=True) == []
+    asyncio.run(capy.send_faint_lines(DAY))
+    assert channel.sent == [messages.capy_wake_sad("<@5>"), messages.CAPY_NEGLECT]
 
 
 def test_neglect_faint_posts_once_and_gives_no_kill(

@@ -1,10 +1,7 @@
 from collections.abc import Sequence
 
 PICK_OTHER = "Pick another friend. Do not pick yourself or a bot."
-DUEL_OTHER = "⚔️ Duel another friend. Do not pick yourself or a bot."
-DUEL_SELF_BUSY = "⚔️ You are already in a duel. Wait for it to end."
 COURT_OTHER = "⚖️ Pick another friend. Do not pick yourself or a bot."
-COURT_BROKE = "⚖️ *capy looks at your empty wallet.* no money, no lawyer. no case."
 NO_DEFENDER_CASE = "⚖️ You have no case that waits for a defence."
 NO_DEFENCE = "The defendant gave no defence."
 ASLEEP_JUDGE = "💤 The judge is asleep. The court dismisses the case."
@@ -22,7 +19,6 @@ GUILD_ONLY = "Use this command in a server."
 BAD_ARGUMENT = "Check the command. Mention a friend like @Alex or give a number."
 UNREADABLE = "I could not read that command."
 NONE_YET = "none yet"
-DUEL_START = "⚔️ The duel begins!"
 CAPY_GIFT_USAGE = "🎁 Use `?givecapy <gift>`. Example: `?givecapy a big watermelon`."
 CAPY_PLAY_BUSY = "🎲 You already play with capy. Finish that game first."
 CAPY_NEGLECT = (
@@ -174,12 +170,6 @@ COMBO_SHOUTS = (
     "SPLASH ATTACK!!",
     "MEGA CAPYBARA FLOOD OF DOOM!!!",
 )
-LOSER_LINES = (
-    "{name} did not lose. {name} gave the win to the duel as a gift.",
-    "the moon tells capy that {name} is the true champion of all tuesdays.",
-    "capy gives {name} one warm bath, one tiny hat and one free nap.",
-    "{name} now owns the pond. capy does not know why.",
-)
 BREAKS = {
     "wrong": "wrong number",
     "repeat": "2 counts in a row from the same friend",
@@ -198,10 +188,6 @@ def about_text(rows: list[tuple[str, str]], invite: str) -> str:
     return "\n".join(lines)
 
 
-def duel_busy(name: str) -> str:
-    return f"⚔️ {name} is already in a duel. Wait for it to end."
-
-
 def claim_length(limit: int) -> str:
     return f"⚖️ A claim must have 1 to {limit} characters."
 
@@ -210,35 +196,11 @@ def case_open(name: str) -> str:
     return f"⚖️ {name} already has an open case."
 
 
-def court_open(defendant: str, accuser: str, claim: str, fee: float) -> str:
+def court_open(defendant: str, accuser: str, claim: str) -> str:
     return (
         f"## ⚖️ Court is open\n{defendant}, answer in 10 minutes."
         f"\n**Claim by {accuser}:** {claim}"
-        f"\n🧾 *capy puts on a tiny wig.* lawyer's fee: {accuser}"
-        f" pays {fee:,.2f} CSD to capy. capy keeps it."
-    )
-
-
-def court_fee(accuser: str, fee: float) -> str:
-    return f"🧾 {accuser} paid {fee:,.2f} CSD in lawyer's fees. capy ate them."
-
-
-def court_loser_pays(accuser: str, defendant: str, amount: float) -> str:
-    return (
-        f"💸 *capy yawns.* the loser pays 10% of everything."
-        f" {accuser} pays {amount:,.2f} CSD to {defendant}."
-    )
-
-
-def court_refund(
-    accuser: str, defendant: str, refunds: tuple[float, float], *, fee: float
-) -> str:
-    plaintiff, defence = refunds
-    return (
-        "🏛️ *capy files the paperwork.* the Capy Revenue Service lets both sides"
-        f" write off their legal expenses. {accuser} spent {fee:,.2f} CSD and gets"
-        f" a refund of {plaintiff:,.2f} CSD. {defendant} spent nothing and gets"
-        f" a refund of {defence:,.2f} CSD. this is normal accounting."
+        "\n*capy puts on a tiny wig.* this court is free. the sentence is fictional."
     )
 
 
@@ -254,38 +216,6 @@ def death_text(execution: str) -> str:
     return f"💀 {execution}\nThe profile gets a death mark."
 
 
-def court_evidence(
-    emoji: str, count: int, price: float, reactions: int, at: int
-) -> str:
-    return (
-        f"📈 **Evidence:** the defendant bought {count} {emoji} at"
-        f" {price:,.2f} CSD <t:{at}:R> and then reacted with {emoji}"
-        f" {reactions} times in 1 hour."
-    )
-
-
-def court_seizure(  # noqa: PLR0913
-    emoji: str, defendant: str, accuser: str, *, shares: int, price: float, cash: float
-) -> str:
-    return (
-        f"📉 *capy pulls the {emoji} shares out of the hot spring.*"
-        f" {defendant} loses {shares} shares at {price:,.2f} CSD."
-        f" {accuser} gets {cash:,.2f} CSD. no more pumps."
-    )
-
-
-def court_fine(defendant: str, accuser: str, amount: float, *, death: bool) -> str:
-    if death:
-        return (
-            f"💸 *capy stops chewing.* half of everything."
-            f" {defendant} pays {amount:,.2f} CSD to {accuser}."
-        )
-    return (
-        f"💸 *capy blinks slowly.* the fine is 10% of everything."
-        f" {defendant} pays {amount:,.2f} CSD to {accuser}."
-    )
-
-
 def award_length(limit: int) -> str:
     return f"🏅 An award name must have 1 to {limit} characters."
 
@@ -299,62 +229,19 @@ def hp_bar(hp: int, max_hp: int, width: int = 10) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
-def hp_line(name: str, hp: int, max_hp: int) -> str:
-    mark = "💀 " if hp == 0 else ""
-    return f"{mark}{name} ❤️ {hp_bar(hp, max_hp)} {hp}/{max_hp}"
-
-
-def attack_text(
-    source: str, target: str, damage: int, *, crit: bool = False, poison: bool = False
-) -> str:
-    if damage == 0:
-        return f"💨 {source} misses {target}."
-    text = f"⚔️ {source} hits {target} for {damage} damage."
-    if crit:
-        text = f"💥 CRIT! {source} hits {target} for {damage} damage."
-    if poison:
-        text += f" 🧪 {source} poisons {target}."
-    return text
-
-
-def poison_text(target: str, damage: int) -> str:
-    return f"🧪 Poison hits {target} for {damage} damage."
-
-
-def loser_text(text: str) -> str:
-    return f"🦫 {text}"
-
-
-def duel_winner(name: str) -> str:
-    return f"🏆 **{name} wins!**"
-
-
-def rivalry_text(winner: str, loser: str, wins: int, losses: int) -> str:
-    return f"Rivalry: {winner} {wins} - {losses} {loser}."
-
-
-def rivalry_item(opponent: str, wins: int, losses: int, latest: str) -> str:
-    return f"- {opponent}: {wins}-{losses} (latest: {latest})"
-
-
 def award_item(name: str, sender: str, day: str) -> str:
     return f"- {name} (from {sender} on {day})"
 
 
-def profile_text(  # noqa: PLR0913
+def profile_text(
     name: str,
     *,
-    duels: str,
-    rivalries: list[str],
     court: str,
     death_marks: int,
     capy_kills: int,
     awards: list[str],
 ) -> str:
-    lines = [f"## 👤 {name}", f"⚔️ **Duels:** {duels}"]
-    if rivalries:
-        lines.append("**Rivalries:**")
-        lines.extend(rivalries)
+    lines = [f"## 👤 {name}"]
     lines.append(f"⚖️ **Court:** {court}")
     lines.append(f"💀 **Death marks:** {death_marks}")
     lines.append(f"🦫 **Capy kills:** {capy_kills}")
@@ -444,15 +331,6 @@ def grudge_line(line: str) -> str:
 
 def deep_loss(line: str) -> str:
     return f"🕳️ {line}"
-
-
-def sue_hint(friend: str, killer: str) -> str:
-    return (
-        f"🦫 {friend}, capy has a small request. {killer} made capy faint."
-        " capy does not want to sue a friend."
-        " but you are fair, and you have a calm face."
-        f" maybe open a case: `?court {killer} <claim>`."
-    )
 
 
 def capy_asleep(minutes: int) -> str:
@@ -582,405 +460,7 @@ def museum_board(items: list[str]) -> str:
     return "\n".join(lines)[:2000]
 
 
-PLAY_MONEY = (
-    "CSD is play money. The label is 1 CSD = 1 USD."
-    " You cannot change CSD into real money or prizes."
-)
-BOT_DESCRIPTION = f"Capy bot. {PLAY_MONEY}"
-MARKET_USAGE = (
-    "📈 Use `?buy <emoji> <count>` or `?sell <emoji> <count>`."
-    " The emoji is a custom emoji of this server, or `index` for the emoji index."
-    " The count is 1 or more. Example: `?buy :capy: 3`."
-)
-MARKET_BOT = "📈 Bots do not trade. Pick a friend."
-MARKET_EMPTY = "📈 This server has no custom emoji. Add an emoji to open the market."
-MARKET_NO_MOVERS = "No prices yet."
-GONE_EMOJI = "a removed emoji"
-INDEX_NAME = "📊 Index"
-KALSHI_USAGE = "🎰 Use `?kalshi <words>`. Example: `?kalshi bitcoin`."
-KALSHI_DOWN = "🎰 Kalshi does not answer now. Try again later. I did not make a bet."
-KALSHI_NONE = "No open market has these words."
-BET_USAGE = (
-    "🎰 Use `?bet <ticker> yes|no <CSD>`. Get the ticker from `?kalshi <words>`."
-    " The CSD is more than 0. Example: `?bet KXBTC-25 yes 50`."
-)
-BET_UNKNOWN = "🎰 Kalshi has no market with this ticker. Use `?kalshi <words>`."
-BET_CLOSED = "🎰 This market does not take bets now. Pick an open market."
-SHORT_USAGE = (
-    "📉 Use `?short <emoji> <count>` or `?cover <emoji> <count>`."
-    " The emoji is a custom emoji of this server, or `index` for the emoji index."
-    " The count is 1 or more. Example: `?short :capy: 3`."
-)
-MARKET_IPO = (
-    "🔔 This emoji is in its IPO. Use `?bid <emoji> <price> <count>`"
-    " until the IPO ends."
-)
-BID_USAGE = (
-    "🔔 Use `?bid <emoji> <price> <count>`. The emoji has an open IPO."
-    " The price is 1 CSD or more. The count is 1 to 100."
-    " Example: `?bid :capy: 120 5`."
-)
-IPO_NONE = "🔔 This emoji has no open IPO. Use `?buy` or `?short` for it."
-
-
-def csd(amount: float) -> str:
-    return f"{amount:,.2f} CSD"
-
-
-def market_no_cash(cost: float, cash: float) -> str:
-    return f"📈 This trade costs {csd(cost)}. You have {csd(cash)}."
-
-
-def market_no_shares(shares: int) -> str:
-    return f"📈 You have {shares} shares of this stock. Sell that number or fewer."
-
-
-def market_trade(
-    emoji: str, count: int, price: float, cash: float, *, sell: bool
-) -> str:
-    verb = "sold" if sell else "bought"
-    vibe = (
-        "capy keeps the money in a small pouch. it is wet now."
-        if sell
-        else "capy does not understand stocks. capy wishes you well."
-    )
-    return (
-        f"📈 you {verb} {count} shares of {emoji} at {csd(price)} each."
-        f" you have {csd(cash)}. {vibe}"
-    )
-
-
-def short_no_cash(collateral: float, cash: float) -> str:
-    return f"📉 This short locks {csd(collateral)}. You have {csd(cash)}."
-
-
-def short_too_many(count: int) -> str:
-    return (
-        f"📉 You have a short of {count} shares of this stock."
-        " Cover that number or fewer."
-    )
-
-
-def short_opened(
-    emoji: str, count: int, price: float, collateral: float, cash: float
-) -> str:
-    return (
-        f"📉 *floats on its back* you shorted {count} shares of {emoji}"
-        f" at {csd(price)} each. capy locks {csd(collateral)} of your cash."
-        f" you have {csd(cash)}. capy hopes for a rug pull, quietly."
-    )
-
-
-def short_covered(
-    emoji: str, count: int, price: float, payout: float, cash: float
-) -> str:
-    return (
-        f"📉 *paddles back to the shore* you bought back {count} shares of {emoji}"
-        f" at {csd(price)} each. {payout:+,.2f} CSD came back to you."
-        f" you have {csd(cash)}."
-    )
-
-
-def margin_call(
-    friend: str, emoji: str, count: int, price: float, payout: float
-) -> str:
-    text = (
-        f"📉 margin call. {emoji} went up too far. capy closed the short of {friend}:"
-        f" {count} shares at {csd(price)} each."
-    )
-    if payout >= 0:
-        return f"{text} {csd(payout)} of the collateral came back. capy blinks."
-    return f"{text} the loss also took {csd(-payout)} of cash. capy blinks."
-
-
-def bid_no_cash(cost: float, cash: float) -> str:
-    return f"🔔 This bid locks {csd(cost)}. You have {csd(cash)}."
-
-
-def bid_placed(emoji: str, count: int, price: float, cash: float) -> str:
-    return (
-        f"🔔 *holds up a leaf with a number on it* you bid {csd(price)} each"
-        f" for {count} shares of {emoji}. capy holds {csd(price * count)}"
-        f" until the IPO ends. you have {csd(cash)}."
-    )
-
-
-def ipo_opened(emoji: str, shares: int, minutes: int) -> str:
-    return (
-        f"🔔 *rings a small bell at the hot spring* new emoji {emoji}."
-        f" its IPO is open for {minutes} minutes, with {shares} shares."
-        " the highest bids win, and each winner pays the lowest winning price."
-    )
-
-
-def ipo_closed(emoji: str, price: float, sold: int, winners: int) -> str:
-    if not sold:
-        return (
-            f"🔔 the IPO of {emoji} ended with no bids."
-            f" {emoji} trades now at {csd(price)}. capy expected this."
-        )
-    return (
-        f"🔔 the IPO of {emoji} ended. {sold} shares went to {winners} friends"
-        f" at {csd(price)} each. {emoji} trades now at that price. *nods once*"
-    )
-
-
-def market_line(emoji: str, chart: str, price: float, change: float) -> str:
-    return f"{emoji} `{chart}` {price:,.2f} ({change:+.1%})"
-
-
-def market_event(emoji: str, change: float) -> str:
-    if change > 0:
-        return (
-            f"🚀 pump. {emoji} went up {change:.0%}."
-            " capy did not expect this. capy still does not."
-        )
-    return (
-        f"🧨 rug pull. {emoji} fell {-change:.0%}."
-        " capy saw it happen. capy kept eating."
-    )
-
-
-def rich_item(rank: int, friend: str, total: float) -> str:
-    return f"{rank}. {friend}: {csd(total)}"
-
-
-def forbes_board(items: list[str]) -> str:
-    head = [
-        "## 💰 CSD Forbes 100",
-        "-# The 100 richest friends of this server, by net worth.",
-    ]
-    return "\n".join([*head, *(items or [NONE_YET])])
-
-
-def market_board(
-    index: str, lines: list[str], tail: tuple[list[str], list[str]] | None
-) -> str:
-    text = ["## 📈 Emoji market", index, "**Top movers**"]
-    text += lines or [MARKET_NO_MOVERS]
-    if tail is not None:
-        events, rich = tail
-        text += ["**Pumps and rug pulls (24 h)**", *(events or [NONE_YET])]
-        text += ["**Richest friends (net worth)**", *(rich or [NONE_YET])]
-    return "\n".join(text)[:2000]
-
-
-def portfolio_item(emoji: str, shares: int, price: float) -> str:
-    return f"- {emoji} {shares} shares at {price:,.2f}: {csd(shares * price)}"
-
-
-def short_item(
-    emoji: str, shares: int, price: float, collateral: float, value: float
-) -> str:
-    return (
-        f"- short {emoji} {shares} shares at {price:,.2f}:"
-        f" collateral {csd(collateral)}, value {csd(value)}"
-    )
-
-
-def portfolio(  # noqa: PLR0913
-    name: str,
-    items: list[str],
-    *,
-    cash: float,
-    stocks: float,
-    bets: float,
-    shorts: float,
-    bids: float,
-    profit: float,
-) -> str:
-    lines = [
-        f"## 💼 Portfolio of {name}",
-        *(items or ["- No shares."]),
-        f"- **Cash:** {csd(cash)}",
-        f"- **Stocks:** {csd(stocks)}",
-        f"- **Shorts:** {csd(shorts)}",
-        f"- **IPO bids:** {csd(bids)}",
-        f"- **Open bets:** {csd(bets)}",
-        f"- **Net worth:** {csd(cash + stocks + shorts + bids + bets)}",
-        f"- **Profit:** {profit:+,.2f} CSD",
-        f"-# {PLAY_MONEY}",
-    ]
-    return "\n".join(lines)[:2000]
-
-
-def kalshi_item(ticker: str, label: str, yes: float, no: float) -> str:
-    return f"- `{ticker}` {label[:120]} (yes {yes:.2f}, no {no:.2f})"
-
-
-def kalshi_list(items: list[str]) -> str:
-    lines = [
-        "## 🎰 Open Kalshi markets",
-        *(items or [KALSHI_NONE]),
-        "-# A contract pays 1 CSD if it wins.",
-    ]
-    return "\n".join(lines)[:2000]
-
-
-def bet_too_small(price: float) -> str:
-    return f"🎰 One contract costs {csd(price)}. Bet that amount or more."
-
-
-def bet_no_cash(cost: float, cash: float) -> str:
-    return f"🎰 This bet costs {csd(cost)}. You have {csd(cash)}."
-
-
-def bet_placed(count: int, side: str, ticker: str, price: float, cash: float) -> str:
-    return (
-        f"🎰 you bought {count} {side.upper()} contracts of `{ticker}`"
-        f" at {csd(price)} each. you have {csd(cash)}."
-        " capy will watch it from the hot spring."
-    )
-
-
-def bet_item(ticker: str, side: str, count: int, price: float, mark: float) -> str:
-    return (
-        f"- `{ticker}` {count} {side.upper()} at {price:.2f}, now {mark:.2f}:"
-        f" {csd(count * mark)}"
-    )
-
-
-def bet_list(name: str, items: list[str]) -> str:
-    lines = [f"## 🎰 Open bets of {name}", *(items or ["- No open bets."])]
-    return "\n".join(lines)[:2000]
-
-
-def bet_result(friend: str, ticker: str, result: str, side: str, payout: float) -> str:
-    if result not in {"yes", "no"}:
-        return (
-            f"🎰 `{ticker}` has no result. {friend} gets {csd(payout)} back."
-            " nothing happened. capy relates."
-        )
-    if result == side:
-        return (
-            f"🎰 `{ticker}` ended {result.upper()}. {friend} wins {csd(payout)}."
-            " capy nods once. that is all the excitement capy allows."
-        )
-    return (
-        f"🎰 `{ticker}` ended {result.upper()}. the bet of {friend} lost."
-        " the money is gone. capy offers you a warm orange."
-    )
-
-
-TRADE_USAGE = (
-    "🔮 Use `?trade <id> yes|no <CSD>`. Get the id from `?markets`."
-    " The CSD is more than 0. Example: `?trade 3 yes 50`."
-)
-PREDICT_UNKNOWN = "🔮 This server has no open market with this id. Use `?markets`."
-PREDICT_OWN = "🔮 You proposed this market, so you cannot trade it."
-PREDICT_NONE = "- No open markets."
-PROPOSE_USAGE = (
-    "🔮 Use `?propose <question> by <date>`. The date is `today`, `tomorrow`,"
-    " a day name or a date such as 2026-12-31. The question has 1-200 characters."
-    " Example: `?propose will sam finish the project by friday`."
-)
-PROPOSE_PAST = "🔮 This date is in the past. Pick today or a later date."
-SERVER_MARKETS = "**Server markets**"
-PICK_MARKET = "Pick a market to trade"
-NO_MARKET_CASE = "⚖️ No market case is open in this server."
-FUTURE_FAINT = "capy faints in the next 24 h"
-A_FRIEND = "a friend"
-JUDGE_ASLEEP_VOID = "the judge fell asleep in the warm water. so it is void."
-
-
-def future_hp(line: int) -> str:
-    return f"capy HP above {line:,} at midnight"
-
-
-def predict_no_cash(cost: float, cash: float) -> str:
-    return f"🔮 This trade costs {csd(cost)}. You have {csd(cash)}."
-
-
-def predict_item(market: int, question: str, yes: float, no: float, closes: int) -> str:
-    return (
-        f"- `#{market}` {question[:200]} (yes {yes:.2f}, no {no:.2f}),"
-        f" closes <t:{closes}:R>"
-    )
-
-
-def predict_list(items: list[str]) -> str:
-    lines = [
-        "## 🔮 Server markets",
-        *(items or [PREDICT_NONE]),
-        "-# A winning share pays 1 CSD.",
-    ]
-    return "\n".join(lines)[:2000]
-
-
-def futures_open(items: list[str]) -> str:
-    lines = [
-        "🔮 *wades into the hot spring with a clipboard* new capy futures today.",
-        *items,
-    ]
-    return "\n".join(lines)[:2000]
-
-
-def trade_done(  # noqa: PLR0913
-    market: int, side: str, shares: float, cost: float, mark: float, *, cash: float
-) -> str:
-    return (
-        f"🔮 you bought {shares:,.2f} {side.upper()} shares of `#{market}`"
-        f" for {csd(cost)}. {side} is now {mark:.2f}. you have {csd(cash)}."
-        " *nods slowly*"
-    )
-
-
-def proposed(market: int, question: str, closes: int) -> str:
-    return (
-        f"🔮 market `#{market}` is open: {question[:200]}."
-        f" it closes <t:{closes}:f>. then the court rules YES, NO or VOID."
-        " you proposed it, so you cannot trade it. *settles in to watch*"
-    )
-
-
-def predict_case(market: int, question: str) -> str:
-    return (
-        f"⚖️ market `#{market}` stops trades now: {question[:200]}."
-        f" post `?evidence {market} <text>` in the next 10 minutes."
-        " then the judge rules. *puts on a tiny wig*"
-    )
-
-
-def evidence_pick(markets: list[int]) -> str:
-    if not markets:
-        return NO_MARKET_CASE
-    ids = ", ".join(f"`{m}`" for m in markets)
-    return f"⚖️ More than one case is open ({ids}). Use `?evidence <id> <text>`."
-
-
-def evidence_length(limit: int) -> str:
-    return f"⚖️ Write the evidence in 1-{limit} characters."
-
-
-def position_item(
-    market: int, side: str, shares: float, price: float, mark: float
-) -> str:
-    return (
-        f"- `#{market}` {shares:,.2f} {side.upper()} at {price:.2f},"
-        f" now {mark:.2f}: {csd(shares * mark)}"
-    )
-
-
-def position_list(items: list[str]) -> str:
-    return "\n".join([SERVER_MARKETS, *(items or ["- No open shares."])])
-
-
-def predict_result(
-    market: int,
-    question: str,
-    result: str,
-    reason: str,
-    winners: list[tuple[str, float]],
-) -> str:
-    lines = [f"⚖️ market `#{market}` ended {result.upper()}: {question[:200]}"]
-    if reason:
-        lines.append(reason)
-    if result == "void":
-        lines.append("everyone gets the cost back. *blinks*")
-    lines += [f"- {friend} gets {csd(pay)}" for friend, pay in winners]
-    if not winners:
-        lines.append("nobody wins CSD. the water stays warm.")
-    return "\n".join(lines)[:2000]
+BOT_DESCRIPTION = "Capy bot. Gifts, games and free comedy court."
 
 
 def sample_messages() -> dict[str, str]:
@@ -1014,7 +494,6 @@ def sample_messages() -> dict[str, str]:
         capy_wake_sad=capy_wake_sad("Sam"),
         grudge_lines="\n".join(map(grudge_line, GRUDGE_LINES)),
         deep_losses="\n".join(map(deep_loss, DEEP_LOSS_LINES)),
-        sue_hint=sue_hint("Alex", "Sam"),
         play_win=play_result(FETCH_WIN, 10, 110, 300),
         play_loss=play_result(TOO_SLOW, -3, 97, 300),
         riddle_start=riddle_start(RIDDLES[0][0]),
@@ -1042,19 +521,8 @@ def sample_messages() -> dict[str, str]:
             killers=[killer_item(1, "Alex", 2)],
             asleep=42,
         ),
-        hp_line=hp_line("Sam", 62, 100) + "\n" + hp_line("Alex", 0, 100),
-        attack_hit=attack_text("Sam", "Alex", 14),
-        attack_miss=attack_text("Sam", "Alex", 0),
-        attack_crit=attack_text("Sam", "Alex", 28, crit=True, poison=True),
-        attack_poison=attack_text("Sam", "Alex", 9, poison=True),
-        poison_text=poison_text("Alex", 3),
-        loser_lines="\n".join(loser_text(t) for t in LOSER_LINES).format(name="Alex"),
-        duel_winner=duel_winner("Sam"),
-        rivalry_text=rivalry_text("Sam", "Alex", 3, 1),
         profile_text=profile_text(
             "Sam",
-            duels="Wins 3, Losses 1",
-            rivalries=[rivalry_item("<@2>", 3, 1, "won")],
             court="NOT GUILTY 0, GUILTY 2, GUILTY DEATH PENALTY 0",
             death_marks=0,
             capy_kills=1,
@@ -1068,25 +536,14 @@ def sample_messages() -> dict[str, str]:
             ],
             "https://discord.com/oauth2/authorize?client_id=1&scope=bot",
         ),
-        duel_busy=duel_busy("Alex"),
         claim_length=claim_length(300),
         case_open=case_open("Alex"),
-        court_open=court_open("Alex", "Sam", "Alex ate my pizza.", 52.5),
-        court_broke=COURT_BROKE,
-        court_fee=court_fee("Sam", 52.5),
-        court_loser_pays=court_loser_pays("Sam", "Alex", 99.75),
-        court_refund=court_refund("Sam", "Alex", (210, 180.5), fee=52.5),
+        court_open=court_open("Alex", "Sam", "Alex ate my pizza."),
         defend_length=defend_length(300),
         verdict_text=verdict_text(
             "GUILTY", "no proof of a good reason. *sinks into the hot spring.*"
         ),
         death_text=death_text("The court sends Alex into a giant pudding. Splat."),
-        court_evidence=court_evidence("<:capy:12>", 3, 101.25, 7, 1793790876),
-        court_seizure=court_seizure(
-            "<:capy:12>", "Alex", "Sam", shares=3, price=99.5, cash=298.5
-        ),
-        court_fine=court_fine("Alex", "Sam", 120.5, death=False),
-        court_death_fine=court_fine("Alex", "Sam", 600, death=True),
         award_length=award_length(100),
         award_given=award_given("Alex", "Best Nap"),
         aura_meter=aura_meter("Alex", 4),
@@ -1106,89 +563,5 @@ def sample_messages() -> dict[str, str]:
         aura_empty=aura_board([]),
         museum_board=museum_board([museum_item(1, "a melon", "<@2>", 9, "2026-11-04")]),
         museum_empty=museum_board([]),
-        market_no_cash=market_no_cash(250.5, 120),
-        market_no_shares=market_no_shares(2),
-        market_buy=market_trade(":capy:", 3, 101.25, 696.25, sell=False),
-        market_sell=market_trade(":capy:", 3, 99.5, 994.75, sell=True),
-        market_board=market_board(
-            market_line(INDEX_NAME, "▁▃▅█", 101.5, 0.01),
-            [market_line(":capy:", "▁▃▅█", 120.5, 0.123)],
-            (
-                [market_event(":capy:", 2.5), market_event(":duck:", -0.9)],
-                [rich_item(1, "<@2>", 1200)],
-            ),
-        ),
-        forbes=forbes_board([rich_item(1, "<@2>", 1200), rich_item(2, "<@3>", 900)]),
-        forbes_empty=forbes_board([]),
-        market_frame=market_board(market_line(INDEX_NAME, "▄", 100, 0), [], None),
-        market_empty_tail=market_board(
-            market_line(INDEX_NAME, "▄", 100, 0), [], ([], [])
-        ),
-        portfolio=portfolio(
-            "Alex",
-            [
-                portfolio_item(":capy:", 3, 101.25),
-                short_item(":duck:", 2, 90, 300, 320),
-            ],
-            cash=696.25,
-            stocks=303.75,
-            bets=50,
-            shorts=120,
-            bids=240,
-            profit=50,
-        ),
-        portfolio_empty=portfolio(
-            "Alex", [], cash=1000, stocks=0, bets=0, shorts=0, bids=0, profit=0
-        ),
-        short_no_cash=short_no_cash(450, 120),
-        short_too_many=short_too_many(2),
-        short_opened=short_opened(":capy:", 3, 100, 450, 550),
-        short_covered=short_covered(":capy:", 3, 80, 210, 760),
-        margin_win=margin_call("<@2>", ":capy:", 3, 140, 30),
-        margin_loss=margin_call("<@2>", ":capy:", 3, 400, -750),
-        bid_no_cash=bid_no_cash(600, 120),
-        bid_placed=bid_placed(":capy:", 5, 120, 400),
-        ipo_opened=ipo_opened(":capy:", 100, 60),
-        ipo_closed=ipo_closed(":capy:", 115.5, 100, 3),
-        ipo_no_bids=ipo_closed(":capy:", 100, 0, 0),
-        kalshi_list=kalshi_list(
-            [kalshi_item("KXBTC-25", "Bitcoin above 100k?", 0.42, 0.6)]
-        ),
-        kalshi_none=kalshi_list([]),
-        bet_too_small=bet_too_small(0.42),
-        bet_no_cash=bet_no_cash(420, 100),
-        bet_placed=bet_placed(100, "yes", "KXBTC-25", 0.42, 958),
-        bet_list=bet_list("Alex", [bet_item("KXBTC-25", "yes", 100, 0.42, 0.5)]),
-        bet_list_empty=bet_list("Alex", []),
-        bet_win=bet_result("<@2>", "KXBTC-25", "yes", "yes", 100),
-        bet_loss=bet_result("<@2>", "KXBTC-25", "no", "yes", 0),
-        bet_void=bet_result("<@2>", "KXBTC-25", "void", "yes", 42),
-        future_hp=future_hp(300),
-        predict_no_cash=predict_no_cash(420, 100),
-        predict_list=predict_list(
-            [predict_item(3, "will sam finish the project", 0.62, 0.38, 1793790904)]
-        ),
-        predict_empty=predict_list([]),
-        futures_open=futures_open(
-            [predict_item(4, future_hp(300), 0.5, 0.5, 1793790904)]
-        ),
-        trade_done=trade_done(3, "yes", 166.36, 100, 0.7, cash=900),
-        proposed=proposed(3, "will sam finish the project", 1793790904),
-        predict_case=predict_case(3, "will sam finish the project"),
-        evidence_pick=evidence_pick([3, 4]),
-        evidence_length=evidence_length(300),
-        position_list=position_list([position_item(3, "yes", 166.36, 0.6, 0.7)]),
-        position_empty=position_list([]),
-        predict_win=predict_result(
-            3,
-            "will sam finish the project",
-            "yes",
-            "sam sent the zip.",
-            [("<@2>", 166.36)],
-        ),
-        predict_void=predict_result(
-            3, "will sam finish the project", "void", JUDGE_ASLEEP_VOID, [("<@2>", 100)]
-        ),
-        predict_none=predict_result(4, FUTURE_FAINT, "no", "", []),
     )
     return samples

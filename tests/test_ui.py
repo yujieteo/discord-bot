@@ -132,7 +132,7 @@ def test_components_do_nothing_in_a_blocked_channel(
             [f"- {n}" for n in range(15)],
             ui.OTHER,
             actions=[menus.PLAY, menus.GIVE],
-            choices=[menus.trade(n, "q") for n in range(15)],
+            choices=[menus.sue(n) for n in range(15)],
         )
         found, response = interaction(OTHER, bot, Sent(OTHER))
         assert not await view.interaction_check(found)
@@ -194,16 +194,16 @@ def test_a_form_adds_its_fields_to_the_command(
 
     async def make() -> Response:
         found, response = interaction(ALL_BOTS)
-        button = controls(ui.card("x", ui.MARKET, actions=[menus.BUY]))[0]
+        button = controls(ui.card("x", ui.CAPY, actions=[menus.GIVE]))[0]
         await button.callback(found)
         form = cast("ui.Form", response.calls[0][1])
-        for text, value in zip(form.inputs, (" :capy: ", "3"), strict=True):
+        for text, value in zip(form.inputs, (" a big watermelon ",), strict=True):
             text._value = value  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
         await form.on_submit(found)
         return response
 
     assert run(make).calls[0][0] == "modal"
-    assert sent == ["buy :capy: 3"]
+    assert sent == ["givecapy a big watermelon"]
 
 
 def test_timeout_removes_the_controls_and_keeps_the_text() -> None:
@@ -257,9 +257,11 @@ def test_the_fullest_card_stays_inside_the_discord_limits() -> None:
         return ui.paged(
             render,
             [f"- {long}" for _ in range(30)],
-            ui.MARKET,
-            actions=[menus.BUY, menus.SELL, menus.SHORT, menus.COVER, menus.FORBES],
-            choices=[menus.bet("T" * 30, long) for _ in range(30)],
+            ui.CAPY,
+            actions=[menus.GIVE, menus.PLAY, menus.WANTS, menus.MUSEUM, menus.DEFEND],
+            choices=[
+                ui.Action(long, "court", (ui.Field("Claim", long),)) for _ in range(30)
+            ],
         )
 
     view = run(make)

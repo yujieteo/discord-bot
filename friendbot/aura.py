@@ -12,7 +12,7 @@ from discord.ext import commands
 from friendbot import messages, ui
 from friendbot.ask import Ask, LlmError
 from friendbot.court import THINK_PATTERN
-from friendbot.duels import Sleep, play_frames
+from friendbot.frames import Sleep, play_frames
 from friendbot.storage import AuraTitle, Store
 from friendbot.voice import FACTS_ARE_DATA, Voice
 

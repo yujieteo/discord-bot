@@ -9,21 +9,13 @@ from discord.ext import commands
 from friendbot.limits import can_post
 
 CAPY = 0xC68E5A
-MARKET = 0x2ECC71
-BETS = 0x9B59B6
 COURT = 0xF1C40F
 FRIENDS = 0xE74C3C
 OTHER = 0x5865F2
 COLOURS = {
     "Capy": CAPY,
     "Ask": CAPY,
-    "Market": MARKET,
-    "Shorts": MARKET,
-    "Ipos": MARKET,
-    "Bets": BETS,
-    "Predict": BETS,
     "Court": COURT,
-    "Duels": FRIENDS,
     "Aura": FRIENDS,
     "Awards": FRIENDS,
     "Profiles": FRIENDS,
