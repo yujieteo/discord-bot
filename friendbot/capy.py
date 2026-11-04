@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass
 
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from friendbot import messages
 from friendbot.ask import DISCORD_STYLE, Ask, LlmError
@@ -18,6 +18,7 @@ from friendbot.caprules import (
     level_name,
     max_hp,
     mood,
+    next_beg,
     play_hp,
     scale,
 )
@@ -32,6 +33,7 @@ GIFT_TOKENS = 200
 TOP_FEEDERS = 5
 RECENT_EVENTS = 3
 HUNGRY_HP = 40
+BEG_MINUTES = 5
 
 GIFT_PROMPT = (
     "You are capyslop, a calm and derpy capybara in a fun Discord server. "
@@ -177,6 +179,38 @@ class Capy(commands.Cog):
         self.ask = ask
         self.players: set[tuple[int, int]] = set()
 
+    async def cog_load(self) -> None:
+        self.beg_loop.start()
+
+    async def cog_unload(self) -> None:
+        self.beg_loop.cancel()
+
+    @tasks.loop(minutes=BEG_MINUTES)
+    async def beg_loop(self) -> None:
+        await self.send_begs(int(time.time()))
+
+    @beg_loop.before_loop
+    async def before_beg_loop(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def send_begs(self, now: int) -> None:
+        for guild, channel_id, beg in self.store.capy_begs():
+            state = self.store.capy_state(guild, now)
+            top = max_hp(state.level)
+            due = next_beg(state.hp, top, beg, now)
+            if due is None:
+                continue
+            self.store.capy_set_beg(guild, due)
+            channel = self.bot.get_channel(channel_id)
+            if not isinstance(channel, discord.abc.Messageable):
+                log.warning("No beg channel %s for guild %s", channel_id, guild)
+                continue
+            text = messages.beg(self.rng.choice(messages.BEGS), state.hp, top)
+            try:
+                await channel.send(text)
+            except discord.HTTPException:
+                log.exception("Beg failed in channel %s", channel_id)
+
     def snapshot(self, guild: int) -> Snapshot:
         return snapshot(self.store, guild, int(time.time()))
 
@@ -242,7 +276,9 @@ class Capy(commands.Cog):
             lines.append(messages.level_up(after, level_name(after)))
         return "\n".join(lines)
 
-    @commands.command(help="Give capy a gift.")
+    @commands.command(
+        help="Give capy a gift. Capy begs for food in this channel when hungry."
+    )
     @commands.guild_only()
     async def givecapy(
         self, ctx: commands.Context[commands.Bot], *, gift: str = ""
@@ -260,6 +296,7 @@ class Capy(commands.Cog):
         async with ctx.typing():
             judgement = await self.judge(gift, wish)
         text = self.apply_gift(guild, ctx.author.id, gift, judgement)
+        self.store.capy_set_channel(guild, ctx.channel.id)
         await ctx.reply(text, allowed_mentions=none)
 
     @commands.command(help="Play a short game with capy.")

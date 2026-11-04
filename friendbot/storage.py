@@ -3,7 +3,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from friendbot.caprules import START_HP, clamp_hp, decay, level, max_hp
+from friendbot.caprules import (
+    START_HP,
+    Beg,
+    clamp_hp,
+    decay,
+    hungry,
+    level,
+    max_hp,
+)
 from friendbot.messages import WISHES
 
 SCHEMA = """
@@ -47,6 +55,12 @@ CREATE TABLE IF NOT EXISTS capy_log (
     kind TEXT NOT NULL,
     text TEXT NOT NULL,
     hp INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS capy_beg (
+    guild_id INTEGER PRIMARY KEY,
+    channel_id INTEGER NOT NULL,
+    last_beg INTEGER,
+    step INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -231,7 +245,37 @@ class Store:
             top = max_hp(level(self.capy_eaten(guild)))
             hp = clamp_hp(state.hp + event.hp, top)
             self.db.execute("UPDATE capy SET hp = ? WHERE guild_id = ?", (hp, guild))
+            if not hungry(hp, top):
+                self.db.execute(
+                    "UPDATE capy_beg SET last_beg = NULL, step = 0 WHERE guild_id = ?",
+                    (guild,),
+                )
         return hp
+
+    def capy_set_channel(self, guild: int, channel: int) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO capy_beg (guild_id, channel_id) VALUES (?, ?)"
+                " ON CONFLICT (guild_id)"
+                " DO UPDATE SET channel_id = excluded.channel_id",
+                (guild, channel),
+            )
+
+    def capy_begs(self) -> list[tuple[int, int, Beg]]:
+        rows = self.db.execute(
+            "SELECT guild_id, channel_id, last_beg, step FROM capy_beg"
+        ).fetchall()
+        return [
+            (int(r[0]), int(r[1]), Beg(None if r[2] is None else int(r[2]), int(r[3])))
+            for r in rows
+        ]
+
+    def capy_set_beg(self, guild: int, beg: Beg) -> None:
+        with self.db:
+            self.db.execute(
+                "UPDATE capy_beg SET last_beg = ?, step = ? WHERE guild_id = ?",
+                (beg.last, beg.step, guild),
+            )
 
     def capy_set_wish(self, guild: int, wish: str) -> None:
         with self.db:
