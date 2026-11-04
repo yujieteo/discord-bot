@@ -19,6 +19,7 @@ from friendbot.market import (
     index_mover,
     index_price,
     market_frames,
+    message_uses,
     movers,
     next_price,
     noise,
@@ -44,6 +45,26 @@ def test_price_follows_use_against_the_average() -> None:
     assert next_price(100, 0, 9, 1.0) < 100
     assert next_price(100, 4, 4, 1.1) == 110
     assert next_price(1.2, 0, 1000, 0.5) == MIN_PRICE
+    assert next_price(100, 19, 9, 1.0) == 200
+
+
+def test_a_pump_never_lowers_the_price() -> None:
+    rng = random.Random(1)
+    for _ in range(10000):
+        price = round(rng.uniform(1, 1000), 2)
+        average = rng.uniform(0, 50)
+        uses = int(average) + 1
+        drawn = noise(rng) * rng.uniform(0.1, 1.0)
+        pumped = next_price(price, uses, average, drawn)
+        assert pumped > price
+        assert next_price(price, uses + 5, average, drawn) > pumped
+
+
+def test_message_text_counts_server_emojis_up_to_5() -> None:
+    text = "<:capy:12> <a:dance:13> <:capy:12> <:other:99> hi"
+    assert message_uses(text, {12, 13}) == {12: 2, 13: 1}
+    assert message_uses("<:capy:12>" * 9, {12}) == {12: 5}
+    assert not message_uses(":capy: 12", {12})
 
 
 def test_tick_updates_once_per_tick_and_survives_restart(tmp_path: Path) -> None:

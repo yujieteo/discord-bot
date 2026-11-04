@@ -941,12 +941,12 @@ class Store:
                 [(guild, e, price) for e in emojis],
             )
 
-    def market_use(self, guild: int, emoji: int) -> None:
+    def market_use(self, guild: int, emoji: int, count: int = 1) -> None:
         with self.db:
             self.db.execute(
-                "UPDATE market_stocks SET uses = uses + 1"
+                "UPDATE market_stocks SET uses = uses + ?"
                 " WHERE guild_id = ? AND emoji_id = ?",
-                (guild, emoji),
+                (count, guild, emoji),
             )
 
     def market_stocks(self, guild: int) -> dict[int, Stock]:

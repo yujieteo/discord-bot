@@ -2,6 +2,8 @@ import asyncio
 import logging
 import math
 import random
+import re
+from collections import Counter
 from dataclasses import dataclass
 
 import discord
@@ -17,7 +19,10 @@ log = logging.getLogger(__name__)
 
 START_PRICE = 100.0
 MIN_PRICE = 1.0
-DEMAND = 0.3
+DEMAND = 1.0
+MESSAGE_USES = 5
+CENT = 0.01
+EMOJI_TAG = re.compile(r"<a?:\w+:(\d+)>")
 TICK_SECONDS = 900
 YEAR_SECONDS = 365 * 24 * 3600
 DRIFT = 0.07
@@ -58,7 +63,15 @@ class Trade:
 
 def next_price(price: float, uses: int, average: float, noise: float) -> float:
     demand = ((uses + 1) / (average + 1)) ** DEMAND
-    return max(MIN_PRICE, round(price * demand * noise, 2))
+    new = price * demand * noise
+    if uses > average:
+        new = max(price * demand * max(noise, 1.0), price + CENT)
+    return max(MIN_PRICE, round(new, 2))
+
+
+def message_uses(text: str, emojis: set[int]) -> Counter[int]:
+    found = [int(tag) for tag in EMOJI_TAG.findall(text)]
+    return Counter([emoji for emoji in found if emoji in emojis][:MESSAGE_USES])
 
 
 def noise(rng: random.Random) -> float:
@@ -285,6 +298,18 @@ class Market(commands.Cog):
         self.store.market_add_stocks(guild.id, [payload.emoji.id], START_PRICE)
         self.store.market_use(guild.id, payload.emoji.id)
         record_reaction(self.store, guild.id, payload.user_id, payload.emoji.id, now())
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        guild = message.guild
+        if guild is None or message.author.bot or not EMOJI_TAG.search(message.content):
+            return
+        uses = message_uses(message.content, {e.id for e in guild.emojis})
+        if not uses:
+            return
+        self.store.market_add_stocks(guild.id, list(uses), START_PRICE)
+        for emoji, count in uses.items():
+            self.store.market_use(guild.id, emoji, count)
 
     async def run_trade(
         self, ctx: commands.Context[commands.Bot], emoji: str, count: str, *, sell: bool
