@@ -17,6 +17,7 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 - `?award @friend <award name>`: give an award. `?unaward @friend <award name>`: the sender removes their own award, the owner removes any.
 - `?duel @friend`: immediate duel, scores 1-100. Self-duels and bots are rejected.
 - `?profile @friend`: awards, wins, losses and draws.
+- `?ask <text>`: chat with capyslop, a capybara, through a local LLM at `LLM_URL` (default `http://127.0.0.1:8080`, llama.cpp `llama-server`). Reply to a capyslop answer to continue (up to 6 messages, nothing stored). One question runs at a time; waiting ones get a ⏳ reaction.
 
 ## Setup notes
 

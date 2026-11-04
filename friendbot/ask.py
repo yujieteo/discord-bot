@@ -1,0 +1,154 @@
+import asyncio
+import logging
+import os
+from collections.abc import Sequence
+from http import HTTPStatus
+from typing import Any
+
+import aiohttp
+import discord
+from discord.ext import commands
+
+DEFAULT_LLM_URL = "http://127.0.0.1:8080"
+MAX_TOKENS = 120
+MAX_CHAIN = 6
+DISCORD_LIMIT = 2000
+TIMEOUT_SECONDS = 120
+WAIT_EMOJI = "\N{HOURGLASS WITH FLOWING SAND}"
+ASLEEP_REPLY = "capy brain asleep. try later."
+EMPTY_REPLY = "capy hear nothing. ask something?"
+
+PERSONA = (
+    "You are capyslop, a capybara in a Discord server. "
+    "You are calm, unbothered and friendly. You are a little derpy. "
+    "Reply in very short, simple words, one or two short sentences. "
+    "Say things like 'chill', 'splish' and 'nom'. "
+    "Keep every reply safe for work. Never ping anyone."
+)
+
+log = logging.getLogger(__name__)
+
+
+class LlmError(Exception):
+    pass
+
+
+def llm_url() -> str:
+    return os.environ.get("LLM_URL", DEFAULT_LLM_URL).rstrip("/")
+
+
+def cut_reply(text: str, limit: int = DISCORD_LIMIT) -> str:
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "\N{HORIZONTAL ELLIPSIS}"
+
+
+def build_messages(chain: Sequence[tuple[bool, str]]) -> list[dict[str, str]]:
+    messages = [{"role": "system", "content": PERSONA}]
+    for is_bot, text in chain[-MAX_CHAIN:]:
+        role = "assistant" if is_bot else "user"
+        if messages[-1]["role"] == role:
+            messages[-1]["content"] += "\n" + text
+        else:
+            messages.append({"role": role, "content": text})
+    return messages
+
+
+async def request_reply(
+    session: aiohttp.ClientSession, url: str, messages: list[dict[str, str]]
+) -> str:
+    payload = {"messages": messages, "max_tokens": MAX_TOKENS, "stream": False}
+    try:
+        async with session.post(f"{url}/v1/chat/completions", json=payload) as resp:
+            if resp.status != HTTPStatus.OK:
+                msg = f"LLM server returned HTTP {resp.status}"
+                raise LlmError(msg)
+            data: Any = await resp.json()
+        content = str(data["choices"][0]["message"]["content"]).strip()
+    except (aiohttp.ClientError, TimeoutError, KeyError, IndexError, TypeError) as e:
+        msg = f"LLM request failed: {e!r}"
+        raise LlmError(msg) from e
+    if not content:
+        msg = "LLM returned an empty reply"
+        raise LlmError(msg)
+    return content
+
+
+def strip_command(text: str, prefix: str = "?ask") -> str:
+    if text.lower().startswith(prefix):
+        return text[len(prefix) :].strip()
+    return text.strip()
+
+
+async def walk_chain(
+    message: discord.Message, bot_user: discord.abc.User
+) -> list[tuple[bool, str]]:
+    turns: list[tuple[bool, str]] = []
+    current = message
+    while len(turns) < MAX_CHAIN:
+        is_bot = current.author.id == bot_user.id
+        text = current.content if is_bot else strip_command(current.content)
+        if text:
+            turns.append((is_bot, text))
+        ref = current.reference
+        if ref is None or ref.message_id is None:
+            break
+        parent = ref.resolved
+        if not isinstance(parent, discord.Message):
+            try:
+                parent = await current.channel.fetch_message(ref.message_id)
+            except discord.HTTPException:
+                break
+        current = parent
+    turns.reverse()
+    return turns
+
+
+class Ask(commands.Cog):
+    def __init__(self, url: str | None = None) -> None:
+        self.url = url or llm_url()
+        self.lock = asyncio.Lock()
+        self.session: aiohttp.ClientSession | None = None
+
+    async def cog_unload(self) -> None:
+        if self.session:
+            await self.session.close()
+
+    def client(self) -> aiohttp.ClientSession:
+        if self.session is None:
+            timeout = aiohttp.ClientTimeout(total=TIMEOUT_SECONDS)
+            self.session = aiohttp.ClientSession(timeout=timeout)
+        return self.session
+
+    @commands.command()
+    async def ask(self, ctx: commands.Context[commands.Bot], *, text: str = "") -> None:
+        none = discord.AllowedMentions.none()
+        if not text.strip():
+            await ctx.reply(EMPTY_REPLY, allowed_mentions=none)
+            return
+        waiting = self.lock.locked()
+        if waiting:
+            await ctx.message.add_reaction(WAIT_EMOJI)
+        try:
+            async with self.lock:
+                if waiting:
+                    await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
+                    waiting = False
+                reply = await self.answer(ctx)
+        finally:
+            if waiting:
+                await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
+        await ctx.reply(reply, allowed_mentions=none)
+
+    async def answer(self, ctx: commands.Context[commands.Bot]) -> str:
+        async with ctx.typing():
+            chain = await walk_chain(ctx.message, ctx.me)
+            try:
+                reply = await request_reply(
+                    self.client(), self.url, build_messages(chain)
+                )
+            except LlmError:
+                log.exception("LLM request failed")
+                return ASLEEP_REPLY
+        return cut_reply(reply)
