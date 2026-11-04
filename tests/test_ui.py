@@ -271,5 +271,5 @@ def test_the_fullest_card_stays_inside_the_discord_limits() -> None:
         for item in controls(view):
             if isinstance(item, discord.ui.Button):
                 assert len(str(item.label)) <= 80
-            else:
+            elif isinstance(item, ui.PickMenu):
                 assert all(len(o.label) <= 100 for o in item.options)
