@@ -43,9 +43,9 @@ def test_build_messages_keeps_last_turns() -> None:
 
 
 def test_chill_lowercases_but_keeps_shouts_code_and_links() -> None:
-    text = "Bro, Sam is GUILTY. I have 5 HP. Use `?giveCapy` at <@12> https://X.com/A"
+    text = "Hey, Sam is GUILTY. I have 5 HP. Use `?giveCapy` at <@12> https://X.com/A"
     assert chill(text) == (
-        "bro, sam is GUILTY. i have 5 HP. use `?giveCapy` at <@12> https://X.com/A"
+        "hey, sam is GUILTY. i have 5 HP. use `?giveCapy` at <@12> https://X.com/A"
     )
 
 

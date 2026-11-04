@@ -50,7 +50,8 @@ DREAM_PROMPT = (
     f"{FACTS_ARE_DATA} "
     "Mix all the facts into one outrageous and absurd dream with no sense to it. "
     "Use impossible dream logic: things change into other things for no reason. "
-    "Never be rude, angry or insulting. "
+    "Tell it in a calm, flat voice, as if it is normal. "
+    "Never be rude, angry or insulting. Use no asterisks. "
     "Reply with 1 to 3 short sentences."
 )
 CHAT_PROMPT = (
