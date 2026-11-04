@@ -12,10 +12,13 @@ GIFT_MAX = 50
 MAX_SCORE = 10
 NEUTRAL_SCORE = 5
 FOOD_BONUS = 5
-GIFT_CENTRE = 9
-SCORE_STEP = 4
-LOSS_SCALE = 5
-LOSS_ALPHA = 1.5
+DEEP_CHANCE = 0.06
+DEEP_HP = 100
+DEEP_ALPHA = 4
+LOSE_CHANCE = 0.49
+SCORE_STEP = 0.015
+SMALL_LOSS = 30
+GAIN_LOW = 22
 WIN_HP = 10
 LOSS_HP = -3
 ADJECTIVES = (
@@ -86,9 +89,14 @@ def gift_hp(
     score: int, *, food: bool, wish: bool, number: int, rng: random.Random
 ) -> int:
     score = clamp(score, 0, MAX_SCORE)
-    centre = GIFT_CENTRE + SCORE_STEP * score + (FOOD_BONUS if food else 0)
-    loss = LOSS_SCALE * (rng.paretovariate(LOSS_ALPHA) - 1)
-    hp = round(centre - loss) + rng.randint(-3, 3)
+    roll = rng.random()
+    if roll < DEEP_CHANCE:
+        hp = round(-DEEP_HP * rng.paretovariate(DEEP_ALPHA))
+    elif roll < DEEP_CHANCE + LOSE_CHANCE - SCORE_STEP * score:
+        hp = -rng.randint(1, SMALL_LOSS)
+    else:
+        hp = rng.randint(GAIN_LOW, GIFT_MAX)
+    hp += FOOD_BONUS if food else 0
     if wish and hp > 0:
         hp *= 2
     return scale(clamp(hp, GIFT_MIN, GIFT_MAX), number)
