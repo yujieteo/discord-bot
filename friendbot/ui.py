@@ -1,6 +1,6 @@
 import copy
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import discord
@@ -14,6 +14,20 @@ BETS = 0x9B59B6
 COURT = 0xF1C40F
 FRIENDS = 0xE74C3C
 OTHER = 0x5865F2
+COLOURS = {
+    "Capy": CAPY,
+    "Ask": CAPY,
+    "Market": MARKET,
+    "Shorts": MARKET,
+    "Ipos": MARKET,
+    "Bets": BETS,
+    "Predict": BETS,
+    "Court": COURT,
+    "Duels": FRIENDS,
+    "Aura": FRIENDS,
+    "Awards": FRIENDS,
+    "Profiles": FRIENDS,
+}
 PAGE_ITEMS = 10
 PAGE_TEXT = 3800
 TIMEOUT = 300.0
@@ -40,15 +54,6 @@ class Action:
     main: bool = False
 
 
-@dataclass(frozen=True)
-class Board:
-    head: str
-    items: Sequence[str]
-    empty: str
-    tail: str = ""
-    choices: Sequence[Action] = field(default_factory=list[Action])
-
-
 def split_text(text: str, limit: int = PAGE_TEXT) -> list[str]:
     pages: list[str] = []
     page: list[str] = []
@@ -63,16 +68,9 @@ def split_text(text: str, limit: int = PAGE_TEXT) -> list[str]:
     return pages
 
 
-def board_pages(board: Board) -> tuple[list[str], list[list[Action]]]:
-    items = list(board.items) or [board.empty]
-    pages: list[str] = []
-    picks: list[list[Action]] = []
-    for start in range(0, len(items), PAGE_ITEMS):
-        chunk = items[start : start + PAGE_ITEMS]
-        text = "\n".join(p for p in (board.head, *chunk, board.tail) if p)
-        pages.append(text[:PAGE_TEXT])
-        picks.append(list(board.choices[start : start + PAGE_ITEMS]))
-    return pages, picks
+def chunks[T](items: Sequence[T], size: int = PAGE_ITEMS) -> list[list[T]]:
+    found = [list(items[n : n + size]) for n in range(0, len(items), size)]
+    return found or [[]]
 
 
 def text_of(message: discord.Message) -> str:
@@ -107,7 +105,7 @@ class Form(discord.ui.Modal):
     def __init__(self, action: Action) -> None:
         super().__init__(title=action.label[:LABEL], timeout=TIMEOUT)
         self.command = action.command
-        self.inputs = [
+        self.inputs: list[discord.ui.TextInput[Form]] = [
             discord.ui.TextInput(
                 label=f.label[:LABEL],
                 placeholder=f.hint[:OPTION] or None,
@@ -189,7 +187,6 @@ class Card(discord.ui.LayoutView):
         pages: Sequence[str],
         colour: int,
         *,
-        hint: str = "",
         actions: Sequence[Action] = (),
         picks: Sequence[Sequence[Action]] = (),
         pick: str = "Pick one",
@@ -201,7 +198,6 @@ class Card(discord.ui.LayoutView):
         self.pages = list(pages) or [""]
         self.colour = colour
         self.colours = list(colours)
-        self.hint = hint
         self.actions = list(actions)
         self.picks = [list(p) for p in picks]
         self.pick = pick
@@ -216,10 +212,9 @@ class Card(discord.ui.LayoutView):
         return self.pages[self.page]
 
     def footer(self) -> str:
-        parts = [self.hint] if self.hint else []
-        if len(self.pages) > 1:
-            parts.append(f"Page {self.page + 1} of {len(self.pages)}")
-        return "-# " + " · ".join(parts) if parts else ""
+        if len(self.pages) < 2:  # noqa: PLR2004
+            return ""
+        return f"-# Page {self.page + 1} of {len(self.pages)}"
 
     def rows(self) -> list[discord.ui.ActionRow["Card"]]:
         if self.closed:
@@ -279,19 +274,37 @@ class Card(discord.ui.LayoutView):
             return
 
 
-def card(  # noqa: PLR0913
-    text: str,
+def colour_of(command: commands.Command[Any, ..., Any] | None) -> int:
+    cog = None if command is None else command.cog_name
+    return COLOURS.get(cog or "", OTHER)
+
+
+def card(text: str, colour: int, *, actions: Sequence[Action] = ()) -> Card:
+    return Card(split_text(text), colour, actions=actions)
+
+
+def paged(  # noqa: PLR0913
+    render: Callable[[list[str]], str],
+    items: Sequence[str],
     colour: int,
     *,
-    hint: str = "",
     actions: Sequence[Action] = (),
-    board: Board | None = None,
+    choices: Sequence[Action] = (),
     pick: str = "Pick one",
 ) -> Card:
-    if board is None:
-        return Card(split_text(text), colour, hint=hint, actions=actions)
-    pages, picks = board_pages(board)
-    return Card(pages, colour, hint=hint, actions=actions, picks=picks, pick=pick)
+    pages = [render(chunk) for chunk in chunks(items)]
+    picks = chunks(choices) if choices else []
+    return Card(pages, colour, actions=actions, picks=picks, pick=pick)
+
+
+def frames(
+    texts: Sequence[str], colour: int, actions: Sequence[Action] = ()
+) -> list[Card]:
+    last = len(texts) - 1
+    return [
+        card(t, colour, actions=actions if n == last else ())
+        for n, t in enumerate(texts)
+    ]
 
 
 async def show(ctx: commands.Context[Any], view: Card, *, reply: bool = True) -> None:

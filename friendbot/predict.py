@@ -1,13 +1,14 @@
 import logging
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
 import discord
 from discord.ext import commands, tasks
 
-from friendbot import messages, ui
+from friendbot import menus, messages, ui
 from friendbot.ask import DISCORD_STYLE, Ask, LlmError, chill
 from friendbot.caprules import WAKE_HP, scale
 from friendbot.court import THINK_PATTERN
@@ -282,13 +283,16 @@ class Predict(commands.Cog):
     async def cog_unload(self) -> None:
         self.predict_loop.cancel()
 
-    async def post(self, channel_id: int, text: str) -> None:
+    async def post(
+        self, channel_id: int, text: str, actions: Sequence[ui.Action] = ()
+    ) -> None:
         channel = self.bot.get_channel(channel_id)
         if not isinstance(channel, discord.abc.Messageable):
             log.warning("No market channel %s", channel_id)
             return
+        view = ui.card(text, ui.BETS, actions=actions)
         try:
-            await channel.send(view=ui.card(text, ui.BETS))
+            view.message = await channel.send(view=view)
         except discord.HTTPException:
             log.exception("Market post failed in channel %s", channel_id)
 
@@ -304,12 +308,11 @@ class Predict(commands.Cog):
         for guild, channel, _ in self.store.capy_begs():
             opened = open_futures(self.store, guild, channel, at)
             if opened:
-                items = [
-                    market_item(m)
-                    for i in opened
-                    if (m := self.store.predict_market(guild, i))
+                found = [
+                    m for i in opened if (m := self.store.predict_market(guild, i))
                 ]
-                await self.post(channel, messages.futures_open(items))
+                items = [market_item(m) for m in found]
+                await self.post(channel, messages.futures_open(items), [menus.MARKETS])
         for market in self.store.predict_unsettled():
             await self.step(market, at)
 
@@ -324,7 +327,7 @@ class Predict(commands.Cog):
         if market.case_ends is None:
             self.store.predict_start_case(market.id, at + CASE_SECONDS)
             text = messages.predict_case(market.id, market.question)
-            await self.post(market.channel, text)
+            await self.post(market.channel, text, [menus.evidence(market.id)])
             return
         if at >= market.case_ends:
             await self.finish(market, await self.judge(market), at)
@@ -384,12 +387,20 @@ class Predict(commands.Cog):
         if guild is None:
             return
         at = now()
-        items = [
-            market_item(m)
+        found = [
+            m
             for m in self.store.predict_unsettled(guild.id)
             if is_open(self.store, m, at)
         ]
-        await ctx.reply(view=ui.card(messages.predict_list(items), ui.BETS))
+        view = ui.paged(
+            messages.predict_list,
+            [market_item(m) for m in found],
+            ui.BETS,
+            actions=[menus.PROPOSE],
+            choices=[menus.trade(m.id, m.question) for m in found],
+            pick=messages.PICK_MARKET,
+        )
+        await ui.show(ctx, view)
 
     @commands.command(
         help="Buy shares in a server market with play CSD: ?trade <id> yes|no <CSD>."
@@ -460,9 +471,9 @@ class Predict(commands.Cog):
             opened=at,
             closes=closes,
         )
-        await ctx.reply(
-            view=ui.card(messages.proposed(market, question, closes), ui.BETS)
-        )
+        text = messages.proposed(market, question, closes)
+        view = ui.card(text, ui.BETS, actions=[menus.trade(market, question)])
+        await ui.show(ctx, view)
 
     @commands.command(
         help="Give evidence to an open market case: ?evidence [id] <text>."

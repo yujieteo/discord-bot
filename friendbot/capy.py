@@ -3,13 +3,14 @@ import logging
 import random
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import discord
 from discord.ext import commands, tasks
 
-from friendbot import messages, ui
+from friendbot import menus, messages, ui
 from friendbot.ask import COSY, DISCORD_STYLE, Ask, LlmError, chill
 from friendbot.capgames import Step, pick_game
 from friendbot.caprules import (
@@ -291,13 +292,19 @@ class Capy(commands.Cog):
     async def before_capy_loop(self) -> None:
         await self.bot.wait_until_ready()
 
-    async def post(self, channel_id: int | None, text: str) -> None:
+    async def post(
+        self,
+        channel_id: int | None,
+        text: str,
+        actions: Sequence[ui.Action] = (),
+    ) -> None:
         channel = None if channel_id is None else self.bot.get_channel(channel_id)
         if not isinstance(channel, discord.abc.Messageable):
             log.warning("No capy channel %s", channel_id)
             return
+        view = ui.card(text, ui.CAPY, actions=actions)
         try:
-            await channel.send(view=ui.card(text, ui.CAPY))
+            view.message = await channel.send(view=view)
         except discord.HTTPException:
             log.exception("Capy post failed in channel %s", channel_id)
 
@@ -310,7 +317,7 @@ class Capy(commands.Cog):
                 continue
             self.store.capy_set_beg(guild, due)
             text = messages.beg(self.rng.choice(messages.BEGS), state.hp, top)
-            await self.post(channel_id, text)
+            await self.post(channel_id, text, [menus.GIVE])
 
     async def send_faint_lines(self, now: int) -> None:
         for guild, _, _ in self.store.capy_begs():
@@ -326,8 +333,9 @@ class Capy(commands.Cog):
             for faint in self.store.capy_faints(guild, now, sue=True):
                 self.store.capy_mark_faint(faint.id, sue=True)
                 text = self.sue_text(faint, now)
-                if text is not None:
-                    await self.post(faint.channel_id, text)
+                if text is not None and faint.user_id is not None:
+                    actions = [menus.sue(faint.user_id)]
+                    await self.post(faint.channel_id, text, actions)
 
     async def send_dreams(self, now: int) -> None:
         for guild, _, _ in self.store.capy_begs():
@@ -385,18 +393,25 @@ class Capy(commands.Cog):
         return True
 
     async def reply_frames(
-        self, ctx: commands.Context[commands.Bot], frames: list[str], delay: float
+        self,
+        ctx: commands.Context[commands.Bot],
+        frames: list[str],
+        delay: float,
+        actions: Sequence[ui.Action] = (),
     ) -> None:
-        none = discord.AllowedMentions.none()
+        views = ui.frames(frames, ui.CAPY, actions)
         holder: list[discord.Message] = []
 
-        async def post(text: str) -> None:
-            holder.append(
-                await ctx.reply(view=ui.card(text, ui.CAPY), allowed_mentions=none)
-            )
+        async def post(_: str) -> None:
+            holder.append(await ctx.reply(view=views[0], allowed_mentions=ui.NONE))
+            views[0].message = holder[0]
 
-        async def edit(text: str) -> None:
-            await holder[0].edit(view=ui.card(text, ui.CAPY), allowed_mentions=none)
+        later = iter(views[1:])
+
+        async def edit(_: str) -> None:
+            view = next(later)
+            view.message = holder[0]
+            await holder[0].edit(view=view, allowed_mentions=ui.NONE)
 
         try:
             await play_frames(frames, post, edit, self.sleep, delay)
@@ -587,9 +602,8 @@ class Capy(commands.Cog):
         none = discord.AllowedMentions.none()
         gift = " ".join(gift.split())
         if not gift:
-            await ctx.reply(
-                view=ui.card(messages.CAPY_GIFT_USAGE, ui.CAPY), allowed_mentions=none
-            )
+            view = ui.card(messages.CAPY_GIFT_USAGE, ui.CAPY, actions=[menus.GIVE])
+            await ui.show(ctx, view)
             return
         if len(gift) > MAX_GIFT:
             await ctx.reply(
@@ -620,7 +634,7 @@ class Capy(commands.Cog):
                 words = await self.voice.last_words(gift, name, messages.LAST_WORDS)
                 frames[-1] += "\n" + messages.last_words(words)
         self.store.capy_set_channel(guild, ctx.channel.id)
-        await self.reply_frames(ctx, frames, SPIN_SECONDS)
+        await self.reply_frames(ctx, frames, SPIN_SECONDS, [menus.GIVE])
         if result.fainted:
             await self.dream_if_due(guild, int(time.time()))
 
@@ -646,11 +660,8 @@ class Capy(commands.Cog):
         change = play_hp(won=step.won, number=number)
         event = CapyEvent(ctx.author.id, "play", "won" if step.won else "lost", change)
         hp = self.store.capy_event(guild, event, now)
-        await ctx.send(
-            view=ui.card(
-                messages.play_result(step.text, change, hp, max_hp(number)), ui.CAPY
-            )
-        )
+        text = messages.play_result(step.text, change, hp, max_hp(number))
+        await ui.show(ctx, ui.card(text, ui.CAPY, actions=[menus.PLAY]), reply=False)
 
     async def run_game(self, ctx: commands.Context[commands.Bot]) -> Step:
         game = pick_game(self.rng)
@@ -689,18 +700,15 @@ class Capy(commands.Cog):
                 self.store.capy_museum(guild_id(ctx), MUSEUM_SIZE), 1
             )
         ]
-        await ctx.send(
-            view=ui.card(messages.museum_board(items), ui.CAPY),
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        view = ui.card(messages.museum_board(items), ui.CAPY, actions=[menus.GIVE])
+        await ui.show(ctx, view, reply=False)
 
     @commands.command(help="Show what capy wants now.")
     @commands.guild_only()
     async def wants(self, ctx: commands.Context[commands.Bot]) -> None:
         guild = guild_id(ctx)
-        await ctx.send(
-            view=ui.card(messages.capy_wants(self.snapshot(guild).wish), ui.CAPY)
-        )
+        text = messages.capy_wants(self.snapshot(guild).wish)
+        await ui.show(ctx, ui.card(text, ui.CAPY, actions=[menus.GIVE]), reply=False)
 
     @commands.command(
         help="Show the capy HP, level, XP, mood, top feeders and top killers."
@@ -723,8 +731,9 @@ class Capy(commands.Cog):
             )
         ]
         asleep = None if snap.wake is None else minutes_left(snap.wake, now)
-        await ctx.send(
-            view=ui.card(
+        await ui.show(
+            ctx,
+            ui.card(
                 messages.capy_board(
                     name=snap.name,
                     number=snap.level,
@@ -740,5 +749,7 @@ class Capy(commands.Cog):
                     asleep=asleep,
                 ),
                 ui.CAPY,
-            )
+                actions=[menus.GIVE, menus.PLAY, menus.WANTS, menus.MUSEUM],
+            ),
+            reply=False,
         )

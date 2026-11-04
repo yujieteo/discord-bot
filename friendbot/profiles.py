@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import discord
 from discord.ext import commands
 
-from friendbot import messages, ui
+from friendbot import menus, messages, ui
 from friendbot.court import DEATH, VERDICTS
 from friendbot.storage import Award, Record, Rivalry, Store
 
@@ -63,7 +63,8 @@ class Profiles(commands.Cog):
             self.store.verdicts_for(uid),
             self.store.capy_kills_for(uid, ctx.guild.id if ctx.guild else None),
         )
-        await ctx.send(
-            view=ui.card(format_profile(member.display_name, data), ui.FRIENDS),
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        actions = [menus.portfolio(uid)]
+        if uid != ctx.author.id and not member.bot:
+            actions = [menus.duel(uid), menus.sue(uid), *actions]
+        text = format_profile(member.display_name, data)
+        await ui.show(ctx, ui.card(text, ui.FRIENDS, actions=actions), reply=False)

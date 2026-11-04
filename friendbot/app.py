@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord.ext import commands
 
-from friendbot import messages, ui
+from friendbot import menus, messages, ui
 from friendbot.about import About
 from friendbot.ask import Ask
 from friendbot.aura import Aura
@@ -107,8 +107,13 @@ class FriendBot(commands.Bot):
         self, ctx: commands.Context[Any], error: commands.CommandError
     ) -> None:
         reply = error_reply(error)
+        command = ctx.command
         if reply:
-            await ctx.send(view=ui.card(reply, ui.OTHER))
+            actions = (
+                [] if command is None else [menus.help_for(command.qualified_name)]
+            )
+            view = ui.card(reply, ui.colour_of(command), actions=actions)
+            await ui.show(ctx, view, reply=False)
 
 
 def build_bot() -> FriendBot:

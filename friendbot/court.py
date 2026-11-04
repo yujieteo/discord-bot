@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import discord
 from discord.ext import commands
 
-from friendbot import messages, ui
+from friendbot import menus, messages, ui
 from friendbot.ask import COSY, DISCORD_STYLE, Ask, LlmError, chill
 from friendbot.fines import FINES, lawyer_fee, pump_case, sentence
 from friendbot.lint import Report, describe, polish
@@ -216,7 +216,9 @@ class Court(commands.Cog):
                 text += "\n" + messages.court_evidence(
                     name, pump.count, pump.price, pump.reactions, pump.bought_at
                 )
-            await ctx.send(view=ui.card(text, ui.COURT))
+            await ui.show(
+                ctx, ui.card(text, ui.COURT, actions=[menus.DEFEND]), reply=False
+            )
             try:
                 defence = await asyncio.wait_for(case.defence, DEFENCE_SECONDS)
             except TimeoutError:

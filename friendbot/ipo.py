@@ -1,11 +1,12 @@
 import logging
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import discord
 from discord.ext import commands, tasks
 
-from friendbot import messages, ui
+from friendbot import menus, messages, ui
 from friendbot.limits import can_post
 from friendbot.market import MIN_PRICE, START_PRICE, find_emoji, parse_count
 from friendbot.storage import Bid, Ipo, Store
@@ -100,12 +101,15 @@ class Ipos(commands.Cog):
     async def cog_unload(self) -> None:
         self.ipo_loop.cancel()
 
-    async def post(self, guild: discord.Guild, text: str) -> None:
+    async def post(
+        self, guild: discord.Guild, text: str, actions: Sequence[ui.Action] = ()
+    ) -> None:
         channel = news_channel(self.store, guild)
         if channel is None:
             return
+        view = ui.card(text, ui.MARKET, actions=actions)
         try:
-            await channel.send(view=ui.card(text, ui.MARKET))
+            view.message = await channel.send(view=view)
         except discord.HTTPException:
             log.exception("IPO post failed")
 
@@ -122,7 +126,7 @@ class Ipos(commands.Cog):
                 continue
             self.store.ipo_open(Ipo(guild.id, emoji.id, now() + IPO_SECONDS))
             text = messages.ipo_opened(str(emoji), IPO_SHARES, IPO_SECONDS // 60)
-            await self.post(guild, text)
+            await self.post(guild, text, [menus.bid(str(emoji))])
 
     @tasks.loop(minutes=LOOP_MINUTES)
     async def ipo_loop(self) -> None:

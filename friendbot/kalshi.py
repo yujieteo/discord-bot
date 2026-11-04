@@ -10,7 +10,7 @@ import aiohttp
 import discord
 from discord.ext import commands, tasks
 
-from friendbot import messages, ui
+from friendbot import menus, messages, ui
 from friendbot.storage import Bet, Store
 from friendbot.wallet import wallet
 
@@ -292,9 +292,14 @@ class Bets(commands.Cog):
             messages.kalshi_item(m.ticker, m.label, m.ask("yes"), m.ask("no"))
             for m in found
         ]
-        await ctx.reply(
-            view=ui.card(messages.kalshi_list(items), ui.BETS), allowed_mentions=none
+        view = ui.paged(
+            messages.kalshi_list,
+            items,
+            ui.BETS,
+            choices=[menus.bet(m.ticker, m.label) for m in found],
+            pick=messages.PICK_MARKET,
         )
+        await ui.show(ctx, view)
 
     @commands.command(
         help="Bet play CSD on a Kalshi market: ?bet <ticker> yes|no <CSD>."
@@ -365,7 +370,12 @@ class Bets(commands.Cog):
             messages.bet_item(b.ticker, b.side, b.count, b.price, b.mark)
             for b in self.store.open_bets(guild.id, who.id)
         ]
-        text = messages.bet_list(who.display_name, items)
-        if self.positions is not None:
-            text += "\n" + messages.position_list(self.positions(guild.id, who.id))
-        await ctx.reply(view=ui.card(text[:2000], ui.BETS), allowed_mentions=none)
+        positions = [] if self.positions is None else self.positions(guild.id, who.id)
+        if positions:
+            items += [messages.SERVER_MARKETS, *positions]
+
+        def render(chunk: list[str]) -> str:
+            return messages.bet_list(who.display_name, chunk)
+
+        actions = [menus.MARKETS, menus.portfolio(who.id)]
+        await ui.show(ctx, ui.paged(render, items, ui.BETS, actions=actions))

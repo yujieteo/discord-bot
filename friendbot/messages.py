@@ -752,7 +752,7 @@ def rich_item(rank: int, friend: str, total: float) -> str:
 def forbes_board(items: list[str]) -> str:
     head = [
         "## 💰 CSD Forbes 100",
-        "The 10 richest friends of this server (net worth).",
+        "The 100 richest friends of this server (net worth).",
     ]
     return "\n".join([*head, *(items or [NONE_YET])])
 
@@ -883,6 +883,8 @@ PROPOSE_USAGE = (
     " Example: `?propose will sam finish the project by friday`."
 )
 PROPOSE_PAST = "🔮 This date is in the past. Pick today or a later date."
+SERVER_MARKETS = "**Server markets**"
+PICK_MARKET = "Pick a market to trade"
 NO_MARKET_CASE = "⚖️ No market case is open in this server."
 FUTURE_FAINT = "capy faints in the next 24 h"
 A_FRIEND = "a friend"
@@ -969,7 +971,7 @@ def position_item(
 
 
 def position_list(items: list[str]) -> str:
-    return "\n".join(["**Server markets**", *(items or ["- No open shares."])])
+    return "\n".join([SERVER_MARKETS, *(items or ["- No open shares."])])
 
 
 def predict_result(
