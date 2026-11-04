@@ -7,9 +7,11 @@ from discord.ext import commands
 
 from friendbot import app, messages
 from friendbot.app import FriendBot
+from friendbot.help import OVERVIEW, help_card
 from friendbot.limits import ALL_BOTS, TEXACKERS
 from friendbot.lint import lint_text
 from friendbot.storage import Store
+from friendbot.ui import Card
 from tests.said import said
 from tests.test_limits import Spy, loaded_bot
 
@@ -107,3 +109,29 @@ def test_help_passes_goosemarklint(monkeypatch: pytest.MonkeyPatch) -> None:
 
     for text in [*overview, *one]:
         assert asyncio.run(errors(text)) == []
+
+
+def test_help_card_pages_through_each_topic_with_full_help(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bot = loaded_bot(monkeypatch)
+    found = [c for c in bot.walk_commands() if not c.hidden]
+
+    async def make() -> Card:
+        return help_card(found, bot.description)
+
+    view = asyncio.run(make())
+    assert view.topics[0] == OVERVIEW
+    assert len(view.pages) == len(view.topics) > 2
+    market = view.pages[view.topics.index("📈 Market")]
+    command = bot.get_command("buy")
+    assert command is not None
+    assert command.help
+    assert command.help in market
+
+    async def errors(text: str) -> list[str]:
+        report = await lint_text(text)
+        assert report is not None
+        return [f"{f.rule}: {f.message}" for f in report.errors]
+
+    assert [e for page in view.pages for e in asyncio.run(errors(page))] == []
