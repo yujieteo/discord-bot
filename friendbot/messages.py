@@ -749,6 +749,14 @@ def rich_item(rank: int, friend: str, total: float) -> str:
     return f"{rank}. {friend}: {csd(total)}"
 
 
+def forbes_board(items: list[str]) -> str:
+    head = [
+        "## 💰 CSD Forbes 100",
+        "The 10 richest friends of this server (net worth).",
+    ]
+    return "\n".join([*head, *(items or [NONE_YET])])
+
+
 def market_board(
     index: str, lines: list[str], tail: tuple[list[str], list[str]] | None
 ) -> str:
@@ -1117,6 +1125,8 @@ def sample_messages() -> dict[str, str]:
                 [rich_item(1, "<@2>", 1200)],
             ),
         ),
+        forbes=forbes_board([rich_item(1, "<@2>", 1200), rich_item(2, "<@3>", 900)]),
+        forbes_empty=forbes_board([]),
         market_frame=market_board(market_line(INDEX_NAME, "▄", 100, 0), [], None),
         market_empty_tail=market_board(
             market_line(INDEX_NAME, "▄", 100, 0), [], ([], [])

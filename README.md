@@ -68,6 +68,7 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 - `?buy <emoji|index> <count>` and `?sell <emoji|index> <count>`: trade shares at the current price. The emoji is the emoji itself or its name (`:capy:`). An unknown emoji, a count of 0 or less, a count that is not a number, a buy that costs more than your cash and a sale of more shares than you have get a short help line and change nothing.
 - `?portfolio [@friend]`: cash, shares with their value, shorts, IPO bids, open bets, net worth and profit. A bot gets a short help line.
 - `?market`: one message with the index and the 5 top movers (largest change from the last update), each with a text chart of the last 16 prices. The bot edits the message 3 times, each 1 s, and draws more of the chart each time. The last version adds the pumps and rug pulls of the last 24 h and the 3 richest friends by net worth.
+- `?forbes`: one message, the CSD Forbes 100 list. It shows the 10 richest friends of this server by net worth (the same net worth that court fines use), with rank, name and amount. With fewer than 10 wallets, it shows only those.
 
 - Market channel: the bot keeps the channel of the last `?market`, trade, short, cover, bid or margin call of each server in SQLite. IPO news goes there.
 

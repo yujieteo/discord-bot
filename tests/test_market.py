@@ -278,3 +278,29 @@ def test_commands_reject_bad_input_and_bots() -> None:
     run_command(cog, "portfolio", ctx, None)
     assert "Profit:** +0.00 CSD" in ctx.replies[-1]
     assert messages.PLAY_MONEY in ctx.replies[-1]
+
+
+def test_forbes_lists_the_10_richest_by_net_worth() -> None:
+    store = Store(":memory:")
+    cog = Market(cast("commands.Bot", None), store, random.Random(1))
+    for user in range(12):
+        wallet(store, 1, user, 0)
+        store.set_cash(1, user, 100.0 * user)
+    store.market_add_stocks(1, [CAPY], START_PRICE)
+    store.set_cash(1, 0, 3000.0)
+    trade(store, 1, 0, store.market_stocks(1)[CAPY], 20, sell=False, at=0)
+    ctx = Ctx(7)
+    run_command(cog, "forbes", ctx)
+    lines = ctx.replies[-1].split("\n")
+    assert "CSD Forbes 100" in lines[0]
+    assert lines[2].startswith("1. <@0>: ")
+    assert [line.split(" ")[1] for line in lines[2:]] == [
+        f"<@{u}>:" for u in (0, 11, 10, 9, 8, 7, 6, 5, 4, 3)
+    ]
+    small = Store(":memory:")
+    wallet(small, 1, 7, 0)
+    ctx = Ctx(7)
+    run_command(
+        Market(cast("commands.Bot", None), small, random.Random(1)), "forbes", ctx
+    )
+    assert len(ctx.replies[-1].split("\n")) == 3
