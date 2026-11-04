@@ -49,9 +49,9 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 ### CSD wallet (one per server)
 
 - CSD is play money. The label is 1 CSD = 1 USD, but you cannot change CSD into real money or prizes. `?help` and `?portfolio` say this.
-- The emoji market and Kalshi bets use the same wallet. The wallet is separate from capy: it has no HP, XP or capy link.
+- The emoji market, Kalshi bets and server markets use the same wallet. The wallet is separate from capy: it has no HP, XP or capy link.
 - Each friend starts with 1,000 CSD when the bot first reads their wallet. The salary is 200,000 CSD each year, paid for each full hour (200,000 / 8,760 = 22.83 CSD). The bot calculates the pay when it reads the wallet, so no loop is necessary and a restart keeps it. Cash, pay time and total pay are in SQLite.
-- Net worth is cash + shares at the current price + the value of shorts + cash locked in IPO bids + open bets at the current bid. Profit is net worth − (1,000 + all salary).
+- Net worth is cash + shares at the current price + the value of shorts + cash locked in IPO bids + open bets at the current bid + server market shares at the current price. Profit is net worth − (1,000 + all salary).
 
 ### Emoji market (one per server)
 
@@ -88,9 +88,20 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 - The bot reads the public market data of [Kalshi](https://kalshi.com) (`https://api.elections.kalshi.com/trade-api/v2`). This API needs no key. The bot makes no real trade on Kalshi.
 - `?kalshi <words>`: up to 5 open markets whose series title has all the words, with the yes and no ask prices. The bot keeps the series list for 6 h and each market for 1 min. Each request has a 20 s timeout.
 - `?bet <ticker> yes|no <CSD>`: buy whole contracts at the current yes or no ask price. A contract pays 1 CSD if it wins. An unknown ticker, a closed market, an amount less than 1 contract and a bet that costs more than your cash get a short line and change nothing.
-- `?bets [@friend]`: open bets with the count, the buy price and the current bid.
+- `?bets [@friend]`: open bets with the count, the buy price and the current bid, and below them the open server market shares.
 - A loop checks the open bets each 5 minutes and updates their current bid. When Kalshi settles a market, the bot pays 1 CSD for each winning contract and posts the result in the channel of the bet. A market with no yes or no result gives the cost back.
 - When Kalshi does not answer, `?kalshi` and `?bet` get a short line and the bot makes no bet. Tests use a fake API and never the network.
+
+### Server markets (one wallet per server)
+
+- A server market is a yes or no question about the server. A market maker (LMSR, liquidity 200 CSD) gives each market a yes price and a no price from 0.01 to 0.99, and the two prices add up to 1. So a friend can always trade, also in a small server. A winning share pays 1 CSD. The market maker is play money too and can lose at most 139 CSD in each market.
+- `?markets`: the open server markets with the id, question, prices and close time.
+- `?trade <id> yes|no <CSD>`: spend that CSD on yes or no shares at the market maker price. Each trade moves the price. A bad id, side or amount, a closed market and a trade that costs more than your cash get a short line and change nothing. There is no sale: you keep the shares until the market ends.
+- Capy futures: once each local day, in each server with a capy channel (the channel of the last gift), the 5-minute loop opens 2 markets and posts them: "capy faints in the next 24 h" (closes 24 h later) and "capy HP above N at midnight" (closes at the next local midnight). N is the current HP rounded to 1 significant digit (minimum 10, and the wake HP while capy sleeps). The bot settles them from its own data: a kill faint or a neglect faint ends the faint market YES at once (trading stops at the faint), else it ends NO at the close. The HP market reads the HP at the first loop after midnight. When the bot reads it more than 15 minutes late (for example after an outage), the market is VOID. There is no duel winner market, because a duel starts at once and has no time to trade before the fight.
+- `?propose <question> by <date>`: open a market that closes at the end of that local day. The date is `today`, `tomorrow`, a day name (the next one, today included) or `YYYY-MM-DD`. The friend who proposed it cannot trade it.
+- Case: at the close, the bot posts a case in the channel of the proposal. For 10 minutes, friends post `?evidence <text>` (`?evidence <id> <text>` when more than one case is open). Then the court judge (local model) rules `YES`, `NO` or `VOID` with one deadpan sentence. With no useful evidence, the ruling is `VOID`. When the model is down or its reply cannot be read twice, the ruling is `VOID`.
+- Settle: YES or NO pays 1 CSD for each winning share. VOID gives each friend the CSD they spent on that market. The bot posts the result with the winners.
+- Markets, shares, cases and evidence are in SQLite, so a restart keeps them and continues an open case.
 
 ## Message style (ASD-STE100)
 

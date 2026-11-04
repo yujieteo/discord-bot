@@ -17,6 +17,7 @@ from friendbot.duels import Duels
 from friendbot.ipo import Ipos
 from friendbot.kalshi import Bets, Kalshi
 from friendbot.market import Market
+from friendbot.predict import Predict, position_items
 from friendbot.profiles import Profiles
 from friendbot.shorts import Shorts
 from friendbot.storage import Store
@@ -76,7 +77,10 @@ class FriendBot(commands.Bot):
         await self.add_cog(Market(self, self.store, rng))
         await self.add_cog(Shorts(self, self.store))
         await self.add_cog(Ipos(self, self.store))
-        await self.add_cog(Bets(self, self.store, Kalshi()))
+        bets = Bets(self, self.store, Kalshi())
+        bets.positions = lambda guild, user: position_items(self.store, guild, user)
+        await self.add_cog(bets)
+        await self.add_cog(Predict(self, self.store, ask))
         await self.add_cog(About(self, capy.summary_for))
         await self.tree.sync()
 
