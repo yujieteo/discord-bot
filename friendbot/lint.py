@@ -17,6 +17,23 @@ IGNORED_PREFIXES = ("MD", "readme-", "skill-", "agents-")
 IGNORED_RULES = frozenset(
     {"llm-bold-label", "llm-heavy-bold", "llm-heading-emoji", "llm-summary-heading"}
 )
+MARKDOWN_RULES = frozenset(
+    {
+        "MD011",
+        "MD018",
+        "MD019",
+        "MD020",
+        "MD021",
+        "MD023",
+        "MD037",
+        "MD038",
+        "MD039",
+        "MD042",
+        "MD052",
+        "MD055",
+        "MD056",
+    }
+)
 FINDING = re.compile(r"^.+?:(\d+):(\d+): ([\w-]+): (warning: )?(.*)$")
 
 
@@ -50,11 +67,15 @@ def is_ignored(rule: str) -> bool:
     return rule in IGNORED_RULES or rule.startswith(IGNORED_PREFIXES)
 
 
-def parse_report(output: str) -> Report:
+def parse_report(output: str, *, markdown_only: bool = False) -> Report:
     findings: list[Finding] = []
     for raw in output.splitlines():
         match = FINDING.match(raw)
-        if match is None or is_ignored(match.group(3)):
+        if match is None:
+            continue
+        rule = match.group(3)
+        skip = rule not in MARKDOWN_RULES if markdown_only else is_ignored(rule)
+        if skip:
             continue
         line, column, rule, warning, message = match.groups()
         findings.append(Finding(int(line), int(column), rule, message, bool(warning)))
@@ -65,7 +86,9 @@ def describe(report: Report) -> str:
     return "\n".join(f"- {f.message}" for f in report.errors)
 
 
-async def lint_text(text: str, binary: str | None = None) -> Report | None:
+async def lint_text(
+    text: str, binary: str | None = None, *, markdown_only: bool = False
+) -> Report | None:
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "message.md"
         path.write_text(text + "\n", encoding="utf-8")
@@ -85,7 +108,12 @@ async def lint_text(text: str, binary: str | None = None) -> Report | None:
     if process.returncode not in (0, 1):
         log.error("goosemarklint failed: %s", err.decode(errors="replace").strip())
         return None
-    return parse_report(out.decode(errors="replace").replace(str(path), "message"))
+    output = out.decode(errors="replace").replace(str(path), "message")
+    return parse_report(output, markdown_only=markdown_only)
+
+
+async def lint_markdown(text: str) -> Report | None:
+    return await lint_text(text, markdown_only=True)
 
 
 def choose_text(
@@ -96,7 +124,7 @@ def choose_text(
     return first
 
 
-async def polish(text: str, retry: Retry, lint: Linter = lint_text) -> str:
+async def polish(text: str, retry: Retry, lint: Linter = lint_markdown) -> str:
     first_report = await lint(text)
     if first_report is None or not first_report.errors:
         return text

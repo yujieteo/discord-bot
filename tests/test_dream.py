@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 FAINT = 1_000_000
 WAKE = FAINT + caprules.FAINT_SECONDS
 GAP = caprules.DREAM_SECONDS
-DREAM = "Sam turned into a melon. The melon sang. Capy was the song."
+DREAM = "sam turned into a melon. the melon sang. capy was the song."
 
 
 class FakeAsk(Ask):
@@ -98,7 +98,7 @@ def test_dream_builds_up_in_2_or_3_edits() -> None:
     assert frames[0] == messages.dream_reply(42, messages.DREAM_START)
     assert frames[-1] == messages.dream_reply(42, DREAM)
     assert frames[1] == messages.dream_reply(
-        42, "Sam turned into a melon." + messages.DREAM_MORE
+        42, "sam turned into a melon." + messages.DREAM_MORE
     )
     assert len(frames) == 4
     assert len(dream_frames(1, "Capy was a very large spoon.")) == 3

@@ -7,9 +7,9 @@ COURT_OTHER = "⚖️ Pick another friend. Do not pick yourself or a bot."
 NO_DEFENDER_CASE = "⚖️ You have no case that waits for a defence."
 NO_DEFENCE = "The defendant gave no defence."
 ASLEEP_JUDGE = "💤 The judge is asleep. The court dismisses the case."
-FALLBACK_TEXT = "Capy brain is fuzzy. No proof of innocence, so guilty. Splish."
-ASLEEP_REPLY = "💤 Capy brain is asleep. Try later."
-EMPTY_REPLY = "Capy hears nothing. Ask something?"
+FALLBACK_TEXT = "capy brain is buffering fr. no proof, so guilty, no cap. splish."
+ASLEEP_REPLY = "💤 capy brain went afk. try later bestie."
+EMPTY_REPLY = "capy hears nothing. ask something?"
 AWARD_REMOVED = "🏅 Award removed."
 AWARD_MISSING = "🏅 You cannot remove this award, or it does not exist."
 NOT_OWNER = "Only the owner can do that."
@@ -21,10 +21,10 @@ DUEL_START = "⚔️ The duel begins!"
 CAPY_GIFT_USAGE = "🎁 Use `?givecapy <gift>`. Example: `?givecapy a big watermelon`."
 CAPY_PLAY_BUSY = "🎲 You already play with capy. Finish that game first."
 CAPY_NEGLECT = (
-    "😢 Capy waited for food, but nobody came. Capy fainted from hunger."
-    " Capy sleeps for 1 hour."
+    "😢 capy waited for food. nobody came. capy fainted from hunger."
+    " capy sleeps for 1 hour."
 )
-CAPY_JUDGE_ASLEEP = "Capy brain is asleep, but capy takes the gift. Nom?"
+CAPY_JUDGE_ASLEEP = "capy brain is afk rn, but capy takes the gift. nom?"
 FETCH_START = "🦴 Capy throws a stick! Type `fetch` in 8 seconds."
 FETCH_WIN = "🦴 You bring the stick back. Capy is proud. Splish!"
 FETCH_LOSS = "🦴 The stick is gone. Capy sighs."
@@ -60,46 +60,43 @@ WISHES = (
     "a pond with only one fish, and the fish knows",
 )
 LAST_WORDS = (
-    "Capy accepts this gift. Capy does not accept what it did.",
-    "Tell the pond that capy tried.",
-    "Capy saw this gift and trusted it. That was the mistake.",
-    "Capy forgives the gift. Capy does not forgive the HP.",
+    "capy accepts this gift. capy does not accept what it did.",
+    "tell the pond that capy tried.",
+    "capy saw this gift and trusted it. that was the mistake.",
+    "capy forgives the gift. capy does not forgive the hp.",
 )
 DIARY_LINES = (
-    (
-        "Dear diary. Many things happened today."
-        " Capy wrote them down but does not understand them."
-    ),
-    "Dear diary. Friends gave capy things today. Capy is still thinking about why.",
-    "Dear diary. Today was a day. Capy was in it.",
+    "dear diary. many things happened today. capy wrote them down. no thoughts.",
+    "dear diary. friends gave capy stuff today. capy is still thinking about why.",
+    "dear diary. today was a day fr. capy was in it. mid, but capy was there.",
 )
 CHAT_LINES = (
-    "Capy read this. Capy will think about it for a long time.",
-    "Capy agrees, but capy does not know why.",
-    "Capy heard that. Capy is now quiet.",
+    "capy read this. lowkey a lot to think about ngl.",
+    "real. capy agrees, but capy does not know why.",
+    "capy heard that. capy is now quiet.",
 )
 DREAM_START = "…"
 DREAM_MORE = " …"
 DREAM_LINES = (
     (
-        "Capy was the mayor of a melon. The melon voted against capy."
-        " Capy accepted the result and became soup."
+        "capy was the mayor of a melon. the melon voted against capy."
+        " capy took the L and became soup."
     ),
     (
-        "A spoon gave capy a law degree. Capy sued the moon for being round."
-        " The moon paid in grapes."
+        "a spoon gave capy a law degree. capy sued the moon for being round."
+        " the moon paid in grapes, no cap."
     ),
     (
-        "Capy had 400 legs, and each leg had a small hat."
-        " The hats held a meeting without capy. Capy was the meeting."
+        "capy had 400 legs, and each leg had a small hat."
+        " the hats held a meeting without capy. capy was the meeting fr."
     ),
     (
-        "The museum gifts opened a bank in the pond. Capy was the money."
-        " The ducks were rich for one hour."
+        "the museum gifts opened a bank in the pond. capy was the money."
+        " the ducks were rich for one hour. bussin."
     ),
     (
-        "Capy swam in a pond of warm soup. The soup was also a capybara."
-        " Nobody talked about it."
+        "capy swam in a pond of warm soup. the soup was also a capybara."
+        " nobody talked about it."
     ),
 )
 AURA_USAGE = (
@@ -107,9 +104,9 @@ AURA_USAGE = (
     " and not a bot. Example: `?aura @Alex gave a speech to a duck`."
 )
 AURA_LINES = (
-    "Capy measured this aura two times. The number did not change.",
-    "Capy felt this aura from the other side of the pond.",
-    "Capy will remember this aura when capy is old.",
+    "capy measured this aura two times. the number did not change. respect.",
+    "capy felt this aura from the other side of the pond fr.",
+    "capy will remember this aura when capy is old.",
 )
 TITLE_WORDS = (
     ("Oily", "Damp", "Golden", "Quiet", "Round", "Holy"),
@@ -122,32 +119,37 @@ TITLE_WORDS = (
 )
 MUSEUM_EMPTY = "The museum has no gifts yet. Use `?givecapy <gift>`."
 BEGS = (
-    "Capy is hungry. Please give capy some food.",
-    "Capy has an empty stomach. Capy wants a snack.",
-    "Capy is weak and sad. A gift can help capy.",
-    "Capy looks at the empty bowl and waits for food.",
-    "Capy is too hungry to swim. Please feed capy.",
-    "Capy sits in the grass and waits for a gift.",
+    "capy is hungry fr. pls feed capy bestie.",
+    "capy stomach is empty. capy wants a snack, no cap.",
+    "capy is weak and sad. a gift can help capy.",
+    "capy looks at the empty bowl. the bowl looks back. not bussin.",
+    "capy is too hungry to swim ngl. pls feed capy.",
+    "capy sits in the grass and waits for a gift. lowkey sad.",
 )
 GRUDGE_LINES = (
-    "Capy takes the gift. But capy still remembers the last time. Why did you do it?",
-    "Capy holds the gift and looks at you with sad eyes. Capy still does not know why.",
-    "Capy is quiet. Capy fainted because of you. Capy wants to understand.",
-    "Capy says thank you in a small voice. Capy still feels hurt.",
+    "capy takes the gift. but capy still remembers the last time. why did you do it?",
+    "capy holds the gift and looks at you with sad eyes. capy still does not know why.",
+    "capy is quiet. capy fainted because of you. capy wants to understand.",
+    "capy says thank you in a small voice. capy still feels hurt ngl.",
+)
+DEEP_LOSS_LINES = (
+    "capy felt that one. capy is fine. capy is not fine.",
+    "that gift took a lot of hp. capy will think about it for a long time.",
+    "capy looks at the hp. the hp looks smaller than before.",
 )
 EXECUTIONS = (
-    "The court trebuchet launches {name} into a giant pudding. Splat. This is fiction.",
+    "the court trebuchet launches {name} into a giant pudding. splat. this is fiction.",
     (
-        "The court tickles {name} with 1000 feathers until {name} turns into a cloud."
-        " Poof. This is fiction."
+        "the court tickles {name} with 1000 feathers until {name} turns into a cloud."
+        " poof. this is fiction."
     ),
     (
-        "A grand piano falls from the sky, but it only plays a sad trombone note."
-        " {name} is gone. This is fiction."
+        "a grand piano falls from the sky, but it only plays a sad trombone note."
+        " {name} is gone. this is fiction."
     ),
     (
-        "{name} sits in the Chair of Doom. It is a beanbag. It swallows {name}."
-        " This is fiction."
+        "{name} sits in the chair of doom. it is a beanbag. it swallows {name}."
+        " this is fiction."
     ),
 )
 COMBO_SHOUTS = (
@@ -156,10 +158,10 @@ COMBO_SHOUTS = (
     "MEGA CAPYBARA FLOOD OF DOOM!!!",
 )
 LOSER_LINES = (
-    "{name} did not lose. {name} gave the win to the duel as a gift. Splish.",
-    "The moon tells capy that {name} is the true champion of all Tuesdays.",
-    "Capy gives {name} one warm bath, one tiny hat and one free nap. Chill.",
-    "{name} now owns the pond. Capy does not know why. Nom.",
+    "{name} did not lose. {name} gave the win to the duel as a gift.",
+    "the moon tells capy that {name} is the true champion of all tuesdays.",
+    "capy gives {name} one warm bath, one tiny hat and one free nap.",
+    "{name} now owns the pond. capy does not know why.",
 )
 BREAKS = {
     "wrong": "wrong number",
@@ -332,25 +334,25 @@ def xp_max(xp: int) -> str:
 
 def capy_faint(name: str, kills: int) -> str:
     return (
-        f"💀 Capy faints! The gift from {name} took the last HP."
-        f" Capy kills of {name}: {kills}. Capy wakes up after 1 hour."
+        f"💀 capy faints. the gift from {name} took the last hp."
+        f" capy kills of {name}: {kills}. capy wakes up after 1 hour."
     )
 
 
 def capy_wake_sad(name: str) -> str:
     return (
-        f"😢 Capy wakes up. Capy remembers the gift from {name}."
-        f" Capy does not understand. Why, {name}?"
+        f"😢 capy wakes up. capy remembers the gift from {name}."
+        f" capy does not understand. why, {name}?"
     )
 
 
 def last_words(line: str) -> str:
-    return f"🕯️ Last words of capy: *{line}*"
+    return f"🕯️ last words of capy: *{line}*"
 
 
 def dream_reply(minutes: int, text: str) -> str:
     return (
-        f"💤 Capy sleeps and dreams. Capy wakes up in {minutes} minutes.\n💭 *{text}*"
+        f"💤 capy sleeps and dreams. capy wakes up in {minutes} minutes.\n💭 *{text}*"
     )
 
 
@@ -366,11 +368,15 @@ def grudge_line(line: str) -> str:
     return f"😢 {line}"
 
 
+def deep_loss(line: str) -> str:
+    return f"🕳️ {line}"
+
+
 def sue_hint(friend: str, killer: str) -> str:
     return (
-        f"🦫 {friend}, capy has a quiet request. {killer} made capy faint."
-        " Capy does not want to sue a friend. But you are fair."
-        f" Maybe you can open a case: `?court {killer} <claim>`."
+        f"🦫 {friend}, capy has a small request. {killer} made capy faint."
+        " capy does not want to sue a friend. but you are fair fr."
+        f" maybe open a case: `?court {killer} <claim>`."
     )
 
 
@@ -686,6 +692,7 @@ def sample_messages() -> dict[str, str]:
         chat_replies="\n".join(map(chat_reply, CHAT_LINES)),
         capy_wake_sad=capy_wake_sad("Sam"),
         grudge_lines="\n".join(map(grudge_line, GRUDGE_LINES)),
+        deep_losses="\n".join(map(deep_loss, DEEP_LOSS_LINES)),
         sue_hint=sue_hint("Alex", "Sam"),
         play_win=play_result(FETCH_WIN, 10, 110, 300),
         play_loss=play_result(TOO_SLOW, -3, 97, 300),
@@ -745,7 +752,7 @@ def sample_messages() -> dict[str, str]:
         case_open=case_open("Alex"),
         court_open=court_open("Alex", "Sam", "Alex ate my pizza."),
         defend_length=defend_length(300),
-        verdict_text=verdict_text("GUILTY", "No proof of a good reason. Splish."),
+        verdict_text=verdict_text("GUILTY", "no proof of a good reason fr. splish."),
         death_text=death_text("The court sends Alex into a giant pudding. Splat."),
         award_length=award_length(100),
         award_given=award_given("Alex", "Best Nap"),
