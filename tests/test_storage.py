@@ -107,6 +107,8 @@ def test_missions_and_claims() -> None:
     assert store.start_claim(1, "2026-11-04", 2)
     assert not store.start_claim(1, "2026-11-04", 3)
     assert store.start_claim(1, "2026-11-05", 2)
+    store.cancel_claim(1, "2026-11-05")
+    assert store.start_claim(1, "2026-11-05", 2)
     assert store.missions_done(1) == 0
     assert store.resolve_claim(1, "2026-11-04", approved=True)
     assert not store.resolve_claim(1, "2026-11-04", approved=False)

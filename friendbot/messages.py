@@ -118,8 +118,16 @@ def eight_ball_text(answer: str) -> str:
     return f"🎱 {answer}"
 
 
-def mission_secret(day: str, text: str) -> str:
-    return f"🕵️ Your secret mission for {day}:\n> {text}"
+def mission_text(text: str, target: str | None) -> str:
+    if target is None:
+        return f"> {text}"
+    if "{target}" in text:
+        return "> " + text.replace("{target}", target)
+    return f"> {text}\nTarget: {target}"
+
+
+def mission_secret(day: str, mission: str) -> str:
+    return f"🕵️ Your secret mission for {day}:\n{mission}"
 
 
 def mission_length(limit: int) -> str:
@@ -130,10 +138,24 @@ def mission_added(number: int) -> str:
     return f"🕵️ Mission {number} added."
 
 
-def claim_request(witness: str, claimant: str) -> str:
+def claim_request(claimant: str, day: str, mission: str) -> str:
     return (
-        f"🕵️ {witness}, {claimant} claims to have done the secret mission today."
-        " Do you approve?"
+        f"🕵️ {claimant} claims to have done the secret mission for {day}:\n"
+        f"{mission}\nDo you approve? Keep the mission secret."
+    )
+
+
+def claim_asked(witness: str, claimant: str) -> str:
+    return (
+        f"🕵️ {claimant} claims to have done the secret mission today."
+        f" I asked {witness} by DM to approve or reject it."
+    )
+
+
+def witness_dm_failed(witness: str) -> str:
+    return (
+        f"🕵️ I cannot send a DM to {witness}. You still have your claim for today."
+        " Try again later."
     )
 
 
@@ -275,10 +297,19 @@ def sample_messages() -> dict[str, str]:
         dice_sides=dice_sides(2, 1000),
         roll_text=roll_text([3, 4]),
         eight_ball_text=eight_ball_text("Yes. Chill."),
-        mission_secret=mission_secret("2026-11-04", "Say splish twice."),
+        mission_secret=mission_secret(
+            "2026-11-04", mission_text("Say splish twice.", "Alex")
+        ),
+        mission_placeholder=mission_secret(
+            "2026-11-04", mission_text("Say splish to {target} twice.", "Alex")
+        ),
         mission_length=mission_length(200),
         mission_added=mission_added(3),
-        claim_request=claim_request("Bo", "Sam"),
+        claim_request=claim_request(
+            "Sam", "2026-11-04", mission_text("Say splish twice.", "Alex")
+        ),
+        claim_asked=claim_asked("Bo", "Sam"),
+        witness_dm_failed=witness_dm_failed("Bo"),
         claim_approved=claim_result("Bo", "Sam", approved=True),
         claim_rejected=claim_result("Bo", "Sam", approved=False),
         claim_timeout=claim_timeout("Sam"),

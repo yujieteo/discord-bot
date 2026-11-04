@@ -32,6 +32,17 @@ def pick_witness(
     return rng.choice(pool) if pool else None
 
 
+def pick_target(
+    candidates: list[int], known: set[int], user: int, day: str
+) -> int | None:
+    others = sorted(c for c in candidates if c != user)
+    pool = [c for c in others if c in known] or others
+    if not pool:
+        return None
+    digest = hashlib.sha256(f"{user}:{day}:target".encode()).digest()
+    return pool[int.from_bytes(digest[:8], "big") % len(pool)]
+
+
 class WitnessView(discord.ui.View):
     def __init__(
         self,
@@ -39,9 +50,11 @@ class WitnessView(discord.ui.View):
         claimant: discord.User | discord.Member,
         witness: discord.Member,
         day: str,
+        channel: discord.abc.Messageable,
     ) -> None:
         super().__init__(timeout=WITNESS_SECONDS)
         self.store = store
+        self.channel = channel
         self.claimant = claimant
         self.witness = witness
         self.day = day
@@ -60,6 +73,7 @@ class WitnessView(discord.ui.View):
         )
         self.stop()
         await interaction.response.edit_message(content=text, view=None)
+        await self.channel.send(text)
 
     @discord.ui.button(label="Approve", style=discord.ButtonStyle.success)
     async def approve(
@@ -75,9 +89,10 @@ class WitnessView(discord.ui.View):
 
     async def on_timeout(self) -> None:
         self.store.resolve_claim(self.claimant.id, self.day, approved=False)
+        text = messages.claim_timeout(self.claimant.display_name)
         if self.message:
-            text = messages.claim_timeout(self.claimant.display_name)
             await self.message.edit(content=text, view=None)
+        await self.channel.send(text)
 
 
 class Missions(commands.Cog):
@@ -85,16 +100,32 @@ class Missions(commands.Cog):
         self.store = store
         self.rng = rng
 
+    def target_of(
+        self, guild: discord.Guild, user: int, day: str
+    ) -> discord.Member | None:
+        humans = [m.id for m in guild.members if not m.bot]
+        picked = pick_target(humans, self.store.known_users(), user, day)
+        if picked is None:
+            return None
+        return guild.get_member(self.store.fix_target(user, day, picked))
+
     @commands.group(invoke_without_command=True)
     @commands.guild_only()
     async def mission(self, ctx: commands.Context[commands.Bot]) -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
         day = mission_day(datetime.now(UTC))
         chosen = pick_mission(self.store.list_missions(), ctx.author.id, day)
         if chosen is None:
             await ctx.send(messages.MISSIONS_NONE)
             return
+        target = self.target_of(guild, ctx.author.id, day)
+        name = target.display_name if target else None
         try:
-            await ctx.author.send(messages.mission_secret(day, chosen.text))
+            await ctx.author.send(
+                messages.mission_secret(day, messages.mission_text(chosen.text, name))
+            )
         except discord.Forbidden:
             await ctx.send(messages.MISSION_DM_FAILED)
             return
@@ -134,10 +165,13 @@ class Missions(commands.Cog):
         guild = ctx.guild
         if guild is None:
             return
-        if not self.store.list_missions():
+        day = mission_day(datetime.now(UTC))
+        chosen = pick_mission(self.store.list_missions(), ctx.author.id, day)
+        if chosen is None:
             await ctx.send(messages.MISSIONS_NONE)
             return
-        humans = [m.id for m in guild.members if not m.bot]
+        target = self.target_of(guild, ctx.author.id, day)
+        humans = [m.id for m in guild.members if not m.bot and m != target]
         witness_id = pick_witness(
             humans, self.store.known_users(), ctx.author.id, self.rng
         )
@@ -145,13 +179,27 @@ class Missions(commands.Cog):
         if witness is None:
             await ctx.send(messages.NO_WITNESS)
             return
-        day = mission_day(datetime.now(UTC))
         if not self.store.start_claim(ctx.author.id, day, witness.id):
             await ctx.send(messages.CLAIM_USED)
             return
-        view = WitnessView(self.store, ctx.author, witness, day)
-        view.message = await ctx.send(
-            messages.claim_request(witness.mention, ctx.author.display_name),
-            view=view,
+        view = WitnessView(self.store, ctx.author, witness, day, ctx.channel)
+        try:
+            view.message = await witness.send(
+                messages.claim_request(
+                    ctx.author.display_name,
+                    day,
+                    messages.mission_text(
+                        chosen.text, target.display_name if target else None
+                    ),
+                ),
+                view=view,
+            )
+        except discord.Forbidden:
+            view.stop()
+            self.store.cancel_claim(ctx.author.id, day)
+            await ctx.send(messages.witness_dm_failed(witness.display_name))
+            return
+        await ctx.send(
+            messages.claim_asked(witness.mention, ctx.author.display_name),
             allowed_mentions=discord.AllowedMentions(users=[witness]),
         )
