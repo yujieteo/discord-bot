@@ -1,5 +1,6 @@
 import asyncio
 import random
+import sqlite3
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
     from discord.ext import commands
 
 HOUR = caprules.HOUR
+DAY = caprules.GRUDGE_SECONDS
 PERIOD = caprules.DECAY_SECONDS
 ROCK = GiftJudgement(0, food=False, wish=False, reaction="No.")
 
@@ -72,20 +74,45 @@ def fed_store(*feeders: int, now: int = 0) -> Store:
     return store
 
 
-def test_grudge_ends_only_on_a_gift_that_adds_hp() -> None:
+def test_grudge_lasts_a_day_and_a_gift_does_not_end_it() -> None:
     store = fed_store()
     kill(store, 5, 0, 10 * HOUR)
     kill(store, 6, HOUR, 10 * HOUR)
-    assert store.capy_has_grudge(1, 5)
-    assert store.capy_has_grudge(1, 6)
-    assert not store.capy_has_grudge(2, 5)
-    now = 2 * HOUR
-    store.capy_event(1, CapyEvent(5, "gift", "stone", -1), now)
-    store.capy_event(1, CapyEvent(5, "play", "won", 10), now)
-    assert store.capy_has_grudge(1, 5)
-    store.capy_event(1, CapyEvent(5, "gift", "melon", 1), now)
-    assert not store.capy_has_grudge(1, 5)
-    assert store.capy_has_grudge(1, 6)
+    assert store.capy_has_grudge(1, 5, 0)
+    assert store.capy_has_grudge(1, 6, HOUR)
+    assert not store.capy_has_grudge(2, 5, 0)
+    store.capy_event(1, CapyEvent(5, "gift", "melon", 50), 2 * HOUR)
+    assert store.capy_has_grudge(1, 5, 2 * HOUR)
+    assert store.capy_has_grudge(1, 5, DAY - 1)
+    assert not store.capy_has_grudge(1, 5, DAY)
+    assert store.capy_has_grudge(1, 6, DAY)
+    kill(store, 5, DAY, 10 * HOUR)
+    assert store.capy_has_grudge(1, 5, 2 * DAY - 1)
+    assert not store.capy_has_grudge(1, 5, 2 * DAY)
+
+
+def test_old_grudge_rows_get_an_end_time(tmp_path: Path) -> None:
+    path = tmp_path / "bot.db"
+    db = sqlite3.connect(path)
+    db.executescript(
+        "CREATE TABLE capy_grudge (guild_id INTEGER NOT NULL,"
+        " user_id INTEGER NOT NULL, PRIMARY KEY (guild_id, user_id));"
+        "CREATE TABLE capy_faints (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " guild_id INTEGER NOT NULL, user_id INTEGER, fainted INTEGER NOT NULL,"
+        " channel_id INTEGER, sue_at INTEGER, told INTEGER NOT NULL DEFAULT 0,"
+        " sued INTEGER NOT NULL DEFAULT 0);"
+        "INSERT INTO capy_grudge VALUES (1, 5), (1, 6);"
+        "INSERT INTO capy_faints (guild_id, user_id, fainted) VALUES (1, 5, 100);"
+    )
+    db.commit()
+    db.close()
+    now = int(time.time())
+    store = Store(path)
+    assert store.capy_has_grudge(1, 5, 100 + DAY - 1)
+    assert not store.capy_has_grudge(1, 5, 100 + DAY)
+    assert store.capy_has_grudge(1, 6, now + DAY - 5)
+    assert not store.capy_has_grudge(1, 6, now + DAY + 5)
+    assert Store(path).capy_has_grudge(1, 5, 100 + DAY - 1)
 
 
 def test_gift_reply_to_a_killer_adds_a_guilt_line() -> None:
@@ -102,9 +129,13 @@ def test_gift_reply_to_a_killer_adds_a_guilt_line() -> None:
     capy.rng = random.Random(seed)
     text = capy.apply_gift(1, 7, "a rock", ROCK, 10).frames[-1]
     assert not guilt & set(text.split("\n"))
-    store.capy_record_kill(1, 7, 10, 0, HOUR)
+    store.capy_record_kill(1, 7, 10, int(time.time()), HOUR)
     capy.rng = random.Random(seed)
     text = capy.apply_gift(1, 7, "a rock", ROCK, 10).frames[-1]
+    assert guilt & set(text.split("\n"))
+    melon = GiftJudgement(10, food=True, wish=True, reaction="Yes.")
+    text = capy.apply_gift(1, 7, "a melon", melon, 10).frames[-1]
+    assert "+" in text
     assert guilt & set(text.split("\n"))
 
 
@@ -116,7 +147,7 @@ def test_gift_kill_records_a_grudge_and_a_sue_time() -> None:
     capy.rng = random.Random(3)
     while store.capy_state(1, now).wake is None:
         capy.apply_gift(1, 7, "a rock", ROCK, 10)
-    assert store.capy_has_grudge(1, 7)
+    assert store.capy_has_grudge(1, 7, now)
     assert store.capy_faints(1, now + caprules.SUE_MIN - 1, sue=True) == []
     [faint] = store.capy_faints(1, now + caprules.SUE_MAX + 5, sue=True)
     assert (faint.user_id, faint.channel_id) == (7, 10)
@@ -150,7 +181,7 @@ def test_sue_hint_picks_the_member_with_fewest_kills(
     assert sues == [messages.sue_hint("<@7>", "<@5>")]
 
 
-def test_sue_hint_skips_when_the_grudge_ended(
+def test_sue_hint_still_comes_after_a_gift_that_adds_hp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = fed_store(6)
@@ -159,8 +190,21 @@ def test_sue_hint_skips_when_the_grudge_ended(
     channel = FakeChannel(monkeypatch)
     capy = fake_capy(channel, store, {6})
     asyncio.run(capy.send_faint_lines(HOUR + PERIOD))
-    assert channel.sent == [messages.capy_wake_sad("<@5>")]
-    assert store.capy_faints(1, 3 * HOUR, sue=True) == []
+    assert channel.sent == [
+        messages.capy_wake_sad("<@5>"),
+        messages.sue_hint("<@6>", "<@5>"),
+    ]
+
+
+def test_sue_hint_skips_when_the_grudge_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = fed_store(6)
+    kill(store, 5, 0, DAY)
+    channel = FakeChannel(monkeypatch)
+    asyncio.run(fake_capy(channel, store, {6}).send_faint_lines(DAY))
+    assert messages.sue_hint("<@6>", "<@5>") not in channel.sent
+    assert store.capy_faints(1, 2 * DAY, sue=True) == []
 
 
 def test_sue_hint_skips_without_a_neutral_friend(

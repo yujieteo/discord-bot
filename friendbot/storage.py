@@ -5,6 +5,7 @@ from pathlib import Path
 
 from friendbot.caprules import (
     FAINT_SECONDS,
+    GRUDGE_SECONDS,
     MIN_HP,
     NO_COMBO,
     START_HP,
@@ -84,6 +85,7 @@ CREATE TABLE IF NOT EXISTS capy_combo (
 CREATE TABLE IF NOT EXISTS capy_grudge (
     guild_id INTEGER NOT NULL,
     user_id INTEGER NOT NULL,
+    ends INTEGER,
     PRIMARY KEY (guild_id, user_id)
 );
 CREATE TABLE IF NOT EXISTS capy_faints (
@@ -209,6 +211,15 @@ class Store:
                 for name, column in columns.items():
                     if name not in have:
                         self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+            grudge = self.db.execute("PRAGMA table_info(capy_grudge)")
+            if "ends" not in {str(r[1]) for r in grudge}:
+                self.db.execute("ALTER TABLE capy_grudge ADD COLUMN ends INTEGER")
+            self.db.execute(
+                "UPDATE capy_grudge SET ends = ? + COALESCE((SELECT MAX(fainted)"
+                " FROM capy_faints f WHERE f.guild_id = capy_grudge.guild_id"
+                " AND f.user_id = capy_grudge.user_id), ?) WHERE ends IS NULL",
+                (GRUDGE_SECONDS, int(datetime.now(UTC).timestamp())),
+            )
 
     def add_award(
         self, recipient: int, name: str, sender: int, today: str | None = None
@@ -397,11 +408,6 @@ class Store:
                     " ON CONFLICT (guild_id, user_id) DO UPDATE SET n = n + 1",
                     (guild, event.user_id),
                 )
-            if event.kind == "gift" and event.hp > 0:
-                self.db.execute(
-                    "DELETE FROM capy_grudge WHERE guild_id = ? AND user_id = ?",
-                    (guild, event.user_id),
-                )
             if hp == 0 or not hungry(hp, top):
                 self.db.execute(
                     "UPDATE capy_beg SET last_beg = NULL, step = 0 WHERE guild_id = ?",
@@ -414,8 +420,9 @@ class Store:
     ) -> None:
         with self.db:
             self.db.execute(
-                "INSERT OR IGNORE INTO capy_grudge (guild_id, user_id) VALUES (?, ?)",
-                (guild, user),
+                "INSERT INTO capy_grudge (guild_id, user_id, ends) VALUES (?, ?, ?)"
+                " ON CONFLICT (guild_id, user_id) DO UPDATE SET ends = excluded.ends",
+                (guild, user, fainted + GRUDGE_SECONDS),
             )
             self.db.execute(
                 "INSERT INTO capy_faints (guild_id, user_id, fainted, channel_id,"
@@ -423,10 +430,10 @@ class Store:
                 (guild, user, fainted, channel, sue_at),
             )
 
-    def capy_has_grudge(self, guild: int, user: int) -> bool:
+    def capy_has_grudge(self, guild: int, user: int, now: int) -> bool:
         row = self.db.execute(
-            "SELECT 1 FROM capy_grudge WHERE guild_id = ? AND user_id = ?",
-            (guild, user),
+            "SELECT 1 FROM capy_grudge WHERE guild_id = ? AND user_id = ? AND ends > ?",
+            (guild, user, now),
         ).fetchone()
         return row is not None
 

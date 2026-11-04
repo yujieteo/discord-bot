@@ -1,6 +1,6 @@
 import asyncio
-import sqlite3
 import random
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast

@@ -297,7 +297,7 @@ class Capy(commands.Cog):
                 await self.post(faint.channel_id, text)
             for faint in self.store.capy_faints(guild, now, sue=True):
                 self.store.capy_mark_faint(faint.id, sue=True)
-                text = self.sue_text(faint)
+                text = self.sue_text(faint, now)
                 if text is not None:
                     await self.post(faint.channel_id, text)
 
@@ -341,9 +341,11 @@ class Capy(commands.Cog):
         except discord.HTTPException:
             log.exception("Capy chat reply failed")
 
-    def sue_text(self, faint: Faint) -> str | None:
+    def sue_text(self, faint: Faint, now: int) -> str | None:
         killer = faint.user_id
-        if killer is None or not self.store.capy_has_grudge(faint.guild_id, killer):
+        if killer is None or not self.store.capy_has_grudge(
+            faint.guild_id, killer, now
+        ):
             return None
         friend = self.neutral_friend(faint.guild_id, killer)
         if friend is None:
@@ -371,7 +373,7 @@ class Capy(commands.Cog):
         return summary(self.snapshot(guild))
 
     def status_for(self, guild: int, user: int) -> str:
-        grudge = self.store.capy_has_grudge(guild, user)
+        grudge = self.store.capy_has_grudge(guild, user, int(time.time()))
         return status_prompt(self.snapshot(guild), grudge=grudge)
 
     async def judge(self, gift: str, wish: str) -> GiftJudgement:
@@ -426,7 +428,7 @@ class Capy(commands.Cog):
         if asleep is not None:
             return GiftResult([asleep])
         before = state.level
-        grudge = self.store.capy_has_grudge(guild, user)
+        grudge = self.store.capy_has_grudge(guild, user, now)
         combo = next_combo(self.store.capy_combo(guild), user, now)
         self.store.capy_set_combo(guild, combo)
         change = combo_hp(
@@ -457,7 +459,7 @@ class Capy(commands.Cog):
             lines.append(messages.wish_granted(new_wish))
         if after > before:
             lines.append(messages.level_up(after, level_name(after)))
-        if grudge and change <= 0:
+        if grudge:
             lines.append(messages.grudge_line(self.rng.choice(messages.GRUDGE_LINES)))
         if hp == 0:
             sue_at = now + self.rng.randint(SUE_MIN, SUE_MAX)
