@@ -151,3 +151,60 @@ def next_beg(hp: int, top: int, beg: Beg, now: int) -> Beg | None:
     if now - beg.last < HOUR << beg.step:
         return None
     return Beg(now, min(beg.step + 1, MAX_BEG_STEP))
+
+
+COMBO_SECONDS = 2 * 60
+COMBO_MULTIPLIERS = (1.0, 1.5, 2.0, 3.0)
+SPIN_MIN = 3
+SPIN_MAX = 5
+NEAR_MISS_CHANCE = 0.25
+
+
+@dataclass(frozen=True)
+class Combo:
+    step: int
+    last: int | None
+    user: int | None
+
+
+NO_COMBO = Combo(0, None, None)
+
+
+def next_combo(combo: Combo, user: int, now: int) -> Combo:
+    chained = (
+        combo.last is not None
+        and now - combo.last <= COMBO_SECONDS
+        and user != combo.user
+    )
+    step = min(combo.step + 1, len(COMBO_MULTIPLIERS) - 1) if chained else 0
+    return Combo(step, now, user)
+
+
+def combo_hp(change: int, step: int) -> int:
+    return round(change * COMBO_MULTIPLIERS[step])
+
+
+def gift_range(number: int, step: int) -> tuple[int, int]:
+    return (
+        combo_hp(scale(GIFT_MIN, number), step),
+        combo_hp(scale(GIFT_MAX, number), step),
+    )
+
+
+def near_misses(change: int, high: int, kill: int | None) -> list[int]:
+    found: list[int] = []
+    if change < high - 1:
+        found.append(high - 1)
+    if kill is not None and change > kill + 1:
+        found.append(kill + 1)
+    return found
+
+
+def spin_numbers(
+    change: int, low: int, high: int, kill: int | None, rng: random.Random
+) -> list[int]:
+    spins = [rng.randint(low, high) for _ in range(rng.randint(SPIN_MIN, SPIN_MAX))]
+    near = near_misses(change, high, kill)
+    if near and rng.random() < NEAR_MISS_CHANCE:
+        spins[-1] = rng.choice(near)
+    return spins

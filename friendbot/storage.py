@@ -6,10 +6,12 @@ from pathlib import Path
 from friendbot.caprules import (
     FAINT_SECONDS,
     MIN_HP,
+    NO_COMBO,
     START_HP,
     START_XP,
     WAKE_HP,
     Beg,
+    Combo,
     clamp,
     decay,
     hungry,
@@ -72,6 +74,12 @@ CREATE TABLE IF NOT EXISTS capy_beg (
     channel_id INTEGER NOT NULL,
     last_beg INTEGER,
     step INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS capy_combo (
+    guild_id INTEGER PRIMARY KEY,
+    step INTEGER NOT NULL,
+    last_gift INTEGER NOT NULL,
+    user_id INTEGER NOT NULL
 );
 """
 CAPY_COLUMNS = {
@@ -333,6 +341,23 @@ class Store:
             self.db.execute(
                 "UPDATE capy_beg SET last_beg = ?, step = ? WHERE guild_id = ?",
                 (beg.last, beg.step, guild),
+            )
+
+    def capy_combo(self, guild: int) -> Combo:
+        row = self.db.execute(
+            "SELECT step, last_gift, user_id FROM capy_combo WHERE guild_id = ?",
+            (guild,),
+        ).fetchone()
+        if row is None:
+            return NO_COMBO
+        return Combo(int(row[0]), int(row[1]), int(row[2]))
+
+    def capy_set_combo(self, guild: int, combo: Combo) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO capy_combo (guild_id, step, last_gift, user_id)"
+                " VALUES (?, ?, ?, ?)",
+                (guild, combo.step, combo.last, combo.user),
             )
 
     def capy_set_wish(self, guild: int, wish: str) -> None:

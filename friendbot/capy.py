@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import random
 import re
@@ -11,20 +12,26 @@ from friendbot import messages
 from friendbot.ask import DISCORD_STYLE, Ask, LlmError
 from friendbot.capgames import Step, pick_game
 from friendbot.caprules import (
+    COMBO_MULTIPLIERS,
     MAX_SCORE,
     NEUTRAL_SCORE,
+    combo_hp,
     gift_hp,
+    gift_range,
     gift_xp,
     level,
     level_name,
     max_hp,
     mood,
     next_beg,
+    next_combo,
     next_level_xp,
     play_hp,
     scale,
+    spin_numbers,
 )
 from friendbot.court import THINK_PATTERN, cut_explanation
+from friendbot.duels import Sleep, play_frames
 from friendbot.lint import Report, describe, polish
 from friendbot.storage import CapyEvent, CapyState, Store
 
@@ -37,6 +44,7 @@ TOP_KILLERS = 5
 RECENT_EVENTS = 3
 HUNGRY_HP = 40
 BEG_MINUTES = 5
+SPIN_SECONDS = 0.7
 
 GIFT_PROMPT = (
     "You are capyslop, a calm and derpy capybara in a fun Discord server. "
@@ -197,12 +205,18 @@ def guild_id(ctx: commands.Context[commands.Bot]) -> int:
 
 class Capy(commands.Cog):
     def __init__(
-        self, bot: commands.Bot, store: Store, rng: random.Random, ask: Ask
+        self,
+        bot: commands.Bot,
+        store: Store,
+        rng: random.Random,
+        ask: Ask,
+        sleep: Sleep = asyncio.sleep,
     ) -> None:
         self.bot = bot
         self.store = store
         self.rng = rng
         self.ask = ask
+        self.sleep = sleep
         self.players: set[tuple[int, int]] = set()
 
     async def cog_load(self) -> None:
@@ -284,25 +298,34 @@ class Capy(commands.Cog):
 
     def apply_gift(
         self, guild: int, user: int, gift: str, judgement: GiftJudgement
-    ) -> str:
+    ) -> list[str]:
         now = int(time.time())
         state = self.store.capy_state(guild, now)
         asleep = asleep_text(state, now)
         if asleep is not None:
-            return asleep
+            return [asleep]
         before = state.level
-        change = gift_hp(
-            judgement.score,
-            food=judgement.food,
-            wish=judgement.wish,
-            number=before,
-            rng=self.rng,
+        combo = next_combo(self.store.capy_combo(guild), user, now)
+        self.store.capy_set_combo(guild, combo)
+        change = combo_hp(
+            gift_hp(
+                judgement.score,
+                food=judgement.food,
+                wish=judgement.wish,
+                number=before,
+                rng=self.rng,
+            ),
+            combo.step,
         )
         xp = gift_xp(judgement.score)
         event = CapyEvent(user, "gift", gift, change)
         hp = self.store.capy_event(guild, event, now, xp)
         after = level(state.xp + xp)
-        lines = [
+        lines: list[str] = []
+        if combo.step:
+            shout = messages.COMBO_SHOUTS[combo.step - 1]
+            lines.append(messages.combo_line(shout, COMBO_MULTIPLIERS[combo.step]))
+        lines += [
             messages.gift_result(judgement.reaction, change, hp, max_hp(after)),
             messages.xp_gain(xp),
         ]
@@ -315,10 +338,16 @@ class Capy(commands.Cog):
         if hp == 0:
             kills = self.store.capy_kills_for(user, guild)
             lines.append(messages.capy_faint(f"<@{user}>", kills))
-        return "\n".join(lines)
+        low, high = gift_range(before, combo.step)
+        kill = -state.hp if -state.hp >= low else None
+        spins = spin_numbers(change, low, high, kill, self.rng)
+        return [*map(messages.gift_spin, spins), "\n".join(lines)]
 
     @commands.command(
-        help="Give capy a gift for HP and XP. Capy begs here when hungry."
+        help=(
+            "Give capy a gift for HP and XP. Quick gifts from different friends"
+            " build a combo. Capy begs here when hungry."
+        )
     )
     @commands.guild_only()
     async def givecapy(
@@ -340,9 +369,20 @@ class Capy(commands.Cog):
         wish = self.snapshot(guild).wish
         async with ctx.typing():
             judgement = await self.judge(gift, wish)
-        text = self.apply_gift(guild, ctx.author.id, gift, judgement)
+        frames = self.apply_gift(guild, ctx.author.id, gift, judgement)
         self.store.capy_set_channel(guild, ctx.channel.id)
-        await ctx.reply(text, allowed_mentions=none)
+        holder: list[discord.Message] = []
+
+        async def post(text: str) -> None:
+            holder.append(await ctx.reply(text, allowed_mentions=none))
+
+        async def edit(text: str) -> None:
+            await holder[0].edit(content=text, allowed_mentions=none)
+
+        try:
+            await play_frames(frames, post, edit, self.sleep, SPIN_SECONDS)
+        except discord.HTTPException:
+            log.exception("Gift reveal update failed")
 
     @commands.command(help="Play a short game with capy.")
     @commands.guild_only()
