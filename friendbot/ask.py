@@ -75,8 +75,15 @@ async def request_reply(
     url: str,
     messages: list[dict[str, str]],
     max_tokens: int = MAX_TOKENS,
+    temperature: float | None = None,
 ) -> str:
-    payload = {"messages": messages, "max_tokens": max_tokens, "stream": False}
+    payload: dict[str, Any] = {
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "stream": False,
+    }
+    if temperature is not None:
+        payload["temperature"] = temperature
     try:
         async with session.post(f"{url}/v1/chat/completions", json=payload) as resp:
             if resp.status != HTTPStatus.OK:
@@ -141,9 +148,14 @@ class Ask(commands.Cog):
         return self.session
 
     async def request(
-        self, chat: list[dict[str, str]], max_tokens: int = MAX_TOKENS
+        self,
+        chat: list[dict[str, str]],
+        max_tokens: int = MAX_TOKENS,
+        temperature: float | None = None,
     ) -> str:
-        return await request_reply(self.client(), self.url, chat, max_tokens)
+        return await request_reply(
+            self.client(), self.url, chat, max_tokens, temperature
+        )
 
     async def complete(
         self, chat: list[dict[str, str]], max_tokens: int = MAX_TOKENS

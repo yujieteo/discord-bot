@@ -57,10 +57,10 @@ class FriendBot(commands.Bot):
     async def setup_hook(self) -> None:
         rng = random.Random()  # noqa: S311
         await self.add_cog(Awards(self.store))
-        await self.add_cog(Duels(self.store, rng))
-        await self.add_cog(Profiles(self.store))
         ask = Ask()
         await self.add_cog(ask)
+        await self.add_cog(Duels(self.store, rng, ask))
+        await self.add_cog(Profiles(self.store))
         await self.add_cog(Court(self.store, rng, ask))
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
