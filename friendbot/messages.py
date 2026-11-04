@@ -78,6 +78,30 @@ CHAT_LINES = (
     "Capy agrees, but capy does not know why.",
     "Capy heard that. Capy is now quiet.",
 )
+DREAM_START = "…"
+DREAM_MORE = " …"
+DREAM_LINES = (
+    (
+        "Capy was the mayor of a melon. The melon voted against capy."
+        " Capy accepted the result and became soup."
+    ),
+    (
+        "A spoon gave capy a law degree. Capy sued the moon for being round."
+        " The moon paid in grapes."
+    ),
+    (
+        "Capy had 400 legs, and each leg had a small hat."
+        " The hats held a meeting without capy. Capy was the meeting."
+    ),
+    (
+        "The museum gifts opened a bank in the pond. Capy was the money."
+        " The ducks were rich for one hour."
+    ),
+    (
+        "Capy swam in a pond of warm soup. The soup was also a capybara."
+        " Nobody talked about it."
+    ),
+)
 AURA_USAGE = (
     "✨ Use `?aura <friend> <what they did>`. The friend is a server member"
     " and not a bot. Example: `?aura @Alex gave a speech to a duck`."
@@ -324,6 +348,12 @@ def last_words(line: str) -> str:
     return f"🕯️ Last words of capy: *{line}*"
 
 
+def dream_reply(minutes: int, text: str) -> str:
+    return (
+        f"💤 Capy sleeps and dreams. Capy wakes up in {minutes} minutes.\n💭 *{text}*"
+    )
+
+
 def diary_entry(day: str, text: str) -> str:
     return f"📔 **Capy diary, {day}**\n{text}"
 
@@ -499,6 +529,8 @@ def sample_messages() -> dict[str, str]:
         capy_asleep=capy_asleep(42),
         last_words="\n".join(map(last_words, LAST_WORDS)),
         diary_entries="\n".join(diary_entry("2026-11-04", t) for t in DIARY_LINES),
+        dream_start=dream_reply(42, DREAM_START),
+        dream_lines="\n".join(dream_reply(42, t) for t in DREAM_LINES),
         chat_replies="\n".join(map(chat_reply, CHAT_LINES)),
         capy_wake_sad=capy_wake_sad("Sam"),
         grudge_lines="\n".join(map(grudge_line, GRUDGE_LINES)),

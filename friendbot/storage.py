@@ -109,6 +109,12 @@ CREATE TABLE IF NOT EXISTS capy_diary (
     day TEXT NOT NULL,
     post_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS capy_dream (
+    guild_id INTEGER PRIMARY KEY,
+    wake INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    text TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS aura_titles (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     guild_id INTEGER NOT NULL,
@@ -187,6 +193,13 @@ class MuseumGift:
     score: int
     hp: int
     at: int
+
+
+@dataclass(frozen=True)
+class Dream:
+    wake: int
+    at: int
+    text: str
 
 
 @dataclass(frozen=True)
@@ -599,6 +612,30 @@ class Store:
                 "INSERT OR REPLACE INTO capy_diary (guild_id, day, post_at)"
                 " VALUES (?, ?, ?)",
                 (guild, day, post_at),
+            )
+
+    def capy_killer(self, guild: int, fainted: int) -> int | None:
+        row = self.db.execute(
+            "SELECT user_id FROM capy_faints WHERE guild_id = ? AND fainted = ?"
+            " AND user_id IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (guild, fainted),
+        ).fetchone()
+        return None if row is None else int(row[0])
+
+    def capy_dream(self, guild: int) -> Dream | None:
+        row = self.db.execute(
+            "SELECT wake, at, text FROM capy_dream WHERE guild_id = ?", (guild,)
+        ).fetchone()
+        if row is None:
+            return None
+        return Dream(int(row[0]), int(row[1]), str(row[2]))
+
+    def capy_set_dream(self, guild: int, dream: Dream) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO capy_dream (guild_id, wake, at, text)"
+                " VALUES (?, ?, ?, ?)",
+                (guild, dream.wake, dream.at, dream.text),
             )
 
     def capy_museum(self, guild: int, limit: int) -> list[MuseumGift]:

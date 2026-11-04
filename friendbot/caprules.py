@@ -52,6 +52,7 @@ SUE_MAX = 120 * 60
 WAKE_HP = 100
 BEG_SHARE = 5
 MAX_BEG_STEP = 3
+DREAM_SECONDS = 20 * 60
 
 
 def clamp(value: int, low: int, high: int) -> int:
@@ -230,3 +231,7 @@ def diary_slot(local: datetime, rng: random.Random) -> int | None:
 
 def chat_due(last: int | None, now: int, roll: float) -> bool:
     return roll < CHAT_CHANCE and (last is None or now - last >= CHAT_GAP)
+
+
+def dream_due(last: tuple[int, int] | None, wake: int, now: int) -> bool:
+    return last is None or last[0] != wake or now - last[1] >= DREAM_SECONDS

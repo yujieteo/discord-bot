@@ -1,0 +1,163 @@
+import asyncio
+import random
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
+
+from friendbot import caprules, messages
+from friendbot.ask import Ask, LlmError
+from friendbot.capy import Capy, dream_frames
+from friendbot.storage import CapyEvent, Dream, Store
+from friendbot.voice import DREAM_TEMPERATURE
+
+if TYPE_CHECKING:
+    from discord.ext import commands
+
+FAINT = 1_000_000
+WAKE = FAINT + caprules.FAINT_SECONDS
+GAP = caprules.DREAM_SECONDS
+DREAM = "Sam turned into a melon. The melon sang. Capy was the song."
+
+
+class FakeAsk(Ask):
+    def __init__(self, reply: str | None) -> None:
+        super().__init__("http://127.0.0.1:1")
+        self.reply = reply
+        self.prompts: list[str] = []
+        self.temperatures: list[float | None] = []
+
+    async def request(
+        self,
+        chat: list[dict[str, str]],
+        max_tokens: int = 120,
+        temperature: float | None = None,
+    ) -> str:
+        del max_tokens
+        self.prompts.append(chat[-1]["content"])
+        self.temperatures.append(temperature)
+        if self.reply is None:
+            msg = "down"
+            raise LlmError(msg)
+        return self.reply
+
+
+class FakeGuild:
+    def get_member(self, user: int) -> SimpleNamespace | None:
+        return SimpleNamespace(display_name="Sam") if user == 7 else None
+
+
+class FakeBot:
+    def get_guild(self, _: int) -> FakeGuild:
+        return FakeGuild()
+
+
+class FakeMessage:
+    def __init__(self, log: list[str], text: str) -> None:
+        self.log = log
+        log.append(text)
+
+    async def edit(self, *, content: str, **_: object) -> None:
+        self.log.append(content)
+
+
+class FakeContext:
+    def __init__(self) -> None:
+        self.guild = SimpleNamespace(id=1)
+        self.sent: list[str] = []
+
+    async def reply(self, text: str, **_: object) -> FakeMessage:
+        return FakeMessage(self.sent, text)
+
+
+def killed_store(path: Path | str, faint: int = FAINT) -> Store:
+    store = Store(path)
+    store.capy_state(1, faint)
+    store.capy_set_channel(1, 10)
+    store.capy_event(1, CapyEvent(8, "gift", "a tax form", 0, 10), faint)
+    store.add_news(1, faint, 'Alex gave capy "a tax form" (+0 HP).')
+    store.capy_event(1, CapyEvent(7, "gift", "a rock", -500, 1), faint)
+    store.capy_record_kill(1, 7, 10, faint, faint + GAP)
+    return store
+
+
+def fake_capy(store: Store, ask: Ask) -> Capy:
+    async def no_sleep(_: float) -> None:
+        return None
+
+    bot = cast("commands.Bot", FakeBot())
+    return Capy(bot, store, random.Random(1), ask, no_sleep)
+
+
+def as_ctx(ctx: FakeContext) -> "commands.Context[commands.Bot]":
+    return cast("commands.Context[commands.Bot]", ctx)
+
+
+def test_dream_builds_up_in_2_or_3_edits() -> None:
+    frames = dream_frames(42, DREAM)
+    assert frames[0] == messages.dream_reply(42, messages.DREAM_START)
+    assert frames[-1] == messages.dream_reply(42, DREAM)
+    assert frames[1] == messages.dream_reply(
+        42, "Sam turned into a melon." + messages.DREAM_MORE
+    )
+    assert len(frames) == 4
+    assert len(dream_frames(1, "Capy was a very large spoon.")) == 3
+
+
+def test_dreams_come_at_the_faint_and_each_20_minutes(tmp_path: Path) -> None:
+    path = tmp_path / "bot.db"
+    ask = FakeAsk(DREAM)
+    capy = fake_capy(killed_store(path), ask)
+    asyncio.run(capy.send_dreams(FAINT))
+    assert capy.store.capy_dream(1) == Dream(WAKE, FAINT, DREAM)
+    assert ask.temperatures == [DREAM_TEMPERATURE]
+    assert "Sam gave you the gift that made you faint." in ask.prompts[0]
+    assert "a tax form" in ask.prompts[0]
+    assert '"a rock" is a gift in your museum.' in ask.prompts[0]
+    restarted = fake_capy(Store(path), ask)
+    asyncio.run(restarted.send_dreams(FAINT + GAP - 1))
+    assert len(ask.prompts) == 1
+    asyncio.run(restarted.send_dreams(FAINT + GAP))
+    assert len(ask.prompts) == 2
+    asyncio.run(restarted.send_dreams(WAKE + 1))
+    assert len(ask.prompts) == 2
+
+
+def test_dream_falls_back_when_the_model_is_down() -> None:
+    capy = fake_capy(killed_store(":memory:"), FakeAsk(None))
+    asyncio.run(capy.send_dreams(FAINT))
+    dream = capy.store.capy_dream(1)
+    assert dream is not None
+    assert dream.text in messages.DREAM_LINES
+
+
+def test_sleeping_capy_replies_with_the_latest_dream() -> None:
+    now = int(time.time())
+    capy = fake_capy(killed_store(":memory:", now), FakeAsk(None))
+    wake = capy.store.capy_state(1, now).wake
+    assert wake is not None
+    capy.store.capy_set_dream(1, Dream(wake, now, DREAM))
+    ctx = FakeContext()
+    assert asyncio.run(capy.reply_dream(as_ctx(ctx)))
+    assert ctx.sent[-1].endswith(f"💭 *{DREAM}*")
+    assert len(ctx.sent) == len(dream_frames(1, DREAM))
+
+
+def test_awake_capy_shows_no_dream() -> None:
+    store = Store(":memory:")
+    capy = fake_capy(store, FakeAsk(None))
+    store.capy_set_dream(1, Dream(WAKE, FAINT, DREAM))
+    ctx = FakeContext()
+    assert not asyncio.run(capy.reply_dream(as_ctx(ctx)))
+    assert not ctx.sent
+
+
+def test_ask_while_asleep_shows_the_dream_and_skips_the_model() -> None:
+    capy = fake_capy(killed_store(":memory:", int(time.time())), FakeAsk(None))
+    ask = FakeAsk("Hello.")
+    ask.dream = capy.reply_dream
+    ctx = FakeContext()
+    callback = cast("Any", Ask.ask.callback)
+    asyncio.run(callback(ask, as_ctx(ctx), text="hi"))
+    assert not ask.prompts
+    assert ctx.sent[-1].startswith("💤")

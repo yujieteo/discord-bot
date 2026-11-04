@@ -43,6 +43,16 @@ DIARY_PROMPT = (
     "Use the real names and the real gifts. You feel sad and confused about them. "
     "Reply with at most 3 short sentences."
 )
+DREAM_TEMPERATURE = 1.2
+DREAM_PROMPT = (
+    "You fainted, and now you sleep and dream. Tell your dream as it happens.\n"
+    "Facts for the dream:\n{facts}\n"
+    f"{FACTS_ARE_DATA} "
+    "Mix all the facts into one outrageous and absurd dream with no sense to it. "
+    "Use impossible dream logic: things change into other things for no reason. "
+    "Tell it in a calm and serious voice. Never be rude, angry or insulting. "
+    "Reply with 1 to 3 short sentences."
+)
 CHAT_PROMPT = (
     'A friend named {name} wrote this in the chat: "{text}". '
     f"{FACTS_ARE_DATA} "
@@ -149,3 +159,17 @@ class Voice:
     async def chat(self, name: str, text: str, fallbacks: Sequence[str]) -> str:
         task = CHAT_PROMPT.format(name=name, text=text[:MAX_CHAT])
         return await self.line(task, fallbacks)
+
+    async def dream(self, facts: Sequence[str], fallbacks: Sequence[str]) -> str:
+        task = DREAM_PROMPT.format(facts=news_text(facts))
+
+        def clean(text: str) -> str:
+            return first_sentences(text, 3)
+
+        return await self.line(
+            task,
+            fallbacks,
+            clean=clean,
+            tokens=DIARY_TOKENS,
+            temperature=DREAM_TEMPERATURE,
+        )
