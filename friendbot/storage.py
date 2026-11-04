@@ -1,17 +1,12 @@
-import random
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from friendbot.bossrules import Chain, Kind, apply_count
 from friendbot.caprules import START_HP, clamp_hp, decay, level, max_hp
 from friendbot.messages import WISHES
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS answers (
-    text TEXT PRIMARY KEY
-);
 CREATE TABLE IF NOT EXISTS awards (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     recipient INTEGER NOT NULL,
@@ -33,44 +28,11 @@ CREATE TABLE IF NOT EXISTS rivalries (
     last_winner INTEGER,
     PRIMARY KEY (low, high)
 );
-CREATE TABLE IF NOT EXISTS missions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    text TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS mission_claims (
-    user_id INTEGER NOT NULL,
-    day TEXT NOT NULL,
-    witness INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending',
-    PRIMARY KEY (user_id, day)
-);
-CREATE TABLE IF NOT EXISTS mission_targets (
-    user_id INTEGER NOT NULL,
-    day TEXT NOT NULL,
-    target INTEGER NOT NULL,
-    PRIMARY KEY (user_id, day)
-);
 CREATE TABLE IF NOT EXISTS verdicts (
     user_id INTEGER NOT NULL,
     verdict TEXT NOT NULL,
     n INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, verdict)
-);
-CREATE TABLE IF NOT EXISTS boss (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    hp INTEGER NOT NULL DEFAULT 0,
-    max_hp INTEGER NOT NULL DEFAULT 0,
-    next_number INTEGER NOT NULL DEFAULT 1,
-    last_user INTEGER,
-    active INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS boss_damage (
-    user_id INTEGER PRIMARY KEY,
-    damage INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS boss_kills (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS capy (
     guild_id INTEGER PRIMARY KEY,
@@ -112,28 +74,6 @@ class Rivalry:
 
 
 @dataclass(frozen=True)
-class Mission:
-    id: int
-    text: str
-
-
-@dataclass(frozen=True)
-class BossState:
-    hp: int
-    max_hp: int
-    next_number: int
-    active: bool
-
-
-@dataclass(frozen=True)
-class BossResult:
-    kind: Kind
-    damage: int
-    expected: int
-    state: BossState
-
-
-@dataclass(frozen=True)
 class CapyState:
     hp: int
     wish: str
@@ -154,26 +94,6 @@ class Store:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path)
         self.db.executescript(SCHEMA)
-
-    def add_answer(self, text: str) -> bool:
-        with self.db:
-            cursor = self.db.execute(
-                "INSERT OR IGNORE INTO answers (text) VALUES (?)", (text,)
-            )
-        return cursor.rowcount == 1
-
-    def remove_answer(self, text: str) -> bool:
-        with self.db:
-            cursor = self.db.execute("DELETE FROM answers WHERE text = ?", (text,))
-        return cursor.rowcount == 1
-
-    def list_answers(self) -> list[str]:
-        rows = self.db.execute("SELECT text FROM answers ORDER BY rowid").fetchall()
-        return [str(row[0]) for row in rows]
-
-    def random_answer(self, rng: random.Random) -> str | None:
-        answers = self.list_answers()
-        return rng.choice(answers) if answers else None
 
     def add_award(
         self, recipient: int, name: str, sender: int, today: str | None = None
@@ -262,71 +182,10 @@ class Store:
     def known_users(self) -> set[int]:
         rows = self.db.execute(
             "SELECT user_id FROM records UNION SELECT recipient FROM awards"
-            " UNION SELECT sender FROM awards UNION SELECT user_id FROM mission_claims"
+            " UNION SELECT sender FROM awards"
             " UNION SELECT user_id FROM verdicts"
         ).fetchall()
         return {int(r[0]) for r in rows}
-
-    def add_mission(self, text: str) -> int:
-        with self.db:
-            cursor = self.db.execute("INSERT INTO missions (text) VALUES (?)", (text,))
-        return int(cursor.lastrowid or 0)
-
-    def remove_mission(self, mission_id: int) -> bool:
-        with self.db:
-            cursor = self.db.execute("DELETE FROM missions WHERE id = ?", (mission_id,))
-        return cursor.rowcount == 1
-
-    def list_missions(self) -> list[Mission]:
-        rows = self.db.execute("SELECT id, text FROM missions ORDER BY id").fetchall()
-        return [Mission(int(r[0]), str(r[1])) for r in rows]
-
-    def fix_target(self, user: int, day: str, target: int) -> int:
-        with self.db:
-            self.db.execute(
-                "INSERT OR IGNORE INTO mission_targets (user_id, day, target)"
-                " VALUES (?, ?, ?)",
-                (user, day, target),
-            )
-        row = self.db.execute(
-            "SELECT target FROM mission_targets WHERE user_id = ? AND day = ?",
-            (user, day),
-        ).fetchone()
-        return int(row[0])
-
-    def start_claim(self, user: int, day: str, witness: int) -> bool:
-        with self.db:
-            cursor = self.db.execute(
-                "INSERT OR IGNORE INTO mission_claims (user_id, day, witness)"
-                " VALUES (?, ?, ?)",
-                (user, day, witness),
-            )
-        return cursor.rowcount == 1
-
-    def cancel_claim(self, user: int, day: str) -> None:
-        with self.db:
-            self.db.execute(
-                "DELETE FROM mission_claims"
-                " WHERE user_id = ? AND day = ? AND status = 'pending'",
-                (user, day),
-            )
-
-    def resolve_claim(self, user: int, day: str, *, approved: bool) -> bool:
-        with self.db:
-            cursor = self.db.execute(
-                "UPDATE mission_claims SET status = ?"
-                " WHERE user_id = ? AND day = ? AND status = 'pending'",
-                ("approved" if approved else "rejected", user, day),
-            )
-        return cursor.rowcount == 1
-
-    def missions_done(self, user: int) -> int:
-        row = self.db.execute(
-            "SELECT COUNT(*) FROM mission_claims WHERE user_id = ?"
-            " AND status = 'approved'",
-            (user,),
-        ).fetchone()
-        return int(row[0])
 
     def record_verdict(self, user: int, verdict: str) -> None:
         with self.db:
@@ -342,64 +201,6 @@ class Store:
             (user,),
         ).fetchall()
         return {str(r[0]): int(r[1]) for r in rows}
-
-    def start_boss(self, hp: int) -> None:
-        with self.db:
-            self.db.execute(
-                "INSERT INTO boss (id, hp, max_hp, next_number, last_user, active)"
-                " VALUES (1, ?, ?, 1, NULL, 1) ON CONFLICT (id) DO UPDATE SET"
-                " hp = excluded.hp, max_hp = excluded.max_hp, next_number = 1,"
-                " last_user = NULL, active = 1",
-                (hp, hp),
-            )
-            self.db.execute("DELETE FROM boss_damage")
-
-    def boss_state(self) -> BossState | None:
-        row = self.db.execute(
-            "SELECT hp, max_hp, next_number, active FROM boss WHERE id = 1"
-        ).fetchone()
-        if row is None:
-            return None
-        return BossState(int(row[0]), int(row[1]), int(row[2]), bool(row[3]))
-
-    def boss_count(self, user: int, number: int) -> BossResult | None:
-        state = self.boss_state()
-        if state is None or not state.active:
-            return None
-        row = self.db.execute("SELECT last_user FROM boss WHERE id = 1").fetchone()
-        chain = Chain(state.hp, state.next_number, row[0])
-        after, kind, damage = apply_count(chain, user, number)
-        active = after.hp > 0
-        with self.db:
-            self.db.execute(
-                "UPDATE boss SET hp = ?, next_number = ?, last_user = ?, active = ?"
-                " WHERE id = 1",
-                (after.hp, after.next_number, after.last_user, int(active)),
-            )
-            if damage:
-                self.db.execute(
-                    "INSERT INTO boss_damage (user_id, damage) VALUES (?, ?)"
-                    " ON CONFLICT (user_id) DO UPDATE SET damage = damage + ?",
-                    (user, damage, damage),
-                )
-            if kind == "defeated":
-                self.db.execute("INSERT INTO boss_kills (user_id) VALUES (?)", (user,))
-        new = BossState(after.hp, state.max_hp, after.next_number, active)
-        return BossResult(kind, damage, chain.next_number, new)
-
-    def boss_top(self, limit: int) -> list[tuple[int, int]]:
-        rows = self.db.execute(
-            "SELECT user_id, damage FROM boss_damage ORDER BY damage DESC, user_id"
-            " LIMIT ?",
-            (limit,),
-        ).fetchall()
-        return [(int(r[0]), int(r[1])) for r in rows]
-
-    def boss_kills_for(self, user: int) -> int:
-        row = self.db.execute(
-            "SELECT COUNT(*) FROM boss_kills WHERE user_id = ?", (user,)
-        ).fetchone()
-        return int(row[0])
 
     def capy_state(self, guild: int, now: int) -> CapyState:
         with self.db:

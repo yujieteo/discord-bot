@@ -13,9 +13,7 @@ class ProfileData:
     record: Record
     awards: list[Award]
     rivalries: list[Rivalry]
-    missions: int
     verdicts: dict[str, int]
-    boss_kills: int
 
 
 def format_rivalry(rivalry: Rivalry) -> str:
@@ -35,8 +33,6 @@ def format_profile(name: str, data: ProfileData) -> str:
         name,
         duels=stats,
         rivalries=[format_rivalry(r) for r in data.rivalries],
-        missions=data.missions,
-        boss_kills=data.boss_kills,
         court=court,
         death_marks=data.verdicts.get(DEATH, 0),
         awards=[
@@ -62,9 +58,7 @@ class Profiles(commands.Cog):
             self.store.record_for(uid),
             self.store.awards_for(uid),
             self.store.rivalries_for(uid),
-            self.store.missions_done(uid),
             self.store.verdicts_for(uid),
-            self.store.boss_kills_for(uid),
         )
         await ctx.send(
             format_profile(member.display_name, data),
