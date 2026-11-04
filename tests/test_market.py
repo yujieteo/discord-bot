@@ -11,14 +11,17 @@ from friendbot.market import (
     MAX_PRICE,
     MIN_PRICE,
     START_PRICE,
+    WINDOW_TICKS,
     Market,
     Trade,
     chance,
+    clamp,
     event_lines,
     find_emoji,
     find_stock,
     index_mover,
     index_price,
+    margin_due,
     market_frames,
     message_uses,
     movers,
@@ -41,18 +44,26 @@ if TYPE_CHECKING:
     from discord.ext import commands
 
 
+def over_window(price: float, uses: int, average: float, noise: float) -> float:
+    for _ in range(WINDOW_TICKS):
+        price = next_price(price, uses, average, noise)
+    return price
+
+
 def test_price_follows_use_against_the_average() -> None:
     assert next_price(100, 0, 0, 1.0) == 100
     assert next_price(100, 20, 4, 1.0) > 100
     assert next_price(100, 0, 9, 1.0) < 100
     assert next_price(100, 4, 4, 1.1) == 110
     assert next_price(1.2, 0, 1000, 0.5) == MIN_PRICE
-    assert next_price(100, 19, 9, 1.0) == 800
-    assert next_price(100, 29, 9, 1.0) == 2700
+    assert abs(over_window(100, 19, 9, 1.0) - 800) < 0.01
+    assert abs(over_window(100, 29, 9, 1.0) - 2700) < 0.01
+    assert abs(over_window(100, 4, 9, 1.0) - 12.5) < 0.01
 
 
 def test_a_pump_rises_at_least_a_quarter_and_stops_at_max_price() -> None:
-    assert next_price(100, 2, 1.9, 0.5) == 125
+    assert abs(over_window(100, 2, 1.9, 0.5) - 125) < 0.01
+    assert next_price(100, 2, 1.9, 0.5) > 100
     assert next_price(MAX_PRICE / 2, 1000, 0, 1.0) == MAX_PRICE
     assert next_price(MAX_PRICE, 1000, 0, 1.0) == MAX_PRICE
 
@@ -65,7 +76,7 @@ def test_a_pump_never_lowers_the_price() -> None:
         uses = int(average) + 1
         drawn = noise(rng) * rng.uniform(0.1, 1.0)
         pumped = next_price(price, uses, average, drawn)
-        assert pumped >= round(price * 1.25, 2)
+        assert pumped >= clamp(price * 1.25 ** (1 / WINDOW_TICKS)) > price
         assert next_price(price, uses + 5, average, drawn) > pumped
 
 
@@ -96,10 +107,38 @@ def test_tick_updates_once_per_tick_and_survives_restart(tmp_path: Path) -> None
     assert again.market_last_tick(1) == 5
 
 
-def test_noise_is_like_the_sp500_scaled_to_15_minutes() -> None:
+def test_uses_roll_over_15_minutes_and_history_keeps_24_hours() -> None:
+    store = Store(":memory:")
+    store.market_add_stocks(1, [10], START_PRICE)
+    rng = random.Random(1)
+    store.market_use(1, 10, 30)
+    tick(store, 1, 0, rng)
+    pumped = store.market_stocks(1)[10].price
+    assert pumped > START_PRICE
+    for number in range(1, WINDOW_TICKS):
+        tick(store, 1, number, rng)
+        assert abs(store.market_stocks(1)[10].price / pumped - 1) < 0.01
+    tick(store, 1, WINDOW_TICKS, rng)
+    assert store.market_stocks(1)[10].price < pumped * 0.6
+    day = 24 * 60
+    for number in range(WINDOW_TICKS + 1, day + 100):
+        tick(store, 1, number, rng)
+    assert len(store.market_history(1, 10, 10 * day)) == day
+    assert store.market_uses(1, 10, 0) == (0, day)
+
+
+def test_margin_calls_run_once_per_15_minutes() -> None:
+    assert margin_due(None, 7)
+    assert not margin_due(30, 31)
+    assert not margin_due(31, 44)
+    assert margin_due(44, 45)
+    assert margin_due(12, 99)
+
+
+def test_noise_is_like_the_sp500_scaled_to_1_minute() -> None:
     rng = random.Random(3)
     steps = [math.log(noise(rng)) for _ in range(20000)]
-    year = 365 * 24 * 4
+    year = 365 * 24 * 60
     mean = sum(steps) / len(steps)
     spread = math.sqrt(sum((s - mean) ** 2 for s in steps) / len(steps))
     assert 0.15 < spread * math.sqrt(year) < 0.17
@@ -114,9 +153,9 @@ def test_noise_is_like_the_sp500_scaled_to_15_minutes() -> None:
 
 
 def test_pumps_and_rug_pulls_are_rare_and_big() -> None:
-    assert 0.001 < chance(0.005) < 0.0013
+    assert 0.00008 < chance(0.005) < 0.000085
     rng = random.Random(5)
-    jumps = [j for j in (shock(rng) for _ in range(100000)) if j is not None]
+    jumps = [j for j in (shock(rng) for _ in range(1500000)) if j is not None]
     rises = [j for j in jumps if j > 1]
     falls = [j for j in jumps if j < 1]
     assert 80 < len(rises) < 180
@@ -131,17 +170,17 @@ def test_rug_pull_is_stored_and_shown() -> None:
 
     class Rug(random.Random):
         def random(self) -> float:
-            return chance(0.005) + 0.0001
+            return chance(0.005) * 1.5
 
         def uniform(self, a: float, b: float) -> float:
             return 0.9 if (a, b) == (0.80, 0.95) else a
 
     assert tick(store, 1, 4, Rug(1))
     assert store.market_stocks(1)[10].price < START_PRICE * 0.2
-    lines = event_lines(store, 1, {10: ":capy:"}, 4 * 900)
+    lines = event_lines(store, 1, {10: ":capy:"}, 4 * 60)
     assert len(lines) == 1
     assert "rug pull" in lines[0]
-    assert event_lines(store, 1, {10: ":capy:"}, 4 * 900 + 2 * 86400) == []
+    assert event_lines(store, 1, {10: ":capy:"}, 4 * 60 + 2 * 86400) == []
 
 
 def test_index_is_cap_weighted() -> None:

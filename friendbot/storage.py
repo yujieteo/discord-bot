@@ -139,6 +139,8 @@ CREATE TABLE IF NOT EXISTS market_history (
     price REAL NOT NULL,
     uses INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS market_history_emoji
+    ON market_history (guild_id, emoji_id, tick);
 CREATE TABLE IF NOT EXISTS market_ticks (
     guild_id INTEGER PRIMARY KEY,
     tick INTEGER NOT NULL
@@ -964,15 +966,30 @@ class Store:
         ).fetchall()
         return [Tick(float(r[0]), int(r[1])) for r in reversed(rows)]
 
+    def market_uses(self, guild: int, emoji: int, since: int) -> tuple[int, int]:
+        row = self.db.execute(
+            "SELECT COALESCE(SUM(uses), 0), COUNT(*) FROM market_history"
+            " WHERE guild_id = ? AND emoji_id = ? AND tick >= ?",
+            (guild, emoji, since),
+        ).fetchone()
+        return int(row[0]), int(row[1])
+
     def market_last_tick(self, guild: int) -> int | None:
         row = self.db.execute(
             "SELECT tick FROM market_ticks WHERE guild_id = ?", (guild,)
         ).fetchone()
         return None if row is None else int(row[0])
 
-    def market_tick(self, guild: int, tick: int, prices: dict[int, float]) -> None:
+    def market_tick(
+        self, guild: int, tick: int, prices: dict[int, float], since: int = 0
+    ) -> None:
         with self.db:
             for emoji, price in prices.items():
+                self.db.execute(
+                    "DELETE FROM market_history"
+                    " WHERE guild_id = ? AND emoji_id = ? AND tick < ?",
+                    (guild, emoji, since),
+                )
                 self.db.execute(
                     "INSERT INTO market_history (guild_id, emoji_id, tick, price, uses)"
                     " SELECT guild_id, emoji_id, ?, ?, uses FROM market_stocks"

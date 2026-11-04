@@ -23,9 +23,10 @@ MAX_PRICE = 1e15
 DEMAND = 3.0
 PUMP_MIN_RISE = 1.25
 MESSAGE_USES = 5
-CENT = 0.01
+PRICE_DIGITS = 4
 EMOJI_TAG = re.compile(r"<a?:\w+:(\d+)>")
-TICK_SECONDS = 900
+TICK_SECONDS = 60
+WINDOW_TICKS = 15
 YEAR_SECONDS = 365 * 24 * 3600
 DRIFT = 0.07
 VOLATILITY = 0.16
@@ -36,7 +37,7 @@ RUG_FALL = (0.80, 0.95)
 INDEX_ID = 0
 INDEX_WORD = "index"
 FLOAT_SHARES = 1000
-AVERAGE_TICKS = 96
+AVERAGE_TICKS = 24 * 3600 // TICK_SECONDS
 CHART_TICKS = 16
 EVENT_SECONDS = 24 * 3600
 EVENTS_SHOWN = 3
@@ -45,7 +46,7 @@ RICHEST = 3
 FORBES = 100
 FRAME_STEPS = 4
 FRAME_SECONDS = 1.0
-LOOP_MINUTES = 5
+LOOP_MINUTES = 1
 SPARKS = "▁▂▃▄▅▆▇█"
 
 
@@ -64,15 +65,16 @@ class Trade:
 
 
 def next_price(price: float, uses: int, average: float, noise: float) -> float:
-    demand = ((uses + 1) / (average + 1)) ** DEMAND
+    demand = ((uses + 1) / (average + 1)) ** (DEMAND / WINDOW_TICKS)
     new = price * demand * noise
     if uses > average:
-        new = max(price * demand * max(noise, 1.0), price * PUMP_MIN_RISE, price + CENT)
+        rise = PUMP_MIN_RISE ** (1 / WINDOW_TICKS)
+        new = max(price * demand * max(noise, 1.0), price * rise)
     return clamp(new)
 
 
 def clamp(price: float) -> float:
-    return min(MAX_PRICE, max(MIN_PRICE, round(price, 2)))
+    return min(MAX_PRICE, max(MIN_PRICE, round(price, PRICE_DIGITS)))
 
 
 def message_uses(text: str, emojis: set[int]) -> Counter[int]:
@@ -110,6 +112,19 @@ def index_price(
     return clamp(index * moved / total)
 
 
+def window_uses(
+    store: Store, guild: int, stock: Stock, number: int
+) -> tuple[int, float]:
+    total, rows = store.market_uses(guild, stock.emoji, number - AVERAGE_TICKS)
+    recent, _ = store.market_uses(guild, stock.emoji, number - WINDOW_TICKS + 1)
+    average = total * WINDOW_TICKS / max(rows, WINDOW_TICKS)
+    return stock.uses + recent, average
+
+
+def margin_due(last: int | None, number: int) -> bool:
+    return last is None or last // WINDOW_TICKS != number // WINDOW_TICKS
+
+
 def tick(store: Store, guild: int, number: int, rng: random.Random) -> bool:
     if store.market_last_tick(guild) == number:
         return False
@@ -119,9 +134,8 @@ def tick(store: Store, guild: int, number: int, rng: random.Random) -> bool:
     old = {e: s.price for e, s in stocks.items()}
     prices: dict[int, float] = {}
     for stock in stocks.values():
-        history = store.market_history(guild, stock.emoji, AVERAGE_TICKS)
-        average = sum(t.uses for t in history) / len(history) if history else 0.0
-        price = next_price(stock.price, stock.uses, average, noise(rng))
+        uses, average = window_uses(store, guild, stock, number)
+        price = next_price(stock.price, uses, average, noise(rng))
         jump = shock(rng)
         if jump is not None:
             price = clamp(price * jump)
@@ -129,7 +143,7 @@ def tick(store: Store, guild: int, number: int, rng: random.Random) -> bool:
             store.market_add_event(guild, event)
         prices[stock.emoji] = price
     prices[INDEX_ID] = index_price(old, prices, store.market_held(guild), index)
-    store.market_tick(guild, number, prices)
+    store.market_tick(guild, number, prices, since=number - AVERAGE_TICKS + 1)
     return True
 
 
@@ -282,7 +296,8 @@ class Market(commands.Cog):
         number = now() // TICK_SECONDS
         for guild in self.bot.guilds:
             self.sync(guild)
-            if tick(self.store, guild.id, number, self.rng):
+            due = margin_due(self.store.market_last_tick(guild.id), number)
+            if tick(self.store, guild.id, number, self.rng) and due:
                 self.bot.dispatch("market_tick", guild)
 
     @market_loop.before_loop
