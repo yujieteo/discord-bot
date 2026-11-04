@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import random
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -8,11 +9,10 @@ import discord
 from discord.ext import commands
 
 from friendbot import messages
-from friendbot.ask import PERSONA, Ask, LlmError
-from friendbot.court import split_sentences
-from friendbot.discord_md import to_discord
-from friendbot.lint import Report, describe, polish
+from friendbot.ask import Ask
+from friendbot.news import duel_news
 from friendbot.storage import Rivalry, Store
+from friendbot.voice import Voice
 
 log = logging.getLogger(__name__)
 
@@ -31,11 +31,6 @@ LOSER_PROMPT = (
     "Say one absurd, surprising statement about {name} in your voice. "
     "Be kind. Do not mock, insult or roast {name}. "
     "Reply in exactly one short sentence."
-)
-LOSER_RETRY = (
-    "Your sentence has these style errors:\n{findings}\n"
-    "Write it again in the same voice. Fix every error. "
-    "Send only one short, kind sentence."
 )
 
 Sleep = Callable[[float], Awaitable[None]]
@@ -155,55 +150,16 @@ async def play_frames(
         await edit(frame)
 
 
-def build_loser_messages(name: str) -> list[dict[str, str]]:
-    return [
-        {"role": "system", "content": PERSONA},
-        {"role": "user", "content": LOSER_PROMPT.format(name=name)},
-    ]
-
-
-def first_sentence(text: str) -> str:
-    sentences = split_sentences(" ".join(to_discord(text).split()))
-    return sentences[0] if sentences else ""
-
-
 class LoserLine:
     def __init__(self, ask: Ask, rng: random.Random) -> None:
-        self.ask = ask
-        self.rng = rng
-
-    async def request(self, chat: list[dict[str, str]]) -> str:
-        reply = await self.ask.request(chat, LOSER_TOKENS, LOSER_TEMPERATURE)
-        return first_sentence(reply)
-
-    async def model_line(self, name: str) -> str:
-        chat = build_loser_messages(name)
-        async with self.ask.lock:
-            line = await self.request(chat)
-            if not line:
-                return ""
-
-            async def retry(report: Report) -> str | None:
-                again = [
-                    *chat,
-                    {"role": "assistant", "content": line},
-                    {
-                        "role": "user",
-                        "content": LOSER_RETRY.format(findings=describe(report)),
-                    },
-                ]
-                return await self.request(again) or None
-
-            return await polish(line, retry)
+        self.voice = Voice(ask, rng)
 
     async def __call__(self, name: str) -> str:
-        try:
-            line = await self.model_line(name)
-        except LlmError:
-            log.exception("Loser line request failed")
-            line = ""
-        if not line:
-            line = self.rng.choice(messages.LOSER_LINES).format(name=name)
+        fallbacks = [line.format(name=name) for line in messages.LOSER_LINES]
+        task = LOSER_PROMPT.format(name=name)
+        line = await self.voice.line(
+            task, fallbacks, tokens=LOSER_TOKENS, temperature=LOSER_TEMPERATURE
+        )
         return messages.loser_text(line)
 
 
@@ -250,6 +206,9 @@ class Duels(commands.Cog):
         fight = simulate_fight(self.rng)
         winner, loser = members[fight.winner], members[1 - fight.winner]
         self.store.record_duel(winner.id, loser.id)
+        if ctx.guild is not None:
+            news = duel_news(winner.display_name, loser.display_name)
+            self.store.add_news(ctx.guild.id, int(time.time()), news)
         rivalry = rivalry_line(
             names[fight.winner],
             names[1 - fight.winner],

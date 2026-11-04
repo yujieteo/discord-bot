@@ -1,0 +1,247 @@
+import asyncio
+import random
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
+
+import discord
+import pytest
+
+from friendbot import messages
+from friendbot.ask import Ask, LlmError
+from friendbot.caprules import CHAT_GAP, chat_due, diary_slot
+from friendbot.capy import Capy
+from friendbot.storage import NEGLECT_NEWS, Store
+from friendbot.voice import MAX_WISH, Voice, clean_wish, first_sentences
+
+if TYPE_CHECKING:
+    from discord.ext import commands
+
+DAY = "2026-11-04"
+
+
+def local(hour: int, minute: int = 0) -> datetime:
+    return datetime(2026, 11, 4, hour, minute, tzinfo=UTC)
+
+
+def stamp(hour: int, minute: int = 0) -> int:
+    return int(local(hour, minute).timestamp())
+
+
+class FakeAsk(Ask):
+    def __init__(self, replies: list[str | None]) -> None:
+        super().__init__("http://127.0.0.1:1")
+        self.replies = replies
+        self.prompts: list[str] = []
+
+    async def request(
+        self,
+        chat: list[dict[str, str]],
+        max_tokens: int = 120,
+        temperature: float | None = None,
+    ) -> str:
+        del max_tokens, temperature
+        self.prompts.append(chat[-1]["content"])
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if reply is None:
+            msg = "down"
+            raise LlmError(msg)
+        return reply
+
+
+class FakeChannel(discord.abc.Messageable):
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.sent: list[str] = []
+
+        async def send(content: str) -> None:
+            self.sent.append(content)
+
+        monkeypatch.setattr(self, "send", send)
+
+    async def _get_channel(self) -> discord.abc.MessageableChannel:
+        raise NotImplementedError
+
+
+class FakeBot:
+    def __init__(self, channel: FakeChannel) -> None:
+        self.channel = channel
+
+    def get_channel(self, _: int) -> FakeChannel:
+        return self.channel
+
+
+def fake_capy(channel: FakeChannel, store: Store, ask: Ask) -> Capy:
+    bot = cast("commands.Bot", FakeBot(channel))
+    return Capy(bot, store, random.Random(1), ask)
+
+
+def test_clean_wish() -> None:
+    assert clean_wish('"A spoon that remembers me."\nmore') == (
+        "a spoon that remembers me"
+    )
+    assert clean_wish("**The moon, but small**") == "the moon, but small"
+    assert clean_wish("x" * (MAX_WISH + 1)) == ""
+    assert clean_wish("<@1> a hat") == ""
+    assert clean_wish("  \n") == ""
+
+
+def test_first_sentences() -> None:
+    assert first_sentences("One. Two. Three. Four.", 3) == "One. Two. Three."
+    assert first_sentences("<think>no</think>Yes. No.") == "Yes."
+
+
+def test_next_wish_uses_model_or_falls_back() -> None:
+    wishes = ("a hat", "a pond")
+    voice = Voice(FakeAsk(["A spoon that remembers me"]), random.Random(1))
+    assert asyncio.run(voice.next_wish("a hat", wishes)) == (
+        "a spoon that remembers me"
+    )
+    same = Voice(FakeAsk(["A hat."]), random.Random(1))
+    assert asyncio.run(same.next_wish("a hat", wishes)) == "a pond"
+    down = Voice(FakeAsk([None]), random.Random(1))
+    assert asyncio.run(down.next_wish("a hat", wishes)) == "a pond"
+
+
+def test_last_words_give_the_gift_and_the_giver() -> None:
+    ask = FakeAsk(["The rock was honest with me. Goodbye."])
+    voice = Voice(ask, random.Random(1))
+    words = asyncio.run(voice.last_words("a rock", "Sam", messages.LAST_WORDS))
+    assert words == "The rock was honest with me."
+    assert '"a rock"' in ask.prompts[0]
+    assert "Sam" in ask.prompts[0]
+
+
+def test_diary_slot_is_from_10_to_22() -> None:
+    rng = random.Random(1)
+    for _ in range(50):
+        slot = diary_slot(local(8), rng)
+        assert slot is not None
+        assert stamp(10) <= slot <= stamp(22)
+        late = diary_slot(local(15), rng)
+        assert late is not None
+        assert stamp(15) <= late <= stamp(22)
+    assert diary_slot(local(22), rng) is None
+    assert diary_slot(local(23), rng) is None
+
+
+def test_chat_due() -> None:
+    assert chat_due(None, 0, 0.0)
+    assert not chat_due(None, 0, 0.5)
+    assert not chat_due(0, CHAT_GAP - 1, 0.0)
+    assert chat_due(0, CHAT_GAP, 0.0)
+
+
+def news_store(path: Path) -> Store:
+    store = Store(path)
+    store.capy_set_channel(1, 10)
+    store.add_news(1, stamp(0) - 1, "Old news.")
+    store.add_news(1, stamp(9), 'Sam gave capy "a rock" (-40 HP).')
+    return store
+
+
+def test_diary_posts_once_and_survives_restart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "bot.db"
+    store = news_store(path)
+    channel = FakeChannel(monkeypatch)
+    ask = FakeAsk(["Sam gave me a rock. I do not know why. I keep it."])
+    capy = fake_capy(channel, store, ask)
+    asyncio.run(capy.send_diaries(stamp(9, 30), local(9, 30)))
+    plan = store.capy_diary(1)
+    assert plan is not None
+    assert plan[0] == DAY
+    assert plan[1] is not None
+    assert not channel.sent
+    due = plan[1]
+    restarted = fake_capy(channel, Store(path), ask)
+    when = datetime.fromtimestamp(due, UTC)
+    asyncio.run(restarted.send_diaries(due, when))
+    asyncio.run(restarted.send_diaries(due + 300, when))
+    assert channel.sent == [
+        messages.diary_entry(DAY, "Sam gave me a rock. I do not know why. I keep it.")
+    ]
+    assert "Old news" not in ask.prompts[0]
+    assert "a rock" in ask.prompts[0]
+
+
+def test_diary_skips_a_day_with_no_news(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    store = Store(tmp_path / "bot.db")
+    store.capy_set_channel(1, 10)
+    store.capy_set_diary(1, DAY, stamp(12))
+    channel = FakeChannel(monkeypatch)
+    capy = fake_capy(channel, store, FakeAsk([None]))
+    asyncio.run(capy.send_diaries(stamp(12), local(12)))
+    assert not channel.sent
+    assert store.capy_diary(1) == (DAY, None)
+
+
+def test_diary_falls_back_when_the_model_is_down(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    store = news_store(tmp_path / "bot.db")
+    store.capy_set_diary(1, DAY, stamp(12))
+    channel = FakeChannel(monkeypatch)
+    capy = fake_capy(channel, store, FakeAsk([None]))
+    asyncio.run(capy.send_diaries(stamp(12), local(12)))
+    assert channel.sent[0] in {
+        messages.diary_entry(DAY, t) for t in messages.DIARY_LINES
+    }
+
+
+def test_neglect_faint_is_news() -> None:
+    store = Store(":memory:")
+    store.capy_state(1, 0)
+    store.capy_state(1, 10 * 3600)
+    assert store.capy_news(1, 0, 10 * 3600) == [NEGLECT_NEWS]
+
+
+class FakeMessage:
+    def __init__(self, content: str, *, bot: bool = False) -> None:
+        self.content = content
+        self.guild = SimpleNamespace(id=1)
+        self.author = SimpleNamespace(bot=bot, display_name="Sam")
+        self.replies: list[str] = []
+
+    async def reply(self, content: str, **_: object) -> None:
+        self.replies.append(content)
+
+
+def test_chat_answer_is_rare_and_skips_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    channel = FakeChannel(monkeypatch)
+    ask = FakeAsk(["The soup has a plan."])
+    capy = fake_capy(channel, Store(":memory:"), ask)
+    monkeypatch.setattr(capy.rng, "random", lambda: 0.0)
+
+    def say(message: FakeMessage) -> list[str]:
+        asyncio.run(capy.on_message(cast("discord.Message", message)))
+        return message.replies
+
+    assert say(FakeMessage("?ask hi")) == []
+    assert say(FakeMessage("hi", bot=True)) == []
+    assert say(FakeMessage("what is soup")) == ["🦫 The soup has a plan."]
+    assert say(FakeMessage("what is soup")) == []
+    assert '"what is soup"' in ask.prompts[0]
+
+
+def test_chat_answer_skips_when_the_model_is_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    channel = FakeChannel(monkeypatch)
+    ask = FakeAsk(["Yes."])
+    capy = fake_capy(channel, Store(":memory:"), ask)
+    monkeypatch.setattr(capy.rng, "random", lambda: 0.0)
+    message = FakeMessage("hello")
+
+    async def run() -> None:
+        async with ask.lock:
+            await capy.on_message(cast("discord.Message", message))
+
+    asyncio.run(run())
+    assert message.replies == []
+    assert capy.chats == {}

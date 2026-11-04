@@ -1,5 +1,6 @@
 import random
 from dataclasses import dataclass
+from datetime import datetime
 
 START_HP = 100
 MIN_HP = 1
@@ -23,6 +24,10 @@ SMALL_LOSS = 30
 GAIN_LOW = 22
 WIN_HP = 10
 LOSS_HP = -3
+DIARY_START_HOUR = 10
+DIARY_END_HOUR = 22
+CHAT_CHANCE = 0.03
+CHAT_GAP = 30 * 60
 ADJECTIVES = (
     "Chill",
     "Fluffy",
@@ -208,3 +213,19 @@ def spin_numbers(
     if near and rng.random() < NEAR_MISS_CHANCE:
         spins[-1] = rng.choice(near)
     return spins
+
+
+def at_hour(local: datetime, hour: int) -> int:
+    return int(local.replace(hour=hour, minute=0, second=0, microsecond=0).timestamp())
+
+
+def diary_slot(local: datetime, rng: random.Random) -> int | None:
+    low = max(at_hour(local, DIARY_START_HOUR), int(local.timestamp()))
+    high = at_hour(local, DIARY_END_HOUR)
+    if low >= high:
+        return None
+    return rng.randint(low, high)
+
+
+def chat_due(last: int | None, now: int, roll: float) -> bool:
+    return roll < CHAT_CHANCE and (last is None or now - last >= CHAT_GAP)

@@ -100,11 +100,11 @@ def test_gift_reply_to_a_killer_adds_a_guilt_line() -> None:
     )
     guilt = {messages.grudge_line(line) for line in messages.GRUDGE_LINES}
     capy.rng = random.Random(seed)
-    text = capy.apply_gift(1, 7, "a rock", ROCK, 10)[-1]
+    text = capy.apply_gift(1, 7, "a rock", ROCK, 10).frames[-1]
     assert not guilt & set(text.split("\n"))
     store.capy_record_kill(1, 7, 10, 0, HOUR)
     capy.rng = random.Random(seed)
-    text = capy.apply_gift(1, 7, "a rock", ROCK, 10)[-1]
+    text = capy.apply_gift(1, 7, "a rock", ROCK, 10).frames[-1]
     assert guilt & set(text.split("\n"))
 
 
