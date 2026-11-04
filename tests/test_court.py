@@ -1,10 +1,18 @@
 from friendbot.court import (
-    FALLBACK_TEXT,
+    JUDGE_PROMPT,
     cut_explanation,
     fallback_judgement,
     is_one_sentence,
     parse_judgement,
 )
+from friendbot.messages import FALLBACK_TEXT
+
+
+def test_judge_prompt_leans_guilty() -> None:
+    assert "Presume that the defendant is guilty" in JUDGE_PROMPT
+    assert "missing defence means GUILTY" in JUDGE_PROMPT
+    assert "NOT GUILTY only when the defence is strong" in JUDGE_PROMPT
+    assert "at most 2 short sentences" in JUDGE_PROMPT
 
 
 def test_parse_each_verdict() -> None:
@@ -41,7 +49,7 @@ def test_explanation_cut_to_two_sentences() -> None:
 
 def test_fallback() -> None:
     fallback = fallback_judgement()
-    assert fallback.verdict == "NOT GUILTY"
+    assert fallback.verdict == "GUILTY"
     assert fallback.explanation == FALLBACK_TEXT
 
 

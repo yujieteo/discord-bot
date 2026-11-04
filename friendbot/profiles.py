@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import discord
 from discord.ext import commands
 
+from friendbot import messages
 from friendbot.court import DEATH, VERDICTS
 from friendbot.storage import Award, Record, Rivalry, Store
 
@@ -19,32 +20,30 @@ class ProfileData:
 
 def format_rivalry(rivalry: Rivalry) -> str:
     latest = {True: "won", False: "lost", None: "none"}[rivalry.last_won]
-    return (
-        f"- <@{rivalry.opponent}>: {rivalry.wins}-{rivalry.losses} (latest: {latest})"
+    return messages.rivalry_item(
+        f"<@{rivalry.opponent}>", rivalry.wins, rivalry.losses, latest
     )
 
 
 def format_profile(name: str, data: ProfileData) -> str:
     record = data.record
-    stats = f"Wins: {record.wins} | Losses: {record.losses}"
+    stats = f"Wins {record.wins}, Losses {record.losses}"
     if record.draws:
-        stats += f" | Draws: {record.draws}"
-    lines = [f"**{name}**", stats]
-    if data.rivalries:
-        lines.append("Rivalries:")
-        lines.extend(format_rivalry(r) for r in data.rivalries)
-    lines.append(f"Missions: {data.missions} | Boss kills: {data.boss_kills}")
-    counts = " | ".join(f"{v}: {data.verdicts.get(v, 0)}" for v in VERDICTS)
-    lines.append(f"Court: {counts}")
-    lines.append(f"Death marks: {data.verdicts.get(DEATH, 0)}")
-    if data.awards:
-        lines.append("Awards:")
-        lines.extend(
-            f"- {a.name} (from <@{a.sender}> on {a.given_on})" for a in data.awards
-        )
-    else:
-        lines.append("Awards: none")
-    return "\n".join(lines)[:2000]
+        stats += f", Draws {record.draws}"
+    court = ", ".join(f"{v} {data.verdicts.get(v, 0)}" for v in VERDICTS)
+    return messages.profile_text(
+        name,
+        duels=stats,
+        rivalries=[format_rivalry(r) for r in data.rivalries],
+        missions=data.missions,
+        boss_kills=data.boss_kills,
+        court=court,
+        death_marks=data.verdicts.get(DEATH, 0),
+        awards=[
+            messages.award_item(a.name, f"<@{a.sender}>", a.given_on)
+            for a in data.awards
+        ],
+    )
 
 
 class Profiles(commands.Cog):

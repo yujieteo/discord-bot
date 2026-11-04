@@ -1,5 +1,37 @@
 {
   "nodes": {
+    "goose": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1793752948,
+        "narHash": "sha256-a5YawXHFV5DY1kFRRXBuGzgpBc77gH6t8+GyRcp2WsY=",
+        "owner": "aardappel",
+        "repo": "goose",
+        "rev": "dcaf1efa65247441e13070fbec5849d9142ade3c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "aardappel",
+        "repo": "goose",
+        "type": "github"
+      }
+    },
+    "goosemarklint": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1793752955,
+        "narHash": "sha256-yWFn+YlWjHl5ZsfJCvdC4W1EPF/dFYKA4pk4lPgoPUM=",
+        "owner": "yujieteo",
+        "repo": "goosemarklint",
+        "rev": "088e04ee52ce83772e7fcb4212f7d5006061cd03",
+        "type": "github"
+      },
+      "original": {
+        "owner": "yujieteo",
+        "repo": "goosemarklint",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1793540411,
@@ -18,6 +50,8 @@
     },
     "root": {
       "inputs": {
+        "goose": "goose",
+        "goosemarklint": "goosemarklint",
         "nixpkgs": "nixpkgs"
       }
     }

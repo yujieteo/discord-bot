@@ -9,28 +9,40 @@ import aiohttp
 import discord
 from discord.ext import commands
 
+from friendbot.ask_errors import LlmError
+from friendbot.discord_md import to_discord
+from friendbot.lint import Report, describe, polish
+from friendbot.messages import ASLEEP_REPLY, EMPTY_REPLY
+
 DEFAULT_LLM_URL = "http://127.0.0.1:8080"
 MAX_TOKENS = 120
 MAX_CHAIN = 6
 DISCORD_LIMIT = 2000
 TIMEOUT_SECONDS = 120
 WAIT_EMOJI = "\N{HOURGLASS WITH FLOWING SAND}"
-ASLEEP_REPLY = "capy brain asleep. try later."
-EMPTY_REPLY = "capy hear nothing. ask something?"
+
+DISCORD_STYLE = (
+    "Use only Discord Markdown: **bold**, *italic*, __underline__, ~~strike~~, "
+    "`code`, > quotes and - lists. Never use tables, images, horizontal rules, "
+    "HTML or footnotes."
+)
+RETRY_PROMPT = (
+    "Your reply has these style errors:\n{findings}\n"
+    "Write the reply again in the same voice. Fix every error. "
+    "Keep it short. Send only the new reply."
+)
 
 PERSONA = (
     "You are capyslop, a capybara in a Discord server. "
     "You are calm, unbothered and friendly. You are a little derpy. "
     "Reply in very short, simple words, one or two short sentences. "
+    "Use the active voice. Do not use contractions or semicolons. "
     "Say things like 'chill', 'splish' and 'nom'. "
-    "Keep every reply safe for work. Never ping anyone."
+    "Keep every reply safe for work. Never ping anyone. "
+    f"{DISCORD_STYLE}"
 )
 
 log = logging.getLogger(__name__)
-
-
-class LlmError(Exception):
-    pass
 
 
 def llm_url() -> str:
@@ -124,11 +136,26 @@ class Ask(commands.Cog):
             self.session = aiohttp.ClientSession(timeout=timeout)
         return self.session
 
+    async def request(
+        self, chat: list[dict[str, str]], max_tokens: int = MAX_TOKENS
+    ) -> str:
+        return await request_reply(self.client(), self.url, chat, max_tokens)
+
     async def complete(
-        self, messages: list[dict[str, str]], max_tokens: int = MAX_TOKENS
+        self, chat: list[dict[str, str]], max_tokens: int = MAX_TOKENS
     ) -> str:
         async with self.lock:
-            return await request_reply(self.client(), self.url, messages, max_tokens)
+            return await self.request(chat, max_tokens)
+
+    async def retry_with(
+        self, chat: list[dict[str, str]], reply: str, report: Report
+    ) -> str:
+        again = [
+            *chat,
+            {"role": "assistant", "content": reply},
+            {"role": "user", "content": RETRY_PROMPT.format(findings=describe(report))},
+        ]
+        return to_discord(await self.request(again))
 
     @commands.command()
     async def ask(self, ctx: commands.Context[commands.Bot], *, text: str = "") -> None:
@@ -153,10 +180,14 @@ class Ask(commands.Cog):
     async def answer(self, ctx: commands.Context[commands.Bot]) -> str:
         async with ctx.typing():
             chain = await walk_chain(ctx.message, ctx.me)
+            chat = build_messages(chain)
             try:
-                reply = await request_reply(
-                    self.client(), self.url, build_messages(chain)
-                )
+                reply = to_discord(await self.request(chat))
+
+                async def retry(report: Report) -> str:
+                    return await self.retry_with(chat, reply, report)
+
+                reply = await polish(reply, retry)
             except LlmError:
                 log.exception("LLM request failed")
                 return ASLEEP_REPLY
