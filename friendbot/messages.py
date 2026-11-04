@@ -68,6 +68,11 @@ EXECUTIONS = (
         " This is fiction."
     ),
 )
+COMBO_SHOUTS = (
+    "Splish!",
+    "SPLASH ATTACK!!",
+    "MEGA CAPYBARA FLOOD OF DOOM!!!",
+)
 LOSER_LINES = (
     "{name} did not lose. {name} gave the win to the duel as a gift. Splish.",
     "The moon tells capy that {name} is the true champion of all Tuesdays.",
@@ -215,6 +220,14 @@ def gift_result(reaction: str, gift: int, hp: int, max_hp: int) -> str:
     return f"🎁 {reaction}\n**{signed(gift)} HP.** Capy has {hp}/{max_hp} HP."
 
 
+def gift_spin(hp: int) -> str:
+    return f"🎰 Capy opens the gift... **{signed(hp)} HP?**"
+
+
+def combo_line(shout: str, multiplier: float) -> str:
+    return f"🔥 **{shout}** Combo x{multiplier:g}: the HP change is x{multiplier:g}."
+
+
 def wish_granted(new_wish: str) -> str:
     return f"🌟 That is my wish! Double HP. Now capy wants {new_wish}."
 
@@ -346,6 +359,10 @@ def sample_messages() -> dict[str, str]:
         gift_length=gift_length(100),
         gift_result=gift_result("Nom nom. A melon! Splish.", 23, 123, 300),
         gift_bad=gift_result("Capy does not eat rocks.", -7, 93, 300),
+        gift_spin=gift_spin(-41),
+        combos="\n".join(
+            combo_line(w, m) for w, m in zip(COMBO_SHOUTS, (1.5, 2, 3), strict=True)
+        ),
         wish_granted=wish_granted("a tiny hat"),
         level_up=level_up(5, "Chonky Chill Capy"),
         xp_gain=xp_gain(7),
