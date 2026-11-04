@@ -59,6 +59,18 @@ BREAKS = {
 }
 
 
+ABOUT_HEAD = (
+    "## About capyslop\nI am a fun bot for our friend group, coded in discord.py.\n"
+    "Use `?help` to see all my commands."
+)
+
+
+def about_text(rows: list[tuple[str, str]], invite: str) -> str:
+    lines = [ABOUT_HEAD, *(f"`{label:>10}:` {value}" for label, value in rows)]
+    lines.append(f"-# [Invite me]({invite})")
+    return "\n".join(lines)
+
+
 def duel_busy(name: str) -> str:
     return f"⚔️ {name} is already in a duel. Wait for it to end."
 
@@ -282,6 +294,10 @@ def sample_messages() -> dict[str, str]:
             court="NOT GUILTY 0, GUILTY 2, GUILTY DEATH PENALTY 0",
             death_marks=0,
             awards=[award_item("Best Nap", "<@2>", "2026-11-04")],
+        ),
+        about_text=about_text(
+            [("Owner", "capyblud"), ("Uptime", "2 days 4 hours")],
+            "https://discord.com/oauth2/authorize?client_id=1&scope=bot",
         ),
         duel_busy=duel_busy("Alex"),
         claim_length=claim_length(300),
