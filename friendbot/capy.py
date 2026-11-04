@@ -10,7 +10,7 @@ import discord
 from discord.ext import commands, tasks
 
 from friendbot import messages
-from friendbot.ask import BRAINROT, DISCORD_STYLE, Ask, LlmError, chill
+from friendbot.ask import COSY, DISCORD_STYLE, Ask, LlmError, chill
 from friendbot.capgames import Step, pick_game
 from friendbot.caprules import (
     COMBO_MULTIPLIERS,
@@ -66,7 +66,7 @@ GIFT_PROMPT = (
     "Score how funny the gift is from 0 to 10. A boring gift gets a low score. "
     "Say if the gift is real food that a capybara can eat. "
     "Say if the gift matches your wish. "
-    f"Write a short reaction to the gift. {BRAINROT} "
+    f"Write a short reaction to the gift. {COSY} "
     "Never be rude or angry. "
     "Keep it safe for work. "
     f"{DISCORD_STYLE} "

@@ -7,9 +7,13 @@ COURT_OTHER = "⚖️ Pick another friend. Do not pick yourself or a bot."
 NO_DEFENDER_CASE = "⚖️ You have no case that waits for a defence."
 NO_DEFENCE = "The defendant gave no defence."
 ASLEEP_JUDGE = "💤 The judge is asleep. The court dismisses the case."
-FALLBACK_TEXT = "capy brain is buffering fr. no proof, so guilty, no cap. splish."
-ASLEEP_REPLY = "💤 capy brain went afk. try later bestie."
-EMPTY_REPLY = "capy hears nothing. ask something?"
+FALLBACK_TEXT = (
+    "the judge fell asleep in the hot spring. no proof reached the water, so guilty."
+)
+ASLEEP_REPLY = (
+    "💤 capy is asleep in the hot spring with an orange on its head. try later."
+)
+EMPTY_REPLY = "*waits in the warm grass.* capy hears only the wind. ask something?"
 AWARD_REMOVED = "🏅 Award removed."
 AWARD_MISSING = "🏅 You cannot remove this award, or it does not exist."
 NOT_OWNER = "Only the owner can do that."
@@ -21,10 +25,12 @@ DUEL_START = "⚔️ The duel begins!"
 CAPY_GIFT_USAGE = "🎁 Use `?givecapy <gift>`. Example: `?givecapy a big watermelon`."
 CAPY_PLAY_BUSY = "🎲 You already play with capy. Finish that game first."
 CAPY_NEGLECT = (
-    "😢 capy waited for food. nobody came. capy fainted from hunger."
-    " capy sleeps for 1 hour."
+    "😢 capy waited for food. nobody came. capy ate the orange on its head."
+    " it was not enough. capy fainted from hunger. capy sleeps for 1 hour."
 )
-CAPY_JUDGE_ASLEEP = "capy brain is afk rn, but capy takes the gift. nom?"
+CAPY_JUDGE_ASLEEP = (
+    "capy is half asleep in the warm water, but capy takes the gift. nom."
+)
 FETCH_START = "🦴 Capy throws a stick! Type `fetch` in 8 seconds."
 FETCH_WIN = "🦴 You bring the stick back. Capy is proud. Splish!"
 FETCH_LOSS = "🦴 The stick is gone. Capy sighs."
@@ -61,38 +67,42 @@ WISHES = (
 )
 LAST_WORDS = (
     "capy accepts this gift. capy does not accept what it did.",
-    "tell the pond that capy tried.",
+    "tell the hot spring that capy tried.",
     "capy saw this gift and trusted it. that was the mistake.",
     "capy forgives the gift. capy does not forgive the hp.",
+    "put an orange on my head. not the gift. never the gift.",
 )
 DIARY_LINES = (
-    "dear diary. many things happened today. capy wrote them down. no thoughts.",
-    "dear diary. friends gave capy stuff today. capy is still thinking about why.",
-    "dear diary. today was a day fr. capy was in it. mid, but capy was there.",
+    (
+        "dear diary. many things happened today."
+        " capy sat in the hot spring for all of them."
+    ),
+    "dear diary. friends gave capy things today. capy put most of them on its head.",
+    "dear diary. today was a day. capy was in it. capy took a nap about it.",
 )
 CHAT_LINES = (
-    "capy read this. lowkey a lot to think about ngl.",
-    "real. capy agrees, but capy does not know why.",
-    "capy heard that. capy is now quiet.",
+    "*sinks lower into the hot spring.* capy heard that.",
+    "capy agrees. capy does not know why. the orange on its head also agrees.",
+    "capy will think about this in the bath. for a long time. maybe forever.",
 )
 DREAM_START = "…"
 DREAM_MORE = " …"
 DREAM_LINES = (
     (
         "capy was the mayor of a melon. the melon voted against capy."
-        " capy took the L and became soup."
+        " capy accepted this calmly and became soup."
     ),
     (
         "a spoon gave capy a law degree. capy sued the moon for being round."
-        " the moon paid in grapes, no cap."
+        " the moon paid in oranges."
     ),
     (
         "capy had 400 legs, and each leg had a small hat."
-        " the hats held a meeting without capy. capy was the meeting fr."
+        " the hats held a meeting without capy. capy was the meeting."
     ),
     (
-        "the museum gifts opened a bank in the pond. capy was the money."
-        " the ducks were rich for one hour. bussin."
+        "the museum gifts opened a bank in the hot spring. capy was the money."
+        " the ducks were rich for one hour. then it was bath time."
     ),
     (
         "capy swam in a pond of warm soup. the soup was also a capybara."
@@ -104,9 +114,12 @@ AURA_USAGE = (
     " and not a bot. Example: `?aura @Alex gave a speech to a duck`."
 )
 AURA_LINES = (
-    "capy measured this aura two times. the number did not change. respect.",
-    "capy felt this aura from the other side of the pond fr.",
-    "capy will remember this aura when capy is old.",
+    (
+        "capy measured this aura two times. the number did not change."
+        " capy expected this. capy expects everything."
+    ),
+    "capy felt this aura from the other side of the hot spring. the water got warmer.",
+    "capy will remember this aura when capy is old. capy is already quite old.",
 )
 TITLE_WORDS = (
     ("Oily", "Damp", "Golden", "Quiet", "Round", "Holy"),
@@ -119,23 +132,26 @@ TITLE_WORDS = (
 )
 MUSEUM_EMPTY = "The museum has no gifts yet. Use `?givecapy <gift>`."
 BEGS = (
-    "capy is hungry fr. pls feed capy bestie.",
-    "capy stomach is empty. capy wants a snack, no cap.",
-    "capy is weak and sad. a gift can help capy.",
-    "capy looks at the empty bowl. the bowl looks back. not bussin.",
-    "capy is too hungry to swim ngl. pls feed capy.",
-    "capy sits in the grass and waits for a gift. lowkey sad.",
+    "capy is hungry. capy now looks at the grass in a new way.",
+    "*stares at you from the hot spring.* capy is not asking for food. capy is asking.",
+    "capy is weak. the orange on its head looks tasty now.",
+    "capy looks at the empty bowl. the bowl looks back. neither of them has food.",
+    "capy is too hungry to swim. capy floats. it is the same, but sadder.",
+    (
+        "capy sits in the warm grass and waits for a gift. capy is patient."
+        " capy is also starving."
+    ),
 )
 GRUDGE_LINES = (
     "capy takes the gift. but capy still remembers the last time. why did you do it?",
     "capy holds the gift and looks at you with sad eyes. capy still does not know why.",
     "capy is quiet. capy fainted because of you. capy wants to understand.",
-    "capy says thank you in a small voice. capy still feels hurt ngl.",
+    "capy says thank you in a small voice. capy still feels hurt.",
 )
 DEEP_LOSS_LINES = (
     "capy felt that one. capy is fine. capy is not fine.",
-    "that gift took a lot of hp. capy will think about it for a long time.",
-    "capy looks at the hp. the hp looks smaller than before.",
+    "that gift took a lot of hp. capy will sit in the hot spring and think about it.",
+    "capy looks at the hp. the hp looks smaller than before. *the orange falls off.*",
 )
 EXECUTIONS = (
     "the court trebuchet launches {name} into a giant pudding. splat. this is fiction.",
@@ -375,7 +391,8 @@ def deep_loss(line: str) -> str:
 def sue_hint(friend: str, killer: str) -> str:
     return (
         f"🦫 {friend}, capy has a small request. {killer} made capy faint."
-        " capy does not want to sue a friend. but you are fair fr."
+        " capy does not want to sue a friend."
+        " but you are fair, and you have a calm face."
         f" maybe open a case: `?court {killer} <claim>`."
     )
 
@@ -552,7 +569,11 @@ def market_trade(
     emoji: str, count: int, price: float, cash: float, *, sell: bool
 ) -> str:
     verb = "sold" if sell else "bought"
-    vibe = "not financial advice." if sell else "stonks fr."
+    vibe = (
+        "capy keeps the money in a small pouch. it is wet now."
+        if sell
+        else "capy does not understand stocks. capy wishes you well."
+    )
     return (
         f"📈 you {verb} {count} shares of {emoji} at {csd(price)} each."
         f" you have {csd(cash)}. {vibe}"
@@ -565,8 +586,14 @@ def market_line(emoji: str, chart: str, price: float, change: float) -> str:
 
 def market_event(emoji: str, change: float) -> str:
     if change > 0:
-        return f"🚀 pump. {emoji} went up {change:.0%}. capy did not expect this."
-    return f"🧨 rug pull. {emoji} fell {-change:.0%}. capy saw it happen."
+        return (
+            f"🚀 pump. {emoji} went up {change:.0%}."
+            " capy did not expect this. capy still does not."
+        )
+    return (
+        f"🧨 rug pull. {emoji} fell {-change:.0%}."
+        " capy saw it happen. capy kept eating."
+    )
 
 
 def rich_item(rank: int, friend: str, total: float) -> str:
@@ -639,7 +666,8 @@ def bet_no_cash(cost: float, cash: float) -> str:
 def bet_placed(count: int, side: str, ticker: str, price: float, cash: float) -> str:
     return (
         f"🎰 you bought {count} {side.upper()} contracts of `{ticker}`"
-        f" at {csd(price)} each. you have {csd(cash)}. we ball."
+        f" at {csd(price)} each. you have {csd(cash)}."
+        " capy will watch it from the hot spring."
     )
 
 
@@ -659,16 +687,16 @@ def bet_result(friend: str, ticker: str, result: str, side: str, payout: float) 
     if result not in {"yes", "no"}:
         return (
             f"🎰 `{ticker}` has no result. {friend} gets {csd(payout)} back."
-            " nothing ever happens."
+            " nothing happened. capy relates."
         )
     if result == side:
         return (
             f"🎰 `{ticker}` ended {result.upper()}. {friend} wins {csd(payout)}."
-            " capy will remember this."
+            " capy nods once. that is all the excitement capy allows."
         )
     return (
         f"🎰 `{ticker}` ended {result.upper()}. the bet of {friend} lost."
-        " rip, it is so over."
+        " the money is gone. capy offers you a warm orange."
     )
 
 
@@ -762,7 +790,9 @@ def sample_messages() -> dict[str, str]:
         case_open=case_open("Alex"),
         court_open=court_open("Alex", "Sam", "Alex ate my pizza."),
         defend_length=defend_length(300),
-        verdict_text=verdict_text("GUILTY", "no proof of a good reason fr. splish."),
+        verdict_text=verdict_text(
+            "GUILTY", "no proof of a good reason. *sinks into the hot spring.*"
+        ),
         death_text=death_text("The court sends Alex into a giant pudding. Splat."),
         award_length=award_length(100),
         award_given=award_given("Alex", "Best Nap"),
