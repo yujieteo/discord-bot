@@ -26,13 +26,14 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 
 ### Capy pet (one per server)
 
-- A new capy has 100 HP. HP stays from 1 to 300. Capy loses 20 HP for each full 10 minutes, also while the bot is offline (the bot calculates it when it reads the capy).
-- `?givecapy <gift>`: give capy a gift (1-100 characters, no limit on count). The local model gives a funniness score from 0 to 10, a real-food flag, a wish match and a short reaction. The bot then draws the HP: a base of `2 × score − 8` (+5 for real food), plus a Pareto tail that gets heavier as the score goes up, plus a small random step. A wish match doubles a positive gift. Each gift gives −10 to +50 HP. When the model is down or its reply cannot be read twice, the score is 5.
+- A new capy has 100 HP. HP stays from 1 to the max HP of the level. Capy loses `ceil((max HP − 1) / 12)` HP for each full 10 minutes, so full HP drains to 1 HP in 2 hours at each level. Decay also occurs while the bot is offline (the bot calculates it when it reads the capy).
+- Scale: gift, play and mood values below are for max HP 300. The bot multiplies them by `max HP / 300` (×666.67 at level 110).
+- `?givecapy <gift>`: give capy a gift (1-100 characters, no limit on count). The local model gives a funniness score from 0 to 10, a real-food flag, a wish match and a short reaction. The bot then draws the HP: a base of `9 + 4 × score` (+5 for real food), minus a fat-tailed Pareto loss (`5 × (Pareto(1.5) − 1)`), plus a small random step. A wish match doubles a positive gift. Each gift gives −300 to +50 HP. Gains are small and rare losses are large: a score-5 gift gives +20 HP on average, and about 0.3% of gifts give −200 HP or less. When the model is down or its reply cannot be read twice, the score is 5.
 - `?wants`: the current wish of capy. A gift that matches the wish gets the bonus, and capy then picks a new wish.
 - `?play`: a random short game: fetch (type `fetch` in 8 s), a riddle (30 s), or guess the number from 1 to 10 (3 tries). A win gives +10 HP, a loss −3 HP.
 - `?capy`: HP bar, level, mood, wish, favourite and worst gift, and the top 5 feeders by total gift HP.
 - Mood: the HP sets the base (miserable, grumpy, okay, happy, joyful, ecstatic). The total HP of the last 3 gifts and games moves it 1 step up (+30 or more) or down (−5 or less).
-- Level: `1 + (total positive gift HP) // 100`. The name uses one adjective for each 1 bit in the binary level number (level 5 = 101 = **Chonky Chill Capy**). The bot announces a level up in the channel of the gift.
+- Level: from the total positive gift HP (eaten HP), on the OSRS XP curve scaled so level 110 needs 200,000 eaten HP. Level L needs `ceil(xp(L) × 200000 / xp(110))` eaten HP, where `xp(L) = floor(Σ_{n=1}^{L−1} floor(n + 300 × 2^(n/7)) / 4)`. The level cap is 110. Max HP is `max(300, eaten HP needed for the level)`, so level 99 has 67,296 max HP and level 110 has 200,000. The name uses one adjective for each 1 bit in the binary level number (level 5 = 101 = **Chonky Chill Capy**). The bot announces a level up in the channel of the gift.
 
 ## Message style (ASD-STE100)
 

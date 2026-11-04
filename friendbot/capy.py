@@ -11,14 +11,15 @@ from friendbot import messages
 from friendbot.ask import DISCORD_STYLE, Ask, LlmError
 from friendbot.capgames import Step, pick_game
 from friendbot.caprules import (
-    MAX_HP,
     MAX_SCORE,
     NEUTRAL_SCORE,
     gift_hp,
     level,
     level_name,
+    max_hp,
     mood,
     play_hp,
+    scale,
 )
 from friendbot.court import THINK_PATTERN, cut_explanation
 from friendbot.lint import Report, describe, polish
@@ -74,6 +75,7 @@ class GiftJudgement:
 @dataclass(frozen=True)
 class Snapshot:
     hp: int
+    max_hp: int
     wish: str
     mood: str
     level: int
@@ -119,11 +121,12 @@ def pick_wish(rng: random.Random, current: str) -> str:
 def snapshot(store: Store, guild: int, now: int) -> Snapshot:
     state = store.capy_state(guild, now)
     recent = [e.hp for e in store.capy_recent(guild, RECENT_EVENTS)]
-    number = level(store.capy_eaten(guild))
+    number = state.level
     return Snapshot(
         hp=state.hp,
+        max_hp=max_hp(number),
         wish=state.wish,
-        mood=mood(state.hp, recent),
+        mood=mood(state.hp, recent, number),
         level=number,
         name=level_name(number),
         best=store.capy_extreme_gift(guild, best=True),
@@ -132,17 +135,17 @@ def snapshot(store: Store, guild: int, now: int) -> Snapshot:
 
 
 def summary(snap: Snapshot) -> str:
-    return messages.capy_line(snap.name, snap.level, snap.hp, MAX_HP, snap.mood)
+    return messages.capy_line(snap.name, snap.level, snap.hp, snap.max_hp, snap.mood)
 
 
 def status_prompt(snap: Snapshot) -> str:
     lines = [
         f"Your status now: you are {snap.name}, level {snap.level}.",
-        f"You have {snap.hp} of {MAX_HP} HP. Your mood is {snap.mood}.",
+        f"You have {snap.hp} of {snap.max_hp} HP. Your mood is {snap.mood}.",
         f"Let the {snap.mood} mood show in every reply.",
         f"You wish for {snap.wish}. Sometimes ask friends for it with ?givecapy.",
     ]
-    if snap.hp < HUNGRY_HP:
+    if snap.hp < scale(HUNGRY_HP, snap.level):
         lines.append("You are very hungry and weak. Complain about it.")
     if snap.best:
         lines.append(f'Your favourite gift so far: "{snap.best.text}".')
@@ -220,17 +223,21 @@ class Capy(commands.Cog):
     ) -> str:
         now = int(time.time())
         state = self.store.capy_state(guild, now)
+        before = state.level
         change = gift_hp(
-            judgement.score, food=judgement.food, wish=judgement.wish, rng=self.rng
+            judgement.score,
+            food=judgement.food,
+            wish=judgement.wish,
+            number=before,
+            rng=self.rng,
         )
-        before = level(self.store.capy_eaten(guild))
         hp = self.store.capy_event(guild, CapyEvent(user, "gift", gift, change), now)
-        lines = [messages.gift_result(judgement.reaction, change, hp, MAX_HP)]
+        after = level(self.store.capy_eaten(guild))
+        lines = [messages.gift_result(judgement.reaction, change, hp, max_hp(after))]
         if judgement.wish:
             new_wish = pick_wish(self.rng, state.wish)
             self.store.capy_set_wish(guild, new_wish)
             lines.append(messages.wish_granted(new_wish))
-        after = level(self.store.capy_eaten(guild))
         if after > before:
             lines.append(messages.level_up(after, level_name(after)))
         return "\n".join(lines)
@@ -268,10 +275,12 @@ class Capy(commands.Cog):
             step = await self.run_game(ctx)
         finally:
             self.players.discard(key)
-        change = play_hp(won=step.won)
+        now = int(time.time())
+        number = self.store.capy_state(guild, now).level
+        change = play_hp(won=step.won, number=number)
         event = CapyEvent(ctx.author.id, "play", "won" if step.won else "lost", change)
-        hp = self.store.capy_event(guild, event, int(time.time()))
-        await ctx.send(messages.play_result(step.text, change, hp, MAX_HP))
+        hp = self.store.capy_event(guild, event, now)
+        await ctx.send(messages.play_result(step.text, change, hp, max_hp(number)))
 
     async def run_game(self, ctx: commands.Context[commands.Bot]) -> Step:
         game = pick_game(self.rng)
@@ -317,7 +326,7 @@ class Capy(commands.Cog):
                 name=snap.name,
                 number=snap.level,
                 hp=snap.hp,
-                max_hp=MAX_HP,
+                max_hp=snap.max_hp,
                 mood=snap.mood,
                 wish=snap.wish,
                 best=gift_text(snap.best),
