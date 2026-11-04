@@ -56,7 +56,7 @@ def test_bot_hides_blocked_channels_and_skips_their_commands(
     assert bot.get_channel(CAPYSLOP_ONLY) is found[CAPYSLOP_ONLY]
     assert bot.get_channel(OTHER) is None
     for number in (CAPYSLOP_ONLY, OTHER):
-        message = SimpleNamespace(channel=found[number])
+        message = SimpleNamespace(channel=found[number], content="?ask hello")
         asyncio.run(bot.process_commands(cast("discord.Message", message)))
     assert ran == [CAPYSLOP_ONLY]
 

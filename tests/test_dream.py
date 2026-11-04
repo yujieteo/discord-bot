@@ -157,3 +157,24 @@ def test_ask_while_asleep_shows_the_dream_and_skips_the_model() -> None:
     asyncio.run(callback(ask, as_ctx(ctx), text="hi"))
     assert not ask.prompts
     assert ctx.sent[-1].startswith("💤")
+
+
+def test_approved_ask_speech_uses_final_dream_without_new_model_call() -> None:
+    ask = FakeAsk(None)
+    capy = fake_capy(killed_store(":memory:", int(time.time())), ask)
+    ctx = FakeContext()
+    spoken: list[str] = []
+
+    async def speak(ctx: object, text: str, message: object) -> None:
+        del ctx
+        assert message is not None
+        assert context.sent[-1] == text
+        spoken.append(text)
+
+    context = ctx
+    ask.speak = speak
+    ask.dream = capy.reply_ask_dream
+    asyncio.run(cast("Any", Ask.ask.callback)(ask, as_ctx(ctx), text="hi"))
+    assert not ask.prompts
+    assert spoken == [ctx.sent[-1]]
+    assert len(ctx.sent) >= 3

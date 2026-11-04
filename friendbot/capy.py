@@ -11,7 +11,7 @@ import discord
 from discord.ext import commands, tasks
 
 from friendbot import menus, messages, ui
-from friendbot.ask import COSY, DISCORD_STYLE, Ask, LlmError, chill
+from friendbot.ask import COSY, DISCORD_STYLE, Ask, LlmError, chill, continuation
 from friendbot.capgames import Step, pick_game
 from friendbot.caprules import (
     COMBO_MULTIPLIERS,
@@ -361,11 +361,18 @@ class Capy(commands.Cog):
             text = self.rng.choice(messages.DREAM_LINES)
         return dream_frames(minutes_left(wake, now), text)
 
-    async def reply_dream(self, ctx: commands.Context[commands.Bot]) -> bool:
+    async def reply_ask_dream(self, ctx: commands.Context[commands.Bot]) -> bool:
+        return await self.reply_dream(ctx, speak=True)
+
+    async def reply_dream(
+        self, ctx: commands.Context[commands.Bot], *, speak: bool = False
+    ) -> bool:
         frames = None if ctx.guild is None else self.dream_reply_frames(ctx.guild.id)
         if frames is None:
             return False
-        await self.reply_frames(ctx, frames, DREAM_FRAME_SECONDS)
+        message = await self.reply_frames(ctx, frames, DREAM_FRAME_SECONDS)
+        if speak and message is not None:
+            await self.ask.speak(ctx, frames[-1], message)
         return True
 
     async def reply_frames(
@@ -374,7 +381,7 @@ class Capy(commands.Cog):
         frames: list[str],
         delay: float,
         actions: Sequence[ui.Action] = (),
-    ) -> None:
+    ) -> discord.Message | None:
         views = ui.frames(frames, ui.CAPY, actions)
         holder: list[discord.Message] = []
 
@@ -393,6 +400,8 @@ class Capy(commands.Cog):
             await play_frames(frames, post, edit, self.sleep, delay)
         except discord.HTTPException:
             log.exception("Capy reply update failed")
+            return None
+        return holder[0]
 
     async def send_diaries(self, now: int, local: datetime) -> None:
         today = local.date().isoformat()
@@ -419,6 +428,8 @@ class Capy(commands.Cog):
         if guild is None or message.author.bot or not text or text.startswith("?"):
             return
         if not can_post(message.channel):
+            return
+        if await continuation(message, self.bot.user):
             return
         now = int(time.time())
         roll = self.rng.random()

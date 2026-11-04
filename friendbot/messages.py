@@ -12,6 +12,9 @@ ASLEEP_REPLY = (
     "💤 capy is asleep in the hot spring with an orange on its head. try later."
 )
 EMPTY_REPLY = "*waits in the warm grass.* capy hears only the wind. ask something?"
+SPEECH_BUSY = "Speech is busy. Your text reply is above."
+SPEECH_PERMISSION = "I cannot send a voice message here. Your text reply is above."
+SPEECH_FAILED = "Speech failed. Your text reply is above."
 AWARD_REMOVED = "🏅 Award removed."
 AWARD_MISSING = "🏅 You cannot remove this award, or it does not exist."
 NOT_OWNER = "Only the owner can do that."

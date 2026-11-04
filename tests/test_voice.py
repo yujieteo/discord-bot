@@ -67,6 +67,7 @@ class FakeChannel(discord.abc.Messageable):
 class FakeBot:
     def __init__(self, channel: FakeChannel) -> None:
         self.channel = channel
+        self.user = SimpleNamespace(id=8)
 
     def get_channel(self, _: int) -> FakeChannel:
         return self.channel
@@ -197,6 +198,7 @@ def test_diary_falls_back_when_the_model_is_down(
 class FakeMessage:
     def __init__(self, content: str, *, bot: bool = False) -> None:
         self.content = content
+        self.reference: SimpleNamespace | None = None
         self.guild = SimpleNamespace(id=1)
         self.author = SimpleNamespace(bot=bot, display_name="Sam")
         self.channel = SimpleNamespace(id=10, guild=self.guild)
@@ -241,3 +243,26 @@ def test_chat_answer_skips_when_the_model_is_busy(
     asyncio.run(run())
     assert message.replies == []
     assert capy.chats == {}
+
+
+def test_approved_ask_continuation_does_not_also_get_unsolicited_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    channel = FakeChannel(monkeypatch)
+    ask = FakeAsk(["The soup has a plan."])
+    capy = fake_capy(channel, Store(":memory:"), ask)
+    monkeypatch.setattr(capy.rng, "random", lambda: 0.0)
+    message = FakeMessage("is the orange warm?")
+    message.reference = SimpleNamespace(message_id=11, resolved=None)
+
+    async def fetch(_: int) -> discord.Message:
+        return cast(
+            "discord.Message",
+            SimpleNamespace(author=SimpleNamespace(id=8), content="capy floats."),
+        )
+
+    message.channel.fetch_message = fetch
+    asyncio.run(capy.on_message(cast("discord.Message", message)))
+    assert not ask.prompts
+    assert not message.replies
+    assert not capy.chats

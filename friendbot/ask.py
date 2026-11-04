@@ -15,6 +15,7 @@ from friendbot.ask_errors import LlmError
 from friendbot.discord_md import to_discord
 from friendbot.lint import Report, describe, polish
 from friendbot.messages import ASLEEP_REPLY, EMPTY_REPLY
+from friendbot.speech import Speech
 
 DEFAULT_LLM_URL = "http://127.0.0.1:8080"
 MAX_TOKENS = 120
@@ -159,9 +160,27 @@ async def walk_chain(
     return turns
 
 
+async def continuation(
+    message: discord.Message, user: discord.ClientUser | None
+) -> bool:
+    if user is None or message.author.bot or not message.content.strip():
+        return False
+    ref = message.reference
+    if ref is None or ref.message_id is None:
+        return False
+    parent = ref.resolved
+    if not isinstance(parent, discord.Message):
+        try:
+            parent = await message.channel.fetch_message(ref.message_id)
+        except discord.HTTPException:
+            return False
+    return parent.author.id == user.id and bool(ui.text_of(parent))
+
+
 class Ask(commands.Cog):
-    def __init__(self, url: str | None = None) -> None:
+    def __init__(self, url: str | None = None, speech: Speech | None = None) -> None:
         self.url = url or llm_url()
+        self.speech = speech
         self.lock = asyncio.Lock()
         self.session: aiohttp.ClientSession | None = None
         self.status: Callable[[int, int], str] | None = None
@@ -170,6 +189,8 @@ class Ask(commands.Cog):
         ) = None
 
     async def cog_unload(self) -> None:
+        if self.speech is not None:
+            await self.speech.close()
         if self.session:
             await self.session.close()
 
@@ -207,9 +228,8 @@ class Ask(commands.Cog):
 
     @commands.command(help="Chat with capyslop. Reply to an answer to continue.")
     async def ask(self, ctx: commands.Context[commands.Bot], *, text: str = "") -> None:
-        none = discord.AllowedMentions.none()
         if not text.strip():
-            await ctx.reply(view=ui.card(EMPTY_REPLY, ui.CAPY), allowed_mentions=none)
+            await self.reply_with_speech(ctx, EMPTY_REPLY)
             return
         if self.dream is not None and await self.dream(ctx):
             return
@@ -225,7 +245,19 @@ class Ask(commands.Cog):
         finally:
             if waiting:
                 await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
-        await ctx.reply(view=ui.card(reply, ui.CAPY), allowed_mentions=none)
+        await self.reply_with_speech(ctx, reply)
+
+    async def reply_with_speech(
+        self, ctx: commands.Context[commands.Bot], text: str
+    ) -> None:
+        message = await ctx.reply(view=ui.card(text, ui.CAPY), allowed_mentions=ui.NONE)
+        await self.speak(ctx, text, message)
+
+    async def speak(
+        self, ctx: commands.Context[commands.Bot], text: str, message: discord.Message
+    ) -> None:
+        if self.speech is not None:
+            await self.speech.submit(ctx, text, message)
 
     def status_text(self, ctx: commands.Context[commands.Bot]) -> str:
         if self.status is None or ctx.guild is None:
