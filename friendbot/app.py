@@ -6,6 +6,7 @@ from typing import Any
 import discord
 from discord.ext import commands
 
+from friendbot.ask import Ask
 from friendbot.awards import Awards
 from friendbot.choose import Choose
 from friendbot.dice import Dice
@@ -48,6 +49,7 @@ class FriendBot(commands.Bot):
         await self.add_cog(Awards(self.store))
         await self.add_cog(Duels(self.store, rng))
         await self.add_cog(Profiles(self.store))
+        await self.add_cog(Ask())
         await self.tree.sync()
 
     async def on_ready(self) -> None:
