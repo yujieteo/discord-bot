@@ -7,7 +7,10 @@ from typing import TYPE_CHECKING, cast
 from friendbot.court import Court, Judgement, build_judge_messages, pump_evidence
 from friendbot.fines import (
     CASE_SECONDS,
+    LAWYER_FEE,
+    LOSER_PAYS,
     PUMP_SECONDS,
+    lawyer_fee,
     pump_case,
     record_reaction,
     sentence,
@@ -112,16 +115,36 @@ def test_fine_takes_cash_then_shares_then_bets() -> None:
     assert worth(store, 1, THIEF, 0).total == 362.5
 
 
-def test_not_guilty_moves_nothing_and_closes_the_case() -> None:
+def test_not_guilty_makes_the_plaintiff_pay_and_closes_the_case() -> None:
     store = market()
     buy(store, CAPY, 3)
     react(store, CAPY, 5, 60)
     pump = pump_case(store, 1, THIEF, 60)
     sent = sentence(store, 1, THIEF, ACCUSER, "NOT GUILTY", pump=pump, at=60)
     assert (sent.seizure, sent.fine) == (None, 0)
+    assert sent.loser_pays == START_CSD * LOSER_PAYS
     assert store.market_shares(1, THIEF) == {CAPY: 3}
-    assert wallet(store, 1, ACCUSER, 60).cash == START_CSD
+    assert wallet(store, 1, ACCUSER, 60).cash == START_CSD - 100
+    assert wallet(store, 1, THIEF, 60).cash == START_CSD - 300 + 100
     assert pump_case(store, 1, THIEF, 60) is None
+
+
+def test_lawyer_fee_leaves_the_economy_and_sells_shares() -> None:
+    store = market()
+    buy(store, CAPY, 10)
+    assert wallet(store, 1, THIEF, 0).cash == 0
+    assert lawyer_fee(store, 1, THIEF, at=0) == START_CSD * LAWYER_FEE
+    assert store.market_shares(1, THIEF) == {CAPY: 9}
+    assert wallet(store, 1, THIEF, 0).cash == 50
+    assert worth(store, 1, THIEF, 0).total == START_CSD - 50
+    assert wallet(store, 1, ACCUSER, 0).cash == START_CSD
+
+
+def test_no_lawyer_fee_from_an_empty_wallet() -> None:
+    store = market()
+    wallet(store, 1, THIEF, 0)
+    store.set_cash(1, THIEF, 0)
+    assert lawyer_fee(store, 1, THIEF, at=0) == 0
 
 
 def test_judge_gets_the_evidence() -> None:
@@ -157,8 +180,9 @@ def test_verdict_message_shows_the_amounts() -> None:
     assert "Alex pays 70.00 CSD to Sam" in text
     death = court.announce(thief, accuser, Judgement("GUILTY DEATH PENALTY", "x."))
     assert "half of everything. Alex pays 315.00 CSD to Sam" in death
-    free = court.announce(thief, accuser, Judgement("NOT GUILTY", "fine."))
-    assert "CSD" not in free
+    free = court.announce(thief, accuser, Judgement("NOT GUILTY", "fine."), fee=50)
+    assert "the loser pays 10% of everything. Sam pays" in free
+    assert "Sam paid 50.00 CSD in lawyer's fees" in free
 
 
 def test_market_records_buys_and_reactions() -> None:
