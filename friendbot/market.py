@@ -35,6 +35,7 @@ EVENT_SECONDS = 24 * 3600
 EVENTS_SHOWN = 3
 MOVERS = 5
 RICHEST = 3
+FORBES = 10
 FRAME_STEPS = 4
 FRAME_SECONDS = 1.0
 LOOP_MINUTES = 5
@@ -379,6 +380,23 @@ class Market(commands.Cog):
             profit=held.profit,
         )
         await ctx.reply(text, allowed_mentions=none)
+
+    @commands.command(help="Show the CSD Forbes 100: the 10 richest friends.")
+    @commands.guild_only()
+    async def forbes(self, ctx: commands.Context[commands.Bot]) -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
+        items = [
+            messages.rich_item(rank, f"<@{user}>", total)
+            for rank, (user, total) in enumerate(
+                richest(self.store, guild.id, FORBES), 1
+            )
+        ]
+        await ctx.reply(
+            messages.forbes_board(items),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     @commands.command(
         help="Show the emoji index, the top movers, pumps, rug pulls and the richest."
