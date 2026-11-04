@@ -504,6 +504,78 @@ def museum_board(items: list[str]) -> str:
     return "\n".join(lines)[:2000]
 
 
+MARKET_USAGE = (
+    "📈 Use `?buy <emoji> <count>` or `?sell <emoji> <count>`."
+    " The emoji is a custom emoji of this server. The count is 1 or more."
+    " Example: `?buy :capy: 3`."
+)
+MARKET_BOT = "📈 Bots do not trade. Pick a friend."
+MARKET_EMPTY = "📈 This server has no custom emoji. Add an emoji to open the market."
+MARKET_NO_MOVERS = "No prices yet."
+GONE_EMOJI = "a removed emoji"
+
+
+def coins_text(coins: float) -> str:
+    return f"{coins:,.2f}"
+
+
+def market_no_coins(cost: float, coins: float) -> str:
+    return (
+        f"📈 This trade costs {coins_text(cost)} coins."
+        f" You have {coins_text(coins)} coins."
+    )
+
+
+def market_no_shares(shares: int) -> str:
+    return f"📈 You have {shares} shares of this emoji. Sell that number or fewer."
+
+
+def market_trade(
+    emoji: str, count: int, price: float, coins: float, *, sell: bool
+) -> str:
+    verb = "sold" if sell else "bought"
+    return (
+        f"📈 You {verb} {count} shares of {emoji} at {coins_text(price)} coins each."
+        f" You have {coins_text(coins)} coins."
+    )
+
+
+def market_line(emoji: str, chart: str, price: float, change: float) -> str:
+    return f"{emoji} `{chart}` {coins_text(price)} ({change:+.1%})"
+
+
+def rich_item(rank: int, friend: str, coins: float) -> str:
+    return f"{rank}. {friend}: {coins_text(coins)} coins"
+
+
+def market_board(lines: list[str], rich: list[str] | None) -> str:
+    text = ["## 📈 Emoji market: top movers", *(lines or [MARKET_NO_MOVERS])]
+    if rich is not None:
+        text += ["**Richest friends**", *(rich or [NONE_YET])]
+        text.append("Use `?buy <emoji> <count>` and `?sell <emoji> <count>`.")
+    return "\n".join(text)[:2000]
+
+
+def portfolio_item(emoji: str, shares: int, price: float) -> str:
+    return (
+        f"- {emoji} {shares} shares at {coins_text(price)}:"
+        f" {coins_text(shares * price)} coins"
+    )
+
+
+def portfolio(
+    name: str, items: list[str], coins: float, total: float, profit: float
+) -> str:
+    lines = [
+        f"## 💼 Portfolio of {name}",
+        *(items or ["- No shares."]),
+        f"**Coins:** {coins_text(coins)}",
+        f"**Value:** {coins_text(total)}",
+        f"**Profit:** {profit:+,.2f}",
+    ]
+    return "\n".join(lines)[:2000]
+
+
 def sample_messages() -> dict[str, str]:
     samples = {
         name: value
@@ -614,5 +686,18 @@ def sample_messages() -> dict[str, str]:
         aura_empty=aura_board([]),
         museum_board=museum_board([museum_item(1, "a melon", "<@2>", 9, "2026-11-04")]),
         museum_empty=museum_board([]),
+        market_no_coins=market_no_coins(250.5, 120),
+        market_no_shares=market_no_shares(2),
+        market_buy=market_trade(":capy:", 3, 101.25, 696.25, sell=False),
+        market_sell=market_trade(":capy:", 3, 99.5, 994.75, sell=True),
+        market_board=market_board(
+            [market_line(":capy:", "▁▃▅█", 120.5, 0.123)],
+            [rich_item(1, "<@2>", 1200)],
+        ),
+        market_frame=market_board([], None),
+        portfolio=portfolio(
+            "Alex", [portfolio_item(":capy:", 3, 101.25)], 696.25, 1000, 0
+        ),
+        portfolio_empty=portfolio("Alex", [], 1000, 1000, 0),
     )
     return samples

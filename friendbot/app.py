@@ -14,6 +14,7 @@ from friendbot.awards import Awards
 from friendbot.capy import Capy
 from friendbot.court import Court
 from friendbot.duels import Duels
+from friendbot.market import Market
 from friendbot.profiles import Profiles
 from friendbot.storage import Store
 
@@ -68,6 +69,7 @@ class FriendBot(commands.Bot):
         ask.status = capy.status_for
         ask.dream = capy.reply_dream
         await self.add_cog(capy)
+        await self.add_cog(Market(self, self.store, rng))
         await self.add_cog(About(self, capy.summary_for))
         await self.tree.sync()
 

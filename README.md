@@ -44,6 +44,16 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 - Mood: the HP sets the base (miserable, grumpy, okay, happy, joyful, ecstatic). The total HP of the last 3 gifts and games moves it 1 step up (+30 or more) or down (−5 or less).
 - Level: from the XP total in SQLite, on the real OSRS XP table scaled so level 110 needs 200,000 XP. Level L needs `ceil(xp(L) × 200000 / xp(110))` XP, where `xp(L) = floor(Σ_{n=1}^{L−1} floor(n + 300 × 2^(n/7)) / 4)` and `xp(110) = 38,737,661`. Level 15 needs 13 XP, level 99 needs 67,296 and level 110 needs 200,000. The level cap is 110. The level sets the max HP and the scale. The name uses one adjective for each 1 bit in the binary level number (level 5 = 101 = **Chonky Chill Capy**). The bot announces a level up in the channel of the gift.
 
+### Emoji market (one per server)
+
+- Each custom emoji of the server is a stock. The market is separate from capy: it has no HP, XP or capy link. Unicode emoji are not stocks.
+- Use: each reaction with a custom emoji of this server adds 1 use to that emoji. Reactions from bots do not count. A new emoji starts at 100 coins.
+- Price: a loop checks each 5 minutes and updates the prices once in each clock hour. The new price is `price × ((uses + 1) / (average + 1))^0.3 × noise`. `uses` is the count of that hour, `average` is the mean count of the last 24 updates (0 before the first update), and `noise` is lognormal with sigma 0.05. The price is never less than 1 coin. Prices, uses, price history, coins and shares are in SQLite, so a restart keeps them. The bot does not replay hours that it missed while offline.
+- Coins: each friend starts with 1,000 fake coins in each server. The coins are not real money.
+- `?buy <emoji> <count>` and `?sell <emoji> <count>`: trade shares at the current price. The emoji is the emoji itself or its name (`:capy:`). An unknown emoji, a count of 0 or less, a count that is not a number, a buy that costs more than your coins and a sale of more shares than you have get a short help line and change nothing.
+- `?portfolio [@friend]`: coins, shares with their value, total value and profit (total value − 1,000). A bot gets a short help line.
+- `?market`: one message with the 5 top movers (largest change from the last update), each with a text chart of the last 12 prices. The bot edits the message 3 times, each 1 s, and draws more of the chart each time. The last version adds the 3 richest friends by total value.
+
 ## Message style (ASD-STE100)
 
 - Every fixed message is in `friendbot/messages.py`. `tests/test_messages.py` runs [goosemarklint](https://github.com/yujieteo/goosemarklint) on all of them and fails on an error or when the binary is missing.
@@ -54,6 +64,6 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 
 ## Setup notes
 
-- Enable the **Message Content Intent** and the **Server Members Intent** in the developer portal: Bot, Privileged Gateway Intents.
+- Enable the **Message Content Intent** and the **Server Members Intent** in the developer portal: Bot, Privileged Gateway Intents. The emoji market uses the reaction and emoji intents. They are in the default intents and need no portal setting.
 - Data is stored in SQLite at `DISCORD_BOT_DB` (default `~/.local/share/discord-bot/bot.db`, created on first start, outside the repository).
 - Layout: `bot.py` is the entry point. `friendbot/` has one module per feature plus `storage.py`. Tests are in `tests/`.

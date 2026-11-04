@@ -22,4 +22,5 @@ def test_every_command_has_help() -> None:
     names = {c.qualified_name for c in found}
     assert {"givecapy", "play", "wants", "capy", "ask", "about", "museum"} <= names
     assert {"aura", "auraboard"} <= names
+    assert {"buy", "sell", "portfolio", "market"} <= names
     assert [c.qualified_name for c in found if not c.help] == []

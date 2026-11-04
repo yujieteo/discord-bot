@@ -124,6 +124,38 @@ CREATE TABLE IF NOT EXISTS aura_titles (
     description TEXT NOT NULL,
     at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS market_stocks (
+    guild_id INTEGER NOT NULL,
+    emoji_id INTEGER NOT NULL,
+    price REAL NOT NULL,
+    uses INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, emoji_id)
+);
+CREATE TABLE IF NOT EXISTS market_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    emoji_id INTEGER NOT NULL,
+    hour INTEGER NOT NULL,
+    price REAL NOT NULL,
+    uses INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS market_ticks (
+    guild_id INTEGER PRIMARY KEY,
+    hour INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS market_cash (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    coins REAL NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS market_shares (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    emoji_id INTEGER NOT NULL,
+    n INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, user_id, emoji_id)
+);
 """
 NEGLECT_NEWS = "Capy fainted from hunger. Nobody gave capy food."
 NEW_COLUMNS = {
@@ -209,6 +241,26 @@ class AuraTitle:
     score: int
     description: str
     at: int
+
+
+@dataclass(frozen=True)
+class Stock:
+    emoji: int
+    price: float
+    uses: int
+
+
+@dataclass(frozen=True)
+class Tick:
+    price: float
+    uses: int
+
+
+@dataclass(frozen=True)
+class Trade:
+    emoji: int
+    shares: int
+    coins: float
 
 
 class Store:
@@ -676,3 +728,93 @@ class Store:
             AuraTitle(int(r[0]), str(r[1]), int(r[2]), str(r[3]), int(r[4]))
             for r in rows
         ]
+
+    def market_add_stocks(self, guild: int, emojis: list[int], price: float) -> None:
+        with self.db:
+            self.db.executemany(
+                "INSERT OR IGNORE INTO market_stocks (guild_id, emoji_id, price)"
+                " VALUES (?, ?, ?)",
+                [(guild, e, price) for e in emojis],
+            )
+
+    def market_use(self, guild: int, emoji: int) -> None:
+        with self.db:
+            self.db.execute(
+                "UPDATE market_stocks SET uses = uses + 1"
+                " WHERE guild_id = ? AND emoji_id = ?",
+                (guild, emoji),
+            )
+
+    def market_stocks(self, guild: int) -> dict[int, Stock]:
+        rows = self.db.execute(
+            "SELECT emoji_id, price, uses FROM market_stocks WHERE guild_id = ?",
+            (guild,),
+        ).fetchall()
+        return {int(r[0]): Stock(int(r[0]), float(r[1]), int(r[2])) for r in rows}
+
+    def market_history(self, guild: int, emoji: int, limit: int) -> list[Tick]:
+        rows = self.db.execute(
+            "SELECT price, uses FROM market_history WHERE guild_id = ?"
+            " AND emoji_id = ? ORDER BY id DESC LIMIT ?",
+            (guild, emoji, limit),
+        ).fetchall()
+        return [Tick(float(r[0]), int(r[1])) for r in reversed(rows)]
+
+    def market_last_hour(self, guild: int) -> int | None:
+        row = self.db.execute(
+            "SELECT hour FROM market_ticks WHERE guild_id = ?", (guild,)
+        ).fetchone()
+        return None if row is None else int(row[0])
+
+    def market_tick(self, guild: int, hour: int, prices: dict[int, float]) -> None:
+        with self.db:
+            for emoji, price in prices.items():
+                self.db.execute(
+                    "INSERT INTO market_history (guild_id, emoji_id, hour, price, uses)"
+                    " SELECT guild_id, emoji_id, ?, ?, uses FROM market_stocks"
+                    " WHERE guild_id = ? AND emoji_id = ?",
+                    (hour, price, guild, emoji),
+                )
+                self.db.execute(
+                    "UPDATE market_stocks SET price = ?, uses = 0"
+                    " WHERE guild_id = ? AND emoji_id = ?",
+                    (price, guild, emoji),
+                )
+            self.db.execute(
+                "INSERT OR REPLACE INTO market_ticks (guild_id, hour) VALUES (?, ?)",
+                (guild, hour),
+            )
+
+    def market_coins(self, guild: int, user: int, start: float) -> float:
+        row = self.db.execute(
+            "SELECT coins FROM market_cash WHERE guild_id = ? AND user_id = ?",
+            (guild, user),
+        ).fetchone()
+        return start if row is None else float(row[0])
+
+    def market_shares(self, guild: int, user: int) -> dict[int, int]:
+        rows = self.db.execute(
+            "SELECT emoji_id, n FROM market_shares"
+            " WHERE guild_id = ? AND user_id = ? AND n > 0",
+            (guild, user),
+        ).fetchall()
+        return {int(r[0]): int(r[1]) for r in rows}
+
+    def market_trade(self, guild: int, user: int, trade: Trade) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO market_cash (guild_id, user_id, coins)"
+                " VALUES (?, ?, ?)",
+                (guild, user, trade.coins),
+            )
+            self.db.execute(
+                "INSERT OR REPLACE INTO market_shares (guild_id, user_id, emoji_id, n)"
+                " VALUES (?, ?, ?, ?)",
+                (guild, user, trade.emoji, trade.shares),
+            )
+
+    def market_traders(self, guild: int) -> list[int]:
+        rows = self.db.execute(
+            "SELECT user_id FROM market_cash WHERE guild_id = ?", (guild,)
+        ).fetchall()
+        return [int(r[0]) for r in rows]
