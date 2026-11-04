@@ -836,6 +836,126 @@ def bet_result(friend: str, ticker: str, result: str, side: str, payout: float) 
     )
 
 
+TRADE_USAGE = (
+    "🔮 Use `?trade <id> yes|no <CSD>`. Get the id from `?markets`."
+    " The CSD is more than 0. Example: `?trade 3 yes 50`."
+)
+PREDICT_UNKNOWN = "🔮 This server has no open market with this id. Use `?markets`."
+PREDICT_OWN = "🔮 You proposed this market, so you cannot trade it."
+PREDICT_NONE = "- No open markets. Use `?propose <question> by <date>`."
+PROPOSE_USAGE = (
+    "🔮 Use `?propose <question> by <date>`. The date is `today`, `tomorrow`,"
+    " a day name or a date such as 2026-12-31. The question has 1-200 characters."
+    " Example: `?propose will sam finish the project by friday`."
+)
+PROPOSE_PAST = "🔮 This date is in the past. Pick today or a later date."
+NO_MARKET_CASE = "⚖️ No market case is open in this server."
+FUTURE_FAINT = "capy faints in the next 24 h"
+A_FRIEND = "a friend"
+JUDGE_ASLEEP_VOID = "the judge fell asleep in the warm water. so it is void."
+
+
+def future_hp(line: int) -> str:
+    return f"capy HP above {line:,} at midnight"
+
+
+def predict_no_cash(cost: float, cash: float) -> str:
+    return f"🔮 This trade costs {csd(cost)}. You have {csd(cash)}."
+
+
+def predict_item(market: int, question: str, yes: float, no: float, closes: int) -> str:
+    return (
+        f"- `#{market}` {question[:200]} (yes {yes:.2f}, no {no:.2f}),"
+        f" closes <t:{closes}:f>"
+    )
+
+
+def predict_list(items: list[str]) -> str:
+    lines = [
+        "## 🔮 Server markets",
+        *(items or [PREDICT_NONE]),
+        "A winning share pays 1 CSD. Use `?trade <id> yes|no <CSD>`.",
+    ]
+    return "\n".join(lines)[:2000]
+
+
+def futures_open(items: list[str]) -> str:
+    lines = [
+        "🔮 *wades into the hot spring with a clipboard* new capy futures today.",
+        *items,
+        "Use `?trade <id> yes|no <CSD>`.",
+    ]
+    return "\n".join(lines)[:2000]
+
+
+def trade_done(  # noqa: PLR0913
+    market: int, side: str, shares: float, cost: float, mark: float, *, cash: float
+) -> str:
+    return (
+        f"🔮 you bought {shares:,.2f} {side.upper()} shares of `#{market}`"
+        f" for {csd(cost)}. {side} is now {mark:.2f}. you have {csd(cash)}."
+        " *nods slowly*"
+    )
+
+
+def proposed(market: int, question: str, closes: int) -> str:
+    return (
+        f"🔮 market `#{market}` is open: {question[:200]}."
+        f" it closes <t:{closes}:f>. then the court rules YES, NO or VOID."
+        " you proposed it, so you cannot trade it. *settles in to watch*"
+    )
+
+
+def predict_case(market: int, question: str) -> str:
+    return (
+        f"⚖️ market `#{market}` stops trades now: {question[:200]}."
+        f" post `?evidence {market} <text>` in the next 10 minutes."
+        " then the judge rules. *puts on a tiny wig*"
+    )
+
+
+def evidence_pick(markets: list[int]) -> str:
+    if not markets:
+        return NO_MARKET_CASE
+    ids = ", ".join(f"`{m}`" for m in markets)
+    return f"⚖️ More than one case is open ({ids}). Use `?evidence <id> <text>`."
+
+
+def evidence_length(limit: int) -> str:
+    return f"⚖️ Write the evidence in 1-{limit} characters."
+
+
+def position_item(
+    market: int, side: str, shares: float, price: float, mark: float
+) -> str:
+    return (
+        f"- `#{market}` {shares:,.2f} {side.upper()} at {price:.2f},"
+        f" now {mark:.2f}: {csd(shares * mark)}"
+    )
+
+
+def position_list(items: list[str]) -> str:
+    return "\n".join(["**Server markets**", *(items or ["- No open shares."])])
+
+
+def predict_result(
+    market: int,
+    question: str,
+    result: str,
+    reason: str,
+    winners: list[tuple[str, float]],
+) -> str:
+    lines = [f"⚖️ market `#{market}` ended {result.upper()}: {question[:200]}"]
+    if reason:
+        lines.append(reason)
+    if result == "void":
+        lines.append("everyone gets the cost back. *blinks*")
+    lines += [f"- {friend} gets {csd(pay)}" for friend, pay in winners]
+    if not winners:
+        lines.append("nobody wins CSD. the water stays warm.")
+    return "\n".join(lines)[:2000]
+
+
 def sample_messages() -> dict[str, str]:
     samples = {
         name: value
@@ -1010,5 +1130,32 @@ def sample_messages() -> dict[str, str]:
         bet_win=bet_result("<@2>", "KXBTC-25", "yes", "yes", 100),
         bet_loss=bet_result("<@2>", "KXBTC-25", "no", "yes", 0),
         bet_void=bet_result("<@2>", "KXBTC-25", "void", "yes", 42),
+        future_hp=future_hp(300),
+        predict_no_cash=predict_no_cash(420, 100),
+        predict_list=predict_list(
+            [predict_item(3, "will sam finish the project", 0.62, 0.38, 1793790904)]
+        ),
+        predict_empty=predict_list([]),
+        futures_open=futures_open(
+            [predict_item(4, future_hp(300), 0.5, 0.5, 1793790904)]
+        ),
+        trade_done=trade_done(3, "yes", 166.36, 100, 0.7, cash=900),
+        proposed=proposed(3, "will sam finish the project", 1793790904),
+        predict_case=predict_case(3, "will sam finish the project"),
+        evidence_pick=evidence_pick([3, 4]),
+        evidence_length=evidence_length(300),
+        position_list=position_list([position_item(3, "yes", 166.36, 0.6, 0.7)]),
+        position_empty=position_list([]),
+        predict_win=predict_result(
+            3,
+            "will sam finish the project",
+            "yes",
+            "sam sent the zip.",
+            [("<@2>", 166.36)],
+        ),
+        predict_void=predict_result(
+            3, "will sam finish the project", "void", JUDGE_ASLEEP_VOID, [("<@2>", 100)]
+        ),
+        predict_none=predict_result(4, FUTURE_FAINT, "no", "", []),
     )
     return samples

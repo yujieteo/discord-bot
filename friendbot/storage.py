@@ -218,6 +218,36 @@ CREATE TABLE IF NOT EXISTS ipo_bids (
     price REAL NOT NULL,
     n INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS predict_markets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    question TEXT NOT NULL,
+    author INTEGER,
+    opened INTEGER NOT NULL,
+    closes INTEGER NOT NULL,
+    line INTEGER,
+    day TEXT,
+    q_yes REAL NOT NULL DEFAULT 0,
+    q_no REAL NOT NULL DEFAULT 0,
+    case_ends INTEGER,
+    result TEXT
+);
+CREATE TABLE IF NOT EXISTS predict_positions (
+    market_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    side TEXT NOT NULL,
+    shares REAL NOT NULL,
+    cost REAL NOT NULL,
+    PRIMARY KEY (market_id, user_id, side)
+);
+CREATE TABLE IF NOT EXISTS predict_evidence (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    market_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    text TEXT NOT NULL
+);
 """
 NEGLECT_NEWS = "Capy fainted from hunger. Nobody gave capy food."
 NEW_COLUMNS = {
@@ -340,6 +370,59 @@ class Pump:
     bought_at: int
     reactions: int
     caught_at: int
+
+
+@dataclass(frozen=True)
+class Prediction:
+    id: int
+    guild: int
+    channel: int
+    kind: str
+    question: str
+    author: int | None
+    opened: int
+    closes: int
+    line: int | None
+    q_yes: float
+    q_no: float
+    case_ends: int | None
+    result: str | None
+
+
+@dataclass(frozen=True)
+class Position:
+    market: int
+    user: int
+    side: str
+    shares: float
+    cost: float
+
+
+PREDICTION_COLUMNS = (
+    "id, guild_id, channel_id, kind, question, author, opened, closes, line,"
+    " q_yes, q_no, case_ends, result"
+)
+
+
+def prediction(row: tuple[object, ...]) -> Prediction:
+    def num(value: object) -> int | None:
+        return None if value is None else int(str(value))
+
+    return Prediction(
+        int(str(row[0])),
+        int(str(row[1])),
+        int(str(row[2])),
+        str(row[3]),
+        str(row[4]),
+        num(row[5]),
+        int(str(row[6])),
+        int(str(row[7])),
+        num(row[8]),
+        float(str(row[9])),
+        float(str(row[10])),
+        num(row[11]),
+        None if row[12] is None else str(row[12]),
+    )
 
 
 @dataclass(frozen=True)
@@ -1222,3 +1305,134 @@ class Store:
                     f"DELETE FROM {table} WHERE guild_id = ? AND emoji_id = ?",  # noqa: S608
                     (ipo.guild, ipo.emoji),
                 )
+
+    def predict_open(  # noqa: PLR0913
+        self,
+        guild: int,
+        channel: int,
+        kind: str,
+        question: str,
+        *,
+        author: int | None,
+        opened: int,
+        closes: int,
+        line: int | None = None,
+        day: str | None = None,
+    ) -> int:
+        with self.db:
+            cursor = self.db.execute(
+                "INSERT INTO predict_markets (guild_id, channel_id, kind, question,"
+                " author, opened, closes, line, day)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (guild, channel, kind, question, author, opened, closes, line, day),
+            )
+        return int(cursor.lastrowid or 0)
+
+    def predict_has_day(self, guild: int, day: str) -> bool:
+        row = self.db.execute(
+            "SELECT 1 FROM predict_markets WHERE guild_id = ? AND day = ?",
+            (guild, day),
+        ).fetchone()
+        return row is not None
+
+    def predict_market(self, guild: int, market: int) -> Prediction | None:
+        row = self.db.execute(
+            f"SELECT {PREDICTION_COLUMNS} FROM predict_markets"  # noqa: S608
+            " WHERE guild_id = ? AND id = ?",
+            (guild, market),
+        ).fetchone()
+        return None if row is None else prediction(tuple(row))
+
+    def predict_unsettled(self, guild: int | None = None) -> list[Prediction]:
+        rows = self.db.execute(
+            f"SELECT {PREDICTION_COLUMNS} FROM predict_markets"  # noqa: S608
+            " WHERE result IS NULL AND (? IS NULL OR guild_id = ?) ORDER BY id",
+            (guild, guild),
+        ).fetchall()
+        return [prediction(tuple(r)) for r in rows]
+
+    def predict_trade(  # noqa: PLR0913
+        self,
+        market: Prediction,
+        user: int,
+        side: str,
+        shares: float,
+        cost: float,
+        *,
+        cash: float,
+    ) -> None:
+        column = "q_yes" if side == "yes" else "q_no"
+        with self.db:
+            self.set_cash(market.guild, user, cash)
+            self.db.execute(
+                f"UPDATE predict_markets SET {column} = {column} + ?"  # noqa: S608
+                " WHERE id = ?",
+                (shares, market.id),
+            )
+            self.db.execute(
+                "INSERT INTO predict_positions (market_id, user_id, side, shares, cost)"
+                " VALUES (?, ?, ?, ?, ?) ON CONFLICT (market_id, user_id, side)"
+                " DO UPDATE SET shares = shares + excluded.shares,"
+                " cost = cost + excluded.cost",
+                (market.id, user, side, shares, cost),
+            )
+
+    def predict_positions(
+        self,
+        market: int | None = None,
+        guild: int | None = None,
+        user: int | None = None,
+    ) -> list[Position]:
+        rows = self.db.execute(
+            "SELECT p.market_id, p.user_id, p.side, p.shares, p.cost"
+            " FROM predict_positions p JOIN predict_markets m ON m.id = p.market_id"
+            " WHERE m.result IS NULL AND (? IS NULL OR m.id = ?)"
+            " AND (? IS NULL OR m.guild_id = ?) AND (? IS NULL OR p.user_id = ?)"
+            " ORDER BY p.market_id, p.side",
+            (market, market, guild, guild, user, user),
+        ).fetchall()
+        return [
+            Position(int(r[0]), int(r[1]), str(r[2]), float(r[3]), float(r[4]))
+            for r in rows
+        ]
+
+    def predict_start_case(self, market: int, ends: int) -> None:
+        with self.db:
+            self.db.execute(
+                "UPDATE predict_markets SET case_ends = ? WHERE id = ?", (ends, market)
+            )
+
+    def predict_add_evidence(self, market: int, user: int, text: str) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO predict_evidence (market_id, user_id, text)"
+                " VALUES (?, ?, ?)",
+                (market, user, text),
+            )
+
+    def predict_evidence(self, market: int) -> list[tuple[int, str]]:
+        rows = self.db.execute(
+            "SELECT user_id, text FROM predict_evidence WHERE market_id = ?"
+            " ORDER BY id",
+            (market,),
+        ).fetchall()
+        return [(int(r[0]), str(r[1])) for r in rows]
+
+    def predict_settle(
+        self, market: Prediction, result: str, payouts: dict[int, float]
+    ) -> None:
+        with self.db:
+            for user, cash in payouts.items():
+                self.set_cash(market.guild, user, cash)
+            self.db.execute(
+                "UPDATE predict_markets SET result = ? WHERE id = ?",
+                (result, market.id),
+            )
+
+    def capy_fainted_between(self, guild: int, start: int, end: int) -> bool:
+        row = self.db.execute(
+            "SELECT 1 FROM capy_faints WHERE guild_id = ? AND fainted >= ?"
+            " AND fainted < ?",
+            (guild, start, end),
+        ).fetchone()
+        return row is not None

@@ -1,6 +1,7 @@
 import time
 from dataclasses import dataclass
 
+from friendbot.lmsr import price
 from friendbot.storage import Store, Wallet
 
 START_CSD = 1000.0
@@ -48,6 +49,11 @@ def worth(store: Store, guild: int, user: int, at: int | None = None) -> Worth:
         if e in prices
     )
     bets = sum(b.count * b.mark for b in store.open_bets(guild, user))
+    markets = {m.id: m for m in store.predict_unsettled(guild)}
+    bets += sum(
+        p.shares * price(markets[p.market].q_yes, markets[p.market].q_no, p.side)
+        for p in store.predict_positions(guild=guild, user=user)
+    )
     shorts = sum(
         s.value(prices[s.emoji])
         for s in store.market_shorts(guild, user)

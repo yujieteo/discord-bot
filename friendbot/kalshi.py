@@ -220,6 +220,7 @@ class Bets(commands.Cog):
         self.bot = bot
         self.store = store
         self.api = api
+        self.positions: Callable[[int, int], list[str]] | None = None
 
     async def cog_load(self) -> None:
         self.bet_loop.start()
@@ -333,7 +334,7 @@ class Bets(commands.Cog):
         text = messages.bet_placed(done.count, done.side, done.ticker, done.price, cash)
         await ctx.reply(text, allowed_mentions=none)
 
-    @commands.command(help="Show the open Kalshi bets of a friend.")
+    @commands.command(help="Show the open Kalshi and server market bets of a friend.")
     @commands.guild_only()
     async def bets(
         self, ctx: commands.Context[commands.Bot], friend: discord.Member | None = None
@@ -350,6 +351,7 @@ class Bets(commands.Cog):
             messages.bet_item(b.ticker, b.side, b.count, b.price, b.mark)
             for b in self.store.open_bets(guild.id, who.id)
         ]
-        await ctx.reply(
-            messages.bet_list(who.display_name, items), allowed_mentions=none
-        )
+        text = messages.bet_list(who.display_name, items)
+        if self.positions is not None:
+            text += "\n" + messages.position_list(self.positions(guild.id, who.id))
+        await ctx.reply(text[:2000], allowed_mentions=none)

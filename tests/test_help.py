@@ -25,6 +25,7 @@ def test_every_command_has_help() -> None:
     assert {"aura", "auraboard"} <= names
     assert {"buy", "sell", "portfolio", "market", "kalshi", "bet", "bets"} <= names
     assert {"short", "cover", "bid"} <= names
+    assert {"markets", "trade", "propose", "evidence"} <= names
     assert [c.qualified_name for c in found if not c.help] == []
 
 
