@@ -118,7 +118,7 @@ class Duels(commands.Cog):
         self.sleep = sleep
         self.busy: set[int] = set()
 
-    @commands.command()
+    @commands.command(help="Fight a friend in a live HP duel.")
     @commands.guild_only()
     async def duel(
         self, ctx: commands.Context[commands.Bot], friend: discord.Member

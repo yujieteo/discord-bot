@@ -20,7 +20,10 @@ class Boss(commands.Cog):
     def __init__(self, store: Store) -> None:
         self.store = store
 
-    @commands.group(invoke_without_command=True)
+    @commands.group(
+        invoke_without_command=True,
+        help="Show the boss HP, next number and top damage.",
+    )
     async def boss(self, ctx: commands.Context[commands.Bot]) -> None:
         state = self.store.boss_state()
         if state is None:
@@ -37,7 +40,7 @@ class Boss(commands.Cog):
             )
         )
 
-    @boss.command(name="start")
+    @boss.command(name="start", help="Start a new boss (owner only).")
     @commands.is_owner()
     async def start(
         self, ctx: commands.Context[commands.Bot], hp: int = DEFAULT_HP
@@ -48,7 +51,7 @@ class Boss(commands.Cog):
         self.store.start_boss(hp)
         await ctx.send(messages.boss_started(hp))
 
-    @commands.command()
+    @commands.command(help="Count the next number to hit the boss.")
     @commands.guild_only()
     async def hitboss(self, ctx: commands.Context[commands.Bot], number: int) -> None:
         if not 0 <= number <= MAX_NUMBER:

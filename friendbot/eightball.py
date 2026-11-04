@@ -13,7 +13,11 @@ class EightBall(commands.Cog):
         self.store = store
         self.rng = rng
 
-    @commands.group(name="8ball", invoke_without_command=True)
+    @commands.group(
+        name="8ball",
+        invoke_without_command=True,
+        help="Get a random answer to a question.",
+    )
     async def eight_ball(
         self, ctx: commands.Context[commands.Bot], *, question: str = ""
     ) -> None:
@@ -25,7 +29,7 @@ class EightBall(commands.Cog):
             messages.eight_ball_text(answer) if answer else messages.EIGHTBALL_EMPTY
         )
 
-    @eight_ball.command(name="add")
+    @eight_ball.command(name="add", help="Add an 8ball answer (owner only).")
     @commands.is_owner()
     async def add(self, ctx: commands.Context[commands.Bot], *, answer: str) -> None:
         answer = answer.strip()
@@ -35,13 +39,13 @@ class EightBall(commands.Cog):
         added = self.store.add_answer(answer)
         await ctx.send(messages.ANSWER_ADDED if added else messages.ANSWER_EXISTS)
 
-    @eight_ball.command(name="remove")
+    @eight_ball.command(name="remove", help="Remove an 8ball answer (owner only).")
     @commands.is_owner()
     async def remove(self, ctx: commands.Context[commands.Bot], *, answer: str) -> None:
         removed = self.store.remove_answer(answer.strip())
         await ctx.send(messages.ANSWER_REMOVED if removed else messages.ANSWER_MISSING)
 
-    @eight_ball.command(name="list")
+    @eight_ball.command(name="list", help="List the 8ball answers (owner only).")
     @commands.is_owner()
     async def list_answers(self, ctx: commands.Context[commands.Bot]) -> None:
         answers = self.store.list_answers()

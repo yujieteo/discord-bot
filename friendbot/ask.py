@@ -161,7 +161,7 @@ class Ask(commands.Cog):
         ]
         return to_discord(await self.request(again))
 
-    @commands.command()
+    @commands.command(help="Chat with capyslop. Reply to an answer to continue.")
     async def ask(self, ctx: commands.Context[commands.Bot], *, text: str = "") -> None:
         none = discord.AllowedMentions.none()
         if not text.strip():
