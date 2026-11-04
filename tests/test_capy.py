@@ -30,22 +30,26 @@ PERIOD = caprules.DECAY_SECONDS
 
 
 def test_decay_drains_full_hp_in_12_steps() -> None:
-    top = caprules.MAX_HP
-    hp, since = caprules.decay(top, 0, 11 * PERIOD)
-    assert hp > 1
-    assert since == 11 * PERIOD
-    assert caprules.decay(top, 0, 12 * PERIOD) == (1, 12 * PERIOD)
-    assert caprules.decay(100, 0, PERIOD - 1) == (100, 0)
-    assert caprules.decay(100, 0, PERIOD) == (75, PERIOD)
+    for number in (1, 15, 99, 110):
+        top = caprules.max_hp(number)
+        hp, since = caprules.decay(top, 0, 11 * PERIOD, number)
+        assert hp > 1
+        assert since == 11 * PERIOD
+        assert caprules.decay(top, 0, 12 * PERIOD, number) == (1, 12 * PERIOD)
+    assert caprules.decay(100, 0, PERIOD - 1, 15) == (100, 0)
+    assert caprules.decay(100, 0, PERIOD, 15) == (75, PERIOD)
 
 
 def test_decay_never_below_one() -> None:
-    assert caprules.decay(3, 0, 1000 * PERIOD) == (1, 1000 * PERIOD)
+    assert caprules.decay(3, 0, 1000 * PERIOD, 15) == (1, 1000 * PERIOD)
 
 
 def draws(score: int, *, food: bool = False, n: int = 20000) -> list[int]:
     rng = random.Random(7)
-    return [caprules.gift_hp(score, food=food, wish=False, rng=rng) for _ in range(n)]
+    return [
+        caprules.gift_hp(score, food=food, wish=False, number=1, rng=rng)
+        for _ in range(n)
+    ]
 
 
 def test_gift_hp_stays_in_bounds() -> None:
@@ -73,13 +77,29 @@ def test_gift_is_volatile_with_small_mean() -> None:
     assert 0 < share(values, lambda v: v <= -200) < 0.03
 
 
-def test_max_hp_is_300_at_any_level() -> None:
+def test_max_hp_grows_with_level() -> None:
+    assert caprules.max_hp(1) == caprules.max_hp(15) == 300
+    assert caprules.max_hp(99) == 67_296
+    assert caprules.max_hp(110) == caprules.max_hp(500) == 200_000
+    assert caprules.scale(100, 110) == 66_667
     store = Store(":memory:")
     store.capy_state(1, 0)
     store.capy_event(1, CapyEvent(5, "gift", "feast", 10_000), 0, 200_000)
     assert store.capy_state(1, 0).level == caprules.MAX_LEVEL
-    assert store.capy_state(1, 0).hp == caprules.MAX_HP == 300
-    assert snapshot(store, 1, 0).hp == 300
+    assert store.capy_state(1, 0).hp == 300
+    store.capy_event(1, CapyEvent(5, "gift", "feast", 500_000), 0)
+    assert store.capy_state(1, 0).hp == 200_000
+    assert snapshot(store, 1, 0).max_hp == 200_000
+
+
+def test_gift_scales_with_max_hp() -> None:
+    def gift(number: int) -> int:
+        rng = random.Random(3)
+        return caprules.gift_hp(7, food=False, wish=False, number=number, rng=rng)
+
+    assert gift(110) == caprules.scale(gift(1), 110)
+    low, high = caprules.GIFT_MIN, caprules.GIFT_MAX
+    assert caprules.scale(low, 110) <= gift(110) <= caprules.scale(high, 110)
 
 
 def test_score_and_food_shift_gift() -> None:
@@ -94,7 +114,7 @@ def test_score_and_food_shift_gift() -> None:
 def test_wish_doubles_positive_gift_before_clamp() -> None:
     def gift(score: int, seed: int, *, wish: bool) -> int:
         rng = random.Random(seed)
-        return caprules.gift_hp(score, food=False, wish=wish, rng=rng)
+        return caprules.gift_hp(score, food=False, wish=wish, number=1, rng=rng)
 
     win = next(s for s in range(1000) if gift(6, s, wish=False) > 0)
     plain = gift(6, win, wish=False)
@@ -108,8 +128,10 @@ def test_gift_hp_is_seedable() -> None:
 
 
 def test_play_rewards() -> None:
-    assert caprules.play_hp(won=True) == 10
-    assert caprules.play_hp(won=False) == -3
+    assert caprules.play_hp(won=True, number=1) == 10
+    assert caprules.play_hp(won=False, number=1) == -3
+    assert caprules.play_hp(won=True, number=110) == 6_667
+    assert caprules.play_hp(won=False, number=110) == -2_000
 
 
 def test_osrs_xp_table() -> None:
@@ -158,12 +180,14 @@ def test_level_name() -> None:
 
 
 def test_mood_from_hp_and_recent_events() -> None:
-    assert caprules.mood(10, []) == "miserable"
-    assert caprules.mood(100, []) == "okay"
-    assert caprules.mood(100, [20, 15]) == "happy"
-    assert caprules.mood(100, [-3, -3]) == "grumpy"
-    assert caprules.mood(300, [50]) == "ecstatic"
-    assert caprules.mood(1, [-10]) == "miserable"
+    assert caprules.mood(10, [], 1) == "miserable"
+    assert caprules.mood(100, [], 1) == "okay"
+    assert caprules.mood(100, [20, 15], 1) == "happy"
+    assert caprules.mood(100, [-3, -3], 1) == "grumpy"
+    assert caprules.mood(300, [50], 1) == "ecstatic"
+    assert caprules.mood(1, [-10], 1) == "miserable"
+    assert caprules.mood(200, [50], 110) == "miserable"
+    assert caprules.mood(100_000, [], 110) == "happy"
 
 
 def test_parse_gift() -> None:
@@ -232,6 +256,13 @@ def test_capy_wakes_after_1_hour_at_100_hp(tmp_path: Path) -> None:
     assert Store(path).capy_state(1, caprules.HOUR + PERIOD).hp == 75
     store.capy_event(1, CapyEvent(6, "gift", "stone", -500), 2 * caprules.HOUR)
     assert store.capy_top_killers(1, 5) == [(5, 1), (6, 1)]
+
+
+def test_capy_wakes_at_scaled_hp() -> None:
+    store = Store(":memory:")
+    store.capy_state(1, 0)
+    store.capy_event(1, CapyEvent(5, "gift", "rock", -500), 0, 200_000)
+    assert store.capy_state(1, caprules.HOUR).hp == 66_667
 
 
 def test_old_capy_table_gets_new_columns(tmp_path: Path) -> None:
@@ -348,7 +379,8 @@ def test_apply_gift_faint_and_asleep() -> None:
     seed = next(
         s
         for s in range(1000)
-        if caprules.gift_hp(0, food=False, wish=False, rng=random.Random(s)) < 0
+        if caprules.gift_hp(0, food=False, wish=False, number=15, rng=random.Random(s))
+        < 0
     )
     capy.rng = random.Random(seed)
     rock = GiftJudgement(0, food=False, wish=False, reaction="No.")

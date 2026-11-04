@@ -5,7 +5,6 @@ from pathlib import Path
 
 from friendbot.caprules import (
     FAINT_SECONDS,
-    MAX_HP,
     MIN_HP,
     START_HP,
     START_XP,
@@ -15,6 +14,8 @@ from friendbot.caprules import (
     decay,
     hungry,
     level,
+    max_hp,
+    scale,
 )
 from friendbot.messages import WISHES
 
@@ -252,12 +253,13 @@ class Store:
                 (guild,),
             ).fetchone()
             hp, since, fainted = int(row[0]), int(row[1]), row[4]
+            number = level(int(row[3]))
             if fainted is not None:
                 wake = int(fainted) + FAINT_SECONDS
                 if now < wake:
                     return CapyState(0, str(row[2]), int(row[3]), wake)
-                hp, since = WAKE_HP, wake
-            hp, since = decay(hp, since, now)
+                hp, since = scale(WAKE_HP, number), wake
+            hp, since = decay(hp, since, now, number)
             self.db.execute(
                 "UPDATE capy SET hp = ?, since = ?, fainted = NULL WHERE guild_id = ?",
                 (hp, since, guild),
@@ -267,7 +269,8 @@ class Store:
     def capy_event(self, guild: int, event: CapyEvent, now: int, xp: int = 0) -> int:
         state = self.capy_state(guild, now)
         low = 0 if event.kind == "gift" else MIN_HP
-        hp = clamp(state.hp + event.hp, low, MAX_HP)
+        top = max_hp(state.level)
+        hp = clamp(state.hp + event.hp, low, top)
         with self.db:
             self.db.execute(
                 "INSERT INTO capy_log (guild_id, user_id, kind, text, hp)"
@@ -284,7 +287,7 @@ class Store:
                     " ON CONFLICT (guild_id, user_id) DO UPDATE SET n = n + 1",
                     (guild, event.user_id),
                 )
-            if hp == 0 or not hungry(hp):
+            if hp == 0 or not hungry(hp, top):
                 self.db.execute(
                     "UPDATE capy_beg SET last_beg = NULL, step = 0 WHERE guild_id = ?",
                     (guild,),

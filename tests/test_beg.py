@@ -24,7 +24,7 @@ def test_beg_backoff_is_1_2_4_8_then_8_hours() -> None:
     now = 1000
     times: list[int] = []
     while len(times) < 7:
-        due = next_beg(LOW, beg, now)
+        due = next_beg(LOW, TOP, beg, now)
         if due is not None:
             times.append(now)
             beg = due
@@ -35,10 +35,10 @@ def test_beg_backoff_is_1_2_4_8_then_8_hours() -> None:
 
 
 def test_no_beg_at_or_above_20_percent() -> None:
-    assert next_beg(60, Beg(None, 0), 0) is None
-    assert next_beg(TOP, Beg(0, 3), 100 * HOUR) is None
-    assert next_beg(LOW, Beg(0, 0), HOUR - 1) is None
-    assert next_beg(LOW, Beg(0, 0), HOUR) == Beg(HOUR, 1)
+    assert next_beg(60, TOP, Beg(None, 0), 0) is None
+    assert next_beg(TOP, TOP, Beg(0, 3), 100 * HOUR) is None
+    assert next_beg(LOW, TOP, Beg(0, 0), HOUR - 1) is None
+    assert next_beg(LOW, TOP, Beg(0, 0), HOUR) == Beg(HOUR, 1)
 
 
 def test_store_beg_state_and_reset_above_20_percent() -> None:
