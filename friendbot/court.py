@@ -270,6 +270,8 @@ class Court(commands.Cog):
                 sent.fine,
                 death=judgement.verdict == DEATH,
             )
+            if sent.grant > 0:
+                text += "\n" + messages.court_grant(accuser.display_name, sent.grant)
         else:
             text += "\n" + messages.court_loser_pays(
                 accuser.display_name, defendant.display_name, sent.loser_pays

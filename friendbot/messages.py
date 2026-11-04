@@ -274,6 +274,14 @@ def court_fine(defendant: str, accuser: str, amount: float, *, death: bool) -> s
     )
 
 
+def court_grant(accuser: str, amount: float) -> str:
+    return (
+        f"🏛️ *capy reads a letter from the government.* litigation is good for"
+        f" the economy. the government pays {accuser} {amount:,.2f} CSD."
+        " nobody lost it. it is new."
+    )
+
+
 def award_length(limit: int) -> str:
     return f"🏅 An award name must have 1 to {limit} characters."
 
@@ -1073,6 +1081,7 @@ def sample_messages() -> dict[str, str]:
         ),
         court_fine=court_fine("Alex", "Sam", 120.5, death=False),
         court_death_fine=court_fine("Alex", "Sam", 600, death=True),
+        court_grant=court_grant("Sam", 120.5),
         award_length=award_length(100),
         award_given=award_given("Alex", "Best Nap"),
         aura_meter=aura_meter("Alex", 4),

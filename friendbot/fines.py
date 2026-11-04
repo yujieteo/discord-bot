@@ -10,6 +10,7 @@ CASE_SECONDS = 24 * 3600
 FINES = {"GUILTY": 0.1, "GUILTY DEATH PENALTY": 0.5}
 LAWYER_FEE = 0.05
 LOSER_PAYS = 0.1
+GRANT = 0.1
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,7 @@ class Sentence:
     seizure: Seizure | None
     fine: float
     loser_pays: float = 0.0
+    grant: float = 0.0
 
 
 def record_reaction(store: Store, guild: int, user: int, emoji: int, at: int) -> None:
@@ -114,5 +116,10 @@ def sentence(  # noqa: PLR0913
     seized = None
     if pump is not None:
         seized = seize(store, guild, defendant, accuser, pump.emoji, at=at)
-    owed = worth(store, guild, defendant, at).total * rate
-    return Sentence(seized, transfer(store, guild, defendant, accuser, owed, at=at))
+    total = worth(store, guild, defendant, at).total
+    fine = transfer(store, guild, defendant, accuser, total * rate, at=at)
+    grant = round(max(total, 0.0) * GRANT, 2)
+    if grant > 0:
+        cash = wallet(store, guild, accuser, at).cash
+        store.set_cash(guild, accuser, round(cash + grant, 2))
+    return Sentence(seized, fine, grant=grant)
