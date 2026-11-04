@@ -366,7 +366,7 @@ def test_apply_gift_wish_and_level_up() -> None:
     need = caprules.LEVEL_XP[15] - caprules.START_XP
     capy.store.capy_event(1, CapyEvent(2, "gift", "cake", 0), now, need - 1)
     judgement = GiftJudgement(1, food=True, wish=True, reaction="Nom.")
-    text = capy.apply_gift(1, 2, "a watermelon", judgement, 10)[-1]
+    text = capy.apply_gift(1, 2, "a watermelon", judgement, 10).frames[-1]
     assert "🌟" in text
     assert "+1 XP" in text
     assert "level 16" in text
@@ -389,12 +389,12 @@ def test_apply_gift_faint_and_asleep() -> None:
     )
     capy.rng = random.Random(seed)
     rock = GiftJudgement(0, food=False, wish=False, reaction="No.")
-    text = capy.apply_gift(1, 7, "a rock", rock, 10)[-1]
+    text = capy.apply_gift(1, 7, "a rock", rock, 10).frames[-1]
     assert "💀" in text
     assert "<@7>" in text
     assert "Capy kills of <@7>: 1." in text
     melon = GiftJudgement(9, food=True, wish=False, reaction="Nom.")
-    asleep = capy.apply_gift(1, 8, "a melon", melon, 10)
+    asleep = capy.apply_gift(1, 8, "a melon", melon, 10).frames
     assert asleep == [messages.capy_asleep(60)]
     assert capy.store.capy_combo(1).user == 7
     assert capy.asleep_reply(1) == messages.capy_asleep(60)
@@ -455,11 +455,11 @@ def test_gift_reveal_spins_then_shows_result_with_combo(tmp_path: Path) -> None:
     now = int(time.time())
     capy.store.capy_state(1, now)
     melon = GiftJudgement(5, food=False, wish=False, reaction="Nom.")
-    first = capy.apply_gift(1, 2, "a melon", melon, 10)
+    first = capy.apply_gift(1, 2, "a melon", melon, 10).frames
     assert caprules.SPIN_MIN <= len(first) - 1 <= caprules.SPIN_MAX
     assert all(f.startswith("🎰") for f in first[:-1])
     assert "Combo" not in first[-1]
-    second = capy.apply_gift(1, 3, "a melon", melon, 10)[-1]
+    second = capy.apply_gift(1, 3, "a melon", melon, 10).frames[-1]
     assert messages.combo_line(messages.COMBO_SHOUTS[0], 1.5) in second
     assert Store(tmp_path / "capy.db").capy_combo(1) == caprules.Combo(1, now, 3)
     sent: list[str] = []
@@ -470,7 +470,7 @@ def test_gift_reveal_spins_then_shows_result_with_combo(tmp_path: Path) -> None:
     async def no_sleep(_: float) -> None:
         return None
 
-    frames = capy.apply_gift(1, 3, "a melon", melon, 10)
+    frames = capy.apply_gift(1, 3, "a melon", melon, 10).frames
     asyncio.run(capy_module.play_frames(frames, record, record, no_sleep))
     assert sent == frames
     assert capy.store.capy_combo(1).step == 0

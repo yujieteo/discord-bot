@@ -96,7 +96,19 @@ CREATE TABLE IF NOT EXISTS capy_faints (
     told INTEGER NOT NULL DEFAULT 0,
     sued INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS capy_news (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    text TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS capy_diary (
+    guild_id INTEGER PRIMARY KEY,
+    day TEXT NOT NULL,
+    post_at INTEGER
+);
 """
+NEGLECT_NEWS = "Capy fainted from hunger. Nobody gave capy food."
 CAPY_COLUMNS = {
     "xp": f"xp INTEGER NOT NULL DEFAULT {START_XP}",
     "fainted": "fainted INTEGER",
@@ -311,12 +323,17 @@ class Store:
             "UPDATE capy_beg SET last_beg = NULL, step = 0 WHERE guild_id = ?",
             (guild,),
         )
-        self.db.execute(
+        cursor = self.db.execute(
             "INSERT INTO capy_faints (guild_id, fainted, sued)"
             " SELECT ?, ?, 1 WHERE NOT EXISTS (SELECT 1 FROM capy_faints"
             " WHERE guild_id = ? AND user_id IS NULL AND told = 0)",
             (guild, fainted, guild),
         )
+        if cursor.rowcount:
+            self.db.execute(
+                "INSERT INTO capy_news (guild_id, at, text) VALUES (?, ?, ?)",
+                (guild, fainted, NEGLECT_NEWS),
+            )
 
     def capy_event(self, guild: int, event: CapyEvent, now: int, xp: int = 0) -> int:
         state = self.capy_state(guild, now)
@@ -504,3 +521,34 @@ class Store:
         if row is None:
             return None
         return CapyEvent(int(row[0]), str(row[1]), str(row[2]), int(row[3]))
+
+    def add_news(self, guild: int, at: int, text: str) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO capy_news (guild_id, at, text) VALUES (?, ?, ?)",
+                (guild, at, text),
+            )
+
+    def capy_news(self, guild: int, since: int, until: int) -> list[str]:
+        rows = self.db.execute(
+            "SELECT text FROM capy_news WHERE guild_id = ? AND at >= ? AND at <= ?"
+            " ORDER BY at, id",
+            (guild, since, until),
+        ).fetchall()
+        return [str(r[0]) for r in rows]
+
+    def capy_diary(self, guild: int) -> tuple[str, int | None] | None:
+        row = self.db.execute(
+            "SELECT day, post_at FROM capy_diary WHERE guild_id = ?", (guild,)
+        ).fetchone()
+        if row is None:
+            return None
+        return str(row[0]), None if row[1] is None else int(row[1])
+
+    def capy_set_diary(self, guild: int, day: str, post_at: int | None) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO capy_diary (guild_id, day, post_at)"
+                " VALUES (?, ?, ?)",
+                (guild, day, post_at),
+            )

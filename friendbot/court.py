@@ -2,6 +2,7 @@ import asyncio
 import logging
 import random
 import re
+import time
 from dataclasses import dataclass
 
 import discord
@@ -10,6 +11,7 @@ from discord.ext import commands
 from friendbot import messages
 from friendbot.ask import DISCORD_STYLE, Ask, LlmError
 from friendbot.lint import Report, describe, polish
+from friendbot.news import verdict_news
 from friendbot.storage import Store
 
 log = logging.getLogger(__name__)
@@ -180,6 +182,8 @@ class Court(commands.Cog):
                 await ctx.send(messages.ASLEEP_JUDGE)
                 return
             await ctx.send(self.announce(defendant, judgement))
+            news = verdict_news(defendant.display_name, judgement.verdict, claim)
+            self.store.add_news(defendant.guild.id, int(time.time()), news)
         finally:
             del self.cases[defendant.id]
 

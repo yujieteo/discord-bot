@@ -48,6 +48,33 @@ WISHES = (
     "a pool float",
     "a sweet potato",
     "a long nap",
+    "a spoon that remembers me",
+    "a puddle that stays warm forever",
+    "the sound of a melon from far away",
+    "a small hat for my second head",
+    "a cloud that agrees with me",
+    "a rock with my name on the inside",
+    "a carrot from next Tuesday",
+    "a pond with only one fish, and the fish knows",
+)
+LAST_WORDS = (
+    "Capy accepts this gift. Capy does not accept what it did.",
+    "Tell the pond that capy tried.",
+    "Capy saw this gift and trusted it. That was the mistake.",
+    "Capy forgives the gift. Capy does not forgive the HP.",
+)
+DIARY_LINES = (
+    (
+        "Dear diary. Many things happened today."
+        " Capy wrote them down but does not understand them."
+    ),
+    "Dear diary. Friends gave capy things today. Capy is still thinking about why.",
+    "Dear diary. Today was a day. Capy was in it.",
+)
+CHAT_LINES = (
+    "Capy read this. Capy will think about it for a long time.",
+    "Capy agrees, but capy does not know why.",
+    "Capy heard that. Capy is now quiet.",
 )
 BEGS = (
     "Capy is hungry. Please give capy some food.",
@@ -272,6 +299,18 @@ def capy_wake_sad(name: str) -> str:
     )
 
 
+def last_words(line: str) -> str:
+    return f"🕯️ Last words of capy: *{line}*"
+
+
+def diary_entry(day: str, text: str) -> str:
+    return f"📔 **Capy diary, {day}**\n{text}"
+
+
+def chat_reply(text: str) -> str:
+    return f"🦫 {text}"
+
+
 def grudge_line(line: str) -> str:
     return f"😢 {line}"
 
@@ -399,6 +438,9 @@ def sample_messages() -> dict[str, str]:
         xp_max=xp_max(200_000),
         capy_faint=capy_faint("Sam", 3),
         capy_asleep=capy_asleep(42),
+        last_words="\n".join(map(last_words, LAST_WORDS)),
+        diary_entries="\n".join(diary_entry("2026-11-04", t) for t in DIARY_LINES),
+        chat_replies="\n".join(map(chat_reply, CHAT_LINES)),
         capy_wake_sad=capy_wake_sad("Sam"),
         grudge_lines="\n".join(map(grudge_line, GRUDGE_LINES)),
         sue_hint=sue_hint("Alex", "Sam"),
