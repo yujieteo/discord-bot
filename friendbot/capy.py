@@ -4,7 +4,7 @@ import random
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
 import discord
 from discord.ext import commands, tasks
@@ -48,6 +48,7 @@ MAX_GIFT = 100
 GIFT_TOKENS = 200
 TOP_FEEDERS = 5
 TOP_KILLERS = 5
+MUSEUM_SIZE = 10
 RECENT_EVENTS = 3
 HUNGRY_HP = 40
 BEG_MINUTES = 5
@@ -439,7 +440,7 @@ class Capy(commands.Cog):
             combo.step,
         )
         xp = gift_xp(judgement.score)
-        event = CapyEvent(user, "gift", gift, change)
+        event = CapyEvent(user, "gift", gift, change, judgement.score)
         hp = self.store.capy_event(guild, event, now, xp)
         after = level(state.xp + xp)
         lines: list[str] = []
@@ -574,6 +575,26 @@ class Capy(commands.Cog):
             if step.done:
                 return step
             await ctx.send(step.text)
+
+    @commands.command(help="Show the 10 funniest gifts in the capy museum.")
+    @commands.guild_only()
+    async def museum(self, ctx: commands.Context[commands.Bot]) -> None:
+        items = [
+            messages.museum_item(
+                rank,
+                gift.text,
+                f"<@{gift.user_id}>",
+                gift.score,
+                datetime.fromtimestamp(gift.at, UTC).date().isoformat(),
+            )
+            for rank, gift in enumerate(
+                self.store.capy_museum(guild_id(ctx), MUSEUM_SIZE), 1
+            )
+        ]
+        await ctx.send(
+            messages.museum_board(items),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     @commands.command(help="Show what capy wants now.")
     @commands.guild_only()

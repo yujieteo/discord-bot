@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 PICK_OTHER = "Pick another friend. Do not pick yourself or a bot."
 DUEL_OTHER = "⚔️ Duel another friend. Do not pick yourself or a bot."
 DUEL_SELF_BUSY = "⚔️ You are already in a duel. Wait for it to end."
@@ -76,6 +78,25 @@ CHAT_LINES = (
     "Capy agrees, but capy does not know why.",
     "Capy heard that. Capy is now quiet.",
 )
+AURA_USAGE = (
+    "✨ Use `?aura <friend> <what they did>`. The friend is a server member"
+    " and not a bot. Example: `?aura @Alex gave a speech to a duck`."
+)
+AURA_LINES = (
+    "Capy measured this aura two times. The number did not change.",
+    "Capy felt this aura from the other side of the pond.",
+    "Capy will remember this aura when capy is old.",
+)
+TITLE_WORDS = (
+    ("Oily", "Damp", "Golden", "Quiet", "Round", "Holy"),
+    ("Sovereign", "Duke", "Keeper", "Baron", "Guardian"),
+    ("Eternal", "Silent", "Moist", "Endless", "Sacred"),
+    ("Pond", "Melon", "Puddle", "Spoon", "Grass"),
+    ("Champion", "Protector", "Master", "Friend"),
+    ("Damp", "Warm", "Hidden", "Ancient", "Ever-Wet"),
+    ("Throne", "Bath", "Swamp", "Carrot", "Hat"),
+)
+MUSEUM_EMPTY = "The museum has no gifts yet. Use `?givecapy <gift>`."
 BEGS = (
     "Capy is hungry. Please give capy some food.",
     "Capy has an empty stomach. Capy wants a snack.",
@@ -415,6 +436,44 @@ def killer_item(rank: int, name: str, kills: int) -> str:
     return f"{rank}. {name}: {kills} capy kills"
 
 
+def aura_bar(score: int) -> str:
+    return hp_bar(score, 10)
+
+
+def aura_meter(name: str, score: int) -> str:
+    return f"✨ Capy measures the aura of {name}.\n{aura_bar(score)} ?/10"
+
+
+def aura_result(name: str, score: int, line: str, title: str | None) -> str:
+    text = f"✨ Aura of {name}\n{aura_bar(score)} **{score}/10**\n🦫 {line}"
+    if title:
+        text += f"\n👑 {name} gets a new title: **{title}**"
+    return text
+
+
+def aura_title(words: Sequence[str]) -> str:
+    return "{} {} of the {} {}, {} of the {} {}".format(*words)
+
+
+def aura_item(holder: str, title: str, score: int, description: str) -> str:
+    return f'- {holder}: **{title}** ({score}/10), for "{description}"'
+
+
+def aura_board(items: list[str]) -> str:
+    lines = ["## 👑 Aura titles", *(items or [f"- {NONE_YET}"])]
+    lines.append("Use `?aura <friend> <what they did>`.")
+    return "\n".join(lines)[:2000]
+
+
+def museum_item(rank: int, gift: str, giver: str, score: int, day: str) -> str:
+    return f'{rank}. "{gift}" from {giver}: {score}/10, {day}'
+
+
+def museum_board(items: list[str]) -> str:
+    lines = ["## 🏛️ Capy museum: the 10 funniest gifts", *(items or [MUSEUM_EMPTY])]
+    return "\n".join(lines)[:2000]
+
+
 def sample_messages() -> dict[str, str]:
     samples = {
         name: value
@@ -506,5 +565,22 @@ def sample_messages() -> dict[str, str]:
         death_text=death_text("The court sends Alex into a giant pudding. Splat."),
         award_length=award_length(100),
         award_given=award_given("Alex", "Best Nap"),
+        aura_meter=aura_meter("Alex", 4),
+        aura_lines="\n".join(aura_result("Alex", 6, t, None) for t in AURA_LINES),
+        aura_title=aura_result(
+            "Alex",
+            9,
+            AURA_LINES[0],
+            aura_title([w[0] for w in TITLE_WORDS]),
+        ),
+        aura_titles="\n".join(
+            aura_title([w[i % len(w)] for w in TITLE_WORDS]) + "." for i in range(6)
+        ),
+        aura_board=aura_board(
+            [aura_item("<@2>", "Damp Duke of the Pond", 10, "hugged a duck")]
+        ),
+        aura_empty=aura_board([]),
+        museum_board=museum_board([museum_item(1, "a melon", "<@2>", 9, "2026-11-04")]),
+        museum_empty=museum_board([]),
     )
     return samples
