@@ -164,7 +164,11 @@ def test_verdict_message_shows_the_amounts() -> None:
 def test_market_records_buys_and_reactions() -> None:
     store = market()
     guild = SimpleNamespace(id=1, emojis=[SimpleNamespace(id=CAPY, name="capy")])
-    bot = SimpleNamespace(get_guild=lambda _: guild)
+
+    def get_guild(_: int) -> SimpleNamespace:
+        return guild
+
+    bot = SimpleNamespace(get_guild=get_guild)
     cog = Market(cast("commands.Bot", bot), store, random.Random(1))
     buy(store, CAPY, 2, now())
     member = SimpleNamespace(bot=False)
