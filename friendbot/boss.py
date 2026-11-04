@@ -1,4 +1,3 @@
-import discord
 from discord.ext import commands
 
 from friendbot.bossrules import Kind

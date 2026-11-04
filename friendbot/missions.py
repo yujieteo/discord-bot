@@ -33,7 +33,11 @@ def pick_witness(
 
 class WitnessView(discord.ui.View):
     def __init__(
-        self, store: Store, claimant: discord.Member, witness: discord.Member, day: str
+        self,
+        store: Store,
+        claimant: discord.User | discord.Member,
+        witness: discord.Member,
+        day: str,
     ) -> None:
         super().__init__(timeout=WITNESS_SECONDS)
         self.store = store
@@ -62,13 +66,13 @@ class WitnessView(discord.ui.View):
 
     @discord.ui.button(label="Approve", style=discord.ButtonStyle.success)
     async def approve(
-        self, interaction: discord.Interaction, _: discord.ui.Button[WitnessView]
+        self, interaction: discord.Interaction, _: discord.ui.Button[discord.ui.View]
     ) -> None:
         await self.finish(interaction, approved=True)
 
     @discord.ui.button(label="Reject", style=discord.ButtonStyle.danger)
     async def reject(
-        self, interaction: discord.Interaction, _: discord.ui.Button[WitnessView]
+        self, interaction: discord.Interaction, _: discord.ui.Button[discord.ui.View]
     ) -> None:
         await self.finish(interaction, approved=False)
 

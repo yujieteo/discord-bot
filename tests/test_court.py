@@ -16,7 +16,10 @@ def test_parse_each_verdict() -> None:
 
 
 def test_parse_tolerates_case_think_and_markup() -> None:
-    text = "<think>hmm\nVERDICT: GUILTY</think>\n**Verdict:** not guilty\nExplanation: Fine."
+    text = (
+        "<think>hmm\nVERDICT: GUILTY</think>\n"
+        "**Verdict:** not guilty\nExplanation: Fine."
+    )
     parsed = parse_judgement(text)
     assert parsed is not None
     assert parsed.verdict == "NOT GUILTY"

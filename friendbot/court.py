@@ -35,12 +35,18 @@ JUDGE_PROMPT = (
 
 EXECUTIONS = (
     "The court trebuchet launches {name} into a giant pudding. Splat. Fictional.",
-    "{name} is sentenced to be tickled by 1000 feathers until they turn into a"
-    " cloud. Poof. Fictional.",
-    "A grand piano falls from the sky, but it only plays a sad trombone note."
-    " {name} is gone. Fictional.",
-    "{name} is placed in the Chair of Doom. It is a beanbag. It swallows them."
-    " Fictional.",
+    (
+        "{name} is sentenced to be tickled by 1000 feathers until they turn into a"
+        " cloud. Poof. Fictional."
+    ),
+    (
+        "A grand piano falls from the sky, but it only plays a sad trombone note."
+        " {name} is gone. Fictional."
+    ),
+    (
+        "{name} is placed in the Chair of Doom. It is a beanbag. It swallows them."
+        " Fictional."
+    ),
 )
 
 VERDICT_PATTERN = re.compile(
