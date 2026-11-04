@@ -73,7 +73,7 @@ Code: `friendbot/ui.py` (the card) and `friendbot/menus.py` (the buttons and for
 | --- | --- | --- |
 | Container | One container for each card. The accent colour shows the topic: Capy brown, Market green, Bets purple, Court gold, Friends red, Other blurple. | One look for every reply. The colour tells the friend which topic the card is part of. |
 | Title | `## emoji Name` only on a card that shows an object with a list (boards, profile, portfolio, court). A short result has no title, only the topic emoji at the start. | A title on each short reply makes the chat long. |
-| Labels | `**Label:**` in front of a value. Lists use `- ` or `1. `. | The same as the text before this change, so the friends know it. |
+| Labels | `**Label:**` in front of a value. Lists use the marker `-` or `1.`. | The same as the text before this change, so the friends know it. |
 | Secondary text | `-#` subtext for rules, notes and the page number. | The main fact is in normal text. The note does not compete with it. |
 | Time | `<t:unix:R>` for a time that friends wait for, for example a close time. | "in 3 hours" is easier to read than a date. Discord shows it in the local time of each friend. |
 | Mentions | Friends show as `<@id>`. Allowed mentions are none, so a card never pings. | A board with 100 names must not ping 100 friends. |
