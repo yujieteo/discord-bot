@@ -81,6 +81,21 @@ CREATE TABLE IF NOT EXISTS capy_combo (
     last_gift INTEGER NOT NULL,
     user_id INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS capy_grudge (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS capy_faints (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER,
+    fainted INTEGER NOT NULL,
+    channel_id INTEGER,
+    sue_at INTEGER,
+    told INTEGER NOT NULL DEFAULT 0,
+    sued INTEGER NOT NULL DEFAULT 0
+);
 """
 CAPY_COLUMNS = {
     "xp": f"xp INTEGER NOT NULL DEFAULT {START_XP}",
@@ -120,6 +135,14 @@ class CapyState:
     @property
     def level(self) -> int:
         return level(self.xp)
+
+
+@dataclass(frozen=True)
+class Faint:
+    id: int
+    guild_id: int
+    user_id: int | None
+    channel_id: int | None
 
 
 @dataclass(frozen=True)
@@ -262,17 +285,38 @@ class Store:
             ).fetchone()
             hp, since, fainted = int(row[0]), int(row[1]), row[4]
             number = level(int(row[3]))
-            if fainted is not None:
-                wake = int(fainted) + FAINT_SECONDS
-                if now < wake:
-                    return CapyState(0, str(row[2]), int(row[3]), wake)
-                hp, since = scale(WAKE_HP, number), wake
-            hp, since = decay(hp, since, now, number)
+            neglect = None
+            while True:
+                if fainted is not None:
+                    wake = int(fainted) + FAINT_SECONDS
+                    if now < wake:
+                        break
+                    hp, since, fainted = scale(WAKE_HP, number), wake, None
+                hp, since = decay(hp, since, now, number)
+                if hp > 0:
+                    break
+                fainted = neglect = since
             self.db.execute(
-                "UPDATE capy SET hp = ?, since = ?, fainted = NULL WHERE guild_id = ?",
-                (hp, since, guild),
+                "UPDATE capy SET hp = ?, since = ?, fainted = ? WHERE guild_id = ?",
+                (hp, since, fainted, guild),
             )
+            if neglect is not None:
+                self.add_neglect(guild, neglect)
+        if fainted is not None:
+            return CapyState(0, str(row[2]), int(row[3]), int(fainted) + FAINT_SECONDS)
         return CapyState(hp, str(row[2]), int(row[3]), None)
+
+    def add_neglect(self, guild: int, fainted: int) -> None:
+        self.db.execute(
+            "UPDATE capy_beg SET last_beg = NULL, step = 0 WHERE guild_id = ?",
+            (guild,),
+        )
+        self.db.execute(
+            "INSERT INTO capy_faints (guild_id, fainted, sued)"
+            " SELECT ?, ?, 1 WHERE NOT EXISTS (SELECT 1 FROM capy_faints"
+            " WHERE guild_id = ? AND user_id IS NULL AND told = 0)",
+            (guild, fainted, guild),
+        )
 
     def capy_event(self, guild: int, event: CapyEvent, now: int, xp: int = 0) -> int:
         state = self.capy_state(guild, now)
@@ -295,12 +339,79 @@ class Store:
                     " ON CONFLICT (guild_id, user_id) DO UPDATE SET n = n + 1",
                     (guild, event.user_id),
                 )
+            if event.kind == "gift" and event.hp > 0:
+                self.db.execute(
+                    "DELETE FROM capy_grudge WHERE guild_id = ? AND user_id = ?",
+                    (guild, event.user_id),
+                )
             if hp == 0 or not hungry(hp, top):
                 self.db.execute(
                     "UPDATE capy_beg SET last_beg = NULL, step = 0 WHERE guild_id = ?",
                     (guild,),
                 )
         return hp
+
+    def capy_record_kill(
+        self, guild: int, user: int, channel: int, fainted: int, sue_at: int
+    ) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO capy_grudge (guild_id, user_id) VALUES (?, ?)",
+                (guild, user),
+            )
+            self.db.execute(
+                "INSERT INTO capy_faints (guild_id, user_id, fainted, channel_id,"
+                " sue_at) VALUES (?, ?, ?, ?, ?)",
+                (guild, user, fainted, channel, sue_at),
+            )
+
+    def capy_has_grudge(self, guild: int, user: int) -> bool:
+        row = self.db.execute(
+            "SELECT 1 FROM capy_grudge WHERE guild_id = ? AND user_id = ?",
+            (guild, user),
+        ).fetchone()
+        return row is not None
+
+    def capy_faints(self, guild: int, now: int, *, sue: bool) -> list[Faint]:
+        due = (
+            "sued = 0 AND sue_at <= ?"
+            if sue
+            else "told = 0 AND (user_id IS NULL OR fainted + ? <= ?)"
+        )
+        params = (guild, now) if sue else (guild, FAINT_SECONDS, now)
+        rows = self.db.execute(
+            "SELECT f.id, f.user_id, COALESCE(f.channel_id, b.channel_id)"  # noqa: S608
+            " FROM capy_faints f LEFT JOIN capy_beg b USING (guild_id)"
+            f" WHERE f.guild_id = ? AND {due} ORDER BY f.id",
+            params,
+        ).fetchall()
+        return [
+            Faint(
+                int(r[0]),
+                guild,
+                None if r[1] is None else int(r[1]),
+                None if r[2] is None else int(r[2]),
+            )
+            for r in rows
+        ]
+
+    def capy_mark_faint(self, faint: int, *, sue: bool) -> None:
+        column = "sued" if sue else "told"
+        with self.db:
+            self.db.execute(
+                f"UPDATE capy_faints SET {column} = 1 WHERE id = ?",  # noqa: S608
+                (faint,),
+            )
+
+    def capy_feeders(self, guild: int) -> list[tuple[int, int]]:
+        rows = self.db.execute(
+            "SELECT DISTINCT l.user_id, COALESCE(k.n, 0) FROM capy_log l"
+            " LEFT JOIN capy_kills k"
+            " ON k.guild_id = l.guild_id AND k.user_id = l.user_id"
+            " WHERE l.guild_id = ? AND l.kind = 'gift' ORDER BY l.user_id",
+            (guild,),
+        ).fetchall()
+        return [(int(r[0]), int(r[1])) for r in rows]
 
     def capy_top_killers(self, guild: int, limit: int) -> list[tuple[int, int]]:
         rows = self.db.execute(

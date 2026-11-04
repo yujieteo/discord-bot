@@ -8,13 +8,13 @@ MAX_LEVEL = 110
 START_LEVEL = 15
 TOP_XP = 200_000
 DECAY_SECONDS = 10 * 60
-DECAY_STEPS = 12
+DECAY_STEPS = 6
 GIFT_MIN = -300
 GIFT_MAX = 50
 MAX_SCORE = 10
 NEUTRAL_SCORE = 5
 FOOD_BONUS = 5
-DEEP_CHANCE = 0.06
+DEEP_CHANCE = 0.12
 DEEP_HP = 100
 DEEP_ALPHA = 4
 LOSE_CHANCE = 0.49
@@ -41,6 +41,8 @@ RECENT_GOOD = 30
 RECENT_BAD = -5
 HOUR = 60 * 60
 FAINT_SECONDS = HOUR
+SUE_MIN = 10 * 60
+SUE_MAX = 120 * 60
 WAKE_HP = 100
 BEG_SHARE = 5
 MAX_BEG_STEP = 3
@@ -70,15 +72,13 @@ def scale(value: int, number: int) -> int:
 
 
 def decay_hp(number: int) -> int:
-    return -(-(max_hp(number) - MIN_HP) // DECAY_STEPS)
+    return -(-max_hp(number) // DECAY_STEPS)
 
 
 def decay(hp: int, since: int, now: int, number: int) -> tuple[int, int]:
     steps = max(0, now - since) // DECAY_SECONDS
-    if steps == 0:
-        return hp, since
-    hp = max(MIN_HP, hp - decay_hp(number) * steps)
-    return hp, since + steps * DECAY_SECONDS
+    steps = min(steps, -(-hp // decay_hp(number)))
+    return max(0, hp - decay_hp(number) * steps), since + steps * DECAY_SECONDS
 
 
 def gift_hp(

@@ -29,19 +29,20 @@ if TYPE_CHECKING:
 PERIOD = caprules.DECAY_SECONDS
 
 
-def test_decay_drains_full_hp_in_12_steps() -> None:
+def test_decay_drains_full_hp_to_0_in_6_steps() -> None:
     for number in (1, 15, 99, 110):
         top = caprules.max_hp(number)
-        hp, since = caprules.decay(top, 0, 11 * PERIOD, number)
-        assert hp > 1
-        assert since == 11 * PERIOD
-        assert caprules.decay(top, 0, 12 * PERIOD, number) == (1, 12 * PERIOD)
+        hp, since = caprules.decay(top, 0, 5 * PERIOD, number)
+        assert hp > 0
+        assert since == 5 * PERIOD
+        assert caprules.decay(top, 0, 6 * PERIOD, number) == (0, 6 * PERIOD)
+        assert caprules.decay(top, 0, 9 * PERIOD, number) == (0, 6 * PERIOD)
     assert caprules.decay(100, 0, PERIOD - 1, 15) == (100, 0)
-    assert caprules.decay(100, 0, PERIOD, 15) == (75, PERIOD)
+    assert caprules.decay(100, 0, PERIOD, 15) == (50, PERIOD)
 
 
-def test_decay_never_below_one() -> None:
-    assert caprules.decay(3, 0, 1000 * PERIOD, 15) == (1, 1000 * PERIOD)
+def test_decay_stops_at_the_step_that_reaches_0() -> None:
+    assert caprules.decay(3, 0, 1000 * PERIOD, 15) == (0, PERIOD)
 
 
 def draws(score: int, *, food: bool = False, n: int = 20000) -> list[int]:
@@ -66,15 +67,15 @@ def share(values: list[int], test: Callable[[int], bool]) -> float:
 def test_gift_is_volatile_with_small_mean() -> None:
     for score in range(11):
         values = draws(score, n=200_000)
-        assert 0 < sum(values) / len(values) < 10
-        assert share(values, lambda v: v < 0) >= 0.35
+        assert -12 < sum(values) / len(values) < 0
+        assert share(values, lambda v: v < 0) >= 0.45
     values = draws(caprules.NEUTRAL_SCORE, n=200_000)
-    assert abs(sum(values) / len(values) - 5) <= 1.5
-    assert share(values, lambda v: v < 0) >= 0.45
+    assert abs(sum(values) / len(values) + 5.5) <= 1.5
+    assert 0.5 <= share(values, lambda v: v < 0) <= 0.57
     assert statistics.pstdev(values) >= 40
-    assert share(values, lambda v: v >= 40) >= 0.10
-    assert share(values, lambda v: v <= -100) >= 0.05
-    assert 0 < share(values, lambda v: v <= -200) < 0.03
+    assert share(values, lambda v: v >= 40) >= 0.15
+    assert 0.11 <= share(values, lambda v: v <= -100) <= 0.13
+    assert 0.004 < share(values, lambda v: v <= -200) < 0.012
 
 
 def test_max_hp_grows_with_level() -> None:
@@ -211,9 +212,9 @@ def test_store_capy_state_decays_and_logs() -> None:
     state = store.capy_state(1, 0)
     assert state.hp == caprules.START_HP
     assert state.wish == messages.WISHES[0]
-    assert store.capy_state(1, 3 * PERIOD).hp == 25
-    assert store.capy_state(1, 3 * PERIOD + 10).hp == 25
-    assert store.capy_event(1, CapyEvent(5, "gift", "melon", 40), 0) == 65
+    assert store.capy_state(1, PERIOD).hp == 50
+    assert store.capy_state(1, PERIOD + 10).hp == 50
+    assert store.capy_event(1, CapyEvent(5, "gift", "melon", 40), 0) == 90
     store.capy_event(1, CapyEvent(6, "gift", "rock", -10), 0)
     store.capy_event(1, CapyEvent(5, "gift", "cake", 20), 0)
     store.capy_event(1, CapyEvent(6, "play", "won", 10), 0)
@@ -253,7 +254,7 @@ def test_capy_wakes_after_1_hour_at_100_hp(tmp_path: Path) -> None:
     assert Store(path).capy_state(1, caprules.HOUR - 1).hp == 0
     state = Store(path).capy_state(1, caprules.HOUR)
     assert (state.hp, state.wake, state.xp) == (100, None, caprules.START_XP + 4)
-    assert Store(path).capy_state(1, caprules.HOUR + PERIOD).hp == 75
+    assert Store(path).capy_state(1, caprules.HOUR + PERIOD).hp == 50
     store.capy_event(1, CapyEvent(6, "gift", "stone", -500), 2 * caprules.HOUR)
     assert store.capy_top_killers(1, 5) == [(5, 1), (6, 1)]
 
@@ -284,10 +285,14 @@ def test_status_prompt_reflects_state() -> None:
     store.capy_state(1, 0)
     store.capy_event(1, CapyEvent(5, "gift", "a rock", -10), 0)
     store.capy_event(1, CapyEvent(5, "gift", "a melon", 40), 0)
-    text = status_prompt(snapshot(store, 1, 200 * PERIOD))
+    text = status_prompt(snapshot(store, 1, 2 * PERIOD))
     assert "level 15." in text
-    assert "You have 1 of 300 HP" in text
+    assert "You have 30 of 300 HP" in text
     assert "very hungry" in text
+    assert capy_module.GRUDGE_PROMPT not in text
+    assert capy_module.GRUDGE_PROMPT in status_prompt(
+        snapshot(store, 1, 2 * PERIOD), grudge=True
+    )
     assert messages.WISHES[0] in text
     assert '"a melon"' in text
     assert '"a rock"' in text
@@ -361,7 +366,7 @@ def test_apply_gift_wish_and_level_up() -> None:
     need = caprules.LEVEL_XP[15] - caprules.START_XP
     capy.store.capy_event(1, CapyEvent(2, "gift", "cake", 0), now, need - 1)
     judgement = GiftJudgement(1, food=True, wish=True, reaction="Nom.")
-    text = capy.apply_gift(1, 2, "a watermelon", judgement)[-1]
+    text = capy.apply_gift(1, 2, "a watermelon", judgement, 10)[-1]
     assert "🌟" in text
     assert "+1 XP" in text
     assert "level 16" in text
@@ -384,12 +389,12 @@ def test_apply_gift_faint_and_asleep() -> None:
     )
     capy.rng = random.Random(seed)
     rock = GiftJudgement(0, food=False, wish=False, reaction="No.")
-    text = capy.apply_gift(1, 7, "a rock", rock)[-1]
+    text = capy.apply_gift(1, 7, "a rock", rock, 10)[-1]
     assert "💀" in text
     assert "<@7>" in text
     assert "Capy kills of <@7>: 1." in text
     melon = GiftJudgement(9, food=True, wish=False, reaction="Nom.")
-    asleep = capy.apply_gift(1, 8, "a melon", melon)
+    asleep = capy.apply_gift(1, 8, "a melon", melon, 10)
     assert asleep == [messages.capy_asleep(60)]
     assert capy.store.capy_combo(1).user == 7
     assert capy.asleep_reply(1) == messages.capy_asleep(60)
@@ -450,11 +455,11 @@ def test_gift_reveal_spins_then_shows_result_with_combo(tmp_path: Path) -> None:
     now = int(time.time())
     capy.store.capy_state(1, now)
     melon = GiftJudgement(5, food=False, wish=False, reaction="Nom.")
-    first = capy.apply_gift(1, 2, "a melon", melon)
+    first = capy.apply_gift(1, 2, "a melon", melon, 10)
     assert caprules.SPIN_MIN <= len(first) - 1 <= caprules.SPIN_MAX
     assert all(f.startswith("🎰") for f in first[:-1])
     assert "Combo" not in first[-1]
-    second = capy.apply_gift(1, 3, "a melon", melon)[-1]
+    second = capy.apply_gift(1, 3, "a melon", melon, 10)[-1]
     assert messages.combo_line(messages.COMBO_SHOUTS[0], 1.5) in second
     assert Store(tmp_path / "capy.db").capy_combo(1) == caprules.Combo(1, now, 3)
     sent: list[str] = []
@@ -465,7 +470,7 @@ def test_gift_reveal_spins_then_shows_result_with_combo(tmp_path: Path) -> None:
     async def no_sleep(_: float) -> None:
         return None
 
-    frames = capy.apply_gift(1, 3, "a melon", melon)
+    frames = capy.apply_gift(1, 3, "a melon", melon, 10)
     asyncio.run(capy_module.play_frames(frames, record, record, no_sleep))
     assert sent == frames
     assert capy.store.capy_combo(1).step == 0

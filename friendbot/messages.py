@@ -18,6 +18,10 @@ NONE_YET = "none yet"
 DUEL_START = "⚔️ The duel begins!"
 CAPY_GIFT_USAGE = "🎁 Use `?givecapy <gift>`. Example: `?givecapy a big watermelon`."
 CAPY_PLAY_BUSY = "🎲 You already play with capy. Finish that game first."
+CAPY_NEGLECT = (
+    "😢 Capy waited for food, but nobody came. Capy fainted from hunger."
+    " Capy sleeps for 1 hour."
+)
 CAPY_JUDGE_ASLEEP = "Capy brain is asleep, but capy takes the gift. Nom?"
 FETCH_START = "🦴 Capy throws a stick! Type `fetch` in 8 seconds."
 FETCH_WIN = "🦴 You bring the stick back. Capy is proud. Splish!"
@@ -52,6 +56,12 @@ BEGS = (
     "Capy looks at the empty bowl and waits for food.",
     "Capy is too hungry to swim. Please feed capy.",
     "Capy sits in the grass and waits for a gift.",
+)
+GRUDGE_LINES = (
+    "Capy takes the gift. But capy still remembers the last time. Why did you do it?",
+    "Capy holds the gift and looks at you with sad eyes. Capy still does not know why.",
+    "Capy is quiet. Capy fainted because of you. Capy wants to understand.",
+    "Capy says thank you in a small voice. Capy still feels hurt.",
 )
 EXECUTIONS = (
     "The court trebuchet launches {name} into a giant pudding. Splat. This is fiction.",
@@ -255,6 +265,25 @@ def capy_faint(name: str, kills: int) -> str:
     )
 
 
+def capy_wake_sad(name: str) -> str:
+    return (
+        f"😢 Capy wakes up. Capy remembers the gift from {name}."
+        f" Capy does not understand. Why, {name}?"
+    )
+
+
+def grudge_line(line: str) -> str:
+    return f"😢 {line}"
+
+
+def sue_hint(friend: str, killer: str) -> str:
+    return (
+        f"🦫 {friend}, capy has a quiet request. {killer} made capy faint."
+        " Capy does not want to sue a friend. But you are fair."
+        f" Maybe you can open a case: `?court {killer} <claim>`."
+    )
+
+
 def capy_asleep(minutes: int) -> str:
     return f"💤 Capy fainted and sleeps. Capy wakes up in {minutes} minutes."
 
@@ -370,6 +399,9 @@ def sample_messages() -> dict[str, str]:
         xp_max=xp_max(200_000),
         capy_faint=capy_faint("Sam", 3),
         capy_asleep=capy_asleep(42),
+        capy_wake_sad=capy_wake_sad("Sam"),
+        grudge_lines="\n".join(map(grudge_line, GRUDGE_LINES)),
+        sue_hint=sue_hint("Alex", "Sam"),
         play_win=play_result(FETCH_WIN, 10, 110, 300),
         play_loss=play_result(TOO_SLOW, -3, 97, 300),
         riddle_start=riddle_start(RIDDLES[0][0]),
