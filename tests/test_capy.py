@@ -21,17 +21,18 @@ from friendbot.storage import CapyEvent, Store
 if TYPE_CHECKING:
     from discord.ext import commands
 
-HOURS_2 = caprules.DECAY_SECONDS
+PERIOD = caprules.DECAY_SECONDS
 
 
-def test_decay_one_hp_per_full_two_hours() -> None:
-    assert caprules.decay(100, 0, HOURS_2 - 1) == (100, 0)
-    assert caprules.decay(100, 0, HOURS_2) == (99, HOURS_2)
-    assert caprules.decay(100, 0, 5 * HOURS_2 + 10) == (95, 5 * HOURS_2)
+def test_decay_20_hp_per_full_ten_minutes() -> None:
+    assert caprules.decay(100, 0, PERIOD - 1) == (100, 0)
+    assert caprules.decay(100, 0, PERIOD) == (80, PERIOD)
+    assert caprules.decay(100, 0, 4 * PERIOD + 10) == (20, 4 * PERIOD)
+    assert caprules.decay(100, 0, 5 * PERIOD + 10) == (1, 5 * PERIOD)
 
 
 def test_decay_never_below_one() -> None:
-    assert caprules.decay(3, 0, 1000 * HOURS_2) == (1, 1000 * HOURS_2)
+    assert caprules.decay(3, 0, 1000 * PERIOD) == (1, 1000 * PERIOD)
 
 
 def test_hp_clamp() -> None:
@@ -130,9 +131,9 @@ def test_store_capy_state_decays_and_logs() -> None:
     state = store.capy_state(1, 0)
     assert state.hp == caprules.START_HP
     assert state.wish == messages.WISHES[0]
-    assert store.capy_state(1, 3 * HOURS_2).hp == 97
-    assert store.capy_state(1, 3 * HOURS_2 + 10).hp == 97
-    assert store.capy_event(1, CapyEvent(5, "gift", "melon", 40), 0) == 137
+    assert store.capy_state(1, 3 * PERIOD).hp == 40
+    assert store.capy_state(1, 3 * PERIOD + 10).hp == 40
+    assert store.capy_event(1, CapyEvent(5, "gift", "melon", 40), 0) == 80
     store.capy_event(1, CapyEvent(6, "gift", "rock", -10), 0)
     store.capy_event(1, CapyEvent(5, "gift", "cake", 20), 0)
     store.capy_event(1, CapyEvent(6, "play", "won", 10), 0)
@@ -157,7 +158,7 @@ def test_status_prompt_reflects_state() -> None:
     store.capy_state(1, 0)
     store.capy_event(1, CapyEvent(5, "gift", "a rock", -10), 0)
     store.capy_event(1, CapyEvent(5, "gift", "a melon", 40), 0)
-    text = status_prompt(snapshot(store, 1, 200 * HOURS_2))
+    text = status_prompt(snapshot(store, 1, 200 * PERIOD))
     assert "Chill Capy, level 1" in text
     assert "You have 1 of 300 HP" in text
     assert "very hungry" in text
