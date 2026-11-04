@@ -9,6 +9,7 @@ from discord.ext import commands, tasks
 
 from friendbot import messages
 from friendbot.duels import Sleep, play_frames
+from friendbot.fines import record_reaction
 from friendbot.storage import Event, Stock, Store
 from friendbot.wallet import now, richest, wallet, worth
 
@@ -132,6 +133,11 @@ def trade(  # noqa: PLR0913
     sign = 1 if sell else -1
     done = Trade(stock.emoji, shares - sign * count, round(cash + sign * total, 2))
     store.market_trade(guild, user, done.emoji, done.shares, done.cash)
+    if not sell:
+        when = now() if at is None else at
+        store.market_add_buy(
+            guild, user, stock.emoji, count=count, price=stock.price, at=when
+        )
     return done
 
 
@@ -272,6 +278,7 @@ class Market(commands.Cog):
             return
         self.store.market_add_stocks(guild.id, [payload.emoji.id], START_PRICE)
         self.store.market_use(guild.id, payload.emoji.id)
+        record_reaction(self.store, guild.id, payload.user_id, payload.emoji.id, now())
 
     async def run_trade(
         self, ctx: commands.Context[commands.Bot], emoji: str, count: str, *, sell: bool

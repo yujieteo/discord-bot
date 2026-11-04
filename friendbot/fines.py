@@ -1,0 +1,103 @@
+import math
+from dataclasses import dataclass
+
+from friendbot.storage import Pump, Store
+from friendbot.wallet import wallet, worth
+
+PUMP_REACTIONS = 5
+PUMP_SECONDS = 3600
+CASE_SECONDS = 24 * 3600
+FINES = {"GUILTY": 0.1, "GUILTY DEATH PENALTY": 0.5}
+
+
+@dataclass(frozen=True)
+class Seizure:
+    emoji: int
+    shares: int
+    price: float
+    cash: float
+
+
+@dataclass(frozen=True)
+class Sentence:
+    seizure: Seizure | None
+    fine: float
+
+
+def record_reaction(store: Store, guild: int, user: int, emoji: int, at: int) -> None:
+    store.market_react(
+        guild, user, emoji, at, window=PUMP_SECONDS, limit=PUMP_REACTIONS
+    )
+
+
+def pump_case(store: Store, guild: int, user: int, at: int) -> Pump | None:
+    return store.market_pump(guild, user, at - CASE_SECONDS)
+
+
+def raise_cash(store: Store, guild: int, user: int, amount: float, at: int) -> float:
+    cash = wallet(store, guild, user, at).cash
+    stocks = store.market_stocks(guild)
+    for emoji, held in sorted(store.market_shares(guild, user).items()):
+        if cash >= amount:
+            return cash
+        if emoji not in stocks:
+            continue
+        price = stocks[emoji].price
+        count = min(held, math.ceil((amount - cash) / price))
+        cash = round(cash + count * price, 2)
+        store.market_trade(guild, user, emoji, held - count, cash)
+    for bet in store.open_bets(guild, user):
+        if cash >= amount:
+            return cash
+        cash = round(cash + bet.count * bet.mark, 2)
+        store.close_bet(bet, cash)
+    return cash
+
+
+def transfer(  # noqa: PLR0913
+    store: Store, guild: int, payer: int, payee: int, amount: float, *, at: int
+) -> float:
+    amount = round(amount, 2)
+    if amount <= 0:
+        return 0.0
+    taken = round(min(amount, raise_cash(store, guild, payer, amount, at)), 2)
+    wallet(store, guild, payee, at)
+    store.move_cash(guild, payer, payee, taken)
+    return taken
+
+
+def seize(  # noqa: PLR0913
+    store: Store, guild: int, defendant: int, accuser: int, emoji: int, *, at: int
+) -> Seizure | None:
+    shares = store.market_shares(guild, defendant).get(emoji, 0)
+    stock = store.market_stocks(guild).get(emoji)
+    if not shares or stock is None:
+        return None
+    value = round(shares * stock.price, 2)
+    cash = wallet(store, guild, defendant, at).cash
+    store.market_trade(guild, defendant, emoji, 0, round(cash + value, 2))
+    wallet(store, guild, accuser, at)
+    store.move_cash(guild, defendant, accuser, value)
+    return Seizure(emoji, shares, stock.price, value)
+
+
+def sentence(  # noqa: PLR0913
+    store: Store,
+    guild: int,
+    defendant: int,
+    accuser: int,
+    verdict: str,
+    *,
+    pump: Pump | None,
+    at: int,
+) -> Sentence:
+    if pump is not None:
+        store.market_judge_pump(pump.id)
+    rate = FINES.get(verdict)
+    if rate is None:
+        return Sentence(None, 0.0)
+    seized = None
+    if pump is not None:
+        seized = seize(store, guild, defendant, accuser, pump.emoji, at=at)
+    owed = worth(store, guild, defendant, at).total * rate
+    return Sentence(seized, transfer(store, guild, defendant, accuser, owed, at=at))
