@@ -109,7 +109,9 @@ class Missions(commands.Cog):
             return None
         return guild.get_member(self.store.fix_target(user, day, picked))
 
-    @commands.group(invoke_without_command=True)
+    @commands.group(
+        invoke_without_command=True, help="Get today's secret mission by DM."
+    )
     @commands.guild_only()
     async def mission(self, ctx: commands.Context[commands.Bot]) -> None:
         guild = ctx.guild
@@ -131,7 +133,7 @@ class Missions(commands.Cog):
             return
         await ctx.send(messages.MISSION_SENT)
 
-    @mission.command(name="add")
+    @mission.command(name="add", help="Add a mission (owner only).")
     @commands.is_owner()
     async def add(self, ctx: commands.Context[commands.Bot], *, text: str) -> None:
         text = text.strip()
@@ -140,7 +142,7 @@ class Missions(commands.Cog):
             return
         await ctx.send(messages.mission_added(self.store.add_mission(text)))
 
-    @mission.command(name="remove")
+    @mission.command(name="remove", help="Remove a mission (owner only).")
     @commands.is_owner()
     async def remove(
         self, ctx: commands.Context[commands.Bot], mission_id: int
@@ -150,7 +152,7 @@ class Missions(commands.Cog):
             messages.MISSION_REMOVED if removed else messages.MISSION_MISSING
         )
 
-    @mission.command(name="list")
+    @mission.command(name="list", help="List the missions (owner only).")
     @commands.is_owner()
     async def list_missions(self, ctx: commands.Context[commands.Bot]) -> None:
         missions = self.store.list_missions()
@@ -159,7 +161,7 @@ class Missions(commands.Cog):
             return
         await ctx.send("\n".join(f"{m.id}. {m.text}" for m in missions)[:2000])
 
-    @commands.command()
+    @commands.command(help="Claim today's mission. A witness checks it.")
     @commands.guild_only()
     async def claim(self, ctx: commands.Context[commands.Bot]) -> None:
         guild = ctx.guild

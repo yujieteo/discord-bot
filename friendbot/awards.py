@@ -11,7 +11,7 @@ class Awards(commands.Cog):
     def __init__(self, store: Store) -> None:
         self.store = store
 
-    @commands.command()
+    @commands.command(help="Give a friend an award.")
     async def award(
         self,
         ctx: commands.Context[commands.Bot],
@@ -28,7 +28,7 @@ class Awards(commands.Cog):
             self.store.add_award(friend.id, name, ctx.author.id)
             await ctx.send(messages.award_given(friend.display_name, name))
 
-    @commands.command()
+    @commands.command(help="Remove an award.")
     async def unaward(
         self,
         ctx: commands.Context[commands.Bot],

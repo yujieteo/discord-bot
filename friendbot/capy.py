@@ -235,7 +235,7 @@ class Capy(commands.Cog):
             lines.append(messages.level_up(after, level_name(after)))
         return "\n".join(lines)
 
-    @commands.command()
+    @commands.command(help="Give capy a gift.")
     @commands.guild_only()
     async def givecapy(
         self, ctx: commands.Context[commands.Bot], *, gift: str = ""
@@ -255,7 +255,7 @@ class Capy(commands.Cog):
         text = self.apply_gift(guild, ctx.author.id, gift, judgement)
         await ctx.reply(text, allowed_mentions=none)
 
-    @commands.command()
+    @commands.command(help="Play a short game with capy.")
     @commands.guild_only()
     async def play(self, ctx: commands.Context[commands.Bot]) -> None:
         guild = guild_id(ctx)
@@ -295,13 +295,13 @@ class Capy(commands.Cog):
                 return step
             await ctx.send(step.text)
 
-    @commands.command()
+    @commands.command(help="Show what capy wants now.")
     @commands.guild_only()
     async def wants(self, ctx: commands.Context[commands.Bot]) -> None:
         guild = guild_id(ctx)
         await ctx.send(messages.capy_wants(self.snapshot(guild).wish))
 
-    @commands.command()
+    @commands.command(help="Show the capy HP, level, mood and top feeders.")
     @commands.guild_only()
     async def capy(self, ctx: commands.Context[commands.Bot]) -> None:
         guild = guild_id(ctx)

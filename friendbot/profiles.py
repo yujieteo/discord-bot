@@ -50,7 +50,7 @@ class Profiles(commands.Cog):
     def __init__(self, store: Store) -> None:
         self.store = store
 
-    @commands.command()
+    @commands.command(help="Show the stats of a friend.")
     async def profile(
         self,
         ctx: commands.Context[commands.Bot],

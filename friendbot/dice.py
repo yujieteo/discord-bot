@@ -38,7 +38,7 @@ class Dice(commands.Cog):
     def __init__(self, rng: random.Random) -> None:
         self.rng = rng
 
-    @commands.command()
+    @commands.command(help="Roll dice, for example 2d6.")
     async def roll(self, ctx: commands.Context[commands.Bot], spec: str = "") -> None:
         try:
             count, sides = parse_dice(spec)

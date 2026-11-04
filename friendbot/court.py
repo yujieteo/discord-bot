@@ -143,7 +143,7 @@ class Court(commands.Cog):
         explanation = await polish(parsed.explanation, retry)
         return Judgement(parsed.verdict, explanation)
 
-    @commands.command()
+    @commands.command(help="Open a court case against a friend.")
     @commands.guild_only()
     async def court(
         self,
@@ -193,7 +193,7 @@ class Court(commands.Cog):
             text += "\n" + messages.death_text(execution)
         return text
 
-    @commands.command()
+    @commands.command(help="Answer your court case in one sentence.")
     @commands.guild_only()
     async def defend(
         self, ctx: commands.Context[commands.Bot], *, defence: str = ""

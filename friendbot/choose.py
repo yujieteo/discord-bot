@@ -18,7 +18,7 @@ class Choose(commands.Cog):
     def __init__(self, rng: random.Random) -> None:
         self.rng = rng
 
-    @commands.command()
+    @commands.command(help="Pick one option from a comma-separated list.")
     async def choose(
         self, ctx: commands.Context[commands.Bot], *, options: str = ""
     ) -> None:

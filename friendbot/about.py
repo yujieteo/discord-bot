@@ -142,7 +142,7 @@ class About(commands.Cog):
         self.version = git_version()
         safe(cpu_usage)
 
-    @commands.command()
+    @commands.command(help="Show bot facts and an invite link.")
     async def about(self, ctx: commands.Context[commands.Bot]) -> None:
         capy = None
         read, guild = self.capy, ctx.guild
