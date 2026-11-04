@@ -1,8 +1,9 @@
 # Shared desktop CPU speech worker
 
-This is piece 1 of DIB-4's approved Kokoro plan: a reusable synthesis worker,
-not Discord integration. The bot's behaviour is unchanged. No Discord messages,
-model configuration, credentials, services, dotfiles or vid files change here.
+This is the shared synthesis worker from piece 1 of DIB-4's approved Kokoro
+plan. The bot integration is documented in [Native Kokoro answers](native-speech.md).
+Worker setup changes no model configuration, credentials, services, dotfiles
+or vid files.
 
 ## Install once, share the assets
 
@@ -152,11 +153,11 @@ verified in this piece.
 
 ## Integration boundary
 
-Piece 2 (DIB-8) owns the accepted reply hooks, sanitation, native voice-message
-payload, 48 kHz Opus/Ogg, waveform, permissions, failure notices, upload and
-cleanup. It must preserve final text replies first and never synthesize on the
-bot's event loop. Native Discord appearance and audible playback still need a
-separately approved live posting test.
+The bot integration preserves final text replies first, then queues native
+48 kHz Opus/Ogg voice messages with a waveform. It sanitizes speech, checks
+permissions, handles failures and keeps audio in memory. It never synthesizes
+on the bot's event loop. Native Discord appearance and audible playback need
+a separately approved live posting test.
 
 A permanent service environment belongs in dotfiles `machines/desktop.nix`:
 declare this isolated runtime/launcher, shared asset access and FFmpeg rather

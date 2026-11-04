@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import re
+import time
 from collections import deque
 from dataclasses import dataclass
 from typing import Protocol
@@ -31,6 +32,7 @@ class Clip:
 
 class Worker(Protocol):
     async def synthesize(self, text: str) -> Clip: ...
+    async def close(self) -> None: ...
 
 
 def speech_text(text: str, names: dict[str, str]) -> str:
@@ -145,7 +147,9 @@ class Speech:
         if not permitted(ctx):
             await self.notice(ctx, messages.SPEECH_PERMISSION)
             return
-        task = asyncio.create_task(self.post(ctx, spoken, message.id))
+        task = asyncio.create_task(
+            self.post(ctx, spoken, message.id, time.perf_counter())
+        )
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
 
@@ -158,16 +162,19 @@ class Speech:
             log.exception("Speech notice failed")
 
     async def post(
-        self, ctx: commands.Context[commands.Bot], text: str, nonce: int
+        self, ctx: commands.Context[commands.Bot], text: str, nonce: int, queued: float
     ) -> None:
         async with self.lock:
+            log.info("Speech queue_secs=%.3f", time.perf_counter() - queued)
             try:
                 if not permitted(ctx):
                     await self.notice(ctx, messages.SPEECH_PERMISSION)
                     return
                 clip = await self.worker.synthesize(text)
                 if permitted(ctx):
+                    started = time.perf_counter()
                     await upload(ctx, clip, nonce)
+                    log.info("Speech upload_secs=%.3f", time.perf_counter() - started)
             except Exception:
                 log.exception("Speech generation or upload failed; not retrying")
                 await self.notice(ctx, messages.SPEECH_FAILED)
@@ -177,3 +184,4 @@ class Speech:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await self.worker.close()

@@ -14,8 +14,10 @@ from friendbot.awards import Awards
 from friendbot.capy import Capy
 from friendbot.court import Court
 from friendbot.help import Help
+from friendbot.kokoro import Kokoro
 from friendbot.limits import can_post
 from friendbot.profiles import Profiles
+from friendbot.speech import Speech
 from friendbot.storage import Store
 
 if TYPE_CHECKING:
@@ -64,7 +66,7 @@ class FriendBot(commands.Bot):
     async def setup_hook(self) -> None:
         rng = random.Random()  # noqa: S311
         await self.add_cog(Awards(self.store))
-        ask = Ask()
+        ask = Ask(speech=Speech(Kokoro()))
         await self.add_cog(ask)
         await self.add_cog(Aura(self.store, rng, ask))
         await self.add_cog(Profiles(self.store))

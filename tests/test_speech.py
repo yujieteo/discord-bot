@@ -5,17 +5,17 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
+import discord
 import pytest
 
 from friendbot import ask as ask_module
 from friendbot import messages
 from friendbot.ask import Ask, LlmError
 from friendbot.limits import TEXACKERS
-from friendbot.speech import Clip, Speech, speech_text, voice_payload
+from friendbot.speech import Clip, Speech, permitted, speech_text, voice_payload
 from tests.said import said
 
 if TYPE_CHECKING:
-    import discord
     from discord.ext import commands
 
 
@@ -79,6 +79,9 @@ class BlockedWorker:
         await self.release.wait()
         msg = "worker unavailable"
         raise RuntimeError(msg)
+
+    async def close(self) -> None:
+        return None
 
 
 def test_queue_has_one_active_three_waiting_and_keeps_text_on_failure() -> None:
@@ -266,3 +269,26 @@ def test_speech_stays_silent_in_restricted_channels() -> None:
         assert not speech.tasks
 
     asyncio.run(run())
+
+
+def test_threads_require_thread_send_permission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    permissions = discord.Permissions.all()
+    permissions.send_messages = False
+
+    def permissions_for(thread: object, member: object) -> discord.Permissions:
+        del thread, member
+        return permissions
+
+    monkeypatch.setattr(discord.Thread, "permissions_for", permissions_for)
+    thread = object.__new__(discord.Thread)
+    thread.id = 10
+    thread.guild = cast("discord.Guild", SimpleNamespace(id=1))
+    ctx = cast(
+        "commands.Context[commands.Bot]",
+        SimpleNamespace(channel=thread, guild=SimpleNamespace(me=object())),
+    )
+    assert permitted(ctx)
+    permissions.send_messages_in_threads = False
+    assert not permitted(ctx)
