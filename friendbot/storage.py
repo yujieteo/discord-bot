@@ -190,6 +190,34 @@ CREATE TABLE IF NOT EXISTS market_buys (
     caught_at INTEGER,
     judged INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS market_shorts (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    emoji_id INTEGER NOT NULL,
+    n INTEGER NOT NULL,
+    collateral REAL NOT NULL,
+    proceeds REAL NOT NULL,
+    channel_id INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, user_id, emoji_id)
+);
+CREATE TABLE IF NOT EXISTS market_channels (
+    guild_id INTEGER PRIMARY KEY,
+    channel_id INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ipos (
+    guild_id INTEGER NOT NULL,
+    emoji_id INTEGER NOT NULL,
+    ends INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, emoji_id)
+);
+CREATE TABLE IF NOT EXISTS ipo_bids (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    emoji_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    price REAL NOT NULL,
+    n INTEGER NOT NULL
+);
 """
 NEGLECT_NEWS = "Capy fainted from hunger. Nobody gave capy food."
 NEW_COLUMNS = {
@@ -326,6 +354,34 @@ class Bet:
     count: int
     price: float
     mark: float
+
+
+@dataclass(frozen=True)
+class Short:
+    user: int
+    emoji: int
+    count: int
+    collateral: float
+    proceeds: float
+    channel: int
+
+    def value(self, price: float) -> float:
+        return round(self.collateral + self.proceeds - price * self.count, 2)
+
+
+@dataclass(frozen=True)
+class Ipo:
+    guild: int
+    emoji: int
+    ends: int
+
+
+@dataclass(frozen=True)
+class Bid:
+    id: int
+    user: int
+    price: float
+    count: int
 
 
 class Store:
@@ -1045,4 +1101,124 @@ class Store:
                     "UPDATE wallets SET cash = ROUND(cash + ?, 2)"
                     " WHERE guild_id = ? AND user_id = ?",
                     (change, guild, user),
+                )
+
+    def market_shorts(self, guild: int, user: int | None = None) -> list[Short]:
+        rows = self.db.execute(
+            "SELECT user_id, emoji_id, n, collateral, proceeds, channel_id"
+            " FROM market_shorts"
+            " WHERE guild_id = ? AND (? IS NULL OR user_id = ?) ORDER BY rowid",
+            (guild, user, user),
+        ).fetchall()
+        return [
+            Short(int(r[0]), int(r[1]), int(r[2]), float(r[3]), float(r[4]), int(r[5]))
+            for r in rows
+        ]
+
+    def market_set_short(self, guild: int, short: Short, cash: float) -> None:
+        with self.db:
+            self.set_cash(guild, short.user, cash)
+            if short.count <= 0:
+                self.db.execute(
+                    "DELETE FROM market_shorts"
+                    " WHERE guild_id = ? AND user_id = ? AND emoji_id = ?",
+                    (guild, short.user, short.emoji),
+                )
+                return
+            self.db.execute(
+                "INSERT OR REPLACE INTO market_shorts"
+                " (guild_id, user_id, emoji_id, n, collateral, proceeds, channel_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    guild,
+                    short.user,
+                    short.emoji,
+                    short.count,
+                    short.collateral,
+                    short.proceeds,
+                    short.channel,
+                ),
+            )
+
+    def market_channel(self, guild: int) -> int | None:
+        row = self.db.execute(
+            "SELECT channel_id FROM market_channels WHERE guild_id = ?", (guild,)
+        ).fetchone()
+        return None if row is None else int(row[0])
+
+    def market_set_channel(self, guild: int, channel: int) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO market_channels (guild_id, channel_id)"
+                " VALUES (?, ?)",
+                (guild, channel),
+            )
+
+    def ipo_open(self, ipo: Ipo) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO ipos (guild_id, emoji_id, ends)"
+                " VALUES (?, ?, ?)",
+                (ipo.guild, ipo.emoji, ipo.ends),
+            )
+
+    def ipos(self, guild: int | None = None) -> list[Ipo]:
+        rows = self.db.execute(
+            "SELECT guild_id, emoji_id, ends FROM ipos"
+            " WHERE ? IS NULL OR guild_id = ? ORDER BY ends",
+            (guild, guild),
+        ).fetchall()
+        return [Ipo(int(r[0]), int(r[1]), int(r[2])) for r in rows]
+
+    def ipo_bids(self, ipo: Ipo) -> list[Bid]:
+        rows = self.db.execute(
+            "SELECT id, user_id, price, n FROM ipo_bids"
+            " WHERE guild_id = ? AND emoji_id = ? ORDER BY id",
+            (ipo.guild, ipo.emoji),
+        ).fetchall()
+        return [Bid(int(r[0]), int(r[1]), float(r[2]), int(r[3])) for r in rows]
+
+    def ipo_locked(self, guild: int, user: int) -> float:
+        row = self.db.execute(
+            "SELECT COALESCE(SUM(price * n), 0) FROM ipo_bids"
+            " WHERE guild_id = ? AND user_id = ?",
+            (guild, user),
+        ).fetchone()
+        return round(float(row[0]), 2)
+
+    def ipo_add_bid(self, ipo: Ipo, bid: Bid, cash: float) -> None:
+        with self.db:
+            self.set_cash(ipo.guild, bid.user, cash)
+            self.db.execute(
+                "INSERT INTO ipo_bids (guild_id, emoji_id, user_id, price, n)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (ipo.guild, ipo.emoji, bid.user, bid.price, bid.count),
+            )
+
+    def ipo_close(
+        self,
+        ipo: Ipo,
+        price: float,
+        cash: dict[int, float],
+        shares: dict[int, int],
+    ) -> None:
+        with self.db:
+            for user, amount in cash.items():
+                self.set_cash(ipo.guild, user, amount)
+            for user, count in shares.items():
+                self.db.execute(
+                    "INSERT INTO market_shares (guild_id, user_id, emoji_id, n)"
+                    " VALUES (?, ?, ?, ?) ON CONFLICT (guild_id, user_id, emoji_id)"
+                    " DO UPDATE SET n = n + excluded.n",
+                    (ipo.guild, user, ipo.emoji, count),
+                )
+            self.db.execute(
+                "INSERT OR REPLACE INTO market_stocks (guild_id, emoji_id, price, uses)"
+                " VALUES (?, ?, ?, 0)",
+                (ipo.guild, ipo.emoji, price),
+            )
+            for table in ("market_history", "market_events", "ipo_bids", "ipos"):
+                self.db.execute(
+                    f"DELETE FROM {table} WHERE guild_id = ? AND emoji_id = ?",  # noqa: S608
+                    (ipo.guild, ipo.emoji),
                 )

@@ -226,6 +226,10 @@ def find_stock(guild: discord.Guild, text: str) -> tuple[int, str] | None:
     return None if found is None else (found.id, str(found))
 
 
+def in_ipo(store: Store, guild: int, emoji: int) -> bool:
+    return any(i.emoji == emoji for i in store.ipos(guild))
+
+
 def names_of(guild: discord.Guild) -> dict[int, str]:
     return {INDEX_ID: messages.INDEX_NAME} | {e.id: str(e) for e in guild.emojis}
 
@@ -258,7 +262,8 @@ class Market(commands.Cog):
         number = now() // TICK_SECONDS
         for guild in self.bot.guilds:
             self.sync(guild)
-            tick(self.store, guild.id, number, self.rng)
+            if tick(self.store, guild.id, number, self.rng):
+                self.bot.dispatch("market_tick", guild)
 
     @market_loop.before_loop
     async def before_market_loop(self) -> None:
@@ -292,6 +297,9 @@ class Market(commands.Cog):
         if found is None or number is None:
             await ctx.reply(messages.MARKET_USAGE, allowed_mentions=none)
             return
+        if in_ipo(self.store, guild.id, found[0]):
+            await ctx.reply(messages.MARKET_IPO, allowed_mentions=none)
+            return
         self.sync(guild)
         stock = self.store.market_stocks(guild.id)[found[0]]
         done = trade(self.store, guild.id, ctx.author.id, stock, number, sell=sell)
@@ -301,6 +309,7 @@ class Market(commands.Cog):
         text = messages.market_trade(
             found[1], number, stock.price, done.cash, sell=sell
         )
+        self.store.market_set_channel(guild.id, ctx.channel.id)
         await ctx.reply(text, allowed_mentions=none)
 
     @commands.command(
@@ -347,6 +356,17 @@ class Market(commands.Cog):
             for e, n in self.store.market_shares(guild.id, who.id).items()
             if e in stocks
         ]
+        items += [
+            messages.short_item(
+                names.get(s.emoji, messages.GONE_EMOJI),
+                s.count,
+                stocks[s.emoji].price,
+                s.collateral,
+                s.value(stocks[s.emoji].price),
+            )
+            for s in self.store.market_shorts(guild.id, who.id)
+            if s.emoji in stocks
+        ]
         held = worth(self.store, guild.id, who.id)
         text = messages.portfolio(
             who.display_name,
@@ -354,6 +374,8 @@ class Market(commands.Cog):
             cash=held.cash,
             stocks=held.stocks,
             bets=held.bets,
+            shorts=held.shorts,
+            bids=held.bids,
             profit=held.profit,
         )
         await ctx.reply(text, allowed_mentions=none)
@@ -381,6 +403,7 @@ class Market(commands.Cog):
             )
         ]
         index = index_mover(self.store, guild.id)
+        self.store.market_set_channel(guild.id, ctx.channel.id)
         holder: list[discord.Message] = []
 
         async def post(body: str) -> None:
