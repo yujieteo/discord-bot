@@ -21,7 +21,7 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 - `?auraboard`: the 5 newest aura titles in this server, with the holder, title, score and description. A new title pushes the oldest one off the board.
 - `?about`: bot facts measured at run time (version, guilds, members, commands, uptime, CPU, memory, Python, OS, kernel, `?ask` model, and the capy of this server) and an invite link. A value that cannot be read shows `unknown`.
 - `?ask <text>`: chat with capyslop, a capybara, through a local LLM at `LLM_URL` (default `http://127.0.0.1:8080`, llama.cpp `llama-server`). Reply to a capyslop answer to continue (up to 6 messages, nothing stored). One question runs at a time; waiting ones get a ⏳ reaction. In a server, the reply shows the capy HP, mood, level name, wish, and favourite and worst gift. When capy has a grudge on the friend who asks, capy is sad and confused and asks why, but it is never rude.
-- Voice: capy writes in lowercase. Capy is a calm and cosy capybara in its own small world (hot springs, an orange on its head, naps, warm grass, friends who sit near it). It adds short roleplay actions in asterisks, for example *sinks into the hot spring*, and uses no internet slang. The humour is deadpan: flat, calm and understated lines about absurd or terrible events. At critical moments capy is fully deadpan, with no actions or emoji (still lowercase): a faint and its last words, a neglect faint, a deep loss, a `GUILTY DEATH PENALTY` verdict, the end of a duel, a pump, a rug pull and a won bet. Capy is never rude or angry. The bot lowercases model text, but keeps words in capitals (`GUILTY`, `HP`), code, mentions and links. For each short model line, the bot gives the model 2 or 3 real facts. Each model feature has fixed fallback lines in `friendbot/messages.py` for when the model is down. `?help`, usage and error lines and the tables stay plain.
+- Voice: capy writes in lowercase. Capy is a calm and cosy capybara in its own small world (hot springs, an orange on its head, naps, warm grass, friends who sit near it). It adds short roleplay actions in asterisks, for example *sinks into the hot spring*, and uses no internet slang. The humour is deadpan: flat, calm and understated lines about absurd or terrible events. At critical moments capy is fully deadpan, with no actions or emoji (still lowercase): a faint and its last words, a neglect faint, a deep loss, a `GUILTY DEATH PENALTY` verdict, the end of a duel, a pump, a rug pull, a margin call and a won bet. Capy is never rude or angry. The bot lowercases model text, but keeps words in capitals (`GUILTY`, `HP`), code, mentions and links. For each short model line, the bot gives the model 2 or 3 real facts. Each model feature has fixed fallback lines in `friendbot/messages.py` for when the model is down. `?help`, usage and error lines and the tables stay plain.
 
 ### Capy pet (one per server)
 
@@ -51,7 +51,7 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 - CSD is play money. The label is 1 CSD = 1 USD, but you cannot change CSD into real money or prizes. `?help` and `?portfolio` say this.
 - The emoji market and Kalshi bets use the same wallet. The wallet is separate from capy: it has no HP, XP or capy link.
 - Each friend starts with 1,000 CSD when the bot first reads their wallet. The salary is 200,000 CSD each year, paid for each full hour (200,000 / 8,760 = 22.83 CSD). The bot calculates the pay when it reads the wallet, so no loop is necessary and a restart keeps it. Cash, pay time and total pay are in SQLite.
-- Net worth is cash + shares at the current price + open bets at the current bid. Profit is net worth − (1,000 + all salary).
+- Net worth is cash + shares at the current price + the value of shorts + cash locked in IPO bids + open bets at the current bid. Profit is net worth − (1,000 + all salary).
 
 ### Emoji market (one per server)
 
@@ -62,8 +62,26 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 - Index (`index`): one stock for all emoji, cap-weighted like the S&P 500. The weight of an emoji is `price × (1,000 + shares that friends hold)`. At each update the index moves by the weighted mean change of its emoji, so a new emoji does not make it jump. It starts at 100 CSD.
 - Prices, uses, price history, events, wallets and shares are in SQLite, so a restart keeps them.
 - `?buy <emoji|index> <count>` and `?sell <emoji|index> <count>`: trade shares at the current price. The emoji is the emoji itself or its name (`:capy:`). An unknown emoji, a count of 0 or less, a count that is not a number, a buy that costs more than your cash and a sale of more shares than you have get a short help line and change nothing.
-- `?portfolio [@friend]`: cash, shares with their value, open bets, net worth and profit. A bot gets a short help line.
+- `?portfolio [@friend]`: cash, shares with their value, shorts, IPO bids, open bets, net worth and profit. A bot gets a short help line.
 - `?market`: one message with the index and the 5 top movers (largest change from the last update), each with a text chart of the last 16 prices. The bot edits the message 3 times, each 1 s, and draws more of the chart each time. The last version adds the pumps and rug pulls of the last 24 h and the 3 richest friends by net worth.
+
+- Market channel: the bot keeps the channel of the last `?market`, trade, short, cover, bid or margin call of each server in SQLite. IPO news goes there.
+
+### Short selling
+
+- `?short <emoji|index> <count>`: sell borrowed shares at the current price, to bet on a fall. The bot takes collateral of 150% of the sale value from your cash. The short keeps the collateral and the sale value. A second short of the same stock adds to the first.
+- `?cover <emoji|index> <count>`: buy back shares at the current price. You get your part of the collateral and the sale value, less the cost to buy back. A cover of more shares than your short changes nothing.
+- The value of a short is collateral + sale value − current price × shares. A rug pull of 90% gives a profit of 90% of the sale value.
+- Margin call: at each 15-minute price update, when the value of a short is less than 110% of the current price × shares, the bot covers all of it by force. For a new short this occurs when the price goes up about 19%. Capy posts one deadpan line in the channel of the last `?short` of that stock by that friend. When the loss is more than the value of the short, the bot takes the rest from cash, and cash can go below 0.
+- Shorts are in SQLite, so a restart keeps them.
+
+### IPOs
+
+- When the server adds a custom emoji while the bot is online, that emoji gets a one-hour IPO of 100 shares. The bot announces it in the market channel, or in the system channel of the server when there is no market channel.
+- `?bid <emoji> <price> <count>`: bid for shares (price 1 CSD or more, count 1 to 100). The bot locks the cash of the bid. More bids from one friend are each separate.
+- After 1 hour (a loop checks each minute), the highest bids fill up to 100 shares (an earlier bid wins a tie, and the last winning bid can fill in part). Each winner pays the lowest winning price (uniform price auction), and the bot gives back the cash that did not buy shares. With no bids, the price is 100 CSD. The bot posts the result in the same channel.
+- During the IPO, `?buy`, `?sell`, `?short` and `?cover` of that emoji get a short help line. After the IPO, the stock trades at the auction price, and its price history starts again.
+- IPOs and bids are in SQLite, so a restart keeps them.
 
 ### Kalshi bets (one wallet per server)
 

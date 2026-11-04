@@ -583,6 +583,21 @@ BET_USAGE = (
 )
 BET_UNKNOWN = "🎰 Kalshi has no market with this ticker. Use `?kalshi <words>`."
 BET_CLOSED = "🎰 This market does not take bets now. Pick an open market."
+SHORT_USAGE = (
+    "📉 Use `?short <emoji> <count>` or `?cover <emoji> <count>`."
+    " The emoji is a custom emoji of this server, or `index` for the emoji index."
+    " The count is 1 or more. Example: `?short :capy: 3`."
+)
+MARKET_IPO = (
+    "🔔 This emoji is in its IPO. Use `?bid <emoji> <price> <count>`"
+    " until the IPO ends."
+)
+BID_USAGE = (
+    "🔔 Use `?bid <emoji> <price> <count>`. The emoji has an open IPO."
+    " The price is 1 CSD or more. The count is 1 to 100."
+    " Example: `?bid :capy: 120 5`."
+)
+IPO_NONE = "🔔 This emoji has no open IPO. Use `?buy` or `?short` for it."
 
 
 def csd(amount: float) -> str:
@@ -609,6 +624,82 @@ def market_trade(
     return (
         f"📈 you {verb} {count} shares of {emoji} at {csd(price)} each."
         f" you have {csd(cash)}. {vibe}"
+    )
+
+
+def short_no_cash(collateral: float, cash: float) -> str:
+    return f"📉 This short locks {csd(collateral)}. You have {csd(cash)}."
+
+
+def short_too_many(count: int) -> str:
+    return (
+        f"📉 You have a short of {count} shares of this stock."
+        " Cover that number or fewer."
+    )
+
+
+def short_opened(
+    emoji: str, count: int, price: float, collateral: float, cash: float
+) -> str:
+    return (
+        f"📉 *floats on its back* you shorted {count} shares of {emoji}"
+        f" at {csd(price)} each. capy locks {csd(collateral)} of your cash."
+        f" you have {csd(cash)}. capy hopes for a rug pull, quietly."
+    )
+
+
+def short_covered(
+    emoji: str, count: int, price: float, payout: float, cash: float
+) -> str:
+    return (
+        f"📉 *paddles back to the shore* you bought back {count} shares of {emoji}"
+        f" at {csd(price)} each. {payout:+,.2f} CSD came back to you."
+        f" you have {csd(cash)}."
+    )
+
+
+def margin_call(
+    friend: str, emoji: str, count: int, price: float, payout: float
+) -> str:
+    text = (
+        f"📉 margin call. {emoji} went up too far. capy closed the short of {friend}:"
+        f" {count} shares at {csd(price)} each."
+    )
+    if payout >= 0:
+        return f"{text} {csd(payout)} of the collateral came back. capy blinks."
+    return f"{text} the loss also took {csd(-payout)} of cash. capy blinks."
+
+
+def bid_no_cash(cost: float, cash: float) -> str:
+    return f"🔔 This bid locks {csd(cost)}. You have {csd(cash)}."
+
+
+def bid_placed(emoji: str, count: int, price: float, cash: float) -> str:
+    return (
+        f"🔔 *holds up a leaf with a number on it* you bid {csd(price)} each"
+        f" for {count} shares of {emoji}. capy holds {csd(price * count)}"
+        f" until the IPO ends. you have {csd(cash)}."
+    )
+
+
+def ipo_opened(emoji: str, shares: int, minutes: int) -> str:
+    return (
+        f"🔔 *rings a small bell at the hot spring* new emoji {emoji}."
+        f" its IPO is open for {minutes} minutes, with {shares} shares."
+        " the highest bids win, and each winner pays the lowest winning price."
+        " Use `?bid <emoji> <price> <count>`."
+    )
+
+
+def ipo_closed(emoji: str, price: float, sold: int, winners: int) -> str:
+    if not sold:
+        return (
+            f"🔔 the IPO of {emoji} ended with no bids."
+            f" {emoji} trades now at {csd(price)}. capy expected this."
+        )
+    return (
+        f"🔔 the IPO of {emoji} ended. {sold} shares went to {winners} friends"
+        f" at {csd(price)} each. {emoji} trades now at that price. *nods once*"
     )
 
 
@@ -651,6 +742,15 @@ def portfolio_item(emoji: str, shares: int, price: float) -> str:
     return f"- {emoji} {shares} shares at {price:,.2f}: {csd(shares * price)}"
 
 
+def short_item(
+    emoji: str, shares: int, price: float, collateral: float, value: float
+) -> str:
+    return (
+        f"- short {emoji} {shares} shares at {price:,.2f}:"
+        f" collateral {csd(collateral)}, value {csd(value)}"
+    )
+
+
 def portfolio(  # noqa: PLR0913
     name: str,
     items: list[str],
@@ -658,16 +758,20 @@ def portfolio(  # noqa: PLR0913
     cash: float,
     stocks: float,
     bets: float,
+    shorts: float,
+    bids: float,
     profit: float,
 ) -> str:
     lines = [
         f"## 💼 Portfolio of {name}",
         *(items or ["- No shares."]),
-        f"**Cash:** {csd(cash)}",
-        f"**Stocks:** {csd(stocks)}",
-        f"**Open bets:** {csd(bets)}",
-        f"**Net worth:** {csd(cash + stocks + bets)}",
-        f"**Profit:** {profit:+,.2f} CSD",
+        f"- **Cash:** {csd(cash)}",
+        f"- **Stocks:** {csd(stocks)}",
+        f"- **Shorts:** {csd(shorts)}",
+        f"- **IPO bids:** {csd(bids)}",
+        f"- **Open bets:** {csd(bets)}",
+        f"- **Net worth:** {csd(cash + stocks + shorts + bids + bets)}",
+        f"- **Profit:** {profit:+,.2f} CSD",
         "",
         PLAY_MONEY,
     ]
@@ -869,13 +973,31 @@ def sample_messages() -> dict[str, str]:
         ),
         portfolio=portfolio(
             "Alex",
-            [portfolio_item(":capy:", 3, 101.25)],
+            [
+                portfolio_item(":capy:", 3, 101.25),
+                short_item(":duck:", 2, 90, 300, 320),
+            ],
             cash=696.25,
             stocks=303.75,
             bets=50,
+            shorts=120,
+            bids=240,
             profit=50,
         ),
-        portfolio_empty=portfolio("Alex", [], cash=1000, stocks=0, bets=0, profit=0),
+        portfolio_empty=portfolio(
+            "Alex", [], cash=1000, stocks=0, bets=0, shorts=0, bids=0, profit=0
+        ),
+        short_no_cash=short_no_cash(450, 120),
+        short_too_many=short_too_many(2),
+        short_opened=short_opened(":capy:", 3, 100, 450, 550),
+        short_covered=short_covered(":capy:", 3, 80, 210, 760),
+        margin_win=margin_call("<@2>", ":capy:", 3, 140, 30),
+        margin_loss=margin_call("<@2>", ":capy:", 3, 400, -750),
+        bid_no_cash=bid_no_cash(600, 120),
+        bid_placed=bid_placed(":capy:", 5, 120, 400),
+        ipo_opened=ipo_opened(":capy:", 100, 60),
+        ipo_closed=ipo_closed(":capy:", 115.5, 100, 3),
+        ipo_no_bids=ipo_closed(":capy:", 100, 0, 0),
         kalshi_list=kalshi_list(
             [kalshi_item("KXBTC-25", "Bitcoin above 100k?", 0.42, 0.6)]
         ),

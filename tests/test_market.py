@@ -246,6 +246,7 @@ class Ctx:
     def __init__(self, author: int, *, bot: bool = False) -> None:
         self.guild = fake_guild()
         self.author = SimpleNamespace(id=author, bot=bot, display_name="Alex")
+        self.channel = SimpleNamespace(id=55)
         self.replies: list[str] = []
 
     async def reply(self, text: str, **_: Any) -> None:  # noqa: ANN401

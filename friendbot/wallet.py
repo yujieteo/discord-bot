@@ -16,10 +16,12 @@ class Worth:
     stocks: float
     bets: float
     earned: float
+    shorts: float = 0.0
+    bids: float = 0.0
 
     @property
     def total(self) -> float:
-        return round(self.cash + self.stocks + self.bets, 2)
+        return round(self.cash + self.stocks + self.bets + self.shorts + self.bids, 2)
 
     @property
     def profit(self) -> float:
@@ -46,7 +48,19 @@ def worth(store: Store, guild: int, user: int, at: int | None = None) -> Worth:
         if e in prices
     )
     bets = sum(b.count * b.mark for b in store.open_bets(guild, user))
-    return Worth(held.cash, round(stocks, 2), round(bets, 2), held.earned)
+    shorts = sum(
+        s.value(prices[s.emoji])
+        for s in store.market_shorts(guild, user)
+        if s.emoji in prices
+    )
+    return Worth(
+        held.cash,
+        round(stocks, 2),
+        round(bets, 2),
+        held.earned,
+        round(shorts, 2),
+        store.ipo_locked(guild, user),
+    )
 
 
 def richest(store: Store, guild: int, limit: int) -> list[tuple[int, float]]:

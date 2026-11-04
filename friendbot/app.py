@@ -14,9 +14,11 @@ from friendbot.awards import Awards
 from friendbot.capy import Capy
 from friendbot.court import Court
 from friendbot.duels import Duels
+from friendbot.ipo import Ipos
 from friendbot.kalshi import Bets, Kalshi
 from friendbot.market import Market
 from friendbot.profiles import Profiles
+from friendbot.shorts import Shorts
 from friendbot.storage import Store
 
 DEFAULT_DB = "~/.local/share/discord-bot/bot.db"
@@ -72,6 +74,8 @@ class FriendBot(commands.Bot):
         ask.dream = capy.reply_dream
         await self.add_cog(capy)
         await self.add_cog(Market(self, self.store, rng))
+        await self.add_cog(Shorts(self, self.store))
+        await self.add_cog(Ipos(self, self.store))
         await self.add_cog(Bets(self, self.store, Kalshi()))
         await self.add_cog(About(self, capy.summary_for))
         await self.tree.sync()
