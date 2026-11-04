@@ -1,14 +1,36 @@
 {
   description = "Basic Discord bot";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-  outputs = { self, nixpkgs }:
+  inputs.goose = { url = "github:aardappel/goose"; flake = false; };
+  inputs.goosemarklint = { url = "github:yujieteo/goosemarklint"; flake = false; };
+  outputs = { self, nixpkgs, goose, goosemarklint }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
       forAll = f: nixpkgs.lib.genAttrs systems (s: f nixpkgs.legacyPackages.${s});
+      lint = pkgs: pkgs.stdenv.mkDerivation {
+        pname = "goosemarklint";
+        version = "git";
+        src = goose;
+        nativeBuildInputs = [ pkgs.cmake pkgs.python3 ];
+        dontUseCmakeBuildDir = true;
+        configurePhase = "cmake -S . -B build -DCMAKE_BUILD_TYPE=Release";
+        buildPhase = ''
+          cmake --build build -j $NIX_BUILD_CORES --target goose
+          export GOOSE_HOME=$TMPDIR/goose-home
+          build/goose build ${goosemarklint}/src/main.goose -o goosemarklint
+        '';
+        installPhase = "install -D goosemarklint $out/bin/goosemarklint";
+      };
     in {
+      packages = forAll (pkgs: { goosemarklint = lint pkgs; });
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
-          packages = [ (pkgs.python3.withPackages (ps: [ ps.discordpy ps.pytest ])) pkgs.ruff pkgs.pyright ];
+          packages = [
+            (pkgs.python3.withPackages (ps: [ ps.discordpy ps.pytest ]))
+            pkgs.ruff
+            pkgs.pyright
+            (lint pkgs)
+          ];
         };
       });
     };

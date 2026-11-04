@@ -2,12 +2,14 @@ import random
 
 from discord.ext import commands
 
+from friendbot import messages
+
 
 def parse_choices(text: str) -> list[str]:
     options = [part.strip() for part in text.split(",")]
     options = [option for option in options if option]
     if not options:
-        msg = "Use ?choose <option>, <option>, ..."
+        msg = messages.CHOOSE_USAGE
         raise ValueError(msg)
     return options
 

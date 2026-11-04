@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta, timezone
 import discord
 from discord.ext import commands
 
+from friendbot import messages
 from friendbot.storage import Mission, Store
 
 SINGAPORE = timezone(timedelta(hours=8))
@@ -49,17 +50,13 @@ class WitnessView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id == self.witness.id:
             return True
-        await interaction.response.send_message(
-            "Only the witness can press this.", ephemeral=True
-        )
+        await interaction.response.send_message(messages.ONLY_WITNESS, ephemeral=True)
         return False
 
     async def finish(self, interaction: discord.Interaction, *, approved: bool) -> None:
         self.store.resolve_claim(self.claimant.id, self.day, approved=approved)
-        verdict = "approved" if approved else "rejected"
-        text = (
-            f"{self.witness.display_name} {verdict} the mission claim of"
-            f" {self.claimant.display_name}."
+        text = messages.claim_result(
+            self.witness.display_name, self.claimant.display_name, approved=approved
         )
         self.stop()
         await interaction.response.edit_message(content=text, view=None)
@@ -79,10 +76,7 @@ class WitnessView(discord.ui.View):
     async def on_timeout(self) -> None:
         self.store.resolve_claim(self.claimant.id, self.day, approved=False)
         if self.message:
-            text = (
-                "No answer in 24 hours. The claim of"
-                f" {self.claimant.display_name} counts as rejected."
-            )
+            text = messages.claim_timeout(self.claimant.display_name)
             await self.message.edit(content=text, view=None)
 
 
@@ -97,23 +91,23 @@ class Missions(commands.Cog):
         day = mission_day(datetime.now(UTC))
         chosen = pick_mission(self.store.list_missions(), ctx.author.id, day)
         if chosen is None:
-            await ctx.send("There are no missions yet. The owner can add some.")
+            await ctx.send(messages.MISSIONS_NONE)
             return
         try:
-            await ctx.author.send(f"Your secret mission for {day}: {chosen.text}")
+            await ctx.author.send(messages.mission_secret(day, chosen.text))
         except discord.Forbidden:
-            await ctx.send("I cannot send you a DM. Open your DMs and try again.")
+            await ctx.send(messages.MISSION_DM_FAILED)
             return
-        await ctx.send("I sent your mission by DM.")
+        await ctx.send(messages.MISSION_SENT)
 
     @mission.command(name="add")
     @commands.is_owner()
     async def add(self, ctx: commands.Context[commands.Bot], *, text: str) -> None:
         text = text.strip()
         if not text or len(text) > MAX_MISSION:
-            await ctx.send(f"A mission must have 1 to {MAX_MISSION} characters.")
+            await ctx.send(messages.mission_length(MAX_MISSION))
             return
-        await ctx.send(f"Mission {self.store.add_mission(text)} added.")
+        await ctx.send(messages.mission_added(self.store.add_mission(text)))
 
     @mission.command(name="remove")
     @commands.is_owner()
@@ -121,14 +115,16 @@ class Missions(commands.Cog):
         self, ctx: commands.Context[commands.Bot], mission_id: int
     ) -> None:
         removed = self.store.remove_mission(mission_id)
-        await ctx.send("Mission removed." if removed else "No such mission.")
+        await ctx.send(
+            messages.MISSION_REMOVED if removed else messages.MISSION_MISSING
+        )
 
     @mission.command(name="list")
     @commands.is_owner()
     async def list_missions(self, ctx: commands.Context[commands.Bot]) -> None:
         missions = self.store.list_missions()
         if not missions:
-            await ctx.send("The mission list is empty.")
+            await ctx.send(messages.MISSION_LIST_EMPTY)
             return
         await ctx.send("\n".join(f"{m.id}. {m.text}" for m in missions)[:2000])
 
@@ -139,7 +135,7 @@ class Missions(commands.Cog):
         if guild is None:
             return
         if not self.store.list_missions():
-            await ctx.send("There are no missions yet. The owner can add some.")
+            await ctx.send(messages.MISSIONS_NONE)
             return
         humans = [m.id for m in guild.members if not m.bot]
         witness_id = pick_witness(
@@ -147,16 +143,15 @@ class Missions(commands.Cog):
         )
         witness = guild.get_member(witness_id) if witness_id else None
         if witness is None:
-            await ctx.send("I found no witness in this server.")
+            await ctx.send(messages.NO_WITNESS)
             return
         day = mission_day(datetime.now(UTC))
         if not self.store.start_claim(ctx.author.id, day, witness.id):
-            await ctx.send("You already used your claim attempt today.")
+            await ctx.send(messages.CLAIM_USED)
             return
         view = WitnessView(self.store, ctx.author, witness, day)
         view.message = await ctx.send(
-            f"{witness.mention}, {ctx.author.display_name} claims to have done"
-            " the secret mission today. Do you approve?",
+            messages.claim_request(witness.mention, ctx.author.display_name),
             view=view,
             allowed_mentions=discord.AllowedMentions(users=[witness]),
         )

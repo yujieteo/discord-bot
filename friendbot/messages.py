@@ -1,0 +1,294 @@
+PICK_OTHER = "Pick another friend. Do not pick yourself or a bot."
+DUEL_OTHER = "⚔️ Duel another friend. Do not pick yourself or a bot."
+DUEL_SELF_BUSY = "⚔️ You are already in a duel. Wait for it to end."
+COURT_OTHER = "⚖️ Pick another friend. Do not pick yourself or a bot."
+NO_DEFENDER_CASE = "⚖️ You have no case that waits for a defence."
+NO_DEFENCE = "The defendant gave no defence."
+ASLEEP_JUDGE = "💤 The judge is asleep. The court dismisses the case."
+FALLBACK_TEXT = "Capy brain is fuzzy. No proof of innocence, so guilty. Splish."
+ASLEEP_REPLY = "💤 Capy brain is asleep. Try later."
+EMPTY_REPLY = "Capy hears nothing. Ask something?"
+EIGHTBALL_USAGE = "🎱 Use `?8ball <question>`."
+EIGHTBALL_EMPTY = (
+    "🎱 The 8-ball has no answers yet. The owner can use `?8ball add <answer>`."
+)
+ANSWER_ADDED = "🎱 Answer added."
+ANSWER_EXISTS = "🎱 That answer already exists."
+ANSWER_REMOVED = "🎱 Answer removed."
+ANSWER_MISSING = "🎱 No such answer."
+ANSWER_LIST_EMPTY = "🎱 The answer list is empty."
+CHOOSE_USAGE = "Use `?choose <option>, <option>`."
+ROLL_USAGE = "🎲 Use `?roll <count>d<sides>`. Example: `?roll 2d6`."
+AWARD_REMOVED = "🏅 Award removed."
+AWARD_MISSING = "🏅 You cannot remove this award, or it does not exist."
+MISSIONS_NONE = "🕵️ There are no missions yet. The owner can add some."
+MISSION_DM_FAILED = "🕵️ I cannot send you a DM. Open your DMs and try again."
+MISSION_SENT = "🕵️ I sent your mission by DM."
+MISSION_REMOVED = "🕵️ Mission removed."
+MISSION_MISSING = "🕵️ No such mission."
+MISSION_LIST_EMPTY = "🕵️ The mission list is empty."
+NO_WITNESS = "🕵️ I found no witness in this server."
+CLAIM_USED = "🕵️ You already made your claim today."
+ONLY_WITNESS = "Only the witness can press this."
+BOSS_NONE = "🐉 There is no boss yet. The owner can use `?boss start`."
+BOSS_NOT_THERE = "🐉 There is no boss to hit. The owner can use `?boss start`."
+NOT_OWNER = "Only the owner can do that."
+GUILD_ONLY = "Use this command in a server."
+BAD_ARGUMENT = "Check the command. Mention a friend like @Alex or give a number."
+UNREADABLE = "I could not read that command."
+NONE_YET = "none yet"
+DUEL_START = "⚔️ The duel begins!"
+EXECUTIONS = (
+    "The court trebuchet launches {name} into a giant pudding. Splat. This is fiction.",
+    (
+        "The court tickles {name} with 1000 feathers until {name} turns into a cloud."
+        " Poof. This is fiction."
+    ),
+    (
+        "A grand piano falls from the sky, but it only plays a sad trombone note."
+        " {name} is gone. This is fiction."
+    ),
+    (
+        "{name} sits in the Chair of Doom. It is a beanbag. It swallows {name}."
+        " This is fiction."
+    ),
+)
+BREAKS = {
+    "wrong": "wrong number",
+    "repeat": "2 counts in a row from the same friend",
+}
+
+
+def duel_busy(name: str) -> str:
+    return f"⚔️ {name} is already in a duel. Wait for it to end."
+
+
+def claim_length(limit: int) -> str:
+    return f"⚖️ A claim must have 1 to {limit} characters."
+
+
+def case_open(name: str) -> str:
+    return f"⚖️ {name} already has an open case."
+
+
+def court_open(defendant: str, accuser: str, claim: str) -> str:
+    return (
+        f"## ⚖️ Court is open\n{defendant}, answer in 10 minutes."
+        f" Use `?defend <one sentence>`.\n**Claim by {accuser}:** {claim}"
+    )
+
+
+def defend_length(limit: int) -> str:
+    return f"⚖️ Defend with 1 sentence of at most {limit} characters."
+
+
+def verdict_text(verdict: str, explanation: str) -> str:
+    return f"## ⚖️ {verdict}\n{explanation}"
+
+
+def death_text(execution: str) -> str:
+    return f"💀 {execution}\nThe profile gets a death mark."
+
+
+def award_length(limit: int) -> str:
+    return f"🏅 An award name must have 1 to {limit} characters."
+
+
+def award_given(name: str, award: str) -> str:
+    return f"🏅 {name} received the award **{award}**."
+
+
+def answer_length(limit: int) -> str:
+    return f"🎱 An answer must have 1 to {limit} characters."
+
+
+def dice_count(limit: int) -> str:
+    return f"🎲 Dice count must be from 1 to {limit}."
+
+
+def dice_sides(low: int, high: int) -> str:
+    return f"🎲 Dice sides must be from {low} to {high}."
+
+
+def roll_text(results: list[int]) -> str:
+    return f"🎲 **Total: {sum(results)}**\nRolls: {', '.join(map(str, results))}"
+
+
+def eight_ball_text(answer: str) -> str:
+    return f"🎱 {answer}"
+
+
+def mission_secret(day: str, text: str) -> str:
+    return f"🕵️ Your secret mission for {day}:\n> {text}"
+
+
+def mission_length(limit: int) -> str:
+    return f"🕵️ A mission must have 1 to {limit} characters."
+
+
+def mission_added(number: int) -> str:
+    return f"🕵️ Mission {number} added."
+
+
+def claim_request(witness: str, claimant: str) -> str:
+    return (
+        f"🕵️ {witness}, {claimant} claims to have done the secret mission today."
+        " Do you approve?"
+    )
+
+
+def claim_result(witness: str, claimant: str, *, approved: bool) -> str:
+    mark = "✅ approved" if approved else "❌ rejected"
+    return f"🕵️ {witness} {mark} the mission claim of {claimant}."
+
+
+def claim_timeout(claimant: str) -> str:
+    return f"🕵️ No answer in 24 hours. The claim of {claimant} counts as rejected."
+
+
+def boss_hp_range(limit: int) -> str:
+    return f"🐉 Boss HP must be from 1 to {limit}."
+
+
+def boss_started(hp: int) -> str:
+    return f"🐉 A new boss appears with {hp} HP. Count from 1 with `?hitboss 1`."
+
+
+def boss_number_range(limit: int) -> str:
+    return f"🐉 Use a whole number from 0 to {limit}."
+
+
+def boss_state(*, alive: bool, hp: int, max_hp: int, next_number: int, top: str) -> str:
+    status = "alive" if alive else "defeated"
+    return (
+        f"## 🐉 Boss\n- **Status:** {status}\n- **HP:** {hp}/{max_hp}\n"
+        f"- **Next number:** {next_number}\n- **Top damage:** {top}\n"
+        "Use `?hitboss <number>` to hit the boss."
+    )
+
+
+def boss_chain_broken(name: str, reason: str, hp: int) -> str:
+    return (
+        f"🐉 {name} broke the chain: {reason}."
+        f" The next number is 1. The boss has {hp} HP."
+    )
+
+
+def boss_defeated(name: str, top: str) -> str:
+    return f"## 🐉 The boss falls\n{name} made the last count.\n**Top 3 damage:** {top}"
+
+
+def hp_bar(hp: int, max_hp: int, width: int = 10) -> str:
+    filled = -(-hp * width // max_hp)
+    return "█" * filled + "░" * (width - filled)
+
+
+def hp_line(name: str, hp: int, max_hp: int) -> str:
+    mark = "💀 " if hp == 0 else ""
+    return f"{mark}{name} ❤️ {hp_bar(hp, max_hp)} {hp}/{max_hp}"
+
+
+def attack_text(source: str, target: str, damage: int) -> str:
+    if damage == 0:
+        return f"💨 {source} misses {target}."
+    return f"⚔️ {source} hits {target} for {damage} damage."
+
+
+def duel_winner(name: str) -> str:
+    return f"🏆 **{name} wins!**"
+
+
+def rivalry_text(winner: str, loser: str, wins: int, losses: int) -> str:
+    return f"Rivalry: {winner} {wins} - {losses} {loser}."
+
+
+def rivalry_item(opponent: str, wins: int, losses: int, latest: str) -> str:
+    return f"- {opponent}: {wins}-{losses} (latest: {latest})"
+
+
+def award_item(name: str, sender: str, day: str) -> str:
+    return f"- {name} (from {sender} on {day})"
+
+
+def profile_text(  # noqa: PLR0913
+    name: str,
+    *,
+    duels: str,
+    rivalries: list[str],
+    missions: int,
+    boss_kills: int,
+    court: str,
+    death_marks: int,
+    awards: list[str],
+) -> str:
+    lines = [f"## 👤 {name}", f"⚔️ **Duels:** {duels}"]
+    if rivalries:
+        lines.append("**Rivalries:**")
+        lines.extend(rivalries)
+    lines.append(f"🕵️ **Missions:** {missions}")
+    lines.append(f"🐉 **Boss kills:** {boss_kills}")
+    lines.append(f"⚖️ **Court:** {court}")
+    lines.append(f"💀 **Death marks:** {death_marks}")
+    if awards:
+        lines.append("🏅 **Awards:**")
+        lines.extend(awards)
+    else:
+        lines.append("🏅 **Awards:** none")
+    return "\n".join(lines)[:2000]
+
+
+def sample_messages() -> dict[str, str]:
+    samples = {
+        name: value
+        for name, value in globals().items()
+        if name.isupper() and isinstance(value, str)
+    }
+    samples["EXECUTIONS"] = "\n".join(EXECUTIONS).format(name="Alex")
+    samples["BREAKS"] = "\n".join(f"{k}: {v}" for k, v in BREAKS.items())
+    samples.update(
+        hp_line=hp_line("Sam", 62, 100) + "\n" + hp_line("Alex", 0, 100),
+        attack_hit=attack_text("Sam", "Alex", 14),
+        attack_miss=attack_text("Sam", "Alex", 0),
+        duel_winner=duel_winner("Sam"),
+        rivalry_text=rivalry_text("Sam", "Alex", 3, 1),
+        profile_text=profile_text(
+            "Sam",
+            duels="Wins 3, Losses 1",
+            rivalries=[rivalry_item("<@2>", 3, 1, "won")],
+            missions=2,
+            boss_kills=1,
+            court="NOT GUILTY 0, GUILTY 2, GUILTY DEATH PENALTY 0",
+            death_marks=0,
+            awards=[award_item("Best Nap", "<@2>", "2026-11-04")],
+        ),
+        duel_busy=duel_busy("Alex"),
+        claim_length=claim_length(300),
+        case_open=case_open("Alex"),
+        court_open=court_open("Alex", "Sam", "Alex ate my pizza."),
+        defend_length=defend_length(300),
+        verdict_text=verdict_text("GUILTY", "No proof of a good reason. Splish."),
+        death_text=death_text("The court sends Alex into a giant pudding. Splat."),
+        award_length=award_length(100),
+        award_given=award_given("Alex", "Best Nap"),
+        answer_length=answer_length(200),
+        dice_count=dice_count(100),
+        dice_sides=dice_sides(2, 1000),
+        roll_text=roll_text([3, 4]),
+        eight_ball_text=eight_ball_text("Yes. Chill."),
+        mission_secret=mission_secret("2026-11-04", "Say splish twice."),
+        mission_length=mission_length(200),
+        mission_added=mission_added(3),
+        claim_request=claim_request("Bo", "Sam"),
+        claim_approved=claim_result("Bo", "Sam", approved=True),
+        claim_rejected=claim_result("Bo", "Sam", approved=False),
+        claim_timeout=claim_timeout("Sam"),
+        boss_hp_range=boss_hp_range(1_000_000),
+        boss_started=boss_started(1000),
+        boss_number_range=boss_number_range(10**9),
+        boss_state=boss_state(
+            alive=True, hp=700, max_hp=1000, next_number=5, top="<@1> 30, <@2> 10"
+        ),
+        boss_chain_broken=boss_chain_broken("Sam", "wrong number", 700),
+        boss_defeated=boss_defeated("Sam", "<@1> 600, <@2> 400"),
+    )
+    return samples

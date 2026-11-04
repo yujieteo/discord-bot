@@ -3,6 +3,8 @@ import re
 
 from discord.ext import commands
 
+from friendbot import messages
+
 MAX_DICE = 100
 MIN_SIDES = 2
 MAX_SIDES = 1000
@@ -12,14 +14,14 @@ DICE_PATTERN = re.compile(r"(\d+)d(\d+)", re.IGNORECASE)
 def parse_dice(text: str) -> tuple[int, int]:
     match = DICE_PATTERN.fullmatch(text.strip())
     if match is None:
-        msg = "Use ?roll <count>d<sides>, for example ?roll 2d6."
+        msg = messages.ROLL_USAGE
         raise ValueError(msg)
     count, sides = int(match.group(1)), int(match.group(2))
     if not 1 <= count <= MAX_DICE:
-        msg = f"Dice count must be from 1 to {MAX_DICE}."
+        msg = messages.dice_count(MAX_DICE)
         raise ValueError(msg)
     if not MIN_SIDES <= sides <= MAX_SIDES:
-        msg = f"Dice sides must be from {MIN_SIDES} to {MAX_SIDES}."
+        msg = messages.dice_sides(MIN_SIDES, MAX_SIDES)
         raise ValueError(msg)
     return count, sides
 
@@ -29,7 +31,7 @@ def roll_dice(count: int, sides: int, rng: random.Random) -> list[int]:
 
 
 def format_roll(results: list[int]) -> str:
-    return f"{', '.join(map(str, results))} | Total: {sum(results)}"
+    return messages.roll_text(results)
 
 
 class Dice(commands.Cog):

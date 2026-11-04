@@ -6,6 +6,7 @@ from typing import Any
 import discord
 from discord.ext import commands
 
+from friendbot import messages
 from friendbot.ask import Ask
 from friendbot.awards import Awards
 from friendbot.boss import Boss
@@ -29,18 +30,18 @@ def error_reply(error: commands.CommandError) -> str | None:
     if isinstance(error, commands.CommandNotFound):
         return None
     if isinstance(error, commands.NotOwner):
-        return "Only the owner can do that."
+        return messages.NOT_OWNER
     if isinstance(error, commands.NoPrivateMessage):
-        return "Use this command in a server."
+        return messages.GUILD_ONLY
     if isinstance(
         error,
         commands.MemberNotFound
         | commands.MissingRequiredArgument
         | commands.BadArgument,
     ):
-        return "Check the command. Mention a friend like @Alex or give a number."
+        return messages.BAD_ARGUMENT
     if isinstance(error, commands.UserInputError):
-        return "I could not read that command."
+        return messages.UNREADABLE
     raise error
 
 

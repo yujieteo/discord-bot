@@ -15,13 +15,21 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 - `?choose <option>, <option>, ...`: pick one option.
 - `?roll <count>d<sides>`: count 1-100, sides 2-1000; shows each result and the total.
 - `?award @friend <award name>`: give an award. `?unaward @friend <award name>`: the sender removes their own award, the owner removes any.
-- `?duel @friend`: immediate HP fight. Both start at 100 HP, a random friend attacks first, each attack deals 0-20 damage (0 is a miss), and the fight ends at 0 HP. It records wins, losses and the rivalry of the pair. Self-duels and bots are rejected.
+- `?duel @friend`: HP fight shown live in one message that the bot edits about every 1.5 s. A friend can be in one duel at a time. Both start at 100 HP, a random friend attacks first, each attack deals 0-20 damage (0 is a miss), and the fight ends at 0 HP. It records wins, losses and the rivalry of the pair. Self-duels and bots are rejected.
 - `?profile @friend`: wins, losses, rivalries, missions, boss kills, court verdict counts, death marks and awards.
 - `?mission`: the bot sends you today's secret mission by DM. `?mission add <text>`, `?mission remove <id>`, `?mission list`: owner only.
 - `?claim`: claim today's mission, once per day (also when rejected). The day resets at 00:00 Asia/Singapore. The bot picks a witness (a friend who used the bot before, else any member), who approves or rejects with buttons within 24 hours. An approved claim gives 1 mission credit.
-- `?court @defendant <claim>`: open a case. The defendant answers with `?defend <one sentence>` within 10 minutes (else "The defendant gave no defence."). The local model judges: `NOT GUILTY`, `GUILTY` or `GUILTY DEATH PENALTY` with an explanation of at most 2 sentences. A death penalty gives a fictional execution message and a death mark. Open cases are kept in memory and are lost on restart.
+- `?court @defendant <claim>`: open a case. The defendant answers with `?defend <one sentence>` within 10 minutes (else "The defendant gave no defence."). The local model judges and leans towards guilty (a weak or missing defence means `GUILTY`, and a bad parse also gives `GUILTY`): `NOT GUILTY`, `GUILTY` or `GUILTY DEATH PENALTY` with an explanation of at most 2 sentences. A death penalty gives a fictional execution message and a death mark. Open cases are kept in memory and are lost on restart.
 - `?boss`: boss HP, next number and top damage. `?boss start [hp]`: owner only, default 1000 HP. `?hitboss <number>`: in any channel, the next number (starting at 1) deals that much damage. A wrong number or 2 counts in a row from the same friend resets the next number to 1; damage stays. The friend with the last count gets a boss kill.
 - `?ask <text>`: chat with capyslop, a capybara, through a local LLM at `LLM_URL` (default `http://127.0.0.1:8080`, llama.cpp `llama-server`). Reply to a capyslop answer to continue (up to 6 messages, nothing stored). One question runs at a time; waiting ones get a ⏳ reaction.
+
+## Message style (ASD-STE100)
+
+- Every fixed message is in `friendbot/messages.py`. `tests/test_messages.py` runs [goosemarklint](https://github.com/yujieteo/goosemarklint) on all of them and fails on an error or when the binary is missing.
+- Text from the model (`?ask` replies and court explanations) goes through goosemarklint. On an error the bot asks the model once more with the findings and sends the version with fewer errors. Warnings do not start a retry. When the binary is missing or fails, the bot sends the first reply and logs it.
+- The binary comes from `nix develop`. Set `GOOSEMARKLINT` to its path for the service (default: `goosemarklint` on `PATH`).
+- `lint/.goosemarklint` holds the allowed words. `friendbot/lint.py` ignores the document rules (`MD*`, bold labels, heading emoji) that do not fit a Discord message.
+- Replies from the model are limited to Discord Markdown. `friendbot/discord_md.py` turns tables into lists and removes HTML, images, horizontal rules and footnotes.
 
 ## Setup notes
 
