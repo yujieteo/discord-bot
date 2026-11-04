@@ -6,6 +6,7 @@ import discord
 from discord.ext import commands, tasks
 
 from friendbot import messages
+from friendbot.limits import can_post
 from friendbot.market import MIN_PRICE, START_PRICE, find_emoji, parse_count
 from friendbot.storage import Bid, Ipo, Store
 from friendbot.wallet import now, wallet
@@ -83,9 +84,9 @@ def parse_price(text: str) -> float | None:
 def news_channel(store: Store, guild: discord.Guild) -> discord.abc.Messageable | None:
     known = store.market_channel(guild.id)
     channel = guild.get_channel(known) if known is not None else None
-    if isinstance(channel, discord.abc.Messageable):
-        return channel
-    return guild.system_channel
+    if not isinstance(channel, discord.abc.Messageable):
+        channel = guild.system_channel
+    return channel if can_post(channel) else None
 
 
 class Ipos(commands.Cog):

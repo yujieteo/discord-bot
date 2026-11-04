@@ -1,7 +1,7 @@
 import os
 import random
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord.ext import commands
@@ -16,11 +16,15 @@ from friendbot.court import Court
 from friendbot.duels import Duels
 from friendbot.ipo import Ipos
 from friendbot.kalshi import Bets, Kalshi
+from friendbot.limits import can_post
 from friendbot.market import Market
 from friendbot.predict import Predict, position_items
 from friendbot.profiles import Profiles
 from friendbot.shorts import Shorts
 from friendbot.storage import Store
+
+if TYPE_CHECKING:
+    from discord.guild import GuildChannel
 
 DEFAULT_DB = "~/.local/share/discord-bot/bot.db"
 
@@ -84,6 +88,16 @@ class FriendBot(commands.Bot):
         await self.add_cog(About(self, capy.summary_for))
         await self.tree.sync()
 
+    def get_channel(
+        self, channel_id: int, /
+    ) -> "GuildChannel | discord.Thread | discord.abc.PrivateChannel | None":
+        channel = super().get_channel(channel_id)
+        return channel if can_post(channel) else None
+
+    async def process_commands(self, message: discord.Message, /) -> None:
+        if can_post(message.channel):
+            await super().process_commands(message)
+
     async def on_ready(self) -> None:
         print(f"online as {self.user}")
 
@@ -100,6 +114,8 @@ def build_bot() -> FriendBot:
 
     @bot.tree.command(name="ping", description="Reply with pong")
     async def ping(interaction: discord.Interaction) -> None:
+        if not can_post(interaction.channel):
+            return
         await interaction.response.send_message("pong")
 
     return bot

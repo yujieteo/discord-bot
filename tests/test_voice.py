@@ -205,6 +205,7 @@ class FakeMessage:
         self.content = content
         self.guild = SimpleNamespace(id=1)
         self.author = SimpleNamespace(bot=bot, display_name="Sam")
+        self.channel = SimpleNamespace(id=10, guild=self.guild)
         self.replies: list[str] = []
 
     async def reply(self, content: str, **_: object) -> None:
