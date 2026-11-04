@@ -24,6 +24,11 @@
     in {
       packages = forAll (pkgs: { goosemarklint = lint pkgs; });
       devShells = forAll (pkgs: {
+        speech = pkgs.mkShell {
+          packages = [ pkgs.python312 pkgs.uv pkgs.curl pkgs.coreutils ];
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ];
+          UV_PYTHON_DOWNLOADS = "never";
+        };
         default = pkgs.mkShell {
           packages = [
             (pkgs.python3.withPackages (ps: [ ps.discordpy ps.psutil ps.types-psutil ps.pytest ]))
