@@ -230,6 +230,18 @@ def court_loser_pays(accuser: str, defendant: str, amount: float) -> str:
     )
 
 
+def court_refund(
+    accuser: str, defendant: str, refunds: tuple[float, float], *, fee: float
+) -> str:
+    plaintiff, defence = refunds
+    return (
+        "🏛️ *capy files the paperwork.* the Capy Revenue Service lets both sides"
+        f" write off their legal expenses. {accuser} spent {fee:,.2f} CSD and gets"
+        f" a refund of {plaintiff:,.2f} CSD. {defendant} spent nothing and gets"
+        f" a refund of {defence:,.2f} CSD. this is normal accounting."
+    )
+
+
 def defend_length(limit: int) -> str:
     return f"⚖️ Defend with 1 sentence of at most {limit} characters."
 
@@ -1062,6 +1074,7 @@ def sample_messages() -> dict[str, str]:
         court_broke=COURT_BROKE,
         court_fee=court_fee("Sam", 52.5),
         court_loser_pays=court_loser_pays("Sam", "Alex", 99.75),
+        court_refund=court_refund("Sam", "Alex", (210, 180.5), fee=52.5),
         defend_length=defend_length(300),
         verdict_text=verdict_text(
             "GUILTY", "no proof of a good reason. *sinks into the hot spring.*"

@@ -14,6 +14,7 @@ from friendbot.fines import FINES, lawyer_fee, pump_case, sentence
 from friendbot.lint import Report, describe, polish
 from friendbot.news import verdict_news
 from friendbot.storage import Pump, Store
+from friendbot.wallet import worth
 
 log = logging.getLogger(__name__)
 
@@ -192,7 +193,12 @@ class Court(commands.Cog):
             await ctx.send(messages.case_open(defendant.display_name))
             return
         guild = defendant.guild
-        fee = lawyer_fee(self.store, guild.id, ctx.author.id, at=int(time.time()))
+        at = int(time.time())
+        filed = (
+            worth(self.store, guild.id, ctx.author.id, at).total,
+            worth(self.store, guild.id, defendant.id, at).total,
+        )
+        fee = lawyer_fee(self.store, guild.id, ctx.author.id, at=at)
         if fee <= 0:
             await ctx.send(messages.COURT_BROKE)
             return
@@ -220,14 +226,16 @@ class Court(commands.Cog):
                 await ctx.send(messages.ASLEEP_JUDGE)
                 return
             await ctx.send(
-                self.announce(defendant, ctx.author, judgement, pump, fee=fee)
+                self.announce(
+                    defendant, ctx.author, judgement, pump, fee=fee, filed=filed
+                )
             )
             news = verdict_news(defendant.display_name, judgement.verdict, claim)
             self.store.add_news(defendant.guild.id, int(time.time()), news)
         finally:
             del self.cases[defendant.id]
 
-    def announce(
+    def announce(  # noqa: PLR0913
         self,
         defendant: discord.Member,
         accuser: discord.abc.User,
@@ -235,6 +243,7 @@ class Court(commands.Cog):
         pump: Pump | None = None,
         *,
         fee: float = 0.0,
+        filed: tuple[float, float] = (0.0, 0.0),
     ) -> str:
         self.store.record_verdict(defendant.id, judgement.verdict)
         text = messages.verdict_text(judgement.verdict, judgement.explanation)
@@ -251,6 +260,7 @@ class Court(commands.Cog):
             accuser.id,
             judgement.verdict,
             pump=pump,
+            filed=filed,
             at=int(time.time()),
         )
         if sent.seizure is not None:
@@ -276,6 +286,13 @@ class Court(commands.Cog):
             )
         if fee > 0:
             text += "\n" + messages.court_fee(accuser.display_name, fee)
+        if any(sent.refunds):
+            text += "\n" + messages.court_refund(
+                accuser.display_name,
+                defendant.display_name,
+                sent.refunds,
+                fee=fee,
+            )
         return text
 
     @commands.command(help="Answer your court case in one sentence.")

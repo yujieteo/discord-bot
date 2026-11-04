@@ -8,6 +8,7 @@ from friendbot.court import Court, Judgement, build_judge_messages, pump_evidenc
 from friendbot.fines import (
     CASE_SECONDS,
     LAWYER_FEE,
+    LITIGATION_REFUND,
     LOSER_PAYS,
     PUMP_SECONDS,
     lawyer_fee,
@@ -140,6 +141,36 @@ def test_lawyer_fee_leaves_the_economy_and_sells_shares() -> None:
     assert wallet(store, 1, ACCUSER, 0).cash == START_CSD
 
 
+def test_every_verdict_refunds_both_sides_with_new_money() -> None:
+    for verdict in ("NOT GUILTY", "GUILTY", "GUILTY DEATH PENALTY"):
+        store = market()
+        wallet(store, 1, THIEF, 0)
+        filed = (worth(store, 1, ACCUSER, 0).total, worth(store, 1, THIEF, 0).total)
+        fee = lawyer_fee(store, 1, ACCUSER, at=0)
+        sent = sentence(store, 1, THIEF, ACCUSER, verdict, pump=None, filed=filed, at=0)
+        refund = START_CSD * LITIGATION_REFUND
+        assert sent.refunds == (refund, refund)
+        accuser = wallet(store, 1, ACCUSER, 0).cash
+        thief = wallet(store, 1, THIEF, 0).cash
+        assert accuser + thief == 2 * START_CSD - fee + 2 * refund
+        if verdict == "NOT GUILTY":
+            assert accuser > START_CSD
+            assert thief > START_CSD
+        if verdict == "GUILTY":
+            assert accuser > thief > START_CSD
+        if verdict == "GUILTY DEATH PENALTY":
+            assert thief < START_CSD
+
+
+def test_no_refund_for_a_broke_party() -> None:
+    store = market()
+    wallet(store, 1, THIEF, 0)
+    sent = sentence(
+        store, 1, THIEF, ACCUSER, "GUILTY", pump=None, filed=(START_CSD, -5), at=0
+    )
+    assert sent.refunds == (START_CSD * LITIGATION_REFUND, 0)
+
+
 def test_no_lawyer_fee_from_an_empty_wallet() -> None:
     store = market()
     wallet(store, 1, THIEF, 0)
@@ -183,6 +214,12 @@ def test_verdict_message_shows_the_amounts() -> None:
     free = court.announce(thief, accuser, Judgement("NOT GUILTY", "fine."), fee=50)
     assert "the loser pays 10% of everything. Sam pays" in free
     assert "Sam paid 50.00 CSD in lawyer's fees" in free
+    assert "Capy Revenue Service" not in free
+    refunded = court.announce(
+        thief, accuser, Judgement("NOT GUILTY", "ok."), fee=50, filed=(1000, 500)
+    )
+    assert "Sam spent 50.00 CSD and gets a refund of 200.00 CSD" in refunded
+    assert "Alex spent nothing and gets a refund of 100.00 CSD" in refunded
 
 
 def test_market_records_buys_and_reactions() -> None:
