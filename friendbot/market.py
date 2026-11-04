@@ -2,7 +2,6 @@ import asyncio
 import logging
 import math
 import random
-import time
 from dataclasses import dataclass
 
 import discord
@@ -10,23 +9,34 @@ from discord.ext import commands, tasks
 
 from friendbot import messages
 from friendbot.duels import Sleep, play_frames
-from friendbot.storage import Stock, Store, Trade
+from friendbot.storage import Event, Stock, Store
+from friendbot.wallet import now, richest, wallet, worth
 
 log = logging.getLogger(__name__)
 
 START_PRICE = 100.0
-START_COINS = 1000.0
 MIN_PRICE = 1.0
 DEMAND = 0.3
-SIGMA = 0.05
-AVERAGE_HOURS = 24
-CHART_HOURS = 12
+TICK_SECONDS = 900
+YEAR_SECONDS = 365 * 24 * 3600
+DRIFT = 0.07
+VOLATILITY = 0.16
+PUMP_HOUR = 0.005
+RUG_HOUR = 0.005
+PUMP_RISE = (1.5, 4.0)
+RUG_FALL = (0.80, 0.95)
+INDEX_ID = 0
+INDEX_WORD = "index"
+FLOAT_SHARES = 1000
+AVERAGE_TICKS = 96
+CHART_TICKS = 16
+EVENT_SECONDS = 24 * 3600
+EVENTS_SHOWN = 3
 MOVERS = 5
 RICHEST = 3
 FRAME_STEPS = 4
 FRAME_SECONDS = 1.0
 LOOP_MINUTES = 5
-HOUR = 3600
 SPARKS = "▁▂▃▄▅▆▇█"
 
 
@@ -37,45 +47,92 @@ class Mover:
     change: float
 
 
+@dataclass(frozen=True)
+class Trade:
+    emoji: int
+    shares: int
+    cash: float
+
+
 def next_price(price: float, uses: int, average: float, noise: float) -> float:
     demand = ((uses + 1) / (average + 1)) ** DEMAND
     return max(MIN_PRICE, round(price * demand * noise, 2))
 
 
-def tick(store: Store, guild: int, hour: int, rng: random.Random) -> bool:
-    if store.market_last_hour(guild) == hour:
+def noise(rng: random.Random) -> float:
+    step = TICK_SECONDS / YEAR_SECONDS
+    drift = (DRIFT - VOLATILITY**2 / 2) * step
+    return math.exp(drift + VOLATILITY * math.sqrt(step) * rng.gauss())
+
+
+def chance(per_hour: float) -> float:
+    return 1 - (1 - per_hour) ** (TICK_SECONDS / 3600)
+
+
+def shock(rng: random.Random) -> float | None:
+    roll = rng.random()
+    if roll < chance(PUMP_HOUR):
+        return rng.uniform(*PUMP_RISE)
+    if roll < chance(PUMP_HOUR) + chance(RUG_HOUR):
+        return 1 - rng.uniform(*RUG_FALL)
+    return None
+
+
+def index_price(
+    old: dict[int, float], new: dict[int, float], held: dict[int, int], index: float
+) -> float:
+    caps = {e: p * (FLOAT_SHARES + held.get(e, 0)) for e, p in old.items()}
+    total = sum(caps.values())
+    if not total:
+        return index
+    moved = sum(cap * new[e] / old[e] for e, cap in caps.items())
+    return max(MIN_PRICE, round(index * moved / total, 2))
+
+
+def tick(store: Store, guild: int, number: int, rng: random.Random) -> bool:
+    if store.market_last_tick(guild) == number:
         return False
+    store.market_add_stocks(guild, [INDEX_ID], START_PRICE)
+    stocks = store.market_stocks(guild)
+    index = stocks.pop(INDEX_ID).price
+    old = {e: s.price for e, s in stocks.items()}
     prices: dict[int, float] = {}
-    for stock in store.market_stocks(guild).values():
-        history = store.market_history(guild, stock.emoji, AVERAGE_HOURS)
+    for stock in stocks.values():
+        history = store.market_history(guild, stock.emoji, AVERAGE_TICKS)
         average = sum(t.uses for t in history) / len(history) if history else 0.0
-        noise = rng.lognormvariate(0, SIGMA)
-        prices[stock.emoji] = next_price(stock.price, stock.uses, average, noise)
-    store.market_tick(guild, hour, prices)
+        price = next_price(stock.price, stock.uses, average, noise(rng))
+        jump = shock(rng)
+        if jump is not None:
+            price = max(MIN_PRICE, round(price * jump, 2))
+            event = Event(stock.emoji, price / stock.price - 1, number * TICK_SECONDS)
+            store.market_add_event(guild, event)
+        prices[stock.emoji] = price
+    prices[INDEX_ID] = index_price(old, prices, store.market_held(guild), index)
+    store.market_tick(guild, number, prices)
     return True
 
 
 def trade(  # noqa: PLR0913
-    store: Store, guild: int, user: int, stock: Stock, count: int, *, sell: bool
+    store: Store,
+    guild: int,
+    user: int,
+    stock: Stock,
+    count: int,
+    *,
+    sell: bool,
+    at: int | None = None,
 ) -> Trade | str:
-    coins = store.market_coins(guild, user, START_COINS)
+    cash = wallet(store, guild, user, at).cash
     shares = store.market_shares(guild, user).get(stock.emoji, 0)
     total = round(stock.price * count, 2)
     if sell and count > shares:
         return messages.market_no_shares(shares)
-    if not sell and total > coins:
-        return messages.market_no_coins(total, coins)
+    if not sell and total > cash:
+        return messages.market_no_cash(total, cash)
     sign = 1 if sell else -1
-    done = Trade(stock.emoji, shares - sign * count, round(coins + sign * total, 2))
-    store.market_trade(guild, user, done)
+    done = Trade(stock.emoji, shares - sign * count, round(cash + sign * total, 2))
+    store.market_trade(guild, user, done.emoji, done.shares, done.cash)
     return done
-
-
-def worth(store: Store, guild: int, user: int) -> float:
-    stocks = store.market_stocks(guild)
-    held = store.market_shares(guild, user).items()
-    value = sum(stocks[e].price * n for e, n in held if e in stocks)
-    return round(store.market_coins(guild, user, START_COINS) + value, 2)
 
 
 def spark(series: list[float]) -> str:
@@ -86,20 +143,34 @@ def spark(series: list[float]) -> str:
     return "".join(SPARKS[round((p - low) / (high - low) * top)] for p in series)
 
 
+def mover(store: Store, guild: int, stock: Stock, name: str) -> Mover:
+    series = [t.price for t in store.market_history(guild, stock.emoji, CHART_TICKS)]
+    if not series or series[-1] != stock.price:
+        series.append(stock.price)
+    change = series[-1] / series[-2] - 1 if len(series) > 1 else 0.0
+    return Mover(name, series, change)
+
+
 def movers(store: Store, guild: int, names: dict[int, str]) -> list[Mover]:
-    found: list[Mover] = []
-    for stock in store.market_stocks(guild).values():
-        if stock.emoji not in names:
-            continue
-        series = [
-            t.price for t in store.market_history(guild, stock.emoji, CHART_HOURS)
-        ]
-        if not series or series[-1] != stock.price:
-            series.append(stock.price)
-        change = series[-1] / series[-2] - 1 if len(series) > 1 else 0.0
-        found.append(Mover(names[stock.emoji], series, change))
+    stocks = store.market_stocks(guild).values()
+    found = [mover(store, guild, s, names[s.emoji]) for s in stocks if s.emoji in names]
     found.sort(key=lambda m: (-abs(m.change), -m.series[-1]))
     return found[:MOVERS]
+
+
+def index_mover(store: Store, guild: int) -> Mover:
+    store.market_add_stocks(guild, [INDEX_ID], START_PRICE)
+    stock = store.market_stocks(guild)[INDEX_ID]
+    return mover(store, guild, stock, messages.INDEX_NAME)
+
+
+def event_lines(store: Store, guild: int, names: dict[int, str], at: int) -> list[str]:
+    found = store.market_events(guild, at - EVENT_SECONDS, EVENTS_SHOWN)
+    return [
+        messages.market_event(names[e.emoji], e.change)
+        for e in found
+        if e.emoji in names
+    ]
 
 
 def chart_line(mover: Mover, points: int) -> str:
@@ -109,16 +180,18 @@ def chart_line(mover: Mover, points: int) -> str:
     )
 
 
-def market_frames(found: list[Mover], rich: list[str]) -> list[str]:
-    longest = max((len(m.series) for m in found), default=1)
+def market_frames(
+    index: Mover, found: list[Mover], events: list[str], rich: list[str]
+) -> list[str]:
+    every = [index, *found]
+    longest = max(len(m.series) for m in every)
     frames: list[str] = []
     for step in range(1, FRAME_STEPS + 1):
         points = math.ceil(longest * step / FRAME_STEPS)
-        lines = [chart_line(m, points - longest + len(m.series)) for m in found]
-        frames.append(messages.market_board(lines, None))
-    frames[-1] = messages.market_board(
-        [chart_line(m, len(m.series)) for m in found], rich
-    )
+        lines = [chart_line(m, points - longest + len(m.series)) for m in every]
+        frames.append(messages.market_board(lines[0], lines[1:], None))
+    lines = [chart_line(m, len(m.series)) for m in every]
+    frames[-1] = messages.market_board(lines[0], lines[1:], (events, rich))
     return frames
 
 
@@ -138,6 +211,17 @@ def find_emoji(guild: discord.Guild, text: str) -> discord.Emoji | None:
         if partial.id is None and emoji.name == partial.name.strip(":"):
             return emoji
     return None
+
+
+def find_stock(guild: discord.Guild, text: str) -> tuple[int, str] | None:
+    if text.strip().lower() == INDEX_WORD:
+        return INDEX_ID, messages.INDEX_NAME
+    found = find_emoji(guild, text)
+    return None if found is None else (found.id, str(found))
+
+
+def names_of(guild: discord.Guild) -> dict[int, str]:
+    return {INDEX_ID: messages.INDEX_NAME} | {e.id: str(e) for e in guild.emojis}
 
 
 class Market(commands.Cog):
@@ -160,15 +244,15 @@ class Market(commands.Cog):
         self.market_loop.cancel()
 
     def sync(self, guild: discord.Guild) -> None:
-        ids = [e.id for e in guild.emojis]
+        ids = [INDEX_ID, *(e.id for e in guild.emojis)]
         self.store.market_add_stocks(guild.id, ids, START_PRICE)
 
     @tasks.loop(minutes=LOOP_MINUTES)
     async def market_loop(self) -> None:
-        hour = int(time.time()) // HOUR
+        number = now() // TICK_SECONDS
         for guild in self.bot.guilds:
             self.sync(guild)
-            tick(self.store, guild.id, hour, self.rng)
+            tick(self.store, guild.id, number, self.rng)
 
     @market_loop.before_loop
     async def before_market_loop(self) -> None:
@@ -196,37 +280,44 @@ class Market(commands.Cog):
         guild = ctx.guild
         if guild is None:
             return
-        found = find_emoji(guild, emoji)
+        found = find_stock(guild, emoji)
         number = parse_count(count)
         if found is None or number is None:
             await ctx.reply(messages.MARKET_USAGE, allowed_mentions=none)
             return
         self.sync(guild)
-        stock = self.store.market_stocks(guild.id)[found.id]
+        stock = self.store.market_stocks(guild.id)[found[0]]
         done = trade(self.store, guild.id, ctx.author.id, stock, number, sell=sell)
         if isinstance(done, str):
             await ctx.reply(done, allowed_mentions=none)
             return
         text = messages.market_trade(
-            str(found), number, stock.price, done.coins, sell=sell
+            found[1], number, stock.price, done.cash, sell=sell
         )
         await ctx.reply(text, allowed_mentions=none)
 
-    @commands.command(help="Buy fake shares of a server emoji: ?buy <emoji> <count>.")
+    @commands.command(
+        help="Buy shares of a server emoji or the index with play CSD:"
+        " ?buy <emoji|index> <count>."
+    )
     @commands.guild_only()
     async def buy(
         self, ctx: commands.Context[commands.Bot], emoji: str = "", count: str = ""
     ) -> None:
         await self.run_trade(ctx, emoji, count, sell=False)
 
-    @commands.command(help="Sell fake shares of a server emoji: ?sell <emoji> <count>.")
+    @commands.command(
+        help="Sell shares of a server emoji or the index: ?sell <emoji|index> <count>."
+    )
     @commands.guild_only()
     async def sell(
         self, ctx: commands.Context[commands.Bot], emoji: str = "", count: str = ""
     ) -> None:
         await self.run_trade(ctx, emoji, count, sell=True)
 
-    @commands.command(help="Show the coins, shares, value and profit of a friend.")
+    @commands.command(
+        help="Show the CSD, shares, bets, net worth and profit of a friend."
+    )
     @commands.guild_only()
     async def portfolio(
         self, ctx: commands.Context[commands.Bot], friend: discord.Member | None = None
@@ -240,7 +331,7 @@ class Market(commands.Cog):
             await ctx.reply(messages.MARKET_BOT, allowed_mentions=none)
             return
         self.sync(guild)
-        names = {e.id: str(e) for e in guild.emojis}
+        names = names_of(guild)
         stocks = self.store.market_stocks(guild.id)
         items = [
             messages.portfolio_item(
@@ -249,14 +340,20 @@ class Market(commands.Cog):
             for e, n in self.store.market_shares(guild.id, who.id).items()
             if e in stocks
         ]
-        total = worth(self.store, guild.id, who.id)
-        coins = self.store.market_coins(guild.id, who.id, START_COINS)
+        held = worth(self.store, guild.id, who.id)
         text = messages.portfolio(
-            who.display_name, items, coins, total, total - START_COINS
+            who.display_name,
+            items,
+            cash=held.cash,
+            stocks=held.stocks,
+            bets=held.bets,
+            profit=held.profit,
         )
         await ctx.reply(text, allowed_mentions=none)
 
-    @commands.command(help="Show the top emoji movers, a price chart and the richest.")
+    @commands.command(
+        help="Show the emoji index, the top movers, pumps, rug pulls and the richest."
+    )
     @commands.guild_only()
     async def market(self, ctx: commands.Context[commands.Bot]) -> None:
         none = discord.AllowedMentions.none()
@@ -267,15 +364,16 @@ class Market(commands.Cog):
             await ctx.reply(messages.MARKET_EMPTY, allowed_mentions=none)
             return
         self.sync(guild)
-        found = movers(self.store, guild.id, {e.id: str(e) for e in guild.emojis})
-        ranked = sorted(
-            (worth(self.store, guild.id, u), u)
-            for u in self.store.market_traders(guild.id)
-        )[::-1][:RICHEST]
+        names = {e.id: str(e) for e in guild.emojis}
+        found = movers(self.store, guild.id, names)
+        events = event_lines(self.store, guild.id, names, now())
         rich = [
-            messages.rich_item(rank, f"<@{user}>", coins)
-            for rank, (coins, user) in enumerate(ranked, 1)
+            messages.rich_item(rank, f"<@{user}>", total)
+            for rank, (user, total) in enumerate(
+                richest(self.store, guild.id, RICHEST), 1
+            )
         ]
+        index = index_mover(self.store, guild.id)
         holder: list[discord.Message] = []
 
         async def post(body: str) -> None:
@@ -286,7 +384,11 @@ class Market(commands.Cog):
 
         try:
             await play_frames(
-                market_frames(found, rich), post, edit, self.sleep, FRAME_SECONDS
+                market_frames(index, found, events, rich),
+                post,
+                edit,
+                self.sleep,
+                FRAME_SECONDS,
             )
         except discord.HTTPException:
             log.exception("Market chart update failed")

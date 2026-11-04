@@ -1,4 +1,5 @@
 import asyncio
+import math
 import random
 from pathlib import Path
 from types import SimpleNamespace
@@ -6,23 +7,33 @@ from typing import TYPE_CHECKING, Any, cast
 
 from friendbot import messages
 from friendbot.market import (
+    INDEX_ID,
     MIN_PRICE,
-    START_COINS,
     START_PRICE,
     Market,
+    Trade,
+    chance,
+    event_lines,
     find_emoji,
+    find_stock,
+    index_mover,
+    index_price,
     market_frames,
     movers,
     next_price,
+    noise,
     parse_count,
+    shock,
     spark,
     tick,
     trade,
-    worth,
 )
-from friendbot.storage import Store, Trade
+from friendbot.storage import Store
+from friendbot.wallet import HOUR, SALARY_HOUR, START_CSD, richest, wallet, worth
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Coroutine
+
     import discord
     from discord.ext import commands
 
@@ -35,7 +46,7 @@ def test_price_follows_use_against_the_average() -> None:
     assert next_price(1.2, 0, 1000, 0.5) == MIN_PRICE
 
 
-def test_tick_updates_once_per_hour_and_survives_restart(tmp_path: Path) -> None:
+def test_tick_updates_once_per_tick_and_survives_restart(tmp_path: Path) -> None:
     path = tmp_path / "bot.db"
     store = Store(path)
     store.market_add_stocks(1, [10, 11], START_PRICE)
@@ -47,47 +58,136 @@ def test_tick_updates_once_per_hour_and_survives_restart(tmp_path: Path) -> None
     prices = store.market_stocks(1)
     assert prices[10].price > prices[11].price
     assert prices[10].uses == 0
+    assert INDEX_ID in prices
     store.db.close()
     again = Store(path)
     assert again.market_stocks(1)[10].price == prices[10].price
     assert [t.uses for t in again.market_history(1, 10, 24)] == [30]
-    assert again.market_last_hour(1) == 5
+    assert again.market_last_tick(1) == 5
+
+
+def test_noise_is_like_the_sp500_scaled_to_15_minutes() -> None:
+    rng = random.Random(3)
+    steps = [math.log(noise(rng)) for _ in range(20000)]
+    year = 365 * 24 * 4
+    mean = sum(steps) / len(steps)
+    spread = math.sqrt(sum((s - mean) ** 2 for s in steps) / len(steps))
+    assert 0.15 < spread * math.sqrt(year) < 0.17
+    assert mean < 0.001
+
+    class Still(random.Random):
+        def gauss(self, mu: float = 0, sigma: float = 1) -> float:
+            return mu * sigma
+
+    drift = math.log(noise(Still())) * year
+    assert abs(drift - (0.07 - 0.16**2 / 2)) < 1e-9
+
+
+def test_pumps_and_rug_pulls_are_rare_and_big() -> None:
+    assert 0.001 < chance(0.005) < 0.0013
+    rng = random.Random(5)
+    jumps = [j for j in (shock(rng) for _ in range(100000)) if j is not None]
+    rises = [j for j in jumps if j > 1]
+    falls = [j for j in jumps if j < 1]
+    assert 80 < len(rises) < 180
+    assert 80 < len(falls) < 180
+    assert all(1.5 <= j <= 4 for j in rises)
+    assert all(0.05 <= j <= 0.2 for j in falls)
+
+
+def test_rug_pull_is_stored_and_shown() -> None:
+    store = Store(":memory:")
+    store.market_add_stocks(1, [10], START_PRICE)
+
+    class Rug(random.Random):
+        def random(self) -> float:
+            return chance(0.005) + 0.0001
+
+        def uniform(self, a: float, b: float) -> float:
+            return 0.9 if (a, b) == (0.80, 0.95) else a
+
+    assert tick(store, 1, 4, Rug(1))
+    assert store.market_stocks(1)[10].price < START_PRICE * 0.2
+    lines = event_lines(store, 1, {10: ":capy:"}, 4 * 900)
+    assert len(lines) == 1
+    assert "Rug pull" in lines[0]
+    assert event_lines(store, 1, {10: ":capy:"}, 4 * 900 + 2 * 86400) == []
+
+
+def test_index_is_cap_weighted() -> None:
+    old = {10: 100.0, 11: 100.0}
+    assert index_price(old, {10: 200.0, 11: 100.0}, {}, 100) == 150
+    assert index_price(old, {10: 200.0, 11: 100.0}, {10: 1000}, 100) > 160
+    assert index_price({}, {}, {}, 123) == 123
+    assert index_price(old, {10: 1.0, 11: 1.0}, {}, 50) == MIN_PRICE
 
 
 def test_price_never_reaches_zero() -> None:
     store = Store(":memory:")
     store.market_add_stocks(1, [10], START_PRICE)
     rng = random.Random(2)
-    for hour in range(300):
-        for _ in range(50 if hour < 24 else 0):
+    for number in range(300):
+        for _ in range(50 if number < 24 else 0):
             store.market_use(1, 10)
-        tick(store, 1, hour, rng)
+        tick(store, 1, number, rng)
     assert store.market_stocks(1)[10].price >= MIN_PRICE
 
 
-def test_buy_and_sell_move_coins_and_shares() -> None:
+def test_buy_and_sell_move_cash_and_shares() -> None:
     store = Store(":memory:")
     store.market_add_stocks(1, [10], 250.0)
     stock = store.market_stocks(1)[10]
-    done = trade(store, 1, 7, stock, 3, sell=False)
-    assert done == Trade(10, 3, START_COINS - 750)
+    done = trade(store, 1, 7, stock, 3, sell=False, at=0)
+    assert done == Trade(10, 3, START_CSD - 750)
     assert store.market_shares(1, 7) == {10: 3}
-    assert worth(store, 1, 7) == START_COINS
-    sold = trade(store, 1, 7, stock, 2, sell=True)
-    assert sold == Trade(10, 1, START_COINS - 250)
-    assert store.market_coins(2, 7, START_COINS) == START_COINS
+    assert worth(store, 1, 7, 0).total == START_CSD
+    sold = trade(store, 1, 7, stock, 2, sell=True, at=0)
+    assert sold == Trade(10, 1, START_CSD - 250)
+    assert wallet(store, 2, 7, 0).cash == START_CSD
 
 
-def test_trades_beyond_coins_or_shares_change_nothing() -> None:
+def test_index_trades_like_one_stock() -> None:
+    store = Store(":memory:")
+    store.market_add_stocks(1, [INDEX_ID, 10], START_PRICE)
+    stock = store.market_stocks(1)[INDEX_ID]
+    assert isinstance(trade(store, 1, 7, stock, 2, sell=False, at=0), Trade)
+    assert store.market_shares(1, 7) == {INDEX_ID: 2}
+    assert index_mover(store, 1).emoji == messages.INDEX_NAME
+
+
+def test_trades_beyond_cash_or_shares_change_nothing() -> None:
     store = Store(":memory:")
     store.market_add_stocks(1, [10], 400.0)
     stock = store.market_stocks(1)[10]
-    assert trade(store, 1, 7, stock, 3, sell=False) == messages.market_no_coins(
-        1200, START_COINS
+    assert trade(store, 1, 7, stock, 3, sell=False, at=0) == messages.market_no_cash(
+        1200, START_CSD
     )
-    assert trade(store, 1, 7, stock, 1, sell=True) == messages.market_no_shares(0)
+    assert trade(store, 1, 7, stock, 1, sell=True, at=0) == messages.market_no_shares(0)
     assert store.market_shares(1, 7) == {}
-    assert store.market_coins(1, 7, START_COINS) == START_COINS
+    assert wallet(store, 1, 7, 0).cash == START_CSD
+
+
+def test_salary_is_paid_per_whole_hour_on_read() -> None:
+    store = Store(":memory:")
+    assert wallet(store, 1, 7, 1000).cash == START_CSD
+    assert wallet(store, 1, 7, 1000 + HOUR - 1).cash == START_CSD
+    later = wallet(store, 1, 7, 1000 + 10 * HOUR + 5)
+    assert later.cash == round(START_CSD + 10 * SALARY_HOUR, 2)
+    assert later.earned == later.cash
+    assert round(SALARY_HOUR * 365 * 24) == 200_000
+    year = wallet(store, 1, 7, 1000 + 365 * 24 * HOUR)
+    assert abs(year.cash - (START_CSD + 200_000)) < 1
+    assert worth(store, 1, 7, 1000 + 365 * 24 * HOUR).profit == 0
+
+
+def test_richest_ranks_by_net_worth() -> None:
+    store = Store(":memory:")
+    store.market_add_stocks(1, [10], 500.0)
+    wallet(store, 1, 7, 0)
+    wallet(store, 1, 8, 0)
+    trade(store, 1, 8, store.market_stocks(1)[10], 1, sell=False, at=0)
+    store.market_tick(1, 1, {10: 900.0})
+    assert [u for u, _ in richest(store, 1, 3)] == [8, 7]
 
 
 def test_parse_count_rejects_zero_negative_and_text() -> None:
@@ -117,6 +217,7 @@ def test_find_emoji_by_tag_or_name_only_in_this_server() -> None:
     assert find_emoji(guild, "<:capy:1000000000000099>") is None
     assert find_emoji(guild, "😀") is None
     assert find_emoji(guild, "") is None
+    assert find_stock(guild, "Index") == (INDEX_ID, messages.INDEX_NAME)
 
 
 def test_spark_and_market_frames_draw_step_by_step() -> None:
@@ -125,17 +226,19 @@ def test_spark_and_market_frames_draw_step_by_step() -> None:
     store = Store(":memory:")
     store.market_add_stocks(1, [10, 11], START_PRICE)
     rng = random.Random(4)
-    for hour in range(8):
-        tick(store, 1, hour, rng)
+    for number in range(8):
+        tick(store, 1, number, rng)
     found = movers(store, 1, {10: ":capy:", 11: ":duck:"})
     assert len(found) == 2
     assert abs(found[0].change) >= abs(found[1].change)
-    frames = market_frames(found, ["1. <@2>: 1,000.00 coins"])
+    index = index_mover(store, 1)
+    frames = market_frames(index, found, [], ["1. <@2>: 1,000.00 CSD"])
     assert len(frames) == 4
     assert "Richest" not in frames[0]
     assert "Richest" in frames[-1]
-    first = frames[0].split("`")[1]
-    last = frames[-1].split("`")[1]
+    assert messages.INDEX_NAME in frames[0]
+    first = frames[0].split("`")[3]
+    last = frames[-1].split("`")[3]
     assert len(first) < len(last) == len(found[0].series)
 
 
@@ -151,7 +254,8 @@ class Ctx:
 
 def run_command(cog: Market, name: str, ctx: Ctx, *args: Any) -> None:  # noqa: ANN401
     command = cast("commands.Command[Any, ..., Any]", getattr(cog, name))
-    asyncio.run(command.callback(cog, ctx, *args))
+    callback = cast("Callable[..., Coroutine[Any, Any, None]]", command.callback)
+    asyncio.run(callback(cog, ctx, *args))
 
 
 def test_commands_reject_bad_input_and_bots() -> None:
@@ -168,5 +272,8 @@ def test_commands_reject_bad_input_and_bots() -> None:
     bot_ctx = Ctx(8)
     run_command(cog, "portfolio", bot_ctx, SimpleNamespace(id=9, bot=True))
     assert bot_ctx.replies == [messages.MARKET_BOT]
+    run_command(cog, "buy", ctx, "index", "1")
+    assert f"of {messages.INDEX_NAME}" in ctx.replies[-1]
     run_command(cog, "portfolio", ctx, None)
-    assert "Profit:** +0.00" in ctx.replies[-1]
+    assert "Profit:** +0.00 CSD" in ctx.replies[-1]
+    assert messages.PLAY_MONEY in ctx.replies[-1]

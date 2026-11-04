@@ -504,76 +504,156 @@ def museum_board(items: list[str]) -> str:
     return "\n".join(lines)[:2000]
 
 
+PLAY_MONEY = (
+    "CSD is play money. The label is 1 CSD = 1 USD."
+    " You cannot change CSD into real money or prizes."
+)
+BOT_DESCRIPTION = f"Capy bot. {PLAY_MONEY}"
 MARKET_USAGE = (
     "📈 Use `?buy <emoji> <count>` or `?sell <emoji> <count>`."
-    " The emoji is a custom emoji of this server. The count is 1 or more."
-    " Example: `?buy :capy: 3`."
+    " The emoji is a custom emoji of this server, or `index` for the emoji index."
+    " The count is 1 or more. Example: `?buy :capy: 3`."
 )
 MARKET_BOT = "📈 Bots do not trade. Pick a friend."
 MARKET_EMPTY = "📈 This server has no custom emoji. Add an emoji to open the market."
 MARKET_NO_MOVERS = "No prices yet."
 GONE_EMOJI = "a removed emoji"
+INDEX_NAME = "📊 Index"
+KALSHI_USAGE = "🎰 Use `?kalshi <words>`. Example: `?kalshi bitcoin`."
+KALSHI_DOWN = "🎰 Kalshi does not answer now. Try again later. I did not make a bet."
+KALSHI_NONE = "No open market has these words."
+BET_USAGE = (
+    "🎰 Use `?bet <ticker> yes|no <CSD>`. Get the ticker from `?kalshi <words>`."
+    " The CSD is more than 0. Example: `?bet KXBTC-25 yes 50`."
+)
+BET_UNKNOWN = "🎰 Kalshi has no market with this ticker. Use `?kalshi <words>`."
+BET_CLOSED = "🎰 This market does not take bets now. Pick an open market."
 
 
-def coins_text(coins: float) -> str:
-    return f"{coins:,.2f}"
+def csd(amount: float) -> str:
+    return f"{amount:,.2f} CSD"
 
 
-def market_no_coins(cost: float, coins: float) -> str:
-    return (
-        f"📈 This trade costs {coins_text(cost)} coins."
-        f" You have {coins_text(coins)} coins."
-    )
+def market_no_cash(cost: float, cash: float) -> str:
+    return f"📈 This trade costs {csd(cost)}. You have {csd(cash)}."
 
 
 def market_no_shares(shares: int) -> str:
-    return f"📈 You have {shares} shares of this emoji. Sell that number or fewer."
+    return f"📈 You have {shares} shares of this stock. Sell that number or fewer."
 
 
 def market_trade(
-    emoji: str, count: int, price: float, coins: float, *, sell: bool
+    emoji: str, count: int, price: float, cash: float, *, sell: bool
 ) -> str:
     verb = "sold" if sell else "bought"
     return (
-        f"📈 You {verb} {count} shares of {emoji} at {coins_text(price)} coins each."
-        f" You have {coins_text(coins)} coins."
+        f"📈 You {verb} {count} shares of {emoji} at {csd(price)} each."
+        f" You have {csd(cash)}."
     )
 
 
 def market_line(emoji: str, chart: str, price: float, change: float) -> str:
-    return f"{emoji} `{chart}` {coins_text(price)} ({change:+.1%})"
+    return f"{emoji} `{chart}` {price:,.2f} ({change:+.1%})"
 
 
-def rich_item(rank: int, friend: str, coins: float) -> str:
-    return f"{rank}. {friend}: {coins_text(coins)} coins"
+def market_event(emoji: str, change: float) -> str:
+    if change > 0:
+        return f"🚀 Pump: {emoji} went up {change:.0%}."
+    return f"🧨 Rug pull: {emoji} fell {-change:.0%}."
 
 
-def market_board(lines: list[str], rich: list[str] | None) -> str:
-    text = ["## 📈 Emoji market: top movers", *(lines or [MARKET_NO_MOVERS])]
-    if rich is not None:
-        text += ["**Richest friends**", *(rich or [NONE_YET])]
-        text.append("Use `?buy <emoji> <count>` and `?sell <emoji> <count>`.")
+def rich_item(rank: int, friend: str, total: float) -> str:
+    return f"{rank}. {friend}: {csd(total)}"
+
+
+def market_board(
+    index: str, lines: list[str], tail: tuple[list[str], list[str]] | None
+) -> str:
+    text = ["## 📈 Emoji market", index, "**Top movers**"]
+    text += lines or [MARKET_NO_MOVERS]
+    if tail is not None:
+        events, rich = tail
+        text += ["**Pumps and rug pulls (24 h)**", *(events or [NONE_YET])]
+        text += ["**Richest friends (net worth)**", *(rich or [NONE_YET])]
+        text.append(
+            "Use `?buy <emoji|index> <count>` and `?sell <emoji|index> <count>`."
+        )
     return "\n".join(text)[:2000]
 
 
 def portfolio_item(emoji: str, shares: int, price: float) -> str:
-    return (
-        f"- {emoji} {shares} shares at {coins_text(price)}:"
-        f" {coins_text(shares * price)} coins"
-    )
+    return f"- {emoji} {shares} shares at {price:,.2f}: {csd(shares * price)}"
 
 
-def portfolio(
-    name: str, items: list[str], coins: float, total: float, profit: float
+def portfolio(  # noqa: PLR0913
+    name: str,
+    items: list[str],
+    *,
+    cash: float,
+    stocks: float,
+    bets: float,
+    profit: float,
 ) -> str:
     lines = [
         f"## 💼 Portfolio of {name}",
         *(items or ["- No shares."]),
-        f"**Coins:** {coins_text(coins)}",
-        f"**Value:** {coins_text(total)}",
-        f"**Profit:** {profit:+,.2f}",
+        f"**Cash:** {csd(cash)}",
+        f"**Stocks:** {csd(stocks)}",
+        f"**Open bets:** {csd(bets)}",
+        f"**Net worth:** {csd(cash + stocks + bets)}",
+        f"**Profit:** {profit:+,.2f} CSD",
+        "",
+        PLAY_MONEY,
     ]
     return "\n".join(lines)[:2000]
+
+
+def kalshi_item(ticker: str, label: str, yes: float, no: float) -> str:
+    return f"- `{ticker}` {label[:120]} (yes {yes:.2f}, no {no:.2f})"
+
+
+def kalshi_list(items: list[str]) -> str:
+    lines = [
+        "## 🎰 Open Kalshi markets",
+        *(items or [KALSHI_NONE]),
+        "A contract pays 1 CSD if it wins. Use `?bet <ticker> yes|no <CSD>`.",
+    ]
+    return "\n".join(lines)[:2000]
+
+
+def bet_too_small(price: float) -> str:
+    return f"🎰 One contract costs {csd(price)}. Bet that amount or more."
+
+
+def bet_no_cash(cost: float, cash: float) -> str:
+    return f"🎰 This bet costs {csd(cost)}. You have {csd(cash)}."
+
+
+def bet_placed(count: int, side: str, ticker: str, price: float, cash: float) -> str:
+    return (
+        f"🎰 You bought {count} {side.upper()} contracts of `{ticker}`"
+        f" at {csd(price)} each. You have {csd(cash)}."
+    )
+
+
+def bet_item(ticker: str, side: str, count: int, price: float, mark: float) -> str:
+    return (
+        f"- `{ticker}` {count} {side.upper()} at {price:.2f}, now {mark:.2f}:"
+        f" {csd(count * mark)}"
+    )
+
+
+def bet_list(name: str, items: list[str]) -> str:
+    lines = [f"## 🎰 Open bets of {name}", *(items or ["- No open bets."])]
+    return "\n".join(lines)[:2000]
+
+
+def bet_result(friend: str, ticker: str, result: str, side: str, payout: float) -> str:
+    if result not in {"yes", "no"}:
+        return f"🎰 `{ticker}` has no result. {friend} gets {csd(payout)} back."
+    if result == side:
+        return f"🎰 `{ticker}` ended {result.upper()}. {friend} wins {csd(payout)}!"
+    return f"🎰 `{ticker}` ended {result.upper()}. The bet of {friend} lost."
 
 
 def sample_messages() -> dict[str, str]:
@@ -686,18 +766,42 @@ def sample_messages() -> dict[str, str]:
         aura_empty=aura_board([]),
         museum_board=museum_board([museum_item(1, "a melon", "<@2>", 9, "2026-11-04")]),
         museum_empty=museum_board([]),
-        market_no_coins=market_no_coins(250.5, 120),
+        market_no_cash=market_no_cash(250.5, 120),
         market_no_shares=market_no_shares(2),
         market_buy=market_trade(":capy:", 3, 101.25, 696.25, sell=False),
         market_sell=market_trade(":capy:", 3, 99.5, 994.75, sell=True),
         market_board=market_board(
+            market_line(INDEX_NAME, "▁▃▅█", 101.5, 0.01),
             [market_line(":capy:", "▁▃▅█", 120.5, 0.123)],
-            [rich_item(1, "<@2>", 1200)],
+            (
+                [market_event(":capy:", 2.5), market_event(":duck:", -0.9)],
+                [rich_item(1, "<@2>", 1200)],
+            ),
         ),
-        market_frame=market_board([], None),
+        market_frame=market_board(market_line(INDEX_NAME, "▄", 100, 0), [], None),
+        market_empty_tail=market_board(
+            market_line(INDEX_NAME, "▄", 100, 0), [], ([], [])
+        ),
         portfolio=portfolio(
-            "Alex", [portfolio_item(":capy:", 3, 101.25)], 696.25, 1000, 0
+            "Alex",
+            [portfolio_item(":capy:", 3, 101.25)],
+            cash=696.25,
+            stocks=303.75,
+            bets=50,
+            profit=50,
         ),
-        portfolio_empty=portfolio("Alex", [], 1000, 1000, 0),
+        portfolio_empty=portfolio("Alex", [], cash=1000, stocks=0, bets=0, profit=0),
+        kalshi_list=kalshi_list(
+            [kalshi_item("KXBTC-25", "Bitcoin above 100k?", 0.42, 0.6)]
+        ),
+        kalshi_none=kalshi_list([]),
+        bet_too_small=bet_too_small(0.42),
+        bet_no_cash=bet_no_cash(420, 100),
+        bet_placed=bet_placed(100, "yes", "KXBTC-25", 0.42, 958),
+        bet_list=bet_list("Alex", [bet_item("KXBTC-25", "yes", 100, 0.42, 0.5)]),
+        bet_list_empty=bet_list("Alex", []),
+        bet_win=bet_result("<@2>", "KXBTC-25", "yes", "yes", 100),
+        bet_loss=bet_result("<@2>", "KXBTC-25", "no", "yes", 0),
+        bet_void=bet_result("<@2>", "KXBTC-25", "void", "yes", 42),
     )
     return samples

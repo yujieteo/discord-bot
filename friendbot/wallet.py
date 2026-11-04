@@ -1,0 +1,55 @@
+import time
+from dataclasses import dataclass
+
+from friendbot.storage import Store, Wallet
+
+START_CSD = 1000.0
+SALARY_YEAR = 200_000.0
+HOUR = 3600
+HOURS_YEAR = 365 * 24
+SALARY_HOUR = SALARY_YEAR / HOURS_YEAR
+
+
+@dataclass(frozen=True)
+class Worth:
+    cash: float
+    stocks: float
+    bets: float
+    earned: float
+
+    @property
+    def total(self) -> float:
+        return round(self.cash + self.stocks + self.bets, 2)
+
+    @property
+    def profit(self) -> float:
+        return round(self.total - self.earned, 2)
+
+
+def now() -> int:
+    return int(time.time())
+
+
+def wallet(store: Store, guild: int, user: int, at: int | None = None) -> Wallet:
+    when = now() if at is None else at
+    return store.wallet(
+        guild, user, when, start=START_CSD, rate=SALARY_HOUR, period=HOUR
+    )
+
+
+def worth(store: Store, guild: int, user: int, at: int | None = None) -> Worth:
+    held = wallet(store, guild, user, at)
+    prices = {e: s.price for e, s in store.market_stocks(guild).items()}
+    stocks = sum(
+        prices[e] * n
+        for e, n in store.market_shares(guild, user).items()
+        if e in prices
+    )
+    bets = sum(b.count * b.mark for b in store.open_bets(guild, user))
+    return Worth(held.cash, round(stocks, 2), round(bets, 2), held.earned)
+
+
+def richest(store: Store, guild: int, limit: int) -> list[tuple[int, float]]:
+    ranked = [(u, worth(store, guild, u).total) for u in store.wallet_users(guild)]
+    ranked.sort(key=lambda r: -r[1])
+    return ranked[:limit]
