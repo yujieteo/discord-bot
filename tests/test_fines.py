@@ -243,3 +243,20 @@ def test_market_records_buys_and_reactions() -> None:
     found = pump_case(store, 1, THIEF, now())
     assert found is not None
     assert found.reactions == 5
+
+
+def test_message_emojis_add_uses_but_not_evidence() -> None:
+    store = market()
+    guild = SimpleNamespace(id=1, emojis=[SimpleNamespace(id=CAPY, name="capy")])
+    cog = Market(cast("commands.Bot", None), store, random.Random(1))
+
+    def send(text: str, *, bot: bool = False) -> None:
+        author = SimpleNamespace(id=THIEF, bot=bot)
+        message = SimpleNamespace(guild=guild, author=author, content=text)
+        asyncio.run(cog.on_message(cast("discord.Message", message)))
+
+    send("<:capy:12> " * 7)
+    send("<:capy:12>", bot=True)
+    send("no emoji")
+    assert store.market_stocks(1)[CAPY].uses == 5
+    assert pump_case(store, 1, THIEF, now()) is None
