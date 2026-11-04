@@ -1,10 +1,12 @@
+from typing import Any
+
 from discord.ext import commands
 
 from friendbot import app
 
 
-def all_commands() -> list[commands.Command[object, ..., object]]:
-    found: list[commands.Command[object, ..., object]] = []
+def all_commands() -> list[commands.Command[Any, ..., Any]]:
+    found: list[commands.Command[Any, ..., Any]] = []
     for name in dir(app):
         cog = getattr(app, name)
         if isinstance(cog, type) and issubclass(cog, commands.Cog):
