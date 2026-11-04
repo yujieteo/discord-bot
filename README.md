@@ -130,6 +130,12 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 - `lint/.goosemarklint` holds the allowed words. `friendbot/lint.py` ignores the document rules (`MD*`, bold labels, heading emoji) that do not fit a Discord message.
 - The bot limits replies from the model to Discord Markdown. `friendbot/discord_md.py` turns tables into lists and removes HTML, images, horizontal rules and footnotes.
 
+## Kokoro speech runtime
+
+[Shared desktop CPU worker](docs/kokoro-worker.md) documents the isolated
+installation, persistent synthesis protocol and measured cold/warm timings.
+This runtime does not yet change bot replies or post audio to Discord.
+
 ## Setup notes
 
 - Enable the **Message Content Intent** and the **Server Members Intent** in the developer portal: Bot, Privileged Gateway Intents. The emoji market uses the reaction and emoji intents. They are in the default intents and need no portal setting. Kalshi bets need outbound HTTPS to `api.elections.kalshi.com`.
