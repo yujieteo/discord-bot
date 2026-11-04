@@ -1,8 +1,9 @@
 import asyncio
 import random
 
-from friendbot.ask import Ask, LlmError
+from friendbot.ask import DEADPAN, Ask, LlmError
 from friendbot.duels import (
+    LOSER_PROMPT,
     LOSER_TEMPERATURE,
     POISON_DAMAGE,
     POISON_TURNS,
@@ -210,8 +211,9 @@ class FakeAsk(Ask):
 def test_loser_line_uses_model_first_sentence() -> None:
     ask = FakeAsk(["Alex is now a cloud of soup. More text here."])
     line = asyncio.run(LoserLine(ask, random.Random(1))("Alex"))
-    assert line == "🦫 Alex is now a cloud of soup."
+    assert line == "🦫 alex is now a cloud of soup."
     assert ask.calls == [(60, LOSER_TEMPERATURE, 2)]
+    assert DEADPAN in LOSER_PROMPT
 
 
 def test_loser_line_falls_back_when_model_is_down() -> None:

@@ -35,6 +35,18 @@ def test_parse_report_keeps_ste_and_drops_document_rules() -> None:
     assert found[0].column == 31
 
 
+def test_markdown_only_keeps_markdown_faults_and_drops_ste() -> None:
+    output = (
+        "m.md:1:1: MD041: first line is not a level 1 heading: x\n"
+        "m.md:1:9: ste-contraction: x\n"
+        "m.md:1:20: llm-hedge: x\n"
+        "m.md:2:1: MD018: no space after the hash of a heading: x\n"
+        "m.md:3:1: MD056: table row has 3 cells, the header has 2: x\n"
+    )
+    found = parse_report(output, markdown_only=True).findings
+    assert [f.rule for f in found] == ["MD018", "MD056"]
+
+
 def test_fewer_errors_wins_and_ties_keep_the_first() -> None:
     assert choose_text("a", report(2), "b", report(1)) == "b"
     assert choose_text("a", report(1), "b", report(2)) == "a"

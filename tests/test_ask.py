@@ -11,6 +11,7 @@ from friendbot.ask import (
     PERSONA,
     LlmError,
     build_messages,
+    chill,
     cut_reply,
     request_reply,
     strip_command,
@@ -39,6 +40,13 @@ def test_build_messages_keeps_last_turns() -> None:
     messages = build_messages(chain)
     assert len(messages) == MAX_CHAIN + 1
     assert messages[-1]["content"] == "9"
+
+
+def test_chill_lowercases_but_keeps_shouts_code_and_links() -> None:
+    text = "Bro, Sam is GUILTY. I have 5 HP. Use `?giveCapy` at <@12> https://X.com/A"
+    assert chill(text) == (
+        "bro, sam is GUILTY. i have 5 HP. use `?giveCapy` at <@12> https://X.com/A"
+    )
 
 
 def test_strip_command() -> None:

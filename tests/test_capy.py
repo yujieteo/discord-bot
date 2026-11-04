@@ -351,7 +351,7 @@ def test_judge_retries_once_then_neutral(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(capy_module, "polish", no_polish)
     good = "SCORE: 9\nFOOD: YES\nWISH: YES\nREACTION: Nom nom."
     judged = asyncio.run(stub_capy(["bad", good]).judge("melon", "a melon"))
-    assert judged == GiftJudgement(9, food=True, wish=True, reaction="Nom nom.")
+    assert judged == GiftJudgement(9, food=True, wish=True, reaction="nom nom.")
     neutral = asyncio.run(stub_capy(["bad", "worse"]).judge("melon", "x"))
     assert neutral.score == caprules.NEUTRAL_SCORE
     assert not neutral.wish
@@ -376,6 +376,24 @@ def test_apply_gift_wish_and_level_up() -> None:
     assert state.xp == caprules.LEVEL_XP[15]
 
 
+def test_deep_loss_adds_a_deadpan_line() -> None:
+    capy = stub_capy([])
+    now = int(time.time())
+    capy.store.capy_state(1, now)
+    capy.store.capy_event(1, CapyEvent(2, "gift", "cake", 200), now)
+    seed = next(
+        s
+        for s in range(1000)
+        if -200
+        < caprules.gift_hp(0, food=False, wish=False, number=15, rng=random.Random(s))
+        <= -caprules.DEEP_HP
+    )
+    capy.rng = random.Random(seed)
+    rock = GiftJudgement(0, food=False, wish=False, reaction="no.")
+    text = capy.apply_gift(1, 7, "a rock", rock, 10).frames[-1]
+    assert any(messages.deep_loss(t) in text for t in messages.DEEP_LOSS_LINES)
+
+
 def test_apply_gift_faint_and_asleep() -> None:
     capy = stub_capy([])
     now = int(time.time())
@@ -392,7 +410,7 @@ def test_apply_gift_faint_and_asleep() -> None:
     text = capy.apply_gift(1, 7, "a rock", rock, 10).frames[-1]
     assert "💀" in text
     assert "<@7>" in text
-    assert "Capy kills of <@7>: 1." in text
+    assert "capy kills of <@7>: 1." in text
     melon = GiftJudgement(9, food=True, wish=False, reaction="Nom.")
     asleep = capy.apply_gift(1, 8, "a melon", melon, 10).frames
     assert asleep == [messages.capy_asleep(60)]

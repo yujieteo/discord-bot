@@ -9,7 +9,7 @@ import discord
 import pytest
 
 from friendbot import messages
-from friendbot.ask import Ask, LlmError
+from friendbot.ask import DEADPAN, Ask, LlmError
 from friendbot.caprules import CHAT_GAP, chat_due, diary_slot
 from friendbot.capy import Capy
 from friendbot.storage import NEGLECT_NEWS, Store
@@ -107,9 +107,10 @@ def test_last_words_give_the_gift_and_the_giver() -> None:
     ask = FakeAsk(["The rock was honest with me. Goodbye."])
     voice = Voice(ask, random.Random(1))
     words = asyncio.run(voice.last_words("a rock", "Sam", messages.LAST_WORDS))
-    assert words == "The rock was honest with me."
+    assert words == "the rock was honest with me."
     assert '"a rock"' in ask.prompts[0]
     assert "Sam" in ask.prompts[0]
+    assert DEADPAN in ask.prompts[0]
 
 
 def test_diary_slot_is_from_10_to_22() -> None:
@@ -160,7 +161,7 @@ def test_diary_posts_once_and_survives_restart(
     asyncio.run(restarted.send_diaries(due, when))
     asyncio.run(restarted.send_diaries(due + 300, when))
     assert channel.sent == [
-        messages.diary_entry(DAY, "Sam gave me a rock. I do not know why. I keep it.")
+        messages.diary_entry(DAY, "sam gave me a rock. i do not know why. i keep it.")
     ]
     assert "Old news" not in ask.prompts[0]
     assert "a rock" in ask.prompts[0]
@@ -224,7 +225,7 @@ def test_chat_answer_is_rare_and_skips_commands(
 
     assert say(FakeMessage("?ask hi")) == []
     assert say(FakeMessage("hi", bot=True)) == []
-    assert say(FakeMessage("what is soup")) == ["🦫 The soup has a plan."]
+    assert say(FakeMessage("what is soup")) == ["🦫 the soup has a plan."]
     assert say(FakeMessage("what is soup")) == []
     assert '"what is soup"' in ask.prompts[0]
 

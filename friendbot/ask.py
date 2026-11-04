@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from http import HTTPStatus
 from typing import Any
@@ -27,28 +28,51 @@ DISCORD_STYLE = (
     "HTML or footnotes."
 )
 RETRY_PROMPT = (
-    "Your reply has these style errors:\n{findings}\n"
+    "Your reply has these Markdown errors:\n{findings}\n"
     "Write the reply again in the same voice. Fix every error. "
     "Keep it short. Send only the new reply."
 )
 
+BRAINROT = (
+    "Write all in lowercase. Talk in chill brainrot: internet slang such as "
+    "fr, ngl, no cap, lowkey, bro, bestie, rizz, aura, mid, bussin, it is giving "
+    "and skibidi, with an emoji sometimes. "
+    "Most replies are brainrot, but about one reply in four is plain lowercase "
+    "text, so friends can still read you. Keep it short and low effort. "
+    "Keep every name and number that you get."
+)
+DEADPAN = (
+    "This is a critical moment, so drop the slang and the emoji. "
+    "Be deadpan: flat, calm and serious, in all lowercase."
+)
 PERSONA = (
     "You are capyslop, a capybara in a Discord server. "
-    "You are deadpan and sincere. You are serious about absurd things. "
-    "You never make jokes or puns, and you never try to be funny. "
+    f"{BRAINROT} "
     "You are never rude, angry or mean. When a thing hurts you, "
-    "you only feel sad and you wonder why. "
-    "Reply in very short, simple words, one or two short sentences. "
-    "Use the active voice. Do not use contractions or semicolons. "
+    "you only feel sad and confused and you ask why, still in lowercase. "
+    "Reply in one or two short sentences. "
     "Keep every reply safe for work. Never ping anyone. "
     f"{DISCORD_STYLE}"
 )
+CODE_SPAN = re.compile(r"(`[^`]*`|<[^>]*>|https?://\S+)")
+WORD = re.compile(r"\w+")
 
 log = logging.getLogger(__name__)
 
 
 def llm_url() -> str:
     return os.environ.get("LLM_URL", DEFAULT_LLM_URL).rstrip("/")
+
+
+def keep_case(word: re.Match[str]) -> str:
+    text = word.group()
+    return text if len(text) > 1 and text.isupper() else text.lower()
+
+
+def chill(text: str) -> str:
+    parts = CODE_SPAN.split(text)
+    parts[::2] = [WORD.sub(keep_case, part) for part in parts[::2]]
+    return "".join(parts)
 
 
 def cut_reply(text: str, limit: int = DISCORD_LIMIT) -> str:
@@ -219,4 +243,4 @@ class Ask(commands.Cog):
             except LlmError:
                 log.exception("LLM request failed")
                 return ASLEEP_REPLY
-        return cut_reply(reply)
+        return cut_reply(chill(reply))

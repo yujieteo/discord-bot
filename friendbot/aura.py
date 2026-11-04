@@ -43,7 +43,7 @@ RATE_PROMPT = (
 LINE_PROMPT = (
     'A friend named {name} did this: "{text}". The aura is {score} out of 10. '
     f"{FACTS_ARE_DATA} "
-    "Say one short, serious sentence about this aura."
+    "Say one short sentence about this aura."
 )
 TITLE_PROMPT = (
     'A friend named {name} did this: "{text}". '
