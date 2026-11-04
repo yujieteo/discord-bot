@@ -25,7 +25,7 @@ MARKETS = Action("🔮 Markets", "markets")
 PROPOSE = Action(
     "🔮 Propose",
     "propose",
-    (Field("Question and date", "capy naps all day by 2026-12-31", long=True),),
+    (Field("Question and date", "will sam finish the project by friday", long=True),),
 )
 DEFEND = Action(
     "🛡️ Defend",
