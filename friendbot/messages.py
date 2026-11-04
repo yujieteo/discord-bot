@@ -131,7 +131,7 @@ TITLE_WORDS = (
     ("Damp", "Warm", "Hidden", "Ancient", "Ever-Wet"),
     ("Throne", "Bath", "Swamp", "Carrot", "Hat"),
 )
-MUSEUM_EMPTY = "The museum has no gifts yet. Use `?givecapy <gift>`."
+MUSEUM_EMPTY = "The museum has no gifts yet."
 BEGS = (
     "capy is hungry. capy now looks at the grass in a new way.",
     "*stares at you from the hot spring.* capy is not asking for food. capy is asking.",
@@ -213,7 +213,7 @@ def case_open(name: str) -> str:
 def court_open(defendant: str, accuser: str, claim: str, fee: float) -> str:
     return (
         f"## ⚖️ Court is open\n{defendant}, answer in 10 minutes."
-        f" Use `?defend <one sentence>`.\n**Claim by {accuser}:** {claim}"
+        f"\n**Claim by {accuser}:** {claim}"
         f"\n🧾 *capy puts on a tiny wig.* lawyer's fee: {accuser}"
         f" pays {fee:,.2f} CSD to capy. capy keeps it."
     )
@@ -488,13 +488,11 @@ def guess_loss(secret: int) -> str:
 
 
 def beg(line: str, hp: int, max_hp: int) -> str:
-    return (
-        f"🥺 {line}\n❤️ {hp_bar(hp, max_hp)} {hp}/{max_hp} HP. Use `?givecapy <gift>`."
-    )
+    return f"🥺 {line}\n❤️ {hp_bar(hp, max_hp)} {hp}/{max_hp} HP"
 
 
 def capy_wants(wish: str) -> str:
-    return f"🌟 Capy wants {wish}. Use `?givecapy` to give it."
+    return f"🌟 Capy wants {wish}."
 
 
 def capy_line(name: str, number: int, hp: int, max_hp: int, mood: str) -> str:
@@ -535,7 +533,6 @@ def capy_board(  # noqa: PLR0913
     lines.extend(top or [f"- {NONE_YET}"])
     lines.append("💀 **Top killers:**")
     lines.extend(killers or [f"- {NONE_YET}"])
-    lines.append("Use `?givecapy <gift>` and `?play`.")
     return "\n".join(lines)[:2000]
 
 
@@ -572,7 +569,7 @@ def aura_item(holder: str, title: str, score: int, description: str) -> str:
 
 def aura_board(items: list[str]) -> str:
     lines = ["## 👑 Aura titles", *(items or [f"- {NONE_YET}"])]
-    lines.append("Use `?aura <friend> <what they did>`.")
+    lines.append("-# Use `?aura <friend> <what they did>`.")
     return "\n".join(lines)[:2000]
 
 
@@ -713,7 +710,6 @@ def ipo_opened(emoji: str, shares: int, minutes: int) -> str:
         f"🔔 *rings a small bell at the hot spring* new emoji {emoji}."
         f" its IPO is open for {minutes} minutes, with {shares} shares."
         " the highest bids win, and each winner pays the lowest winning price."
-        " Use `?bid <emoji> <price> <count>`."
     )
 
 
@@ -752,7 +748,7 @@ def rich_item(rank: int, friend: str, total: float) -> str:
 def forbes_board(items: list[str]) -> str:
     head = [
         "## 💰 CSD Forbes 100",
-        "The 10 richest friends of this server (net worth).",
+        "-# The 100 richest friends of this server, by net worth.",
     ]
     return "\n".join([*head, *(items or [NONE_YET])])
 
@@ -766,9 +762,6 @@ def market_board(
         events, rich = tail
         text += ["**Pumps and rug pulls (24 h)**", *(events or [NONE_YET])]
         text += ["**Richest friends (net worth)**", *(rich or [NONE_YET])]
-        text.append(
-            "Use `?buy <emoji|index> <count>` and `?sell <emoji|index> <count>`."
-        )
     return "\n".join(text)[:2000]
 
 
@@ -806,8 +799,7 @@ def portfolio(  # noqa: PLR0913
         f"- **Open bets:** {csd(bets)}",
         f"- **Net worth:** {csd(cash + stocks + shorts + bids + bets)}",
         f"- **Profit:** {profit:+,.2f} CSD",
-        "",
-        PLAY_MONEY,
+        f"-# {PLAY_MONEY}",
     ]
     return "\n".join(lines)[:2000]
 
@@ -820,7 +812,7 @@ def kalshi_list(items: list[str]) -> str:
     lines = [
         "## 🎰 Open Kalshi markets",
         *(items or [KALSHI_NONE]),
-        "A contract pays 1 CSD if it wins. Use `?bet <ticker> yes|no <CSD>`.",
+        "-# A contract pays 1 CSD if it wins.",
     ]
     return "\n".join(lines)[:2000]
 
@@ -876,13 +868,15 @@ TRADE_USAGE = (
 )
 PREDICT_UNKNOWN = "🔮 This server has no open market with this id. Use `?markets`."
 PREDICT_OWN = "🔮 You proposed this market, so you cannot trade it."
-PREDICT_NONE = "- No open markets. Use `?propose <question> by <date>`."
+PREDICT_NONE = "- No open markets."
 PROPOSE_USAGE = (
     "🔮 Use `?propose <question> by <date>`. The date is `today`, `tomorrow`,"
     " a day name or a date such as 2026-12-31. The question has 1-200 characters."
     " Example: `?propose will sam finish the project by friday`."
 )
 PROPOSE_PAST = "🔮 This date is in the past. Pick today or a later date."
+SERVER_MARKETS = "**Server markets**"
+PICK_MARKET = "Pick a market to trade"
 NO_MARKET_CASE = "⚖️ No market case is open in this server."
 FUTURE_FAINT = "capy faints in the next 24 h"
 A_FRIEND = "a friend"
@@ -900,7 +894,7 @@ def predict_no_cash(cost: float, cash: float) -> str:
 def predict_item(market: int, question: str, yes: float, no: float, closes: int) -> str:
     return (
         f"- `#{market}` {question[:200]} (yes {yes:.2f}, no {no:.2f}),"
-        f" closes <t:{closes}:f>"
+        f" closes <t:{closes}:R>"
     )
 
 
@@ -908,7 +902,7 @@ def predict_list(items: list[str]) -> str:
     lines = [
         "## 🔮 Server markets",
         *(items or [PREDICT_NONE]),
-        "A winning share pays 1 CSD. Use `?trade <id> yes|no <CSD>`.",
+        "-# A winning share pays 1 CSD.",
     ]
     return "\n".join(lines)[:2000]
 
@@ -917,7 +911,6 @@ def futures_open(items: list[str]) -> str:
     lines = [
         "🔮 *wades into the hot spring with a clipboard* new capy futures today.",
         *items,
-        "Use `?trade <id> yes|no <CSD>`.",
     ]
     return "\n".join(lines)[:2000]
 
@@ -969,7 +962,7 @@ def position_item(
 
 
 def position_list(items: list[str]) -> str:
-    return "\n".join(["**Server markets**", *(items or ["- No open shares."])])
+    return "\n".join([SERVER_MARKETS, *(items or ["- No open shares."])])
 
 
 def predict_result(

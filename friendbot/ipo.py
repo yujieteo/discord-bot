@@ -1,11 +1,12 @@
 import logging
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import discord
 from discord.ext import commands, tasks
 
-from friendbot import messages
+from friendbot import menus, messages, ui
 from friendbot.limits import can_post
 from friendbot.market import MIN_PRICE, START_PRICE, find_emoji, parse_count
 from friendbot.storage import Bid, Ipo, Store
@@ -100,12 +101,15 @@ class Ipos(commands.Cog):
     async def cog_unload(self) -> None:
         self.ipo_loop.cancel()
 
-    async def post(self, guild: discord.Guild, text: str) -> None:
+    async def post(
+        self, guild: discord.Guild, text: str, actions: Sequence[ui.Action] = ()
+    ) -> None:
         channel = news_channel(self.store, guild)
         if channel is None:
             return
+        view = ui.card(text, ui.MARKET, actions=actions)
         try:
-            await channel.send(text)
+            view.message = await channel.send(view=view)
         except discord.HTTPException:
             log.exception("IPO post failed")
 
@@ -122,7 +126,7 @@ class Ipos(commands.Cog):
                 continue
             self.store.ipo_open(Ipo(guild.id, emoji.id, now() + IPO_SECONDS))
             text = messages.ipo_opened(str(emoji), IPO_SHARES, IPO_SECONDS // 60)
-            await self.post(guild, text)
+            await self.post(guild, text, [menus.bid(str(emoji))])
 
     @tasks.loop(minutes=LOOP_MINUTES)
     async def ipo_loop(self) -> None:
@@ -163,18 +167,25 @@ class Ipos(commands.Cog):
         value = parse_price(price)
         number = parse_count(count)
         if found is None or value is None or number is None or number > IPO_SHARES:
-            await ctx.reply(messages.BID_USAGE, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.BID_USAGE, ui.MARKET), allowed_mentions=none
+            )
             return
         ipos = self.store.ipos(guild.id)
         ipo = next((i for i in ipos if i.emoji == found.id), None)
         if ipo is None or ipo.ends <= now():
-            await ctx.reply(messages.IPO_NONE, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.IPO_NONE, ui.MARKET), allowed_mentions=none
+            )
             return
         done = place_bid(self.store, ipo, ctx.author.id, price=value, count=number)
         if isinstance(done, str):
-            await ctx.reply(done, allowed_mentions=none)
+            await ctx.reply(view=ui.card(done, ui.MARKET), allowed_mentions=none)
             return
         self.store.market_set_channel(guild.id, ctx.channel.id)
         await ctx.reply(
-            messages.bid_placed(str(found), number, value, done), allowed_mentions=none
+            view=ui.card(
+                messages.bid_placed(str(found), number, value, done), ui.MARKET
+            ),
+            allowed_mentions=none,
         )

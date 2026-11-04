@@ -30,6 +30,7 @@ from friendbot.predict import (
 )
 from friendbot.storage import CapyEvent, Prediction, Store
 from friendbot.wallet import START_CSD, wallet, worth
+from tests.said import said
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -172,8 +173,8 @@ class Channel(discord.abc.Messageable):
         self.id = 50
         self.sent: list[str] = []
 
-        async def send(content: str) -> None:
-            self.sent.append(content)
+        async def send(content: str | None = None, **kw: object) -> None:
+            self.sent.append(said(content, kw.get("view")))
 
         monkeypatch.setattr(self, "send", send)
 
@@ -207,8 +208,8 @@ class Ctx:
 
         self.message = SimpleNamespace(add_reaction=react)
 
-    async def reply(self, text: str, **_: Any) -> None:  # noqa: ANN401
-        self.replies.append(text)
+    async def reply(self, text: str | None = None, **kw: Any) -> None:  # noqa: ANN401
+        self.replies.append(said(text, kw.get("view")))
 
 
 def make_cog(

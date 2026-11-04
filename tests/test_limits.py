@@ -168,7 +168,7 @@ def test_every_prefix_command_is_silent_in_a_blocked_channel(
         assert ran == ([] if number == OTHER else names)
 
 
-POSTS = {"send", "reply", "send_message"}
+POSTS = {"send", "reply", "send_message", "edit_message", "send_modal"}
 GATES = {"can_post", "news_channel", "get_channel"}
 
 

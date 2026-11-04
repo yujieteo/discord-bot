@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord.ext import commands
 
-from friendbot import messages
+from friendbot import menus, messages, ui
 from friendbot.about import About
 from friendbot.ask import Ask
 from friendbot.aura import Aura
@@ -107,8 +107,13 @@ class FriendBot(commands.Bot):
         self, ctx: commands.Context[Any], error: commands.CommandError
     ) -> None:
         reply = error_reply(error)
+        command = ctx.command
         if reply:
-            await ctx.send(reply)
+            actions = (
+                [] if command is None else [menus.help_for(command.qualified_name)]
+            )
+            view = ui.card(reply, ui.colour_of(command), actions=actions)
+            await ui.show(ctx, view, reply=False)
 
 
 def build_bot() -> FriendBot:
@@ -118,6 +123,6 @@ def build_bot() -> FriendBot:
     async def ping(interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
             return
-        await interaction.response.send_message("pong")
+        await interaction.response.send_message(view=ui.card("pong", ui.OTHER))
 
     return bot

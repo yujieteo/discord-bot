@@ -10,7 +10,7 @@ import aiohttp
 import discord
 from discord.ext import commands, tasks
 
-from friendbot import messages
+from friendbot import menus, messages, ui
 from friendbot.storage import Bet, Store
 from friendbot.wallet import wallet
 
@@ -260,7 +260,7 @@ class Bets(commands.Cog):
                 f"<@{bet.user}>", bet.ticker, market.result, bet.side, payout
             )
             try:
-                await channel.send(text)
+                await channel.send(view=ui.card(text, ui.BETS))
             except discord.HTTPException:
                 log.exception("Bet result post failed")
 
@@ -277,18 +277,29 @@ class Bets(commands.Cog):
     ) -> None:
         none = discord.AllowedMentions.none()
         if not words.strip():
-            await ctx.reply(messages.KALSHI_USAGE, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.KALSHI_USAGE, ui.BETS), allowed_mentions=none
+            )
             return
         try:
             found = await self.api.search(words)
         except KalshiDownError:
-            await ctx.reply(messages.KALSHI_DOWN, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.KALSHI_DOWN, ui.BETS), allowed_mentions=none
+            )
             return
         items = [
             messages.kalshi_item(m.ticker, m.label, m.ask("yes"), m.ask("no"))
             for m in found
         ]
-        await ctx.reply(messages.kalshi_list(items), allowed_mentions=none)
+        view = ui.paged(
+            messages.kalshi_list,
+            items,
+            ui.BETS,
+            choices=[menus.bet(m.ticker, m.label) for m in found],
+            pick=messages.PICK_MARKET,
+        )
+        await ui.show(ctx, view)
 
     @commands.command(
         help="Bet play CSD on a Kalshi market: ?bet <ticker> yes|no <CSD>."
@@ -308,15 +319,21 @@ class Bets(commands.Cog):
             return
         ticker = ticker.upper()
         if not TICKER.fullmatch(ticker) or side.lower() not in SIDES or value is None:
-            await ctx.reply(messages.BET_USAGE, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.BET_USAGE, ui.BETS), allowed_mentions=none
+            )
             return
         try:
             market = await self.api.market(ticker)
         except KalshiDownError:
-            await ctx.reply(messages.KALSHI_DOWN, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.KALSHI_DOWN, ui.BETS), allowed_mentions=none
+            )
             return
         if market is None:
-            await ctx.reply(messages.BET_UNKNOWN, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.BET_UNKNOWN, ui.BETS), allowed_mentions=none
+            )
             return
         done = place_bet(
             self.store,
@@ -328,11 +345,11 @@ class Bets(commands.Cog):
             amount=value,
         )
         if isinstance(done, str):
-            await ctx.reply(done, allowed_mentions=none)
+            await ctx.reply(view=ui.card(done, ui.BETS), allowed_mentions=none)
             return
         cash = wallet(self.store, guild.id, ctx.author.id).cash
         text = messages.bet_placed(done.count, done.side, done.ticker, done.price, cash)
-        await ctx.reply(text, allowed_mentions=none)
+        await ctx.reply(view=ui.card(text, ui.BETS), allowed_mentions=none)
 
     @commands.command(help="Show the open Kalshi and server market bets of a friend.")
     @commands.guild_only()
@@ -345,13 +362,20 @@ class Bets(commands.Cog):
             return
         who = friend or ctx.author
         if who.bot:
-            await ctx.reply(messages.MARKET_BOT, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.MARKET_BOT, ui.BETS), allowed_mentions=none
+            )
             return
         items = [
             messages.bet_item(b.ticker, b.side, b.count, b.price, b.mark)
             for b in self.store.open_bets(guild.id, who.id)
         ]
-        text = messages.bet_list(who.display_name, items)
-        if self.positions is not None:
-            text += "\n" + messages.position_list(self.positions(guild.id, who.id))
-        await ctx.reply(text[:2000], allowed_mentions=none)
+        positions = [] if self.positions is None else self.positions(guild.id, who.id)
+        if positions:
+            items += [messages.SERVER_MARKETS, *positions]
+
+        def render(chunk: list[str]) -> str:
+            return messages.bet_list(who.display_name, chunk)
+
+        actions = [menus.MARKETS, menus.portfolio(who.id)]
+        await ui.show(ctx, ui.paged(render, items, ui.BETS, actions=actions))

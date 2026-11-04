@@ -10,6 +10,7 @@ from friendbot.ask import Ask, LlmError
 from friendbot.capy import Capy, dream_frames
 from friendbot.storage import CapyEvent, Dream, Store
 from friendbot.voice import DREAM_TEMPERATURE
+from tests.said import said
 
 if TYPE_CHECKING:
     from discord.ext import commands
@@ -57,8 +58,8 @@ class FakeMessage:
         self.log = log
         log.append(text)
 
-    async def edit(self, *, content: str, **_: object) -> None:
-        self.log.append(content)
+    async def edit(self, *, content: str | None = None, **kw: object) -> None:
+        self.log.append(said(content, kw.get("view")))
 
 
 class FakeContext:
@@ -66,8 +67,8 @@ class FakeContext:
         self.guild = SimpleNamespace(id=1)
         self.sent: list[str] = []
 
-    async def reply(self, text: str, **_: object) -> FakeMessage:
-        return FakeMessage(self.sent, text)
+    async def reply(self, text: str | None = None, **kw: object) -> FakeMessage:
+        return FakeMessage(self.sent, said(text, kw.get("view")))
 
 
 def killed_store(path: Path | str, faint: int = FAINT) -> Store:

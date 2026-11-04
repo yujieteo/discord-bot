@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
-from friendbot import messages
+from friendbot import messages, ui
 from friendbot.market import (
     INDEX_ID,
     MAX_PRICE,
@@ -32,6 +32,7 @@ from friendbot.market import (
 )
 from friendbot.storage import Store
 from friendbot.wallet import HOUR, SALARY_HOUR, START_CSD, richest, wallet, worth
+from tests.said import said
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -278,8 +279,8 @@ class Ctx:
         self.channel = SimpleNamespace(id=55)
         self.replies: list[str] = []
 
-    async def reply(self, text: str, **_: Any) -> None:  # noqa: ANN401
-        self.replies.append(text)
+    async def reply(self, text: str | None = None, **kw: Any) -> None:  # noqa: ANN401
+        self.replies.append(said(text, kw.get("view")))
 
 
 def run_command(cog: Market, name: str, ctx: Ctx, *args: Any) -> None:  # noqa: ANN401
@@ -333,3 +334,23 @@ def test_forbes_lists_the_10_richest_by_net_worth() -> None:
         Market(cast("commands.Bot", None), small, random.Random(1)), "forbes", ctx
     )
     assert len(ctx.replies[-1].split("\n")) == 3
+
+
+def test_forbes_pages_show_the_next_ten() -> None:
+    store = Store(":memory:")
+    cog = Market(cast("commands.Bot", None), store, random.Random(1))
+    for user in range(12):
+        wallet(store, 1, user, 0)
+        store.set_cash(1, user, 100.0 * (user + 1))
+    pages: list[list[str]] = []
+
+    async def reply(*_: object, **kw: object) -> None:
+        view = kw["view"]
+        assert isinstance(view, ui.Card)
+        pages.extend(p.split("\n") for p in view.pages)
+
+    ctx = Ctx(7)
+    ctx.reply = reply  # pyright: ignore[reportAttributeAccessIssue]
+    run_command(cog, "forbes", ctx)
+    assert len(pages) == 2
+    assert [line.split(":")[0] for line in pages[1][2:]] == ["11. <@1>", "12. <@0>"]

@@ -10,7 +10,7 @@ import discord
 import psutil
 from discord.ext import commands
 
-from friendbot import messages
+from friendbot import messages, ui
 from friendbot.ask import llm_url
 
 START = time.monotonic()
@@ -149,4 +149,4 @@ class About(commands.Cog):
         if read is not None and guild is not None:
             capy = safe(lambda: read(guild.id))
         text = await about_message(self.bot, self.version, self.url, capy)
-        await ctx.send(text, suppress_embeds=True)
+        await ctx.send(view=ui.card(text, ui.OTHER), suppress_embeds=True)

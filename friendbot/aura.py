@@ -9,7 +9,7 @@ from statistics import NormalDist
 import discord
 from discord.ext import commands
 
-from friendbot import messages
+from friendbot import messages, ui
 from friendbot.ask import Ask, LlmError
 from friendbot.court import THINK_PATTERN
 from friendbot.duels import Sleep, play_frames
@@ -162,17 +162,21 @@ class Aura(commands.Cog):
         none = discord.AllowedMentions.none()
         text = " ".join(description.split())[:MAX_DESCRIPTION]
         if friend is None or friend.bot or not text or ctx.guild is None:
-            await ctx.reply(messages.AURA_USAGE, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.AURA_USAGE, ui.FRIENDS), allowed_mentions=none
+            )
             return
         async with ctx.typing():
             frames = await self.measure(ctx.guild.id, friend, text)
         holder: list[discord.Message] = []
 
         async def post(body: str) -> None:
-            holder.append(await ctx.reply(body, allowed_mentions=none))
+            holder.append(
+                await ctx.reply(view=ui.card(body, ui.FRIENDS), allowed_mentions=none)
+            )
 
         async def edit(body: str) -> None:
-            await holder[0].edit(content=body, allowed_mentions=none)
+            await holder[0].edit(view=ui.card(body, ui.FRIENDS), allowed_mentions=none)
 
         try:
             await play_frames(frames, post, edit, self.sleep, REVEAL_SECONDS)
@@ -189,5 +193,6 @@ class Aura(commands.Cog):
             for t in self.store.aura_board(ctx.guild.id, BOARD_SIZE)
         ]
         await ctx.send(
-            messages.aura_board(items), allowed_mentions=discord.AllowedMentions.none()
+            view=ui.card(messages.aura_board(items), ui.FRIENDS),
+            allowed_mentions=discord.AllowedMentions.none(),
         )

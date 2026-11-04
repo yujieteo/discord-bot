@@ -4,6 +4,9 @@ from typing import Any
 
 from discord.ext import commands
 
+from friendbot.ui import OTHER as OTHER_COLOUR
+from friendbot.ui import Card, colour_of, show
+
 TOPICS: dict[str, tuple[str, ...]] = {
     "🦫 Capy": ("capy", "givecapy", "play", "wants", "museum"),
     "📈 Market": (
@@ -21,7 +24,8 @@ TOPICS: dict[str, tuple[str, ...]] = {
     "⚔️ Friends": ("duel", "aura", "auraboard", "award", "unaward", "profile"),
 }
 OTHER = "💬 Other"
-FOOTER = "Type `?help <command>` to see the full help for one command."
+OVERVIEW = "📖 All commands"
+FOOTER = "-# Pick a topic below for the full help, or type `?help <command>`."
 SENTENCE = re.compile(r"(?<=[.!?])\s")
 USAGE = re.compile(r":\s*\?.*$")
 
@@ -32,19 +36,41 @@ def summary(command: commands.Command[Any, ..., Any]) -> str:
     return USAGE.sub(".", first).rstrip(".") + "."
 
 
-def overview(found: list[commands.Command[Any, ..., Any]], description: str) -> str:
+def grouped(
+    found: list[commands.Command[Any, ..., Any]],
+) -> dict[str, list[commands.Command[Any, ..., Any]]]:
     by_name = {c.name: c for c in found}
     groups: dict[str, list[commands.Command[Any, ..., Any]]] = {}
     for topic, names in TOPICS.items():
         groups[topic] = [by_name.pop(n) for n in names if n in by_name]
     groups[OTHER] = sorted(by_name.values(), key=lambda c: c.name)
+    return {t: items for t, items in groups.items() if items}
+
+
+def overview(found: list[commands.Command[Any, ..., Any]], description: str) -> str:
     blocks = [description]
-    for topic, items in groups.items():
-        if items:
-            lines = [f"`?{c.name}` {summary(c)}" for c in items]
-            blocks.append("\n".join([f"**{topic}**", *lines]))
+    for topic, items in grouped(found).items():
+        lines = [f"`?{c.name}` {summary(c)}" for c in items]
+        blocks.append("\n".join([f"**{topic}**", *lines]))
     blocks.append(FOOTER)
     return "\n\n".join(blocks)
+
+
+def topic_page(topic: str, items: list[commands.Command[Any, ..., Any]]) -> str:
+    return "\n\n".join([f"## {topic}", *map(detail, items)])
+
+
+def help_card(found: list[commands.Command[Any, ..., Any]], description: str) -> Card:
+    groups = grouped(found)
+    pages = [overview(found, description)]
+    pages += [topic_page(t, items) for t, items in groups.items()]
+    colours = [OTHER_COLOUR, *(colour_of(items[0]) for items in groups.values())]
+    return Card(
+        pages,
+        OTHER_COLOUR,
+        topics=[OVERVIEW, *groups],
+        colours=colours,
+    )
 
 
 def detail(command: commands.Command[Any, ..., Any]) -> str:
@@ -68,8 +94,9 @@ class Help(commands.HelpCommand):
         found = await self.filter_commands(
             [c for cs in mapping.values() for c in cs], sort=True
         )
-        await ctx.send(overview(found, ctx.bot.description))
+        await show(ctx, help_card(found, ctx.bot.description), reply=False)
 
     async def send_command_help(self, command: commands.Command[Any, ..., Any]) -> None:
         ctx = self.context
-        await ctx.send(detail(command))
+        view = Card([detail(command)], colour_of(command))
+        await show(ctx, view, reply=False)

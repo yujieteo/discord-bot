@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import discord
 from discord.ext import commands
 
-from friendbot import messages
+from friendbot import messages, ui
 from friendbot.market import START_PRICE, find_stock, in_ipo, names_of, parse_count
 from friendbot.storage import Short, Stock, Store
 from friendbot.wallet import wallet
@@ -137,7 +137,7 @@ class Shorts(commands.Cog):
                 call.payout,
             )
             try:
-                await channel.send(text)
+                await channel.send(view=ui.card(text, ui.MARKET))
             except discord.HTTPException:
                 log.exception("Margin call post failed")
                 continue
@@ -158,10 +158,14 @@ class Shorts(commands.Cog):
         found = find_stock(guild, emoji)
         number = parse_count(count)
         if found is None or number is None:
-            await ctx.reply(messages.SHORT_USAGE, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.SHORT_USAGE, ui.MARKET), allowed_mentions=none
+            )
             return
         if in_ipo(self.store, guild.id, found[0]):
-            await ctx.reply(messages.MARKET_IPO, allowed_mentions=none)
+            await ctx.reply(
+                view=ui.card(messages.MARKET_IPO, ui.MARKET), allowed_mentions=none
+            )
             return
         self.store.market_add_stocks(guild.id, [found[0]], START_PRICE)
         stock = self.store.market_stocks(guild.id)[found[0]]
@@ -185,7 +189,7 @@ class Shorts(commands.Cog):
                 else messages.short_opened(found[1], number, stock.price, lock, cash)
             )
         self.store.market_set_channel(guild.id, channel)
-        await ctx.reply(text, allowed_mentions=none)
+        await ctx.reply(view=ui.card(text, ui.MARKET), allowed_mentions=none)
 
     @commands.command(
         help="Short a server emoji or the index (bet on a fall). It locks 150%"

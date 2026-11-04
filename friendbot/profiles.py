@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import discord
 from discord.ext import commands
 
-from friendbot import messages
+from friendbot import menus, messages, ui
 from friendbot.court import DEATH, VERDICTS
 from friendbot.storage import Award, Record, Rivalry, Store
 
@@ -24,7 +24,15 @@ def format_rivalry(rivalry: Rivalry) -> str:
     )
 
 
-def format_profile(name: str, data: ProfileData) -> str:
+def award_items(data: ProfileData) -> list[str]:
+    return [
+        messages.award_item(a.name, f"<@{a.sender}>", a.given_on) for a in data.awards
+    ]
+
+
+def format_profile(
+    name: str, data: ProfileData, awards: list[str] | None = None
+) -> str:
     record = data.record
     stats = f"Wins {record.wins}, Losses {record.losses}"
     if record.draws:
@@ -37,10 +45,7 @@ def format_profile(name: str, data: ProfileData) -> str:
         court=court,
         death_marks=data.verdicts.get(DEATH, 0),
         capy_kills=data.capy_kills,
-        awards=[
-            messages.award_item(a.name, f"<@{a.sender}>", a.given_on)
-            for a in data.awards
-        ],
+        awards=award_items(data) if awards is None else awards,
     )
 
 
@@ -63,7 +68,12 @@ class Profiles(commands.Cog):
             self.store.verdicts_for(uid),
             self.store.capy_kills_for(uid, ctx.guild.id if ctx.guild else None),
         )
-        await ctx.send(
-            format_profile(member.display_name, data),
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        actions = [menus.portfolio(uid)]
+        if uid != ctx.author.id and not member.bot:
+            actions = [menus.duel(uid), menus.sue(uid), *actions]
+
+        def render(chunk: list[str]) -> str:
+            return format_profile(member.display_name, data, chunk)
+
+        view = ui.paged(render, award_items(data), ui.FRIENDS, actions=actions)
+        await ui.show(ctx, view, reply=False)
