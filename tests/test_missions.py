@@ -1,7 +1,8 @@
 import random
 from datetime import UTC, datetime
 
-from friendbot.missions import mission_day, pick_mission, pick_witness
+from friendbot.messages import mission_text
+from friendbot.missions import mission_day, pick_mission, pick_target, pick_witness
 from friendbot.storage import Mission, Store
 
 
@@ -36,3 +37,24 @@ def test_pick_witness() -> None:
         assert pick_witness([1, 2, 3], {3}, 1, rng) == 3
         assert pick_witness([1, 2, 3], set(), 1, rng) in {2, 3}
     assert pick_witness([1], {1}, 1, rng) is None
+
+
+def test_pick_target_is_stable_and_never_the_user() -> None:
+    first = pick_target([1, 2, 3, 4], set(), 1, "2026-11-04")
+    assert first in {2, 3, 4}
+    assert pick_target([4, 3, 2, 1], set(), 1, "2026-11-04") == first
+    assert pick_target([1, 2, 3], {3}, 1, "2026-11-04") == 3
+    assert pick_target([1], set(), 1, "2026-11-04") is None
+
+
+def test_target_is_fixed_for_the_day() -> None:
+    store = Store(":memory:")
+    assert store.fix_target(1, "2026-11-04", 2) == 2
+    assert store.fix_target(1, "2026-11-04", 3) == 2
+    assert store.fix_target(1, "2026-11-05", 3) == 3
+
+
+def test_mission_text_names_the_target() -> None:
+    assert mission_text("Wave at {target}.", "Bo") == "> Wave at Bo."
+    assert mission_text("Wave.", "Bo") == "> Wave.\nTarget: Bo"
+    assert mission_text("Wave.", None) == "> Wave."

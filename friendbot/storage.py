@@ -42,6 +42,12 @@ CREATE TABLE IF NOT EXISTS mission_claims (
     status TEXT NOT NULL DEFAULT 'pending',
     PRIMARY KEY (user_id, day)
 );
+CREATE TABLE IF NOT EXISTS mission_targets (
+    user_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    target INTEGER NOT NULL,
+    PRIMARY KEY (user_id, day)
+);
 CREATE TABLE IF NOT EXISTS verdicts (
     user_id INTEGER NOT NULL,
     verdict TEXT NOT NULL,
@@ -244,6 +250,19 @@ class Store:
         rows = self.db.execute("SELECT id, text FROM missions ORDER BY id").fetchall()
         return [Mission(int(r[0]), str(r[1])) for r in rows]
 
+    def fix_target(self, user: int, day: str, target: int) -> int:
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO mission_targets (user_id, day, target)"
+                " VALUES (?, ?, ?)",
+                (user, day, target),
+            )
+        row = self.db.execute(
+            "SELECT target FROM mission_targets WHERE user_id = ? AND day = ?",
+            (user, day),
+        ).fetchone()
+        return int(row[0])
+
     def start_claim(self, user: int, day: str, witness: int) -> bool:
         with self.db:
             cursor = self.db.execute(
@@ -252,6 +271,14 @@ class Store:
                 (user, day, witness),
             )
         return cursor.rowcount == 1
+
+    def cancel_claim(self, user: int, day: str) -> None:
+        with self.db:
+            self.db.execute(
+                "DELETE FROM mission_claims"
+                " WHERE user_id = ? AND day = ? AND status = 'pending'",
+                (user, day),
+            )
 
     def resolve_claim(self, user: int, day: str, *, approved: bool) -> bool:
         with self.db:
