@@ -1,4 +1,5 @@
 import random
+from dataclasses import dataclass
 
 START_HP = 100
 MIN_HP = 1
@@ -37,6 +38,9 @@ MOODS = ("miserable", "grumpy", "okay", "happy", "joyful", "ecstatic")
 MOOD_HP = (20, 60, 120, 200, 260)
 RECENT_GOOD = 30
 RECENT_BAD = -5
+HOUR = 60 * 60
+BEG_SHARE = 5
+MAX_BEG_STEP = 3
 
 
 def clamp(value: int, low: int, high: int) -> int:
@@ -127,3 +131,23 @@ def mood(hp: int, recent: list[int], number: int) -> str:
     elif change <= scale(RECENT_BAD, number):
         index -= 1
     return MOODS[clamp(index, 0, len(MOODS) - 1)]
+
+
+@dataclass(frozen=True)
+class Beg:
+    last: int | None
+    step: int
+
+
+def hungry(hp: int, top: int) -> bool:
+    return hp * BEG_SHARE < top
+
+
+def next_beg(hp: int, top: int, beg: Beg, now: int) -> Beg | None:
+    if not hungry(hp, top):
+        return None
+    if beg.last is None:
+        return Beg(now, 0)
+    if now - beg.last < HOUR << beg.step:
+        return None
+    return Beg(now, min(beg.step + 1, MAX_BEG_STEP))

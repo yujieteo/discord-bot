@@ -45,6 +45,14 @@ WISHES = (
     "a sweet potato",
     "a long nap",
 )
+BEGS = (
+    "Capy is hungry. Please give capy some food.",
+    "Capy has an empty stomach. Capy wants a snack.",
+    "Capy is weak and sad. A gift can help capy.",
+    "Capy looks at the empty bowl and waits for food.",
+    "Capy is too hungry to swim. Please feed capy.",
+    "Capy sits in the grass and waits for a gift.",
+)
 EXECUTIONS = (
     "The court trebuchet launches {name} into a giant pudding. Splat. This is fiction.",
     (
@@ -220,6 +228,12 @@ def guess_loss(secret: int) -> str:
     return f"🔢 No more tries. The number is **{secret}**."
 
 
+def beg(line: str, hp: int, max_hp: int) -> str:
+    return (
+        f"🥺 {line}\n❤️ {hp_bar(hp, max_hp)} {hp}/{max_hp} HP. Use `?givecapy <gift>`."
+    )
+
+
 def capy_wants(wish: str) -> str:
     return f"🌟 Capy wants {wish}. Use `?givecapy` to give it."
 
@@ -288,6 +302,8 @@ def sample_messages() -> dict[str, str]:
         guess_not_number=guess_not_number(1),
         guess_loss=guess_loss(7),
         capy_wants=capy_wants("a watermelon"),
+        begs="\n".join(BEGS),
+        beg=beg(BEGS[0], 40, 300),
         capy_board=capy_board(
             name="Fluffy Chill Capy",
             number=3,
