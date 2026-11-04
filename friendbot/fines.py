@@ -1,5 +1,5 @@
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from friendbot.storage import Pump, Store
 from friendbot.wallet import wallet, worth
@@ -10,7 +10,7 @@ CASE_SECONDS = 24 * 3600
 FINES = {"GUILTY": 0.1, "GUILTY DEATH PENALTY": 0.5}
 LAWYER_FEE = 0.05
 LOSER_PAYS = 0.1
-GRANT = 0.1
+LITIGATION_REFUND = 0.2
 
 
 @dataclass(frozen=True)
@@ -26,7 +26,7 @@ class Sentence:
     seizure: Seizure | None
     fine: float
     loser_pays: float = 0.0
-    grant: float = 0.0
+    refunds: tuple[float, float] = (0.0, 0.0)
 
 
 def record_reaction(store: Store, guild: int, user: int, emoji: int, at: int) -> None:
@@ -81,6 +81,14 @@ def lawyer_fee(store: Store, guild: int, plaintiff: int, *, at: int) -> float:
     return taken
 
 
+def refund(store: Store, guild: int, user: int, filed: float, *, at: int) -> float:
+    amount = round(max(filed, 0.0) * LITIGATION_REFUND, 2)
+    if amount > 0:
+        cash = wallet(store, guild, user, at).cash
+        store.set_cash(guild, user, round(cash + amount, 2))
+    return amount
+
+
 def seize(  # noqa: PLR0913
     store: Store, guild: int, defendant: int, accuser: int, emoji: int, *, at: int
 ) -> Seizure | None:
@@ -104,6 +112,25 @@ def sentence(  # noqa: PLR0913
     verdict: str,
     *,
     pump: Pump | None,
+    filed: tuple[float, float] = (0.0, 0.0),
+    at: int,
+) -> Sentence:
+    sent = judge_case(store, guild, defendant, accuser, verdict, pump=pump, at=at)
+    refunds = (
+        refund(store, guild, accuser, filed[0], at=at),
+        refund(store, guild, defendant, filed[1], at=at),
+    )
+    return replace(sent, refunds=refunds)
+
+
+def judge_case(  # noqa: PLR0913
+    store: Store,
+    guild: int,
+    defendant: int,
+    accuser: int,
+    verdict: str,
+    *,
+    pump: Pump | None,
     at: int,
 ) -> Sentence:
     if pump is not None:
@@ -116,10 +143,5 @@ def sentence(  # noqa: PLR0913
     seized = None
     if pump is not None:
         seized = seize(store, guild, defendant, accuser, pump.emoji, at=at)
-    total = worth(store, guild, defendant, at).total
-    fine = transfer(store, guild, defendant, accuser, total * rate, at=at)
-    grant = round(max(total, 0.0) * GRANT, 2)
-    if grant > 0:
-        cash = wallet(store, guild, accuser, at).cash
-        store.set_cash(guild, accuser, round(cash + grant, 2))
-    return Sentence(seized, fine, grant=grant)
+    owed = worth(store, guild, defendant, at).total * rate
+    return Sentence(seized, transfer(store, guild, defendant, accuser, owed, at=at))
