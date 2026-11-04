@@ -14,6 +14,7 @@ from friendbot.awards import Awards
 from friendbot.capy import Capy
 from friendbot.court import Court
 from friendbot.duels import Duels
+from friendbot.help import Help
 from friendbot.ipo import Ipos
 from friendbot.kalshi import Bets, Kalshi
 from friendbot.limits import can_post
@@ -60,6 +61,7 @@ class FriendBot(commands.Bot):
         super().__init__(
             command_prefix="?",
             description=messages.BOT_DESCRIPTION,
+            help_command=Help(),
             intents=intents,
             allowed_mentions=discord.AllowedMentions.none(),
         )
