@@ -4,8 +4,9 @@ from dataclasses import dataclass
 START_HP = 100
 MIN_HP = 1
 BASE_MAX_HP = 300
-TOP_MAX_HP = 200_000
 MAX_LEVEL = 110
+START_LEVEL = 15
+TOP_XP = 200_000
 DECAY_SECONDS = 10 * 60
 DECAY_STEPS = 12
 GIFT_MIN = -300
@@ -39,6 +40,8 @@ MOOD_HP = (20, 60, 120, 200, 260)
 RECENT_GOOD = 30
 RECENT_BAD = -5
 HOUR = 60 * 60
+FAINT_SECONDS = HOUR
+WAKE_HP = 100
 BEG_SHARE = 5
 MAX_BEG_STEP = 3
 
@@ -51,22 +54,19 @@ def osrs_xp(number: int) -> int:
     return sum(int(n + 300 * 2 ** (n / 7)) for n in range(1, number)) // 4
 
 
-TOP_XP = osrs_xp(MAX_LEVEL)
-LEVEL_HP = tuple(
-    -(-osrs_xp(number) * TOP_MAX_HP // TOP_XP) for number in range(1, MAX_LEVEL + 1)
+OSRS_TOP_XP = osrs_xp(MAX_LEVEL)
+LEVEL_XP = tuple(
+    -(-osrs_xp(number) * TOP_XP // OSRS_TOP_XP) for number in range(1, MAX_LEVEL + 1)
 )
-
-
-def level_hp(number: int) -> int:
-    return LEVEL_HP[clamp(number, 1, MAX_LEVEL) - 1]
+START_XP = LEVEL_XP[START_LEVEL - 1]
 
 
 def max_hp(number: int) -> int:
-    return max(BASE_MAX_HP, level_hp(number))
+    return max(BASE_MAX_HP, LEVEL_XP[clamp(number, 1, MAX_LEVEL) - 1])
 
 
-def clamp_hp(hp: int, top: int) -> int:
-    return clamp(hp, MIN_HP, top)
+def scale(value: int, number: int) -> int:
+    return round(value * max_hp(number) / BASE_MAX_HP)
 
 
 def decay_hp(number: int) -> int:
@@ -79,14 +79,6 @@ def decay(hp: int, since: int, now: int, number: int) -> tuple[int, int]:
         return hp, since
     hp = max(MIN_HP, hp - decay_hp(number) * steps)
     return hp, since + steps * DECAY_SECONDS
-
-
-def scale(value: int, number: int) -> int:
-    return round(value * max_hp(number) / BASE_MAX_HP)
-
-
-def gift_bounds(number: int) -> tuple[int, int]:
-    return scale(GIFT_MIN, number), scale(GIFT_MAX, number)
 
 
 def gift_hp(
@@ -110,8 +102,16 @@ def play_hp(*, won: bool, number: int) -> int:
     return scale(WIN_HP if won else LOSS_HP, number)
 
 
-def level(eaten: int) -> int:
-    return sum(eaten >= need for need in LEVEL_HP[1:]) + 1
+def level(xp: int) -> int:
+    return sum(xp >= need for need in LEVEL_XP[1:]) + 1
+
+
+def next_level_xp(number: int) -> int | None:
+    return LEVEL_XP[number] if number < MAX_LEVEL else None
+
+
+def gift_xp(score: int) -> int:
+    return clamp(score, 0, MAX_SCORE)
 
 
 def level_name(number: int) -> str:
