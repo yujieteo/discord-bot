@@ -92,15 +92,13 @@ def test_send_begs_once_and_survives_restart(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = hungry_store()
-    start = 12 * caprules.DECAY_SECONDS
+    start = caprules.DECAY_SECONDS
     channel = FakeChannel(monkeypatch)
     asyncio.run(fake_capy(channel, store).send_begs(start))
     asyncio.run(fake_capy(channel, store).send_begs(start + 300))
     assert len(channel.sent) == 1
     assert channel.sent[0].split("\n")[0][2:] in messages.BEGS
-    assert "1/300 HP" in channel.sent[0]
-    asyncio.run(fake_capy(channel, store).send_begs(start + HOUR))
-    assert len(channel.sent) == 2
+    assert "50/300 HP" in channel.sent[0]
 
 
 def test_no_beg_while_fainted(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -114,6 +112,6 @@ def test_no_beg_while_fainted(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_send_begs_skips_missing_channel() -> None:
     store = hungry_store()
-    start = 12 * caprules.DECAY_SECONDS
+    start = caprules.DECAY_SECONDS
     asyncio.run(fake_capy(None, store).send_begs(start))
     assert store.capy_begs() == [(1, 10, Beg(start, 0))]

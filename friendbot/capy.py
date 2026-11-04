@@ -15,6 +15,8 @@ from friendbot.caprules import (
     COMBO_MULTIPLIERS,
     MAX_SCORE,
     NEUTRAL_SCORE,
+    SUE_MAX,
+    SUE_MIN,
     combo_hp,
     gift_hp,
     gift_range,
@@ -33,7 +35,7 @@ from friendbot.caprules import (
 from friendbot.court import THINK_PATTERN, cut_explanation
 from friendbot.duels import Sleep, play_frames
 from friendbot.lint import Report, describe, polish
-from friendbot.storage import CapyEvent, CapyState, Store
+from friendbot.storage import CapyEvent, CapyState, Faint, Store
 
 log = logging.getLogger(__name__)
 
@@ -159,7 +161,14 @@ def summary(snap: Snapshot) -> str:
     return messages.capy_line(snap.name, snap.level, snap.hp, snap.max_hp, snap.mood)
 
 
-def status_prompt(snap: Snapshot) -> str:
+GRUDGE_PROMPT = (
+    "This friend gave you a gift that made you faint. "
+    "You feel sad, hurt and confused. Ask this friend why. "
+    "Never be rude, angry or insulting. Never blame them in a mean way."
+)
+
+
+def status_prompt(snap: Snapshot, *, grudge: bool = False) -> str:
     lines = [
         f"Your status now: you are {snap.name}, level {snap.level}.",
         f"You have {snap.hp} of {snap.max_hp} HP. Your mood is {snap.mood}.",
@@ -175,6 +184,8 @@ def status_prompt(snap: Snapshot) -> str:
     if snap.worst and snap.worst != snap.best:
         lines.append(f'Your worst gift so far: "{snap.worst.text}".')
     lines.append("Mention these gifts only sometimes.")
+    if grudge:
+        lines.append(GRUDGE_PROMPT)
     return "\n".join(lines)
 
 
@@ -220,18 +231,30 @@ class Capy(commands.Cog):
         self.players: set[tuple[int, int]] = set()
 
     async def cog_load(self) -> None:
-        self.beg_loop.start()
+        self.capy_loop.start()
 
     async def cog_unload(self) -> None:
-        self.beg_loop.cancel()
+        self.capy_loop.cancel()
 
     @tasks.loop(minutes=BEG_MINUTES)
-    async def beg_loop(self) -> None:
-        await self.send_begs(int(time.time()))
+    async def capy_loop(self) -> None:
+        now = int(time.time())
+        await self.send_begs(now)
+        await self.send_faint_lines(now)
 
-    @beg_loop.before_loop
-    async def before_beg_loop(self) -> None:
+    @capy_loop.before_loop
+    async def before_capy_loop(self) -> None:
         await self.bot.wait_until_ready()
+
+    async def post(self, channel_id: int | None, text: str) -> None:
+        channel = None if channel_id is None else self.bot.get_channel(channel_id)
+        if not isinstance(channel, discord.abc.Messageable):
+            log.warning("No capy channel %s", channel_id)
+            return
+        try:
+            await channel.send(text)
+        except discord.HTTPException:
+            log.exception("Capy post failed in channel %s", channel_id)
 
     async def send_begs(self, now: int) -> None:
         for guild, channel_id, beg in self.store.capy_begs():
@@ -241,15 +264,48 @@ class Capy(commands.Cog):
             if due is None:
                 continue
             self.store.capy_set_beg(guild, due)
-            channel = self.bot.get_channel(channel_id)
-            if not isinstance(channel, discord.abc.Messageable):
-                log.warning("No beg channel %s for guild %s", channel_id, guild)
-                continue
             text = messages.beg(self.rng.choice(messages.BEGS), state.hp, top)
-            try:
-                await channel.send(text)
-            except discord.HTTPException:
-                log.exception("Beg failed in channel %s", channel_id)
+            await self.post(channel_id, text)
+
+    async def send_faint_lines(self, now: int) -> None:
+        for guild, _, _ in self.store.capy_begs():
+            self.store.capy_state(guild, now)
+            for faint in self.store.capy_faints(guild, now, sue=False):
+                self.store.capy_mark_faint(faint.id, sue=False)
+                text = (
+                    messages.CAPY_NEGLECT
+                    if faint.user_id is None
+                    else messages.capy_wake_sad(f"<@{faint.user_id}>")
+                )
+                await self.post(faint.channel_id, text)
+            for faint in self.store.capy_faints(guild, now, sue=True):
+                self.store.capy_mark_faint(faint.id, sue=True)
+                text = self.sue_text(faint)
+                if text is not None:
+                    await self.post(faint.channel_id, text)
+
+    def sue_text(self, faint: Faint) -> str | None:
+        killer = faint.user_id
+        if killer is None or not self.store.capy_has_grudge(faint.guild_id, killer):
+            return None
+        friend = self.neutral_friend(faint.guild_id, killer)
+        if friend is None:
+            return None
+        return messages.sue_hint(f"<@{friend}>", f"<@{killer}>")
+
+    def neutral_friend(self, guild_id: int, killer: int) -> int | None:
+        guild = self.bot.get_guild(guild_id)
+        if guild is None:
+            return None
+        friends = [
+            (user, kills)
+            for user, kills in self.store.capy_feeders(guild_id)
+            if user != killer and guild.get_member(user) is not None
+        ]
+        if not friends:
+            return None
+        fewest = min(kills for _, kills in friends)
+        return self.rng.choice([user for user, kills in friends if kills == fewest])
 
     def snapshot(self, guild: int) -> Snapshot:
         return snapshot(self.store, guild, int(time.time()))
@@ -257,8 +313,9 @@ class Capy(commands.Cog):
     def summary_for(self, guild: int) -> str:
         return summary(self.snapshot(guild))
 
-    def status_for(self, guild: int) -> str:
-        return status_prompt(self.snapshot(guild))
+    def status_for(self, guild: int, user: int) -> str:
+        grudge = self.store.capy_has_grudge(guild, user)
+        return status_prompt(self.snapshot(guild), grudge=grudge)
 
     async def judge(self, gift: str, wish: str) -> GiftJudgement:
         chat = build_gift_messages(gift, wish)
@@ -297,7 +354,7 @@ class Capy(commands.Cog):
         return asleep_text(self.store.capy_state(guild, now), now)
 
     def apply_gift(
-        self, guild: int, user: int, gift: str, judgement: GiftJudgement
+        self, guild: int, user: int, gift: str, judgement: GiftJudgement, channel: int
     ) -> list[str]:
         now = int(time.time())
         state = self.store.capy_state(guild, now)
@@ -305,6 +362,7 @@ class Capy(commands.Cog):
         if asleep is not None:
             return [asleep]
         before = state.level
+        grudge = self.store.capy_has_grudge(guild, user)
         combo = next_combo(self.store.capy_combo(guild), user, now)
         self.store.capy_set_combo(guild, combo)
         change = combo_hp(
@@ -335,7 +393,11 @@ class Capy(commands.Cog):
             lines.append(messages.wish_granted(new_wish))
         if after > before:
             lines.append(messages.level_up(after, level_name(after)))
+        if grudge and change <= 0:
+            lines.append(messages.grudge_line(self.rng.choice(messages.GRUDGE_LINES)))
         if hp == 0:
+            sue_at = now + self.rng.randint(SUE_MIN, SUE_MAX)
+            self.store.capy_record_kill(guild, user, channel, now, sue_at)
             kills = self.store.capy_kills_for(user, guild)
             lines.append(messages.capy_faint(f"<@{user}>", kills))
         low, high = gift_range(before, combo.step)
@@ -369,7 +431,7 @@ class Capy(commands.Cog):
         wish = self.snapshot(guild).wish
         async with ctx.typing():
             judgement = await self.judge(gift, wish)
-        frames = self.apply_gift(guild, ctx.author.id, gift, judgement)
+        frames = self.apply_gift(guild, ctx.author.id, gift, judgement, ctx.channel.id)
         self.store.capy_set_channel(guild, ctx.channel.id)
         holder: list[discord.Message] = []
 

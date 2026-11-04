@@ -135,7 +135,7 @@ class Ask(commands.Cog):
         self.url = url or llm_url()
         self.lock = asyncio.Lock()
         self.session: aiohttp.ClientSession | None = None
-        self.status: Callable[[int], str] | None = None
+        self.status: Callable[[int, int], str] | None = None
 
     async def cog_unload(self) -> None:
         if self.session:
@@ -196,7 +196,7 @@ class Ask(commands.Cog):
     def status_text(self, ctx: commands.Context[commands.Bot]) -> str:
         if self.status is None or ctx.guild is None:
             return ""
-        return self.status(ctx.guild.id)
+        return self.status(ctx.guild.id, ctx.author.id)
 
     async def answer(self, ctx: commands.Context[commands.Bot]) -> str:
         async with ctx.typing():
