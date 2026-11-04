@@ -26,7 +26,7 @@ Basic discord.py bot with one `/ping` command that replies "pong".
 
 ### Capy pet (one per server)
 
-- A new capy has 100 HP. HP stays from 1 to 300. Capy loses 1 HP for each full 2 hours, also while the bot is offline (the bot calculates it when it reads the capy).
+- A new capy has 100 HP. HP stays from 1 to 300. Capy loses 20 HP for each full 10 minutes, also while the bot is offline (the bot calculates it when it reads the capy).
 - `?givecapy <gift>`: give capy a gift (1-100 characters, no limit on count). The local model gives a funniness score from 0 to 10, a real-food flag, a wish match and a short reaction. The bot then draws the HP: a base of `2 × score − 8` (+5 for real food), plus a Pareto tail that gets heavier as the score goes up, plus a small random step. A wish match doubles a positive gift. Each gift gives −10 to +50 HP. When the model is down or its reply cannot be read twice, the score is 5.
 - `?wants`: the current wish of capy. A gift that matches the wish gets the bonus, and capy then picks a new wish.
 - `?play`: a random short game: fetch (type `fetch` in 8 s), a riddle (30 s), or guess the number from 1 to 10 (3 tries). A win gives +10 HP, a loss −3 HP.

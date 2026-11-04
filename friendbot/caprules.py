@@ -3,7 +3,8 @@ import random
 START_HP = 100
 MIN_HP = 1
 MAX_HP = 300
-DECAY_SECONDS = 2 * 60 * 60
+DECAY_SECONDS = 10 * 60
+DECAY_HP = 20
 GIFT_MIN = -10
 GIFT_MAX = 50
 MAX_SCORE = 10
@@ -43,7 +44,7 @@ def decay(hp: int, since: int, now: int) -> tuple[int, int]:
     steps = max(0, now - since) // DECAY_SECONDS
     if steps == 0:
         return hp, since
-    return clamp_hp(hp - steps), since + steps * DECAY_SECONDS
+    return clamp_hp(hp - DECAY_HP * steps), since + steps * DECAY_SECONDS
 
 
 def tail_alpha(score: int) -> float:
