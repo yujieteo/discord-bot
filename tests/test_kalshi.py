@@ -1,10 +1,9 @@
 import asyncio
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import discord
 import pytest
-from discord.ext import commands
 
 from friendbot import messages
 from friendbot.kalshi import (
@@ -21,6 +20,11 @@ from friendbot.kalshi import (
 from friendbot.market import INDEX_ID
 from friendbot.storage import Bet, Store
 from friendbot.wallet import START_CSD, wallet, worth
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Coroutine
+
+    from discord.ext import commands
 
 
 def market_json(ticker: str, status: str = "active", result: str = "") -> Json:
@@ -193,7 +197,8 @@ class Ctx:
 
 def run_command(cog: Bets, name: str, ctx: Ctx, *args: Any, **kw: Any) -> None:  # noqa: ANN401
     command = cast("commands.Command[Any, ..., Any]", getattr(cog, name))
-    asyncio.run(command.callback(cog, ctx, *args, **kw))
+    callback = cast("Callable[..., Coroutine[Any, Any, None]]", command.callback)
+    asyncio.run(callback(cog, ctx, *args, **kw))
 
 
 def test_commands_bet_list_and_refuse_when_down(
@@ -230,7 +235,11 @@ def test_loop_marks_open_bets_and_pays_settled(
 ) -> None:
     store, fake = Store(":memory:"), FakeApi()
     channel = Channel(monkeypatch)
-    bot = cast("commands.Bot", SimpleNamespace(get_channel=lambda _: channel))
+
+    def get_channel(_: int) -> Channel:
+        return channel
+
+    bot = cast("commands.Bot", SimpleNamespace(get_channel=get_channel))
     cog = Bets(bot, store, Kalshi(fake, Clock()))
     place_bet(store, 1, 7, 50, open_market(), side="yes", amount=10, at=0)
     fake.markets["KXCAPY-1"]["yes_bid_dollars"] = "0.5000"
