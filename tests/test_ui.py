@@ -248,3 +248,28 @@ def test_every_button_and_form_text_passes_goosemarklint() -> None:
         return found
 
     assert asyncio.run(errors()) == []
+
+
+def test_the_fullest_card_stays_inside_the_discord_limits() -> None:
+    long = "x" * 400
+
+    async def make() -> ui.Card:
+        return ui.paged(
+            render,
+            [f"- {long}" for _ in range(30)],
+            ui.MARKET,
+            actions=[menus.BUY, menus.SELL, menus.SHORT, menus.COVER, menus.FORBES],
+            choices=[menus.bet("T" * 30, long) for _ in range(30)],
+        )
+
+    view = run(make)
+    for page in range(len(view.pages)):
+        view.page = page
+        view.build()
+        assert view.content_length() <= 4000
+        assert view.total_children_count <= 40
+        for item in controls(view):
+            if isinstance(item, discord.ui.Button):
+                assert len(str(item.label)) <= 80
+            else:
+                assert all(len(o.label) <= 100 for o in item.options)

@@ -33,6 +33,7 @@ PAGE_TEXT = 3800
 TIMEOUT = 300.0
 ROW = 5
 LABEL = 45
+BUTTON = 80
 OPTION = 100
 NONE = discord.AllowedMentions.none()
 PRIMARY = discord.ButtonStyle.primary
@@ -135,7 +136,7 @@ async def start(interaction: discord.Interaction, action: Action) -> None:
 class ActionButton(discord.ui.Button["Card"]):
     def __init__(self, action: Action) -> None:
         super().__init__(
-            label=action.label[:OPTION], style=PRIMARY if action.main else SECONDARY
+            label=action.label[:BUTTON], style=PRIMARY if action.main else SECONDARY
         )
         self.action = action
 
@@ -292,8 +293,13 @@ def paged(  # noqa: PLR0913
     choices: Sequence[Action] = (),
     pick: str = "Pick one",
 ) -> Card:
-    pages = [render(chunk) for chunk in chunks(items)]
-    picks = chunks(choices) if choices else []
+    groups = chunks(choices) if choices else []
+    pages: list[str] = []
+    picks: list[list[Action]] = []
+    for n, chunk in enumerate(chunks(items)):
+        parts = split_text(render(chunk))
+        pages += parts
+        picks += [groups[n] if n < len(groups) else []] * len(parts)
     return Card(pages, colour, actions=actions, picks=picks, pick=pick)
 
 

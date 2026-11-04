@@ -24,7 +24,15 @@ def format_rivalry(rivalry: Rivalry) -> str:
     )
 
 
-def format_profile(name: str, data: ProfileData) -> str:
+def award_items(data: ProfileData) -> list[str]:
+    return [
+        messages.award_item(a.name, f"<@{a.sender}>", a.given_on) for a in data.awards
+    ]
+
+
+def format_profile(
+    name: str, data: ProfileData, awards: list[str] | None = None
+) -> str:
     record = data.record
     stats = f"Wins {record.wins}, Losses {record.losses}"
     if record.draws:
@@ -37,10 +45,7 @@ def format_profile(name: str, data: ProfileData) -> str:
         court=court,
         death_marks=data.verdicts.get(DEATH, 0),
         capy_kills=data.capy_kills,
-        awards=[
-            messages.award_item(a.name, f"<@{a.sender}>", a.given_on)
-            for a in data.awards
-        ],
+        awards=award_items(data) if awards is None else awards,
     )
 
 
@@ -66,5 +71,9 @@ class Profiles(commands.Cog):
         actions = [menus.portfolio(uid)]
         if uid != ctx.author.id and not member.bot:
             actions = [menus.duel(uid), menus.sue(uid), *actions]
-        text = format_profile(member.display_name, data)
-        await ui.show(ctx, ui.card(text, ui.FRIENDS, actions=actions), reply=False)
+
+        def render(chunk: list[str]) -> str:
+            return format_profile(member.display_name, data, chunk)
+
+        view = ui.paged(render, award_items(data), ui.FRIENDS, actions=actions)
+        await ui.show(ctx, view, reply=False)
