@@ -178,6 +178,18 @@ CREATE TABLE IF NOT EXISTS bets (
     mark REAL NOT NULL,
     open INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS market_buys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    emoji_id INTEGER NOT NULL,
+    n INTEGER NOT NULL,
+    price REAL NOT NULL,
+    at INTEGER NOT NULL,
+    reactions INTEGER NOT NULL DEFAULT 0,
+    caught_at INTEGER,
+    judged INTEGER NOT NULL DEFAULT 0
+);
 """
 NEGLECT_NEWS = "Capy fainted from hunger. Nobody gave capy food."
 NEW_COLUMNS = {
@@ -289,6 +301,17 @@ class Event:
     emoji: int
     change: float
     at: int
+
+
+@dataclass(frozen=True)
+class Pump:
+    id: int
+    emoji: int
+    count: int
+    price: float
+    bought_at: int
+    reactions: int
+    caught_at: int
 
 
 @dataclass(frozen=True)
@@ -968,3 +991,58 @@ class Store:
         with self.db:
             self.set_cash(bet.guild, bet.user, cash)
             self.db.execute("UPDATE bets SET open = 0 WHERE id = ?", (bet.id,))
+
+    def market_add_buy(  # noqa: PLR0913
+        self, guild: int, user: int, emoji: int, *, count: int, price: float, at: int
+    ) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO market_buys (guild_id, user_id, emoji_id, n, price, at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (guild, user, emoji, count, price, at),
+            )
+
+    def market_react(  # noqa: PLR0913
+        self, guild: int, user: int, emoji: int, at: int, *, window: int, limit: int
+    ) -> None:
+        with self.db:
+            self.db.execute(
+                "UPDATE market_buys SET reactions = reactions + 1,"
+                " caught_at = CASE WHEN caught_at IS NULL AND reactions + 1 >= ?"
+                " THEN ? ELSE caught_at END"
+                " WHERE id = (SELECT MAX(id) FROM market_buys WHERE guild_id = ?"
+                " AND user_id = ? AND emoji_id = ? AND at >= ?)",
+                (limit, at, guild, user, emoji, at - window),
+            )
+
+    def market_pump(self, guild: int, user: int, since: int) -> Pump | None:
+        row = self.db.execute(
+            "SELECT id, emoji_id, n, price, at, reactions, caught_at FROM market_buys"
+            " WHERE guild_id = ? AND user_id = ? AND caught_at >= ? AND judged = 0"
+            " ORDER BY caught_at DESC LIMIT 1",
+            (guild, user, since),
+        ).fetchone()
+        if row is None:
+            return None
+        return Pump(
+            int(row[0]),
+            int(row[1]),
+            int(row[2]),
+            float(row[3]),
+            int(row[4]),
+            int(row[5]),
+            int(row[6]),
+        )
+
+    def market_judge_pump(self, pump: int) -> None:
+        with self.db:
+            self.db.execute("UPDATE market_buys SET judged = 1 WHERE id = ?", (pump,))
+
+    def move_cash(self, guild: int, payer: int, payee: int, amount: float) -> None:
+        with self.db:
+            for user, change in ((payer, -amount), (payee, amount)):
+                self.db.execute(
+                    "UPDATE wallets SET cash = ROUND(cash + ?, 2)"
+                    " WHERE guild_id = ? AND user_id = ?",
+                    (change, guild, user),
+                )

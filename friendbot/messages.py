@@ -228,6 +228,38 @@ def death_text(execution: str) -> str:
     return f"💀 {execution}\nThe profile gets a death mark."
 
 
+def court_evidence(
+    emoji: str, count: int, price: float, reactions: int, at: int
+) -> str:
+    return (
+        f"📈 **Evidence:** the defendant bought {count} {emoji} at"
+        f" {price:,.2f} CSD <t:{at}:R> and then reacted with {emoji}"
+        f" {reactions} times in 1 hour."
+    )
+
+
+def court_seizure(  # noqa: PLR0913
+    emoji: str, defendant: str, accuser: str, *, shares: int, price: float, cash: float
+) -> str:
+    return (
+        f"📉 *capy pulls the {emoji} shares out of the hot spring.*"
+        f" {defendant} loses {shares} shares at {price:,.2f} CSD."
+        f" {accuser} gets {cash:,.2f} CSD. no more pumps."
+    )
+
+
+def court_fine(defendant: str, accuser: str, amount: float, *, death: bool) -> str:
+    if death:
+        return (
+            f"💸 *capy stops chewing.* half of everything."
+            f" {defendant} pays {amount:,.2f} CSD to {accuser}."
+        )
+    return (
+        f"💸 *capy blinks slowly.* the fine is 10% of everything."
+        f" {defendant} pays {amount:,.2f} CSD to {accuser}."
+    )
+
+
 def award_length(limit: int) -> str:
     return f"🏅 An award name must have 1 to {limit} characters."
 
@@ -794,6 +826,12 @@ def sample_messages() -> dict[str, str]:
             "GUILTY", "no proof of a good reason. *sinks into the hot spring.*"
         ),
         death_text=death_text("The court sends Alex into a giant pudding. Splat."),
+        court_evidence=court_evidence("<:capy:12>", 3, 101.25, 7, 1793790876),
+        court_seizure=court_seizure(
+            "<:capy:12>", "Alex", "Sam", shares=3, price=99.5, cash=298.5
+        ),
+        court_fine=court_fine("Alex", "Sam", 120.5, death=False),
+        court_death_fine=court_fine("Alex", "Sam", 600, death=True),
         award_length=award_length(100),
         award_given=award_given("Alex", "Best Nap"),
         aura_meter=aura_meter("Alex", 4),
