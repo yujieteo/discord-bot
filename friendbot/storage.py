@@ -19,6 +19,7 @@ from friendbot.caprules import (
     level,
     max_hp,
 )
+from friendbot.engagement import Turn
 from friendbot.messages import WISHES
 from friendbot.retirement import cleanup, require_retired
 
@@ -98,6 +99,20 @@ CREATE TABLE IF NOT EXISTS capy_dream (
     at INTEGER NOT NULL,
     text TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ask_turns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    depth INTEGER NOT NULL,
+    words INTEGER NOT NULL,
+    gap INTEGER NOT NULL,
+    wording TEXT NOT NULL,
+    fading INTEGER NOT NULL,
+    hook INTEGER NOT NULL,
+    UNIQUE (guild_id, message_id)
+);
 CREATE TABLE IF NOT EXISTS aura_titles (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     guild_id INTEGER NOT NULL,
@@ -123,6 +138,13 @@ class Award:
     name: str
     sender: int
     given_on: str
+
+
+@dataclass(frozen=True)
+class Friend:
+    gifts: list[str]
+    faints: int
+    favourite: str | None
 
 
 @dataclass(frozen=True)
@@ -371,6 +393,62 @@ class Store:
             query += " AND guild_id = ?"
             params.append(guild)
         return int(self.db.execute(query, params).fetchone()[0])
+
+    def capy_friend(self, guild: int, user: int) -> Friend:
+        last = self.db.execute(
+            "SELECT text FROM capy_log WHERE guild_id = ? AND user_id = ?"
+            " AND kind = 'gift' ORDER BY id DESC LIMIT 3",
+            (guild, user),
+        ).fetchall()
+        best = self.db.execute(
+            "SELECT text FROM capy_log WHERE guild_id = ? AND user_id = ?"
+            " AND kind = 'gift' AND score IS NOT NULL ORDER BY score DESC, id LIMIT 1",
+            (guild, user),
+        ).fetchone()
+        return Friend(
+            [str(r[0]) for r in last],
+            self.capy_kills_for(user, guild),
+            None if best is None else str(best[0]),
+        )
+
+    def add_ask_turn(
+        self, guild: int, user: int, now: int, message_id: int, turn: Turn
+    ) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO ask_turns (guild_id, user_id, at, message_id,"
+                " depth, words, gap, wording, fading, hook)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    guild,
+                    user,
+                    now,
+                    message_id,
+                    turn.depth,
+                    turn.words,
+                    turn.gap,
+                    turn.wording,
+                    int(turn.fading),
+                    int(turn.hook),
+                ),
+            )
+
+    def ask_turn(self, guild: int, message_id: int) -> Turn | None:
+        row = self.db.execute(
+            "SELECT depth, words, gap, wording, fading, hook FROM ask_turns"
+            " WHERE guild_id = ? AND message_id = ?",
+            (guild, message_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return Turn(
+            int(row[0]),
+            int(row[1]),
+            int(row[2]),
+            str(row[3]),
+            bool(row[4]),
+            bool(row[5]),
+        )
 
     def capy_set_channel(self, guild: int, channel: int) -> None:
         with self.db:

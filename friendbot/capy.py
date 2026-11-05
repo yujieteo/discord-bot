@@ -11,7 +11,7 @@ import discord
 from discord.ext import commands, tasks
 
 from friendbot import menus, messages, ui
-from friendbot.ask import COSY, DISCORD_STYLE, Ask, LlmError, chill, continuation
+from friendbot.ask import COSY_FUNNY, DISCORD_STYLE, Ask, LlmError, chill, continuation
 from friendbot.capgames import Step, pick_game
 from friendbot.caprules import (
     COMBO_MULTIPLIERS,
@@ -40,7 +40,7 @@ from friendbot.frames import Sleep, play_frames
 from friendbot.limits import can_post
 from friendbot.lint import Report, describe, polish
 from friendbot.news import gift_news
-from friendbot.storage import CapyEvent, CapyState, Dream, Store
+from friendbot.storage import CapyEvent, CapyState, Dream, Friend, Store
 from friendbot.voice import Voice
 
 log = logging.getLogger(__name__)
@@ -65,7 +65,7 @@ GIFT_PROMPT = (
     "Say if the gift matches your wish. "
     "Write a short reaction to the gift. Name the gift and make one funny, "
     "concrete, deadpan joke about this exact gift. "
-    f"{COSY} "
+    f"{COSY_FUNNY} "
     "Never be rude or angry. "
     "Keep it safe for work. "
     f"{DISCORD_STYLE} "
@@ -184,7 +184,19 @@ def summary(snap: Snapshot) -> str:
     return messages.capy_line(snap.name, snap.level, snap.hp, snap.max_hp, snap.mood)
 
 
-def status_prompt(snap: Snapshot) -> str:
+def friend_lines(friend: Friend) -> list[str]:
+    lines: list[str] = []
+    if friend.gifts:
+        gifts = "; ".join(f'"{g}"' for g in friend.gifts)
+        lines.append(f"The friend talking to you last gave you: {gifts}.")
+    if friend.favourite:
+        lines.append(f'Their gift you liked most: "{friend.favourite}".')
+    if friend.faints:
+        lines.append(f"They have made you faint {friend.faints} times.")
+    return lines
+
+
+def status_prompt(snap: Snapshot, friend: Friend | None = None) -> str:
     lines = [
         f"Your status now: you are {snap.name}, level {snap.level}.",
         f"You have {snap.hp} of {snap.max_hp} HP. Your mood is {snap.mood}.",
@@ -200,6 +212,8 @@ def status_prompt(snap: Snapshot) -> str:
     if snap.worst and snap.worst != snap.best:
         lines.append(f'Your worst gift so far: "{snap.worst.text}".')
     lines.append("Mention these gifts only sometimes.")
+    if friend is not None:
+        lines.extend(friend_lines(friend))
     return "\n".join(lines)
 
 
@@ -453,8 +467,8 @@ class Capy(commands.Cog):
     def summary_for(self, guild: int) -> str:
         return summary(self.snapshot(guild))
 
-    def status_for(self, guild: int, _user: int) -> str:
-        return status_prompt(self.snapshot(guild))
+    def status_for(self, guild: int, user: int) -> str:
+        return status_prompt(self.snapshot(guild), self.store.capy_friend(guild, user))
 
     async def judge(self, gift: str, wish: str) -> GiftJudgement:
         chat = build_gift_messages(gift, wish)

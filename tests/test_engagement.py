@@ -1,0 +1,162 @@
+"""DIB-27 round 3: friend facts, fade rule, coin hook and the text-free record."""
+
+import asyncio
+import random
+import sqlite3
+from contextlib import nullcontext
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import patch
+
+from friendbot.ask import PERSONA, Ask, build_messages
+from friendbot.capy import snapshot, status_prompt
+from friendbot.engagement import (
+    HOOK,
+    WORDINGS,
+    Turn,
+    fading,
+    first_wording,
+    plan_turn,
+)
+from friendbot.storage import CapyEvent, Store
+
+
+def test_fade_rule_flags_each_sign() -> None:
+    assert fading(depth=1, words=3, gap=5)
+    assert fading(depth=1, words=12, gap=601)
+    assert fading(depth=4, words=12, gap=5)
+    assert not fading(depth=3, words=4, gap=600)
+
+
+def test_hook_needs_a_fading_reply() -> None:
+    rng = random.Random(1)
+    fresh = plan_turn(rng, depth=1, words=1, gap=None, wording="A")
+    assert not fresh.fading
+    assert not fresh.hook
+    long = [plan_turn(rng, depth=5, words=9, gap=1, wording="A") for _ in range(200)]
+    assert all(t.fading for t in long)
+    assert 60 < sum(t.hook for t in long) < 140
+    calm = plan_turn(rng, depth=2, words=9, gap=1, wording="A")
+    assert not calm.fading
+    assert not calm.hook
+
+
+def test_prompt_carries_wording_and_hook() -> None:
+    plain = build_messages([(False, "hi")])[0]["content"]
+    assert plain == PERSONA
+    full = build_messages([(False, "hi")], "STATUS", "B", hook=True)[0]["content"]
+    assert WORDINGS["B"] in full
+    assert full.endswith(HOOK)
+    assert "STATUS" in full
+    assert "leave" not in HOOK
+    assert first_wording(10) != first_wording(11)
+
+
+def test_friend_facts_reach_the_prompt() -> None:
+    store = Store(":memory:")
+    store.capy_state(1, 0)
+    for i, (text, score) in enumerate(
+        [("a rock", 2), ("a melon", 9), ("a sock", 4), ("a lamp", 5)]
+    ):
+        store.capy_event(1, CapyEvent(5, "gift", text, 1, score), i)
+    store.capy_event(1, CapyEvent(6, "gift", "a stranger's pie", 1, 10), 9)
+    store.capy_event(1, CapyEvent(5, "gift", "a brick", -1, 1), 10, faint=True)
+    friend = store.capy_friend(1, 5)
+    assert friend.gifts == ["a brick", "a lamp", "a sock"]
+    assert friend.favourite == "a melon"
+    assert friend.faints == 1
+    text = status_prompt(snapshot(store, 1, 0), friend)
+    assert '"a brick"; "a lamp"; "a sock"' in text
+    assert 'liked most: "a melon"' in text
+    assert "faint 1 times" in text
+    assert "stranger" not in text
+
+
+def test_turn_row_holds_no_text() -> None:
+    store = Store(":memory:")
+    turn = Turn(depth=3, words=2, gap=700, wording="B", fading=True, hook=True)
+    store.add_ask_turn(1, 5, 100, 42, turn)
+    assert store.ask_turn(1, 42) == turn
+    assert store.ask_turn(1, 43) is None
+    columns = [r[1] for r in store.db.execute("PRAGMA table_info(ask_turns)")]
+    assert "text" not in columns
+    assert "content" not in columns
+    row = store.db.execute("SELECT * FROM ask_turns").fetchone()
+    assert all(isinstance(v, int) or v == "B" for v in row)
+    assert isinstance(store.db, sqlite3.Connection)
+
+
+class FakeAsk(Ask):
+    def __init__(self, store: Store) -> None:
+        super().__init__(store=store, rng=random.Random(3))
+        self.systems: list[str] = []
+
+    async def request(
+        self,
+        chat: list[dict[str, str]],
+        max_tokens: int = 0,
+        temperature: float | None = None,
+    ) -> str:
+        del max_tokens, temperature
+        self.systems.append(chat[0]["content"])
+        return "mm, the stew?"
+
+
+def test_ask_records_a_text_free_row_and_hooks_a_short_reply() -> None:
+    async def run() -> None:
+        store = Store(":memory:")
+        ask = FakeAsk(store)
+        sent: list[SimpleNamespace] = []
+
+        async def reply(**_: object) -> SimpleNamespace:
+            sent.append(SimpleNamespace(id=100 + len(sent)))
+            return sent[-1]
+
+        bot_reply = SimpleNamespace(
+            id=50,
+            author=SimpleNamespace(id=8),
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            components=[],
+        )
+        store.add_ask_turn(
+            1,
+            7,
+            0,
+            50,
+            Turn(depth=3, words=9, gap=5, wording="B", fading=False, hook=False),
+        )
+        message = SimpleNamespace(
+            id=60,
+            content="lol ok",
+            author=SimpleNamespace(id=7),
+            created_at=datetime(2026, 1, 1, 0, 0, 30, tzinfo=UTC),
+            reference=SimpleNamespace(message_id=50, resolved=bot_reply),
+        )
+        ctx = SimpleNamespace(
+            guild=SimpleNamespace(id=1),
+            author=message.author,
+            message=message,
+            me=SimpleNamespace(id=8),
+            typing=nullcontext,
+            reply=reply,
+        )
+        callback = cast("Any", Ask.ask.callback)
+        chain = [(True, "stew"), (False, "lol ok")]
+        with (
+            patch("friendbot.ask.walk_chain", return_value=chain),
+            patch("friendbot.ask.parent_of", return_value=bot_reply),
+        ):
+            for _ in range(6):
+                await callback(ask, ctx, text="lol ok")
+        rows = store.db.execute(
+            "SELECT depth, words, gap, wording, fading FROM ask_turns"
+            " WHERE message_id >= 100"
+        ).fetchall()
+        assert rows
+        assert all(tuple(r) == (4, 2, 30, "B", 1) for r in rows)
+        assert any(HOOK in s for s in ask.systems)
+        assert any(HOOK not in s for s in ask.systems)
+        assert all(WORDINGS["B"] in s for s in ask.systems)
+
+    asyncio.run(run())

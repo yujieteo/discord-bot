@@ -9,7 +9,7 @@ import discord
 from discord.ext import commands
 
 from friendbot import menus, messages, ui
-from friendbot.ask import COSY, DISCORD_STYLE, Ask, LlmError, chill
+from friendbot.ask import COSY_FUNNY, DISCORD_STYLE, Ask, LlmError, chill
 from friendbot.lint import Report, describe, polish
 from friendbot.news import verdict_news
 from friendbot.storage import Store
@@ -33,7 +33,7 @@ JUDGE_PROMPT = (
     "A weak, silly or missing defence means GUILTY. "
     "A very bad claim can mean GUILTY DEATH PENALTY. "
     "Choose NOT GUILTY only when the defence is strong and believable. "
-    f"Write the explanation in your voice. {COSY} "
+    f"Write the explanation in your voice. {COSY_FUNNY} "
     "For GUILTY DEATH PENALTY only, drop the roleplay and the emoji: "
     "write the explanation fully deadpan, flat, calm and understated. "
     f"{DISCORD_STYLE} "

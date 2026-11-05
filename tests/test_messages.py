@@ -4,7 +4,7 @@ import shutil
 
 import pytest
 
-from friendbot.ask import COSY, PERSONA
+from friendbot.ask import COSY, COSY_FUNNY, PERSONA
 from friendbot.capy import GIFT_PROMPT
 from friendbot.court import JUDGE_PROMPT
 from friendbot.lint import binary_path, lint_text
@@ -33,4 +33,6 @@ def test_capy_voice_has_no_brainrot_slang() -> None:
     slang = re.compile(r"\b(fr|ngl|no cap|lowkey|bestie|bussin|skibidi|rizz|stonks)\b")
     texts = [*sample_messages().values(), PERSONA, GIFT_PROMPT, JUDGE_PROMPT]
     assert not [t for t in texts if slang.search(t)]
-    assert all(COSY in t for t in (PERSONA, GIFT_PROMPT, JUDGE_PROMPT))
+    assert COSY in PERSONA
+    assert "funny" not in PERSONA
+    assert all(COSY_FUNNY in t for t in (GIFT_PROMPT, JUDGE_PROMPT))
