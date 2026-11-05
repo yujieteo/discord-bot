@@ -36,6 +36,7 @@
           packages = [
             (pkgs.python3.withPackages (ps: [ ps.discordpy ps.psutil ps.types-psutil ps.pytest ]))
             pkgs.ffmpeg-headless
+            pkgs.cmake
             pkgs.ruff
             pkgs.pyright
             (lint pkgs)
