@@ -2,14 +2,17 @@
 
 import asyncio
 import json
+import math
+import statistics
 import sys
+from array import array
 from pathlib import Path
 
 import pytest
 
 from friendbot import kokoro as kokoro_module
 from friendbot.kokoro import Kokoro, encode, waveform
-from friendbot.speech import Clip
+from friendbot.speech import Clip, Part
 
 FIXTURE = Path(__file__).parent / "fixtures/kokoro-warm-water.wav"
 
@@ -149,5 +152,101 @@ def test_startup_timeout_closes_worker_without_replaying(
         assert worker.reader is None
         assert not worker.pending
         await worker.close()
+
+    asyncio.run(run())
+
+
+def test_chipmunk_pitch_preserves_duration_and_word_timing() -> None:
+    original = FIXTURE.read_bytes()
+    shifted = asyncio.run(kokoro_module.pitch_audio(original, 12))
+    rate, before = kokoro_module.pcm(original)
+    after_rate, after = kokoro_module.pcm(shifted)
+    assert rate == after_rate
+    assert len(before) == len(after)
+    assert before != after
+
+    def centroid(raw: bytes) -> float:
+        samples = array("h", raw)
+        energy = sum(value * value for value in samples)
+        return (
+            sum(index * value * value for index, value in enumerate(samples)) / energy
+        )
+
+    assert abs(centroid(before) - centroid(after)) < len(before) / 2 * 0.1
+
+    def fundamental(raw: bytes) -> float:
+        samples = array("h", raw)[::4]
+        sample_rate = rate / 4
+        width = round(sample_rate * 0.04)
+        hop = round(sample_rate * 0.02)
+        values: list[float] = []
+        for start in range(0, len(samples) - width, hop):
+            frame = samples[start : start + width]
+            mean = sum(frame) / width
+            centered = [value - mean for value in frame]
+            if sum(value * value for value in centered) / width < 300**2:
+                continue
+            scores: dict[int, float] = {}
+            for lag in range(round(sample_rate / 600), round(sample_rate / 60)):
+                left, right = centered[:-lag], centered[lag:]
+                norm = (
+                    math.sqrt(sum(v * v for v in left) * sum(v * v for v in right)) or 1
+                )
+                scores[lag] = (
+                    sum(a * b for a, b in zip(left, right, strict=True)) / norm
+                )
+            peak = max(scores.values())
+            peaks = [
+                lag
+                for lag in range(min(scores) + 1, max(scores))
+                if scores[lag] >= max(0.65, peak * 0.9)
+                and scores[lag] > scores[lag - 1]
+                and scores[lag] >= scores[lag + 1]
+            ]
+            if peaks:
+                values.append(sample_rate / min(peaks))
+        return statistics.median(values)
+
+    expected_ratio = 2 ** (12 / 12)
+    measured_ratio = fundamental(after) / fundamental(before)
+    assert expected_ratio * 0.9 < measured_ratio < expected_ratio * 1.1
+
+
+def test_two_voices_use_one_ordered_clip_at_fixed_speed(tmp_path: Path) -> None:
+    script = tmp_path / "worker.py"
+    requests = tmp_path / "requests.jsonl"
+    script.write_text(
+        "import base64,json,sys\n"
+        "wav=base64.b64encode(open(sys.argv[1],'rb').read()).decode()\n"
+        "print(json.dumps({'ready':True}),flush=True)\n"
+        "for line in sys.stdin:\n"
+        " request=json.loads(line)\n"
+        " with open(sys.argv[2],'a') as log: log.write(line)\n"
+        " response={'id':request['id'],'ok':True,'wav_base64':wav}\n"
+        " print(json.dumps(response),flush=True)\n"
+    )
+
+    async def run() -> None:
+        worker = Kokoro([sys.executable, str(script), str(FIXTURE), str(requests)])
+        try:
+            clip = await worker.synthesize(
+                (
+                    Part(narrator=True, text="stares at the orange."),
+                    Part(narrator=False, text="the orange has hired a lawyer."),
+                    Part(narrator=True, text="looks away."),
+                )
+            )
+            expected_duration, _ = waveform(FIXTURE.read_bytes())
+            assert clip.duration == expected_duration * 3
+        finally:
+            await worker.close()
+        data = [json.loads(line) for line in requests.read_text().splitlines()]
+        assert [item["voice"] for item in data] == ["af_heart", "am_fenrir", "af_heart"]
+        assert [item["speed"] for item in data] == [1, 1, 1]
+        assert [item["text"] for item in data] == [
+            "stares at the orange.",
+            "the orange has hired a lawyer.",
+            "looks away.",
+        ]
 
     asyncio.run(run())

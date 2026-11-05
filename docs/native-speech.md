@@ -9,10 +9,20 @@ reply finishes its existing edits before speech starts. Gifts, games, duels,
 court and unsolicited chat remain text-only.
 
 Speech uses the checked, case-normalized and length-limited final reply.
-Asterisks disappear but roleplay words remain. Speech omits code and URLs,
-keeps link labels, removes formatting, and resolves cached member, role and
-channel mentions to names. Unknown mentions become “someone”. The text card
-is unchanged and remains the transcript. Empty sanitized text produces no clip.
+Single-asterisk action spans use the narrator; the remaining text uses the
+capybara. The bot removes code and URLs before finding actions, so code and
+bold formatting do not become narrator speech. It keeps link labels, removes
+formatting, and resolves cached member, role and channel mentions to names.
+Unknown mentions become “someone”. Empty parts disappear, adjacent parts of
+the same role combine, and all remaining parts stay in their original order.
+The text card is unchanged and remains the transcript. Empty sanitized speech
+produces no clip.
+
+The captain selected Fenrir (`am_fenrir`) raised by 12 semitones for capybara
+speech and normal Heart (`af_heart`) for narrator actions. Both synthesize at
+speed 1. Each contiguous part needs one worker call: action, speech, action
+uses three calls rather than one. The bot joins their PCM audio into one WAV
+and uploads one native voice message, never separate clips per character.
 
 ## Runtime
 
@@ -21,8 +31,10 @@ for readiness, continuously drains stdout and matches JSON-lines responses by
 id. It reuses that worker until shutdown. See [the shared worker
 protocol](kokoro-worker.md) for setup and assets. Synthesis runs on CPU outside
 the bot event loop. The bot admits one active speech job plus at most three
-waiting, without holding the model lock or delaying other commands. The
-worker has the same bound. Speech notices never replace the text answer.
+waiting, without holding the model lock or delaying other commands. A whole
+reply occupies one queue slot across every role, pitch processing and upload;
+parts do not consume extra admission slots. The worker has the same bound.
+Speech notices never replace the text answer.
 
 The default launcher is `nix develop <project>#speech -c <project>/speech/run.sh`.
 Install the shared assets once with `nix develop .#speech -c ./speech/setup.sh`.
@@ -36,8 +48,10 @@ Optional environment settings:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `KOKORO_COMMAND` | Nix launcher above | Shell-style argument list, executed without a shell; use an absolute service launcher when appropriate. |
-| `KOKORO_VOICE` | `af_heart` | One installed English voice. |
-| `KOKORO_SPEED` | `1` | Worker speed; supported range 0.5–2. |
+| `KOKORO_VOICE` | `am_fenrir` | Installed English capybara voice. |
+| `KOKORO_NARRATOR_VOICE` | `af_heart` | Contrasting narrator voice, at normal pitch. |
+| `KOKORO_PITCH_SEMITONES` | `12` | Post-synthesis capybara pitch shift, 0–24 semitones. |
+| `KOKORO_SPEED` | `1` | Shared synthesis speed; pitch shifting does not change it. |
 | `KOKORO_FFMPEG` | `ffmpeg` | Encoder executable, preferably an absolute service path. |
 | `KOKORO_ASSETS` | `~/.local/share/kokoro` | Shared model, voices and runtime; inherited by the worker launcher. |
 
@@ -48,9 +62,18 @@ replayed; a later answer can start a fresh worker after an exited process.
 
 ## Native upload and cleanup
 
-The encoder reads mono PCM16 WAV bytes from memory and writes mono 48 kHz,
-32 kbps Opus/Ogg through pipes. It computes actual duration from the WAV
-frames and a maximum 256-byte RMS waveform normalized to its peak. No runtime
+The encoder reads mono PCM16 WAV bytes from memory. Capybara parts receive a
+pitch shift with inverse tempo compensation; narrator parts receive none.
+The declared FFmpeg build lacks the optional dedicated pitch filter, so the
+pipeline changes the sample clock, resamples, then compensates with `atempo`.
+It restores and checks the exact original sample rate and frame count rather
+than merely playing the speech faster. Temporary processing rate is not the
+final playback speed.
+
+The bot concatenates the PCM parts in order and writes one mono 48 kHz,
+32 kbps Opus/Ogg stream through pipes. It computes actual duration and a
+maximum 256-byte RMS waveform from the final joined audio. If any later part,
+pitch conversion or encoding fails, it uploads no partial clip. No runtime
 clip file is created. The upload stream closes on success, error or
 cancellation; completed tasks release the audio buffers.
 
@@ -70,16 +93,20 @@ a short notice when possible. Discord-hosted clips persist under normal
 message rules; local cleanup does not delete them.
 
 Logs separate model queue, model generation, checking (including any
-regeneration), speech queue, worker queue, synthesis, WAV preparation, Opus
-encoding and upload. They do not log audio or reply contents. Worker timing
+regeneration), speech queue, worker queue, each role's synthesis, WAV
+preparation, capybara pitch processing, joining, Opus encoding and upload.
+They do not log audio or reply contents. Worker timing
 alone does not establish total posting delay or a near-real-time guarantee.
 
 ## Tests and live verification
 
 `nix develop -c ./scripts/check.sh` covers final-reply hooks, fallback and
-sleep paths, continuation routing, sanitation, admission, permissions,
-failures, shutdown, the JSON-lines protocol, actual FFmpeg encoding and the
-native multipart payload through a local HTTP receiver. The PCM fixture
+sleep paths, continuation routing, ordered action/speech parts, sanitation,
+admission, permissions, partial-part failure, shutdown, the JSON-lines
+protocol, actual FFmpeg pitch/encoding and the native multipart payload
+through a local HTTP receiver. The genuine speech fixture also checks that
+an octave shift raises fundamental pitch while preserving duration and the
+word-energy timing. The PCM fixture
 `tests/fixtures/kokoro-warm-water.wav` is a genuine CPU Kokoro `af_heart`,
 speed 1 utterance of “warm water.” created as deterministic test input.
 Tests do not download a model or use a Discord sign-in.

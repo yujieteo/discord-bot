@@ -7,6 +7,7 @@ import math
 import re
 import time
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -30,15 +31,25 @@ class Clip:
     waveform: bytes
 
 
+@dataclass(frozen=True)
+class Part:
+    narrator: bool
+    text: str
+
+
 class Worker(Protocol):
-    async def synthesize(self, text: str) -> Clip: ...
+    async def synthesize(self, parts: Sequence[Part]) -> Clip: ...
     async def close(self) -> None: ...
 
 
-def speech_text(text: str, names: dict[str, str]) -> str:
+def speech_source(text: str) -> str:
     text = re.sub(r"(`+)[\s\S]*?(?:\1|$)", " ", text)
     text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"<?https?://[^\s>]+>?", " ", text)
+    return re.sub(r"<?https?://[^\s>]+>?", " ", text)
+
+
+def speech_text(text: str, names: dict[str, str]) -> str:
+    text = speech_source(text)
     text = re.sub(r"<(@!?|@&|#)(\d+)>", lambda m: names.get(m[2], "someone"), text)
     text = re.sub(r"<a?:(\w+):\d+>", r"\1", text)
     text = re.sub(r"<[^>]*>", " ", text)
@@ -46,6 +57,25 @@ def speech_text(text: str, names: dict[str, str]) -> str:
     text = re.sub(r"[*_~|]", "", text)
     text = " ".join(text.split())
     return text if any(char.isalnum() for char in text) else ""
+
+
+def speech_parts(text: str, names: dict[str, str]) -> tuple[Part, ...]:
+    pieces = re.split(
+        r"(?<![\\*])\*(?!\*)(.+?)(?<![\\*])\*(?!\*)",
+        speech_source(text),
+        flags=re.DOTALL,
+    )
+    parts: list[Part] = []
+    for index, piece in enumerate(pieces):
+        spoken = speech_text(piece, names)
+        if not spoken:
+            continue
+        narrator = bool(index % 2)
+        if parts and parts[-1].narrator == narrator:
+            previous = parts.pop()
+            spoken = f"{previous.text} {spoken}"
+        parts.append(Part(narrator, spoken))
+    return tuple(parts)
 
 
 def names_in(ctx: commands.Context[commands.Bot]) -> dict[str, str]:
@@ -138,7 +168,7 @@ class Speech:
         if message.id in self.seen or not can_post(ctx.channel):
             return
         self.seen.append(message.id)
-        spoken = speech_text(text, names_in(ctx))
+        spoken = speech_parts(text, names_in(ctx))
         if not spoken:
             return
         if len(self.tasks) >= MAX_PENDING:
@@ -162,7 +192,11 @@ class Speech:
             log.exception("Speech notice failed")
 
     async def post(
-        self, ctx: commands.Context[commands.Bot], text: str, nonce: int, queued: float
+        self,
+        ctx: commands.Context[commands.Bot],
+        text: Sequence[Part],
+        nonce: int,
+        queued: float,
     ) -> None:
         async with self.lock:
             log.info("Speech queue_secs=%.3f", time.perf_counter() - queued)

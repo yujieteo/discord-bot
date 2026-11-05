@@ -1,7 +1,9 @@
 """DIB-4: text first, bounded speech, native transport and failure isolation."""
 
 import asyncio
+import base64
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -10,12 +12,24 @@ import pytest
 
 from friendbot import ask as ask_module
 from friendbot import messages
+from friendbot import speech as speech_module
 from friendbot.ask import Ask, LlmError
+from friendbot.kokoro import Kokoro
 from friendbot.limits import TEXACKERS
-from friendbot.speech import Clip, Speech, permitted, speech_text, voice_payload
+from friendbot.speech import (
+    Clip,
+    Part,
+    Speech,
+    permitted,
+    speech_parts,
+    speech_text,
+    voice_payload,
+)
 from tests.said import said
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from discord.ext import commands
 
 
@@ -73,8 +87,8 @@ class BlockedWorker:
         self.release = asyncio.Event()
         self.calls: list[str] = []
 
-    async def synthesize(self, text: str) -> Clip:
-        self.calls.append(text)
+    async def synthesize(self, parts: "Sequence[Part]") -> Clip:
+        self.calls.append(" ".join(part.text for part in parts))
         self.started.set()
         await self.release.wait()
         msg = "worker unavailable"
@@ -292,3 +306,84 @@ def test_threads_require_thread_send_permission(
     assert permitted(ctx)
     permissions.send_messages_in_threads = False
     assert not permitted(ctx)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "*stares at the orange.* the orange has hired a lawyer. *looks away.*",
+            (
+                Part(narrator=True, text="stares at the orange."),
+                Part(narrator=False, text="the orange has hired a lawyer."),
+                Part(narrator=True, text="looks away."),
+            ),
+        ),
+        (
+            "yes, the water is always warm. *sinks deeper into the hot spring*",
+            (
+                Part(narrator=False, text="yes, the water is always warm."),
+                Part(narrator=True, text="sinks deeper into the hot spring"),
+            ),
+        ),
+        (
+            "**warm water.** `*not an action*`",
+            (Part(narrator=False, text="warm water."),),
+        ),
+        ("```*not speech*```", ()),
+    ],
+)
+def test_captain_requested_narrator_actions_keep_their_order(
+    text: str,
+    expected: tuple[Part, ...],
+) -> None:
+    assert speech_parts(text, {}) == expected
+
+
+def test_later_role_failure_keeps_text_and_uploads_no_partial_clip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FailedPart(Kokoro):
+        def __init__(self) -> None:
+            super().__init__()
+            self.requests: list[tuple[str, str]] = []
+
+        async def start(self) -> None:
+            return None
+
+        async def request_wav(self, text: str, voice: str) -> dict[str, Any]:
+            self.requests.append((text, voice))
+            if len(self.requests) > 1:
+                msg = "second segment failed"
+                raise RuntimeError(msg)
+            fixture = Path(__file__).parent / "fixtures/kokoro-warm-water.wav"
+            return {"wav_base64": base64.b64encode(fixture.read_bytes()).decode()}
+
+    async def run() -> None:
+        uploads: list[int] = []
+
+        async def unexpected_upload(ctx: object, clip: object, nonce: int) -> None:
+            del ctx, clip
+            uploads.append(nonce)
+
+        monkeypatch.setattr(speech_module, "upload", unexpected_upload)
+        worker = FailedPart()
+        speech = Speech(worker)
+        ctx = Context()
+        text = "*stares at the orange.* the orange has hired a lawyer. *looks away.*"
+        ctx.sent.append(text)
+        await speech.submit(
+            context(ctx),
+            text,
+            cast("discord.Message", SimpleNamespace(id=11)),
+        )
+        await asyncio.gather(*speech.tasks)
+        assert ctx.sent == [text, messages.SPEECH_FAILED]
+        assert not uploads
+        assert worker.requests == [
+            ("stares at the orange.", "af_heart"),
+            ("the orange has hired a lawyer.", "am_fenrir"),
+        ]
+        await speech.close()
+
+    asyncio.run(run())
