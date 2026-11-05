@@ -12,7 +12,7 @@ from friendbot import messages
 from friendbot.ask import DEADPAN, Ask, LlmError
 from friendbot.caprules import CHAT_GAP, chat_due, diary_slot
 from friendbot.capy import Capy
-from friendbot.storage import NEGLECT_NEWS, Store
+from friendbot.storage import Store
 from friendbot.voice import MAX_WISH, Voice, clean_wish, first_sentences
 from tests.said import said
 
@@ -192,13 +192,6 @@ def test_diary_falls_back_when_the_model_is_down(
     assert channel.sent[0] in {
         messages.diary_entry(DAY, t) for t in messages.DIARY_LINES
     }
-
-
-def test_neglect_faint_is_news() -> None:
-    store = Store(":memory:")
-    store.capy_state(1, 0)
-    store.capy_state(1, 10 * 3600)
-    assert store.capy_news(1, 0, 10 * 3600) == [NEGLECT_NEWS]
 
 
 class FakeMessage:

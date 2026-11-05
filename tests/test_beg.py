@@ -86,6 +86,7 @@ def hungry_store() -> Store:
     store = Store(":memory:")
     store.capy_state(1, 0)
     store.capy_set_channel(1, 10)
+    store.capy_event(1, CapyEvent(5, "gift", "rock", -50), 0)
     return store
 
 
@@ -104,9 +105,9 @@ def test_send_begs_once_and_survives_restart(
 
 def test_no_beg_while_fainted(monkeypatch: pytest.MonkeyPatch) -> None:
     store = hungry_store()
-    store.capy_event(1, CapyEvent(5, "gift", "rock", -500), 0)
+    store.capy_event(1, CapyEvent(5, "gift", "rock", -500), 0, faint=True)
     channel = FakeChannel(monkeypatch)
-    asyncio.run(fake_capy(channel, store).send_begs(caprules.HOUR - 1))
+    asyncio.run(fake_capy(channel, store).send_begs(caprules.FAINT_SECONDS - 1))
     assert channel.sent == []
     assert store.capy_begs() == [(1, 10, Beg(None, 0))]
 

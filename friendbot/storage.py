@@ -6,20 +6,18 @@ from pathlib import Path
 
 from friendbot.caprules import (
     FAINT_SECONDS,
-    GRUDGE_SECONDS,
     MIN_HP,
     NO_COMBO,
     START_HP,
     START_XP,
-    WAKE_HP,
     Beg,
     Combo,
     clamp,
     decay,
+    faint_allowed,
     hungry,
     level,
     max_hp,
-    scale,
 )
 from friendbot.messages import WISHES
 from friendbot.retirement import cleanup, require_retired
@@ -70,11 +68,8 @@ CREATE TABLE IF NOT EXISTS capy_combo (
     last_gift INTEGER NOT NULL,
     user_id INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS capy_grudge (
-    guild_id INTEGER NOT NULL,
-    user_id INTEGER NOT NULL,
-    ends INTEGER,
-    PRIMARY KEY (guild_id, user_id)
+CREATE TABLE IF NOT EXISTS capy_rules (
+    name TEXT PRIMARY KEY
 );
 CREATE TABLE IF NOT EXISTS capy_faints (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -113,7 +108,7 @@ CREATE TABLE IF NOT EXISTS aura_titles (
     at INTEGER NOT NULL
 );
 """
-NEGLECT_NEWS = "Capy fainted from hunger. Nobody gave capy food."
+RESILIENT = "resilient_pet"
 NEW_COLUMNS = {
     "capy": {
         "xp": f"xp INTEGER NOT NULL DEFAULT {START_XP}",
@@ -140,14 +135,6 @@ class CapyState:
     @property
     def level(self) -> int:
         return level(self.xp)
-
-
-@dataclass(frozen=True)
-class Faint:
-    id: int
-    guild_id: int
-    user_id: int | None
-    channel_id: int | None
 
 
 @dataclass(frozen=True)
@@ -200,15 +187,24 @@ class Store:
                 for name, column in columns.items():
                     if name not in have:
                         self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
-            grudge = self.db.execute("PRAGMA table_info(capy_grudge)")
-            if "ends" not in {str(r[1]) for r in grudge}:
-                self.db.execute("ALTER TABLE capy_grudge ADD COLUMN ends INTEGER")
+            self.clear_old_sleeps()
+
+    def clear_old_sleeps(self) -> None:
+        done = self.db.execute(
+            "SELECT 1 FROM capy_rules WHERE name = ?", (RESILIENT,)
+        ).fetchone()
+        if done is not None:
+            return
+        rows = self.db.execute(
+            "SELECT guild_id, xp FROM capy WHERE fainted IS NOT NULL"
+        )
+        now = int(time.time())
+        for guild, xp in rows.fetchall():
             self.db.execute(
-                "UPDATE capy_grudge SET ends = ? + COALESCE((SELECT MAX(fainted)"
-                " FROM capy_faints f WHERE f.guild_id = capy_grudge.guild_id"
-                " AND f.user_id = capy_grudge.user_id), ?) WHERE ends IS NULL",
-                (GRUDGE_SECONDS, int(datetime.now(UTC).timestamp())),
+                "UPDATE capy SET hp = ?, since = ?, fainted = NULL WHERE guild_id = ?",
+                (max_hp(level(int(xp))), now, guild),
             )
+        self.db.execute("INSERT INTO capy_rules (name) VALUES (?)", (RESILIENT,))
 
     def cleanup_retirement(self) -> None:
         if self.path is not None:
@@ -284,49 +280,30 @@ class Store:
             ).fetchone()
             hp, since, fainted = int(row[0]), int(row[1]), row[4]
             number = level(int(row[3]))
-            neglect = None
-            while True:
-                if fainted is not None:
-                    wake = int(fainted) + FAINT_SECONDS
-                    if now < wake:
-                        break
-                    hp, since, fainted = scale(WAKE_HP, number), wake, None
-                hp, since = decay(hp, since, now, number)
-                if hp > 0:
-                    break
-                fainted = neglect = since
+            if fainted is not None:
+                wake = int(fainted) + FAINT_SECONDS
+                if now < wake:
+                    return CapyState(0, str(row[2]), int(row[3]), wake)
+                hp, since, fainted = max_hp(number), wake, None
+            hp, since = decay(hp, since, now, number)
             self.db.execute(
                 "UPDATE capy SET hp = ?, since = ?, fainted = ? WHERE guild_id = ?",
                 (hp, since, fainted, guild),
             )
-            if neglect is not None:
-                self.add_neglect(guild, neglect)
-        if fainted is not None:
-            return CapyState(0, str(row[2]), int(row[3]), int(fainted) + FAINT_SECONDS)
         return CapyState(hp, str(row[2]), int(row[3]), None)
 
-    def add_neglect(self, guild: int, fainted: int) -> None:
-        self.db.execute(
-            "UPDATE capy_beg SET last_beg = NULL, step = 0 WHERE guild_id = ?",
-            (guild,),
-        )
-        cursor = self.db.execute(
-            "INSERT INTO capy_faints (guild_id, fainted, sued)"
-            " SELECT ?, ?, 1 WHERE NOT EXISTS (SELECT 1 FROM capy_faints"
-            " WHERE guild_id = ? AND user_id IS NULL AND told = 0)",
-            (guild, fainted, guild),
-        )
-        if cursor.rowcount:
-            self.db.execute(
-                "INSERT INTO capy_news (guild_id, at, text) VALUES (?, ?, ?)",
-                (guild, fainted, NEGLECT_NEWS),
-            )
-
-    def capy_event(self, guild: int, event: CapyEvent, now: int, xp: int = 0) -> int:
+    def capy_event(
+        self,
+        guild: int,
+        event: CapyEvent,
+        now: int,
+        xp: int = 0,
+        *,
+        faint: bool = False,
+    ) -> int:
         state = self.capy_state(guild, now)
-        low = 0 if event.kind == "gift" else MIN_HP
         top = max_hp(state.level)
-        hp = clamp(state.hp + event.hp, low, top)
+        hp = 0 if faint else clamp(state.hp + event.hp, MIN_HP, top)
         with self.db:
             self.db.execute(
                 "INSERT INTO capy_log (guild_id, user_id, kind, text, hp, score, at)"
@@ -343,73 +320,31 @@ class Store:
             )
             self.db.execute(
                 "UPDATE capy SET hp = ?, xp = xp + ?, fainted = ? WHERE guild_id = ?",
-                (hp, xp, now if hp == 0 else None, guild),
+                (hp, xp, now if faint else None, guild),
             )
-            if hp == 0:
+            if faint:
                 self.db.execute(
                     "INSERT INTO capy_kills (guild_id, user_id, n) VALUES (?, ?, 1)"
                     " ON CONFLICT (guild_id, user_id) DO UPDATE SET n = n + 1",
                     (guild, event.user_id),
                 )
-            if hp == 0 or not hungry(hp, top):
+                self.db.execute(
+                    "INSERT INTO capy_faints (guild_id, user_id, fainted)"
+                    " VALUES (?, ?, ?)",
+                    (guild, event.user_id, now),
+                )
+            if faint or not hungry(hp, top):
                 self.db.execute(
                     "UPDATE capy_beg SET last_beg = NULL, step = 0 WHERE guild_id = ?",
                     (guild,),
                 )
         return hp
 
-    def capy_record_kill(
-        self, guild: int, user: int, channel: int, fainted: int, sue_at: int
-    ) -> None:
-        with self.db:
-            self.db.execute(
-                "INSERT INTO capy_grudge (guild_id, user_id, ends) VALUES (?, ?, ?)"
-                " ON CONFLICT (guild_id, user_id) DO UPDATE SET ends = excluded.ends",
-                (guild, user, fainted + GRUDGE_SECONDS),
-            )
-            self.db.execute(
-                "INSERT INTO capy_faints (guild_id, user_id, fainted, channel_id,"
-                " sue_at) VALUES (?, ?, ?, ?, ?)",
-                (guild, user, fainted, channel, sue_at),
-            )
-
-    def capy_has_grudge(self, guild: int, user: int, now: int) -> bool:
+    def capy_may_faint(self, guild: int, now: int) -> bool:
         row = self.db.execute(
-            "SELECT 1 FROM capy_grudge WHERE guild_id = ? AND user_id = ? AND ends > ?",
-            (guild, user, now),
+            "SELECT MAX(fainted) FROM capy_faints WHERE guild_id = ?", (guild,)
         ).fetchone()
-        return row is not None
-
-    def capy_faints(self, guild: int, now: int, *, sue: bool) -> list[Faint]:
-        due = (
-            "sued = 0 AND sue_at <= ?"
-            if sue
-            else "told = 0 AND (user_id IS NULL OR fainted + ? <= ?)"
-        )
-        params = (guild, now) if sue else (guild, FAINT_SECONDS, now)
-        rows = self.db.execute(
-            "SELECT f.id, f.user_id, COALESCE(f.channel_id, b.channel_id)"  # noqa: S608
-            " FROM capy_faints f LEFT JOIN capy_beg b USING (guild_id)"
-            f" WHERE f.guild_id = ? AND {due} ORDER BY f.id",
-            params,
-        ).fetchall()
-        return [
-            Faint(
-                int(r[0]),
-                guild,
-                None if r[1] is None else int(r[1]),
-                None if r[2] is None else int(r[2]),
-            )
-            for r in rows
-        ]
-
-    def capy_mark_faint(self, faint: int, *, sue: bool) -> None:
-        column = "sued" if sue else "told"
-        with self.db:
-            self.db.execute(
-                f"UPDATE capy_faints SET {column} = 1 WHERE id = ?",  # noqa: S608
-                (faint,),
-            )
+        return faint_allowed(None if row[0] is None else int(row[0]), now)
 
     def capy_feeders(self, guild: int) -> list[tuple[int, int]]:
         rows = self.db.execute(

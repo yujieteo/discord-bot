@@ -17,7 +17,6 @@ if TYPE_CHECKING:
 
 FAINT = 1_000_000
 WAKE = FAINT + caprules.FAINT_SECONDS
-GAP = caprules.DREAM_SECONDS
 DREAM = "sam turned into a melon. the melon sang. capy was the song."
 
 
@@ -77,8 +76,7 @@ def killed_store(path: Path | str, faint: int = FAINT) -> Store:
     store.capy_set_channel(1, 10)
     store.capy_event(1, CapyEvent(8, "gift", "a tax form", 0, 10), faint)
     store.add_news(1, faint, 'Alex gave capy "a tax form" (+0 HP).')
-    store.capy_event(1, CapyEvent(7, "gift", "a rock", -500, 1), faint)
-    store.capy_record_kill(1, 7, 10, faint, faint + GAP)
+    store.capy_event(1, CapyEvent(7, "gift", "a rock", -30, 1), faint, faint=True)
     return store
 
 
@@ -105,7 +103,7 @@ def test_dream_builds_up_in_2_or_3_edits() -> None:
     assert len(dream_frames(1, "Capy was a very large spoon.")) == 3
 
 
-def test_dreams_come_at_the_faint_and_each_20_minutes(tmp_path: Path) -> None:
+def test_dream_comes_at_the_faint_and_a_restart_makes_no_extra(tmp_path: Path) -> None:
     path = tmp_path / "bot.db"
     ask = FakeAsk(DREAM)
     capy = fake_capy(killed_store(path), ask)
@@ -116,12 +114,9 @@ def test_dreams_come_at_the_faint_and_each_20_minutes(tmp_path: Path) -> None:
     assert "a tax form" in ask.prompts[0]
     assert '"a rock" is a gift in your museum.' in ask.prompts[0]
     restarted = fake_capy(Store(path), ask)
-    asyncio.run(restarted.send_dreams(FAINT + GAP - 1))
-    assert len(ask.prompts) == 1
-    asyncio.run(restarted.send_dreams(FAINT + GAP))
-    assert len(ask.prompts) == 2
+    asyncio.run(restarted.send_dreams(FAINT + 30))
     asyncio.run(restarted.send_dreams(WAKE + 1))
-    assert len(ask.prompts) == 2
+    assert len(ask.prompts) == 1
 
 
 def test_dream_falls_back_when_the_model_is_down() -> None:

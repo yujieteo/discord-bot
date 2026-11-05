@@ -21,12 +21,11 @@ UNREADABLE = "I could not read that command."
 NONE_YET = "none yet"
 CAPY_GIFT_USAGE = "🎁 Use `?givecapy <gift>`. Example: `?givecapy a big watermelon`."
 CAPY_PLAY_BUSY = "🎲 You already play with capy. Finish that game first."
-CAPY_NEGLECT = (
-    "😢 capy waited for food. nobody came. capy ate the orange on its head."
-    " it was not enough. capy fainted from hunger. capy sleeps for 1 hour."
-)
-CAPY_JUDGE_ASLEEP = (
-    "capy is half asleep in the warm water, but capy takes the gift. nom."
+JUDGE_ASLEEP = (
+    "capy is half asleep in the warm water and accepts {gift} with both paws.",
+    "capy looks at {gift} for a long time. capy decides it was always the plan.",
+    "capy puts {gift} on its head next to the orange. the orange does not mind.",
+    "capy says nothing. capy holds {gift} like a small and important hat.",
 )
 FETCH_START = "🦴 Capy throws a stick! Type `fetch` in 8 seconds."
 FETCH_WIN = "🦴 You bring the stick back. Capy is proud. Splish!"
@@ -139,17 +138,6 @@ BEGS = (
         " capy is also starving."
     ),
 )
-GRUDGE_LINES = (
-    "capy takes the gift. but capy still remembers the last time. why did you do it?",
-    "capy holds the gift and looks at you with sad eyes. capy still does not know why.",
-    "capy is quiet. capy fainted because of you. capy wants to understand.",
-    "capy says thank you in a small voice. capy still feels hurt.",
-)
-DEEP_LOSS_LINES = (
-    "capy felt that one. capy is fine. capy is not fine.",
-    "that gift took a lot of hp. capy will sit in the hot spring and think about it.",
-    "capy looks at the hp. the hp looks smaller than before. *the orange falls off.*",
-)
 EXECUTIONS = (
     "the court trebuchet launches {name} into a giant pudding. splat. this is fiction.",
     (
@@ -261,12 +249,10 @@ def signed(hp: int) -> str:
     return f"+{hp}" if hp >= 0 else str(hp)
 
 
-def gift_result(reaction: str, gift: int, hp: int, max_hp: int) -> str:
-    return f"🎁 {reaction}\n**{signed(gift)} HP.** Capy has {hp}/{max_hp} HP."
-
-
-def gift_spin(hp: int) -> str:
-    return f"🎰 Capy opens the gift... **{signed(hp)} HP?**"
+def gift_result(reaction: str, gift: int, hp: int, max_hp: int, xp: int) -> str:
+    return (
+        f"🎁 {reaction}\n**{signed(gift)} HP.** Capy has {hp}/{max_hp} HP. ✨ +{xp} XP."
+    )
 
 
 def combo_line(shout: str, multiplier: float) -> str:
@@ -281,10 +267,6 @@ def level_up(number: int, name: str) -> str:
     return f"🎉 Capy grows to level {number}: **{name}**!"
 
 
-def xp_gain(xp: int) -> str:
-    return f"✨ +{xp} XP."
-
-
 def xp_line(xp: int, need: int, number: int) -> str:
     return f"{xp:,} XP. Level {number} needs {need:,} XP more."
 
@@ -296,14 +278,7 @@ def xp_max(xp: int) -> str:
 def capy_faint(name: str, kills: int) -> str:
     return (
         f"💀 capy faints. the gift from {name} took the last hp."
-        f" capy kills of {name}: {kills}. capy wakes up after 1 hour."
-    )
-
-
-def capy_wake_sad(name: str) -> str:
-    return (
-        f"😢 capy wakes up. capy remembers the gift from {name}."
-        f" capy does not understand. why, {name}?"
+        f" capy kills of {name}: {kills}. capy wakes up after 60 seconds."
     )
 
 
@@ -323,14 +298,6 @@ def diary_entry(day: str, text: str) -> str:
 
 def chat_reply(text: str) -> str:
     return f"🦫 {text}"
-
-
-def grudge_line(line: str) -> str:
-    return f"😢 {line}"
-
-
-def deep_loss(line: str) -> str:
-    return f"🕳️ {line}"
 
 
 def capy_asleep(minutes: int) -> str:
@@ -473,15 +440,14 @@ def sample_messages() -> dict[str, str]:
     samples["BREAKS"] = "\n".join(f"{k}: {v}" for k, v in BREAKS.items())
     samples.update(
         gift_length=gift_length(100),
-        gift_result=gift_result("Nom nom. A melon! Splish.", 23, 123, 300),
-        gift_bad=gift_result("Capy does not eat rocks.", -7, 93, 300),
-        gift_spin=gift_spin(-41),
+        gift_result=gift_result("Nom nom. A melon! Splish.", 23, 123, 300, 7),
+        gift_bad=gift_result("Capy does not eat rocks.", -7, 93, 300, 0),
+        judge_asleep="\n".join(line.format(gift="a spoon") for line in JUDGE_ASLEEP),
         combos="\n".join(
             combo_line(w, m) for w, m in zip(COMBO_SHOUTS, (1.5, 2, 3), strict=True)
         ),
         wish_granted=wish_granted("a tiny hat"),
         level_up=level_up(5, "Chonky Chill Capy"),
-        xp_gain=xp_gain(7),
         xp_line=xp_line(13, 2, 16),
         xp_max=xp_max(200_000),
         capy_faint=capy_faint("Sam", 3),
@@ -491,9 +457,6 @@ def sample_messages() -> dict[str, str]:
         dream_start=dream_reply(42, DREAM_START),
         dream_lines="\n".join(dream_reply(42, t) for t in DREAM_LINES),
         chat_replies="\n".join(map(chat_reply, CHAT_LINES)),
-        capy_wake_sad=capy_wake_sad("Sam"),
-        grudge_lines="\n".join(map(grudge_line, GRUDGE_LINES)),
-        deep_losses="\n".join(map(deep_loss, DEEP_LOSS_LINES)),
         play_win=play_result(FETCH_WIN, 10, 110, 300),
         play_loss=play_result(TOO_SLOW, -3, 97, 300),
         riddle_start=riddle_start(RIDDLES[0][0]),

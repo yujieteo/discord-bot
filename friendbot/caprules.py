@@ -45,11 +45,11 @@ MOOD_HP = (20, 60, 120, 200, 260)
 RECENT_GOOD = 30
 RECENT_BAD = -5
 HOUR = 60 * 60
-FAINT_SECONDS = HOUR
-GRUDGE_SECONDS = 24 * HOUR
-SUE_MIN = 10 * 60
-SUE_MAX = 120 * 60
-WAKE_HP = 100
+FAINT_SECONDS = 60
+FAINT_GUARD_SECONDS = 6 * HOUR
+FAINT_CHANCE = 0.01
+LOSS_SHARE = 10
+HUNGER_FLOOR_SHARE = 5
 BEG_SHARE = 5
 MAX_BEG_STEP = 3
 DREAM_SECONDS = 20 * 60
@@ -82,10 +82,26 @@ def decay_hp(number: int) -> int:
     return -(-max_hp(number) // DECAY_STEPS)
 
 
+def hunger_floor(number: int) -> int:
+    return -(-max_hp(number) // HUNGER_FLOOR_SHARE)
+
+
+def loss_cap(number: int) -> int:
+    return max_hp(number) // LOSS_SHARE
+
+
 def decay(hp: int, since: int, now: int, number: int) -> tuple[int, int]:
     steps = max(0, now - since) // DECAY_SECONDS
-    steps = min(steps, -(-hp // decay_hp(number)))
-    return max(0, hp - decay_hp(number) * steps), since + steps * DECAY_SECONDS
+    lowered = max(hp - decay_hp(number) * steps, min(hp, hunger_floor(number)))
+    return lowered, since + steps * DECAY_SECONDS
+
+
+def faint_allowed(last: int | None, now: int) -> bool:
+    return last is None or now - last >= FAINT_GUARD_SECONDS
+
+
+def faint_rolled(change: int, roll: float) -> bool:
+    return change < 0 and roll < FAINT_CHANCE
 
 
 def gift_hp(
@@ -102,7 +118,7 @@ def gift_hp(
     hp += FOOD_BONUS if food else 0
     if wish and hp > 0:
         hp *= 2
-    return scale(clamp(hp, GIFT_MIN, GIFT_MAX), number)
+    return max(scale(clamp(hp, GIFT_MIN, GIFT_MAX), number), -loss_cap(number))
 
 
 def play_hp(*, won: bool, number: int) -> int:
@@ -162,9 +178,6 @@ def next_beg(hp: int, top: int, beg: Beg, now: int) -> Beg | None:
 
 COMBO_SECONDS = 2 * 60
 COMBO_MULTIPLIERS = (1.0, 1.5, 2.0, 3.0)
-SPIN_MIN = 3
-SPIN_MAX = 5
-NEAR_MISS_CHANCE = 0.25
 
 
 @dataclass(frozen=True)
@@ -188,33 +201,7 @@ def next_combo(combo: Combo, user: int, now: int) -> Combo:
 
 
 def combo_hp(change: int, step: int) -> int:
-    return round(change * COMBO_MULTIPLIERS[step])
-
-
-def gift_range(number: int, step: int) -> tuple[int, int]:
-    return (
-        combo_hp(scale(GIFT_MIN, number), step),
-        combo_hp(scale(GIFT_MAX, number), step),
-    )
-
-
-def near_misses(change: int, high: int, kill: int | None) -> list[int]:
-    found: list[int] = []
-    if change < high - 1:
-        found.append(high - 1)
-    if kill is not None and change > kill + 1:
-        found.append(kill + 1)
-    return found
-
-
-def spin_numbers(
-    change: int, low: int, high: int, kill: int | None, rng: random.Random
-) -> list[int]:
-    spins = [rng.randint(low, high) for _ in range(rng.randint(SPIN_MIN, SPIN_MAX))]
-    near = near_misses(change, high, kill)
-    if near and rng.random() < NEAR_MISS_CHANCE:
-        spins[-1] = rng.choice(near)
-    return spins
+    return round(change * COMBO_MULTIPLIERS[step]) if change > 0 else change
 
 
 def at_hour(local: datetime, hour: int) -> int:
