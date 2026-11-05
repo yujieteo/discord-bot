@@ -430,7 +430,7 @@ def museum_board(items: list[str]) -> str:
     return "\n".join(lines)[:2000]
 
 
-BOT_DESCRIPTION = "Capy bot. Gifts, games and free comedy court."
+BOT_DESCRIPTION = "Capyslop. Gifts, games and free comedy court."
 
 
 def sample_messages() -> dict[str, str]:

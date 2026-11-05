@@ -113,12 +113,4 @@ class FriendBot(commands.Bot):
 
 
 def build_bot() -> FriendBot:
-    bot = FriendBot(Store(db_path()))
-
-    @bot.tree.command(name="ping", description="Reply with pong")
-    async def ping(interaction: discord.Interaction) -> None:
-        if not can_post(interaction.channel):
-            return
-        await interaction.response.send_message(view=ui.card("pong", ui.OTHER))
-
-    return bot
+    return FriendBot(Store(db_path()))
