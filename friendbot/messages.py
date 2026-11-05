@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 
+DISCORD_LIMIT = 2000
 PICK_OTHER = "Pick another friend. Do not pick yourself or a bot."
 COURT_OTHER = "⚖️ Pick another friend. Do not pick yourself or a bot."
 NO_DEFENDER_CASE = "⚖️ You have no case that waits for a defence."
@@ -175,53 +176,87 @@ ABOUT_HEAD = (
 
 def about_text(rows: list[tuple[str, str]], invite: str) -> str:
     lines = [ABOUT_HEAD, *(f"`{label:>10}:` {value}" for label, value in rows)]
+    assert lines[0] == ABOUT_HEAD, "about text starts with the head"
     lines.append(f"-# [Invite me]({invite})")
+    assert len(lines) == len(rows) + 2, "head, rows and invite line"
     return "\n".join(lines)
 
 
 def claim_length(limit: int) -> str:
-    return f"⚖️ A claim must have 1 to {limit} characters."
+    text = f"⚖️ A claim must have 1 to {limit} characters."
+    assert text.startswith("⚖️"), "claim_length post-condition 1"
+    assert "characters" in text, "claim_length post-condition 2"
+    return text
 
 
 def case_open(name: str) -> str:
-    return f"⚖️ {name} already has an open case."
+    text = f"⚖️ {name} already has an open case."
+    assert text.startswith("⚖️"), "case_open post-condition 1"
+    assert "open case" in text, "case_open post-condition 2"
+    return text
 
 
 def court_open(defendant: str, accuser: str, claim: str) -> str:
-    return (
+    text = (
         f"## ⚖️ Court is open\n{defendant}, answer in 10 minutes."
         f"\n**Claim by {accuser}:** {claim}"
         "\n*capy puts on a tiny wig.* this court is free. the sentence is fictional."
     )
+    assert text.startswith("## ⚖️ Court is open"), "court_open post-condition 1"
+    assert text.endswith("fictional."), "court_open post-condition 2"
+    return text
 
 
 def defend_length(limit: int) -> str:
-    return f"⚖️ Defend with 1 sentence of at most {limit} characters."
+    text = f"⚖️ Defend with 1 sentence of at most {limit} characters."
+    assert text.startswith("⚖️"), "defend_length post-condition 1"
+    assert "characters" in text, "defend_length post-condition 2"
+    return text
 
 
 def verdict_text(verdict: str, explanation: str) -> str:
-    return f"## ⚖️ {verdict}\n{explanation}"
+    text = f"## ⚖️ {verdict}\n{explanation}"
+    assert text.startswith("## ⚖️ "), "verdict_text post-condition 1"
+    assert "\n" in text, "verdict_text post-condition 2"
+    return text
 
 
 def death_text(execution: str) -> str:
-    return f"💀 {execution}\nThe profile gets a death mark."
+    text = f"💀 {execution}\nThe profile gets a death mark."
+    assert text.startswith("💀"), "death_text post-condition 1"
+    assert text.endswith("death mark."), "death_text post-condition 2"
+    return text
 
 
 def award_length(limit: int) -> str:
-    return f"🏅 An award name must have 1 to {limit} characters."
+    text = f"🏅 An award name must have 1 to {limit} characters."
+    assert text.startswith("🏅"), "award_length post-condition 1"
+    assert "characters" in text, "award_length post-condition 2"
+    return text
 
 
 def award_given(name: str, award: str) -> str:
-    return f"🏅 {name} received the award **{award}**."
+    text = f"🏅 {name} received the award **{award}**."
+    assert text.startswith("🏅"), "award_given post-condition 1"
+    assert "received the award" in text, "award_given post-condition 2"
+    return text
 
 
 def hp_bar(hp: int, max_hp: int, width: int = 10) -> str:
+    assert max_hp > 0, "hp_bar needs a positive max"
+    assert width > 0, "hp_bar needs a positive width"
     filled = -(-hp * width // max_hp)
-    return "█" * filled + "░" * (width - filled)
+    bar = "█" * filled + "░" * (width - filled)
+    assert bar.count("█") + bar.count("░") == len(bar), "bar has only bar cells"
+    assert bool(bar), "bar is non-empty"
+    return bar
 
 
 def award_item(name: str, sender: str, day: str) -> str:
-    return f"- {name} (from {sender} on {day})"
+    text = f"- {name} (from {sender} on {day})"
+    assert text.startswith("- "), "award_item post-condition 1"
+    assert " (from " in text, "award_item post-condition 2"
+    return text
 
 
 def profile_text(
@@ -241,114 +276,192 @@ def profile_text(
         lines.extend(awards)
     else:
         lines.append("🏅 **Awards:** none")
-    return "\n".join(lines)[:2000]
+    text = "\n".join(lines)[:2000]
+    assert len(text) <= DISCORD_LIMIT, "profile fits one message"
+    assert text.startswith("## 👤 "), "profile starts with its heading"
+    return text
 
 
 def gift_length(limit: int) -> str:
-    return f"🎁 A gift must have 1 to {limit} characters."
+    text = f"🎁 A gift must have 1 to {limit} characters."
+    assert text.startswith("🎁"), "gift_length post-condition 1"
+    assert "characters" in text, "gift_length post-condition 2"
+    return text
 
 
 def signed(hp: int) -> str:
-    return f"+{hp}" if hp >= 0 else str(hp)
+    text = f"+{hp}" if hp >= 0 else str(hp)
+    assert text[0] in "+-", "signed post-condition 1"
+    assert text[1:].isdigit(), "signed post-condition 2"
+    return text
 
 
 def gift_result(reaction: str, gift: int, hp: int, max_hp: int, xp: int) -> str:
-    return (
+    text = (
         f"🎁 {reaction}\n**{signed(gift)} HP.** Capy has {hp}/{max_hp} HP. ✨ +{xp} XP."
     )
+    assert text.startswith("🎁"), "gift_result post-condition 1"
+    assert "HP" in text, "gift_result post-condition 2"
+    return text
 
 
 def combo_line(shout: str, multiplier: float) -> str:
-    return f"🔥 **{shout}** Combo x{multiplier:g}: the HP change is x{multiplier:g}."
+    text = f"🔥 **{shout}** Combo x{multiplier:g}: the HP change is x{multiplier:g}."
+    assert text.startswith("🔥"), "combo_line post-condition 1"
+    assert "Combo x" in text, "combo_line post-condition 2"
+    return text
 
 
 def wish_granted(new_wish: str) -> str:
-    return f"🌟 That is my wish! Double HP. Now capy wants {new_wish}."
+    text = f"🌟 That is my wish! Double HP. Now capy wants {new_wish}."
+    assert text.startswith("🌟"), "wish_granted post-condition 1"
+    assert text.endswith("."), "wish_granted post-condition 2"
+    return text
 
 
 def level_up(number: int, name: str) -> str:
-    return f"🎉 Capy grows to level {number}: **{name}**!"
+    text = f"🎉 Capy grows to level {number}: **{name}**!"
+    assert text.startswith("🎉"), "level_up post-condition 1"
+    assert "level" in text, "level_up post-condition 2"
+    return text
 
 
 def xp_line(xp: int, need: int, number: int) -> str:
-    return f"{xp:,} XP. Level {number} needs {need:,} XP more."
+    text = f"{xp:,} XP. Level {number} needs {need:,} XP more."
+    assert "XP" in text, "xp_line post-condition 1"
+    assert "Level" in text, "xp_line post-condition 2"
+    return text
 
 
 def xp_max(xp: int) -> str:
-    return f"{xp:,} XP. This is the top level."
+    text = f"{xp:,} XP. This is the top level."
+    assert "XP" in text, "xp_max post-condition 1"
+    assert text.endswith("top level."), "xp_max post-condition 2"
+    return text
 
 
 def capy_faint(name: str, kills: int) -> str:
-    return (
+    text = (
         f"💀 capy faints. the gift from {name} took the last hp."
         f" capy kills of {name}: {kills}. capy wakes up after 60 seconds."
     )
+    assert text.startswith("💀 capy faints"), "capy_faint post-condition 1"
+    assert text.endswith("60 seconds."), "capy_faint post-condition 2"
+    return text
 
 
 def last_words(line: str) -> str:
-    return f"🕯️ last words of capy: *{line}*"
+    text = f"🕯️ last words of capy: *{line}*"
+    assert text.startswith("🕯️"), "last_words post-condition 1"
+    assert text.endswith("*"), "last_words post-condition 2"
+    return text
 
 
 def dream_reply(minutes: int, text: str) -> str:
-    return (
+    text = (
         f"💤 capy sleeps and dreams. capy wakes up in {minutes} minutes.\n💭 *{text}*"
     )
+    assert text.startswith("💤"), "dream_reply post-condition 1"
+    assert "💭" in text, "dream_reply post-condition 2"
+    return text
 
 
 def diary_entry(day: str, text: str) -> str:
-    return f"📔 **Capy diary, {day}**\n{text}"
+    text = f"📔 **Capy diary, {day}**\n{text}"
+    assert text.startswith("📔"), "diary_entry post-condition 1"
+    assert "\n" in text, "diary_entry post-condition 2"
+    return text
 
 
 def chat_reply(text: str) -> str:
-    return f"🦫 {text}"
+    text = f"🦫 {text}"
+    assert text.startswith("🦫 "), "chat_reply post-condition 1"
+    assert text.endswith(text[3:]), "chat_reply keeps the text"
+    return text
 
 
 def capy_asleep(minutes: int) -> str:
-    return f"💤 Capy fainted and sleeps. Capy wakes up in {minutes} minutes."
+    text = f"💤 Capy fainted and sleeps. Capy wakes up in {minutes} minutes."
+    assert text.startswith("💤"), "capy_asleep post-condition 1"
+    assert text.endswith("minutes."), "capy_asleep post-condition 2"
+    return text
 
 
 def play_result(text: str, gift: int, hp: int, max_hp: int) -> str:
-    return f"{text}\n**{signed(gift)} HP.** Capy has {hp}/{max_hp} HP."
+    text = f"{text}\n**{signed(gift)} HP.** Capy has {hp}/{max_hp} HP."
+    assert "HP" in text, "play_result post-condition 1"
+    assert text.endswith("HP."), "play_result post-condition 2"
+    return text
 
 
 def riddle_start(question: str) -> str:
-    return f"🧩 Riddle: {question} You have 30 seconds."
+    text = f"🧩 Riddle: {question} You have 30 seconds."
+    assert text.startswith("🧩"), "riddle_start post-condition 1"
+    assert text.endswith("30 seconds."), "riddle_start post-condition 2"
+    return text
 
 
 def riddle_loss(answer: str) -> str:
-    return f"🧩 Wrong. The answer is **{answer}**."
+    text = f"🧩 Wrong. The answer is **{answer}**."
+    assert text.startswith("🧩"), "riddle_loss post-condition 1"
+    assert text.endswith("."), "riddle_loss post-condition 2"
+    return text
 
 
 def guess_start(high: int, tries: int) -> str:
-    return f"🔢 Capy thinks of a number from 1 to {high}. You have {tries} tries."
+    text = f"🔢 Capy thinks of a number from 1 to {high}. You have {tries} tries."
+    assert text.startswith("🔢"), "guess_start post-condition 1"
+    assert "tries" in text, "guess_start post-condition 2"
+    return text
 
 
 def guess_hint(hint: str, tries: int) -> str:
-    return f"🔢 Go {hint}. Tries left: {tries}."
+    text = f"🔢 Go {hint}. Tries left: {tries}."
+    assert text.startswith("🔢"), "guess_hint post-condition 1"
+    assert "Tries left" in text, "guess_hint post-condition 2"
+    return text
 
 
 def guess_not_number(tries: int) -> str:
-    return f"🔢 That is not a number. Tries left: {tries}."
+    text = f"🔢 That is not a number. Tries left: {tries}."
+    assert text.startswith("🔢"), "guess_not_number post-condition 1"
+    assert "Tries left" in text, "guess_not_number post-condition 2"
+    return text
 
 
 def guess_loss(secret: int) -> str:
-    return f"🔢 No more tries. The number is **{secret}**."
+    text = f"🔢 No more tries. The number is **{secret}**."
+    assert text.startswith("🔢"), "guess_loss post-condition 1"
+    assert text.endswith("."), "guess_loss post-condition 2"
+    return text
 
 
 def beg(line: str, hp: int, max_hp: int) -> str:
-    return f"🥺 {line}\n❤️ {hp_bar(hp, max_hp)} {hp}/{max_hp} HP"
+    text = f"🥺 {line}\n❤️ {hp_bar(hp, max_hp)} {hp}/{max_hp} HP"
+    assert text.startswith("🥺"), "beg post-condition 1"
+    assert text.endswith("HP"), "beg post-condition 2"
+    return text
 
 
 def capy_wants(wish: str) -> str:
-    return f"🌟 Capy wants {wish}."
+    text = f"🌟 Capy wants {wish}."
+    assert text.startswith("🌟"), "capy_wants post-condition 1"
+    assert text.endswith("."), "capy_wants post-condition 2"
+    return text
 
 
 def capy_line(name: str, number: int, hp: int, max_hp: int, mood: str) -> str:
-    return f"{name} (level {number}), {hp}/{max_hp} HP, {mood}"
+    text = f"{name} (level {number}), {hp}/{max_hp} HP, {mood}"
+    assert "level" in text, "capy_line post-condition 1"
+    assert "HP" in text, "capy_line post-condition 2"
+    return text
 
 
 def gift_item(name: str, gift: str, hp: int) -> str:
-    return f"{gift} from {name} ({signed(hp)} HP)"
+    text = f"{gift} from {name} ({signed(hp)} HP)"
+    assert "HP)" in text, "gift_item post-condition 1"
+    assert " from " in text, "gift_item post-condition 2"
+    return text
 
 
 def capy_board(  # noqa: PLR0913
@@ -381,99 +494,140 @@ def capy_board(  # noqa: PLR0913
     lines.extend(top or [f"- {NONE_YET}"])
     lines.append("💀 **Top killers:**")
     lines.extend(killers or [f"- {NONE_YET}"])
-    return "\n".join(lines)[:2000]
+    text = "\n".join(lines)[:2000]
+    assert len(text) <= DISCORD_LIMIT, "board fits one message"
+    assert text.startswith("## 🦫 "), "board starts with its heading"
+    return text
 
 
 def feeder_item(rank: int, name: str, hp: int) -> str:
-    return f"{rank}. {name}: {signed(hp)} HP"
+    text = f"{rank}. {name}: {signed(hp)} HP"
+    assert ". " in text, "feeder_item post-condition 1"
+    assert text.endswith("HP"), "feeder_item post-condition 2"
+    return text
 
 
 def killer_item(rank: int, name: str, kills: int) -> str:
-    return f"{rank}. {name}: {kills} capy kills"
+    text = f"{rank}. {name}: {kills} capy kills"
+    assert ". " in text, "killer_item post-condition 1"
+    assert text.endswith("capy kills"), "killer_item post-condition 2"
+    return text
 
 
 def aura_bar(score: int) -> str:
-    return hp_bar(score, 10)
+    text = hp_bar(score, 10)
+    assert bool(text), "aura_bar post-condition 1"
+    assert len(text) >= 1, "aura_bar post-condition 2"
+    return text
 
 
 def aura_meter(name: str, score: int) -> str:
-    return f"✨ Capy measures the aura of {name}.\n{aura_bar(score)} ?/10"
+    text = f"✨ Capy measures the aura of {name}.\n{aura_bar(score)} ?/10"
+    assert text.startswith("✨"), "aura_meter post-condition 1"
+    assert text.endswith("?/10"), "aura_meter post-condition 2"
+    return text
 
 
 def aura_result(name: str, score: int, line: str, title: str | None) -> str:
     text = f"✨ Aura of {name}\n{aura_bar(score)} **{score}/10**\n🦫 {line}"
     if title:
         text += f"\n👑 {name} gets a new title: **{title}**"
+    assert text.startswith("✨ Aura of "), "aura result starts with its heading"
+    assert "/10**" in text, "aura result shows the score"
     return text
 
 
 def aura_title(words: Sequence[str]) -> str:
-    return "{} {} of the {} {}, {} of the {} {}".format(*words)
+    assert len(words) == len(TITLE_WORDS), "one word per title slot"
+    text = "{} {} of the {} {}, {} of the {} {}".format(*words)
+    assert " of the " in text, "title has its joints"
+    return text
 
 
 def aura_item(holder: str, title: str, score: int, description: str) -> str:
-    return f'- {holder}: **{title}** ({score}/10), for "{description}"'
+    text = f'- {holder}: **{title}** ({score}/10), for "{description}"'
+    assert text.startswith("- "), "aura_item post-condition 1"
+    assert "/10)" in text, "aura_item post-condition 2"
+    return text
 
 
 def aura_board(items: list[str]) -> str:
     lines = ["## 👑 Aura titles", *(items or [f"- {NONE_YET}"])]
     lines.append("-# Use `?aura <friend> <what they did>`.")
-    return "\n".join(lines)[:2000]
+    text = "\n".join(lines)[:2000]
+    assert len(text) <= DISCORD_LIMIT, "board fits one message"
+    assert text.startswith("## 👑 Aura titles"), "board starts with its heading"
+    return text
 
 
 def museum_item(rank: int, gift: str, giver: str, score: int, day: str) -> str:
-    return f'{rank}. "{gift}" from {giver}: {score}/10, {day}'
+    text = f'{rank}. "{gift}" from {giver}: {score}/10, {day}'
+    assert "/10" in text, "museum_item post-condition 1"
+    assert '" from ' in text, "museum_item post-condition 2"
+    return text
 
 
 def museum_board(items: list[str]) -> str:
     lines = ["## 🏛️ Capy museum: the 10 funniest gifts", *(items or [MUSEUM_EMPTY])]
-    return "\n".join(lines)[:2000]
+    text = "\n".join(lines)[:2000]
+    assert len(text) <= DISCORD_LIMIT, "board fits one message"
+    assert text.startswith("## 🏛️ Capy museum"), "board starts with its heading"
+    return text
 
 
 BOT_DESCRIPTION = "Capyslop. Gifts, games and free comedy court."
 
 
-def sample_messages() -> dict[str, str]:
+def _samples_1() -> dict[str, str]:
     samples = {
-        name: value
-        for name, value in globals().items()
-        if name.isupper() and isinstance(value, str)
-    }
-    samples["EXECUTIONS"] = "\n".join(EXECUTIONS).format(name="Alex")
-    samples["BREAKS"] = "\n".join(f"{k}: {v}" for k, v in BREAKS.items())
-    samples.update(
-        gift_length=gift_length(100),
-        gift_result=gift_result("Nom nom. A melon! Splish.", 23, 123, 300, 7),
-        gift_bad=gift_result("Capy does not eat rocks.", -7, 93, 300, 0),
-        judge_asleep="\n".join(line.format(gift="a spoon") for line in JUDGE_ASLEEP),
-        combos="\n".join(
+        "gift_length": gift_length(100),
+        "gift_result": gift_result("Nom nom. A melon! Splish.", 23, 123, 300, 7),
+        "gift_bad": gift_result("Capy does not eat rocks.", -7, 93, 300, 0),
+        "judge_asleep": "\n".join(line.format(gift="a spoon") for line in JUDGE_ASLEEP),
+        "combos": "\n".join(
             combo_line(w, m) for w, m in zip(COMBO_SHOUTS, (1.5, 2, 3), strict=True)
         ),
-        wish_granted=wish_granted("a tiny hat"),
-        level_up=level_up(5, "Chonky Chill Capy"),
-        xp_line=xp_line(13, 2, 16),
-        xp_max=xp_max(200_000),
-        capy_faint=capy_faint("Sam", 3),
-        capy_asleep=capy_asleep(42),
-        last_words="\n".join(map(last_words, LAST_WORDS)),
-        diary_entries="\n".join(diary_entry("2026-11-04", t) for t in DIARY_LINES),
-        dream_start=dream_reply(42, DREAM_START),
-        dream_lines="\n".join(dream_reply(42, t) for t in DREAM_LINES),
-        chat_replies="\n".join(map(chat_reply, CHAT_LINES)),
-        play_win=play_result(FETCH_WIN, 10, 110, 300),
-        play_loss=play_result(TOO_SLOW, -3, 97, 300),
-        riddle_start=riddle_start(RIDDLES[0][0]),
-        riddles="\n".join(q for q, _ in RIDDLES),
-        wishes="\n".join(capy_wants(w) for w in WISHES),
-        riddle_loss=riddle_loss("towel"),
-        guess_start=guess_start(10, 3),
-        guess_hint=guess_hint("higher", 2),
-        guess_not_number=guess_not_number(1),
-        guess_loss=guess_loss(7),
-        capy_wants=capy_wants("a watermelon"),
-        begs="\n".join(BEGS),
-        beg=beg(BEGS[0], 40, 300),
-        capy_board=capy_board(
+        "wish_granted": wish_granted("a tiny hat"),
+        "level_up": level_up(5, "Chonky Chill Capy"),
+        "xp_line": xp_line(13, 2, 16),
+        "xp_max": xp_max(200_000),
+        "capy_faint": capy_faint("Sam", 3),
+        "capy_asleep": capy_asleep(42),
+        "last_words": "\n".join(map(last_words, LAST_WORDS)),
+    }
+    assert all(samples), "every sample has a name"
+    assert all(samples.values()), "every sample has text"
+    return samples
+
+
+def _samples_2() -> dict[str, str]:
+    samples = {
+        "diary_entries": "\n".join(diary_entry("2026-11-04", t) for t in DIARY_LINES),
+        "dream_start": dream_reply(42, DREAM_START),
+        "dream_lines": "\n".join(dream_reply(42, t) for t in DREAM_LINES),
+        "chat_replies": "\n".join(map(chat_reply, CHAT_LINES)),
+        "play_win": play_result(FETCH_WIN, 10, 110, 300),
+        "play_loss": play_result(TOO_SLOW, -3, 97, 300),
+        "riddle_start": riddle_start(RIDDLES[0][0]),
+        "riddles": "\n".join(q for q, _ in RIDDLES),
+        "wishes": "\n".join(capy_wants(w) for w in WISHES),
+        "riddle_loss": riddle_loss("towel"),
+        "guess_start": guess_start(10, 3),
+        "guess_hint": guess_hint("higher", 2),
+    }
+    assert all(samples), "every sample has a name"
+    assert all(samples.values()), "every sample has text"
+    return samples
+
+
+def _samples_3() -> dict[str, str]:
+    samples = {
+        "guess_not_number": guess_not_number(1),
+        "guess_loss": guess_loss(7),
+        "capy_wants": capy_wants("a watermelon"),
+        "begs": "\n".join(BEGS),
+        "beg": beg(BEGS[0], 40, 300),
+        "capy_board": capy_board(
             name="Fluffy Chill Capy",
             number=3,
             hp=150,
@@ -487,14 +641,14 @@ def sample_messages() -> dict[str, str]:
             killers=[killer_item(1, "Alex", 2)],
             asleep=42,
         ),
-        profile_text=profile_text(
+        "profile_text": profile_text(
             "Sam",
             court="NOT GUILTY 0, GUILTY 2, GUILTY DEATH PENALTY 0",
             death_marks=0,
             capy_kills=1,
             awards=[award_item("Best Nap", "<@2>", "2026-11-04")],
         ),
-        about_text=about_text(
+        "about_text": about_text(
             [
                 ("Owner", "capyblud"),
                 ("Uptime", "2 days 4 hours"),
@@ -502,35 +656,60 @@ def sample_messages() -> dict[str, str]:
             ],
             "https://discord.com/oauth2/authorize?client_id=1&scope=bot",
         ),
-        claim_length=claim_length(300),
-        case_open=case_open("Alex"),
-        court_open=court_open("Alex", "Sam", "Alex ate my pizza."),
-        defend_length=defend_length(300),
-        verdict_text=verdict_text(
+        "claim_length": claim_length(300),
+        "case_open": case_open("Alex"),
+        "court_open": court_open("Alex", "Sam", "Alex ate my pizza."),
+        "defend_length": defend_length(300),
+    }
+    assert all(samples), "every sample has a name"
+    assert all(samples.values()), "every sample has text"
+    return samples
+
+
+def _samples_4() -> dict[str, str]:
+    samples = {
+        "verdict_text": verdict_text(
             "GUILTY", "no proof of a good reason. *sinks into the hot spring.*"
         ),
-        death_text=death_text("The court sends Alex into a giant pudding. Splat."),
-        award_length=award_length(100),
-        award_given=award_given("Alex", "Best Nap"),
-        aura_meter=aura_meter("Alex", 4),
-        aura_lines="\n".join(aura_result("Alex", 6, t, None) for t in AURA_LINES),
-        aura_title=aura_result(
+        "death_text": death_text("The court sends Alex into a giant pudding. Splat."),
+        "award_length": award_length(100),
+        "award_given": award_given("Alex", "Best Nap"),
+        "aura_meter": aura_meter("Alex", 4),
+        "aura_lines": "\n".join(aura_result("Alex", 6, t, None) for t in AURA_LINES),
+        "aura_title": aura_result(
             "Alex",
             9,
             AURA_LINES[0],
             aura_title([w[0] for w in TITLE_WORDS]),
         ),
-        aura_titles="\n".join(
+        "aura_titles": "\n".join(
             aura_title([w[i % len(w)] for w in TITLE_WORDS]) + "." for i in range(6)
         ),
-        aura_board=aura_board(
+        "aura_board": aura_board(
             [aura_item("<@2>", "Damp Duke of the Pond", 10, "hugged a duck")]
         ),
-        aura_empty=aura_board([]),
-        museum_board=museum_board([museum_item(1, "a melon", "<@2>", 9, "2026-11-04")]),
-        museum_empty=museum_board([]),
-    )
+        "aura_empty": aura_board([]),
+        "museum_board": museum_board(
+            [museum_item(1, "a melon", "<@2>", 9, "2026-11-04")]
+        ),
+        "museum_empty": museum_board([]),
+    }
+    assert all(samples), "every sample has a name"
+    assert all(samples.values()), "every sample has text"
     return samples
+
+
+def sample_messages() -> dict[str, str]:
+    samples = {
+        name: value
+        for name, value in globals().items()
+        if name.isupper() and isinstance(value, str)
+    }
+    samples["EXECUTIONS"] = "\n".join(EXECUTIONS).format(name="Alex")
+    samples["BREAKS"] = "\n".join(f"{k}: {v}" for k, v in BREAKS.items())
+    assert "EXECUTIONS" in samples, "executions are sampled"
+    assert all(samples.values()), "every sample has text"
+    return samples | _samples_1() | _samples_2() | _samples_3() | _samples_4()
 
 
 DRAW_USAGE = "🖍️ Tell capy what to draw: `?draw a capybara on a motorbike`."

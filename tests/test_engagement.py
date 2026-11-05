@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, cast, override
 from unittest.mock import patch
 
 from friendbot.ask import PERSONA, Ask, build_messages
@@ -60,13 +60,13 @@ def test_prompt_carries_wording_and_hook() -> None:
 
 def test_friend_facts_reach_the_prompt() -> None:
     store = Store(":memory:")
-    store.capy_state(1, 0)
+    _ = store.capy_state(1, 0)
     for i, (text, score) in enumerate(
         [("a rock", 2), ("a melon", 9), ("a sock", 4), ("a lamp", 5)]
     ):
-        store.capy_event(1, CapyEvent(5, "gift", text, 1, score), i)
-    store.capy_event(1, CapyEvent(6, "gift", "a stranger's pie", 1, 10), 9)
-    store.capy_event(1, CapyEvent(5, "gift", "a brick", -1, 1), 10, faint=True)
+        _ = store.capy_event(1, CapyEvent(5, "gift", text, 1, score), i)
+    _ = store.capy_event(1, CapyEvent(6, "gift", "a stranger's pie", 1, 10), 9)
+    _ = store.capy_event(1, CapyEvent(5, "gift", "a brick", -1, 1), 10, faint=True)
     friend = store.capy_friend(1, 5)
     assert friend.gifts == ["a brick", "a lamp", "a sock"]
     assert friend.favourite == "a melon"
@@ -97,6 +97,7 @@ class FakeAsk(Ask):
         super().__init__(store=store, rng=random.Random(3))
         self.systems: list[str] = []
 
+    @override
     async def request(
         self,
         chat: list[dict[str, str]],

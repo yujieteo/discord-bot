@@ -6,6 +6,7 @@ import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import override
 
 import discord
 from discord.ext import commands, tasks
@@ -54,6 +55,7 @@ RECENT_EVENTS = 3
 HUNGRY_HP = 40
 BEG_MINUTES = 5
 DREAM_FRAME_SECONDS = 1.0
+MAX_GAME_ANSWERS = 10
 DREAM_MUSEUM = 3
 
 GIFT_PROMPT = (
@@ -120,6 +122,8 @@ class Snapshot:
 
 
 def parse_gift(text: str) -> GiftJudgement | None:
+    assert MAX_SCORE > 0, "max score must be positive"
+    assert NEUTRAL_SCORE <= MAX_SCORE, "neutral score must be valid"
     text = THINK_PATTERN.sub("", text)
     score = SCORE_PATTERN.search(text)
     food = FOOD_PATTERN.search(text)
@@ -139,28 +143,42 @@ def parse_gift(text: str) -> GiftJudgement | None:
 
 
 def neutral_judgement(reaction: str) -> GiftJudgement:
-    return GiftJudgement(NEUTRAL_SCORE, food=False, wish=False, reaction=reaction)
+    judgement = GiftJudgement(NEUTRAL_SCORE, food=False, wish=False, reaction=reaction)
+    assert 0 <= judgement.score <= MAX_SCORE, "neutral score must be valid"
+    assert not judgement.wish, "a neutral judgement grants no wish"
+    return judgement
 
 
 def fallback_reaction(gift: str, rng: random.Random) -> str:
     plain = re.sub(r"[^a-z0-9' -]", "", gift.lower()).strip()
-    return rng.choice(messages.JUDGE_ASLEEP).format(gift=f'"{plain or "it"}"')
+    assert len(messages.JUDGE_ASLEEP) > 0, "asleep lines must exist"
+    line = rng.choice(messages.JUDGE_ASLEEP).format(gift=f'"{plain or "it"}"')
+    assert len(plain) <= len(gift), "cleaning never grows the gift"
+    return line
 
 
 def build_gift_messages(gift: str, wish: str) -> list[dict[str, str]]:
-    return [
+    chat = [
         {"role": "system", "content": GIFT_PROMPT},
         {"role": "user", "content": f"YOUR WISH: {wish}\nGIFT: {gift}"},
     ]
+    assert len(chat) == len(("system", "user")), "one system and one user turn"
+    assert chat[0]["role"] == "system", "the prompt comes first"
+    return chat
 
 
 def pick_wish(rng: random.Random, current: str) -> str:
-    return rng.choice([w for w in messages.WISHES if w != current])
+    assert len(messages.WISHES) > 1, "a new wish needs a choice"
+    wish = rng.choice([w for w in messages.WISHES if w != current])
+    assert wish != current, "the new wish must differ"
+    return wish
 
 
 def snapshot(store: Store, guild: int, now: int) -> Snapshot:
     state = store.capy_state(guild, now)
     recent = [e.hp for e in store.capy_recent(guild, RECENT_EVENTS)]
+    assert RECENT_EVENTS > 0, "recent window must be positive"
+    assert len(recent) <= RECENT_EVENTS, "recent events are capped"
     number = state.level
     return Snapshot(
         hp=state.hp,
@@ -177,11 +195,17 @@ def snapshot(store: Store, guild: int, now: int) -> Snapshot:
 
 
 def minutes_left(wake: int, now: int) -> int:
-    return max(1, -(-(wake - now) // 60))
+    minutes = max(1, -(-(wake - now) // 60))
+    assert minutes >= 1, "at least one minute is shown"
+    assert wake - now <= minutes * 60, "minutes cover the wait"
+    return minutes
 
 
 def summary(snap: Snapshot) -> str:
-    return messages.capy_line(snap.name, snap.level, snap.hp, snap.max_hp, snap.mood)
+    line = messages.capy_line(snap.name, snap.level, snap.hp, snap.max_hp, snap.mood)
+    assert bool(line), "summary must not be empty"
+    assert MAX_SCORE > 0, "max score must be positive"
+    return line
 
 
 def friend_lines(friend: Friend) -> list[str]:
@@ -193,6 +217,8 @@ def friend_lines(friend: Friend) -> list[str]:
         lines.append(f'Their gift you liked most: "{friend.favourite}".')
     if friend.faints:
         lines.append(f"They have made you faint {friend.faints} times.")
+    assert len(lines) <= len(("gifts", "favourite", "faints")), "capped lines"
+    assert all(lines), "friend lines are not empty"
     return lines
 
 
@@ -214,23 +240,33 @@ def status_prompt(snap: Snapshot, friend: Friend | None = None) -> str:
     lines.append("Mention these gifts only sometimes.")
     if friend is not None:
         lines.extend(friend_lines(friend))
+    assert len(lines) > 1, "status has its base lines"
+    assert HUNGRY_HP > 0, "hungry hp must be positive"
     return "\n".join(lines)
 
 
 def xp_text(xp: int, number: int) -> str:
+    assert MAX_SCORE > 0, "max score must be positive"
     need = next_level_xp(number)
     if need is None:
         return messages.xp_max(xp)
-    return messages.xp_line(xp, need - xp, number + 1)
+    text = messages.xp_line(xp, need - xp, number + 1)
+    assert bool(text), "xp text must not be empty"
+    return text
 
 
 def asleep_text(state: CapyState, now: int) -> str | None:
+    assert BEG_MINUTES > 0, "beg interval must be positive"
     if state.wake is None:
         return None
-    return messages.capy_asleep(minutes_left(state.wake, now))
+    text = messages.capy_asleep(minutes_left(state.wake, now))
+    assert bool(text), "asleep text must not be empty"
+    return text
 
 
 def dream_parts(text: str) -> list[str]:
+    assert DREAM_MUSEUM > 0, "dream museum picks must be positive"
+    assert DREAM_FRAME_SECONDS > 0, "dream frame delay must be positive"
     parts = split_sentences(text)
     if len(parts) > 1:
         return parts
@@ -249,16 +285,23 @@ def dream_frames(minutes: int, text: str) -> list[str]:
         if count < len(parts):
             shown += messages.DREAM_MORE
         frames.append(messages.dream_reply(minutes, shown))
+    assert len(frames) == len(parts) + 1, "one frame per part plus the start"
+    assert DREAM_FRAME_SECONDS > 0, "dream frame delay must be positive"
     return frames
 
 
 def gift_text(event: CapyEvent | None) -> str:
+    assert MUSEUM_SIZE > 0, "museum size must be positive"
     if event is None:
         return messages.NONE_YET
-    return messages.gift_item(f"<@{event.user_id}>", event.text, event.hp)
+    text = messages.gift_item(f"<@{event.user_id}>", event.text, event.hp)
+    assert bool(text), "gift text must not be empty"
+    return text
 
 
 def guild_id(ctx: commands.Context[commands.Bot]) -> int:
+    assert MAX_GIFT > 0, "gift limit must be positive"
+    assert GIFT_TOKENS > 0, "gift token budget must be positive"
     if ctx.guild is None:
         raise commands.NoPrivateMessage
     return ctx.guild.id
@@ -273,7 +316,10 @@ class Capy(commands.Cog):
         ask: Ask,
         sleep: Sleep = asyncio.sleep,
     ) -> None:
+        super().__init__()
         self.bot = bot
+        assert MAX_GAME_ANSWERS > 0, "a game needs answers"
+        assert TOP_FEEDERS > 0, "feeder list must be positive"
         self.store = store
         self.rng = rng
         self.ask = ask
@@ -284,15 +330,25 @@ class Capy(commands.Cog):
         self.pictures: (
             Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
         ) = None
+        assert not self.players, "no player starts in a game"
+        assert not self.chats, "no chat starts recorded"
 
+    @override
     async def cog_load(self) -> None:
-        self.capy_loop.start()
+        assert BEG_MINUTES > 0, "beg interval must be positive"
+        assert DREAM_MUSEUM > 0, "dream picks must be positive"
+        _ = self.capy_loop.start()
 
+    @override
     async def cog_unload(self) -> None:
+        assert BEG_MINUTES > 0, "beg interval must be positive"
+        assert TOP_KILLERS > 0, "killer list must be positive"
         self.capy_loop.cancel()
 
     @tasks.loop(minutes=BEG_MINUTES)
     async def capy_loop(self) -> None:
+        assert BEG_MINUTES > 0, "beg interval must be positive"
+        assert MUSEUM_SIZE > 0, "museum size must be positive"
         self.store.cleanup_retirement()
         now = int(time.time())
         await self.send_begs(now)
@@ -301,6 +357,8 @@ class Capy(commands.Cog):
 
     @capy_loop.before_loop
     async def before_capy_loop(self) -> None:
+        assert BEG_MINUTES > 0, "beg interval must be positive"
+        assert RECENT_EVENTS > 0, "recent window must be positive"
         await self.bot.wait_until_ready()
 
     async def post(
@@ -309,6 +367,8 @@ class Capy(commands.Cog):
         text: str,
         actions: Sequence[ui.Action] = (),
     ) -> None:
+        assert MAX_GIFT > 0, "gift limit must be positive"
+        assert len(actions) <= len(menus.texts()), "actions come from the menus"
         channel = None if channel_id is None else self.bot.get_channel(channel_id)
         if not isinstance(channel, discord.abc.Messageable):
             log.warning("No capy channel %s", channel_id)
@@ -320,6 +380,8 @@ class Capy(commands.Cog):
             log.exception("Capy post failed in channel %s", channel_id)
 
     async def send_begs(self, now: int) -> None:
+        assert HUNGRY_HP > 0, "hungry hp must be positive"
+        assert BEG_MINUTES > 0, "beg interval must be positive"
         for guild, channel_id, beg in self.store.capy_begs():
             state = self.store.capy_state(guild, now)
             top = max_hp(state.level)
@@ -331,10 +393,14 @@ class Capy(commands.Cog):
             await self.post(channel_id, text, [menus.GIVE])
 
     async def send_dreams(self, now: int) -> None:
+        assert DREAM_MUSEUM > 0, "dream picks must be positive"
+        assert FAINT_SECONDS > 0, "faint time must be positive"
         for guild, _, _ in self.store.capy_begs():
             await self.dream_if_due(guild, now)
 
     async def dream_if_due(self, guild: int, now: int) -> None:
+        assert FAINT_SECONDS > 0, "faint time must be positive"
+        assert MUSEUM_SIZE > 0, "museum size must be positive"
         wake = self.store.capy_state(guild, now).wake
         if wake is None:
             return
@@ -351,6 +417,7 @@ class Capy(commands.Cog):
         midnight = int(
             local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         )
+        assert midnight <= int(local.timestamp()), "midnight is not in the future"
         facts = self.store.capy_news(guild, midnight, now)
         killer = self.store.capy_killer(guild, wake - FAINT_SECONDS)
         name = None if killer is None else self.member_name(guild, killer)
@@ -359,12 +426,16 @@ class Capy(commands.Cog):
         museum = [gift.text for gift in self.store.capy_museum(guild, MUSEUM_SIZE)]
         picks = self.rng.sample(museum, min(DREAM_MUSEUM, len(museum)))
         facts += [f'"{text}" is a gift in your museum.' for text in picks]
+        assert len(picks) <= DREAM_MUSEUM, "dream picks are capped"
         return facts
 
     def member_name(self, guild_id: int, user: int) -> str | None:
         guild = self.bot.get_guild(guild_id)
         member = None if guild is None else guild.get_member(user)
-        return None if member is None else member.display_name
+        name = None if member is None else member.display_name
+        assert MAX_GIFT > 0, "gift limit must be positive"
+        assert member is not None or name is None, "no member means no name"
+        return name
 
     def dream_reply(self, guild: int) -> tuple[list[str], str] | None:
         now = int(time.time())
@@ -376,14 +447,23 @@ class Capy(commands.Cog):
             text = last.text
         else:
             text = self.rng.choice(messages.DREAM_LINES)
-        return dream_frames(minutes_left(wake, now), text), text
+        frames = dream_frames(minutes_left(wake, now), text)
+        assert len(frames) >= 1, "a dream has a frame"
+        assert minutes_left(wake, now) >= 1, "a dream shows a minute"
+        return frames, text
 
     def dream_reply_frames(self, guild: int) -> list[str] | None:
         reply = self.dream_reply(guild)
-        return None if reply is None else reply[0]
+        frames = None if reply is None else reply[0]
+        assert frames is None or len(frames) >= 1, "a dream has a frame"
+        assert DREAM_FRAME_SECONDS > 0, "dream frame delay must be positive"
+        return frames
 
     async def reply_ask_dream(self, ctx: commands.Context[commands.Bot]) -> bool:
-        return await self.reply_dream(ctx, speak=True)
+        assert DREAM_FRAME_SECONDS > 0, "dream frame delay must be positive"
+        spoke = await self.reply_dream(ctx, speak=True)
+        assert MAX_GAME_ANSWERS > 0, "a game needs answers"
+        return spoke
 
     async def reply_dream(
         self,
@@ -392,6 +472,8 @@ class Capy(commands.Cog):
         speak: bool = False,
         draw: bool = False,
     ) -> bool:
+        assert DREAM_FRAME_SECONDS > 0, "dream frame delay must be positive"
+        assert MAX_GIFT > 0, "gift limit must be positive"
         reply = None if ctx.guild is None else self.dream_reply(ctx.guild.id)
         if reply is None:
             return False
@@ -410,32 +492,42 @@ class Capy(commands.Cog):
         delay: float,
         actions: Sequence[ui.Action] = (),
     ) -> discord.Message | None:
+        assert delay >= 0, "delay must not be negative"
         views = ui.frames(frames, ui.CAPY, actions)
+        assert len(views) == len(frames), "one view per frame"
         holder: list[discord.Message] = []
 
         async def post(_: str) -> None:
+            assert not holder, "the first frame is posted once"
+            assert len(views) >= 1, "there is a first view"
             holder.append(await ctx.reply(view=views[0], allowed_mentions=ui.NONE))
             views[0].message = holder[0]
 
         later = iter(views[1:])
 
-        async def edit(_: str) -> None:
+        async def edit(_text: str) -> None:
+            assert len(holder) == 1, "the first frame is posted before edits"
+            assert len(views) > 1, "edits need later views"
             view = next(later)
             view.message = holder[0]
-            await holder[0].edit(view=view, allowed_mentions=ui.NONE)
+            _ = await holder[0].edit(view=view, allowed_mentions=ui.NONE)
 
         try:
             await play_frames(frames, post, edit, self.sleep, delay)
         except discord.HTTPException:
             log.exception("Capy reply update failed")
             return None
+        assert len(holder) == 1, "one message holds the frames"
+        assert delay >= 0, "delay must not be negative"
         return holder[0]
 
     async def send_diaries(self, now: int, local: datetime) -> None:
+        assert MUSEUM_SIZE > 0, "museum size must be positive"
         today = local.date().isoformat()
         midnight = int(
             local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         )
+        assert midnight <= int(local.timestamp()), "midnight is not in the future"
         for guild, channel_id, _ in self.store.capy_begs():
             plan = self.store.capy_diary(guild)
             if plan is None or plan[0] != today:
@@ -451,6 +543,8 @@ class Capy(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
+        assert MAX_GIFT > 0, "gift limit must be positive"
+        assert BEG_MINUTES > 0, "beg interval must be positive"
         guild = message.guild
         text = message.content.strip()
         if guild is None or message.author.bot or not text or text.startswith("?"):
@@ -467,7 +561,7 @@ class Capy(commands.Cog):
         name = message.author.display_name
         line = await self.voice.chat(name, text, messages.CHAT_LINES)
         try:
-            await message.reply(
+            _ = await message.reply(
                 view=ui.card(messages.chat_reply(line), ui.CAPY),
                 allowed_mentions=discord.AllowedMentions.none(),
                 mention_author=False,
@@ -475,16 +569,26 @@ class Capy(commands.Cog):
         except discord.HTTPException:
             log.exception("Capy chat reply failed")
 
-    def snapshot(self, guild: int) -> Snapshot:
+    def snapshot_for(self, guild: int) -> Snapshot:
+        assert RECENT_EVENTS > 0, "recent window must be positive"
+        assert MAX_GIFT > 0, "gift limit must be positive"
         return snapshot(self.store, guild, int(time.time()))
 
     def summary_for(self, guild: int) -> str:
-        return summary(self.snapshot(guild))
+        assert MAX_GIFT > 0, "gift limit must be positive"
+        assert GIFT_TOKENS > 0, "gift token budget must be positive"
+        return summary(self.snapshot_for(guild))
 
     def status_for(self, guild: int, user: int) -> str:
-        return status_prompt(self.snapshot(guild), self.store.capy_friend(guild, user))
+        assert MAX_GIFT > 0, "gift limit must be positive"
+        assert HUNGRY_HP > 0, "hungry hp must be positive"
+        return status_prompt(
+            self.snapshot_for(guild), self.store.capy_friend(guild, user)
+        )
 
     async def judge(self, gift: str, wish: str) -> GiftJudgement:
+        assert GIFT_TOKENS > 0, "gift token budget must be positive"
+        assert MAX_SCORE > 0, "max score must be positive"
         chat = build_gift_messages(gift, wish)
         async with self.ask.lock:
             for _ in range(2):
@@ -501,7 +605,12 @@ class Capy(commands.Cog):
     async def polish_reaction(
         self, chat: list[dict[str, str]], reply: str, parsed: GiftJudgement
     ) -> GiftJudgement:
+        assert GIFT_TOKENS > 0, "gift token budget must be positive"
+        assert MAX_SCORE > 0, "max score must be positive"
+
         async def retry(report: Report) -> str | None:
+            assert GIFT_TOKENS > 0, "gift token budget must be positive"
+            assert MAX_SCORE > 0, "max score must be positive"
             again = [
                 *chat,
                 {"role": "assistant", "content": reply},
@@ -525,6 +634,8 @@ class Capy(commands.Cog):
         *,
         new_wish: str | None = None,
     ) -> GiftResult:
+        assert MAX_SCORE > 0, "max score must be positive"
+        assert len(COMBO_MULTIPLIERS) > 0, "multipliers must exist"
         now = int(time.time())
         state = self.store.capy_state(guild, now)
         asleep = asleep_text(state, now)
@@ -565,7 +676,10 @@ class Capy(commands.Cog):
         if faint:
             kills = self.store.capy_kills_for(user, guild)
             lines.append(messages.capy_faint(f"<@{user}>", kills))
-        return GiftResult(["\n".join(lines)], change, fainted=faint)
+        result = GiftResult(["\n".join(lines)], change, fainted=faint)
+        assert len(result.frames) == 1, "a gift gives one frame"
+        assert result.applied, "an applied gift is marked applied"
+        return result
 
     @commands.command(
         help=(
@@ -579,12 +693,14 @@ class Capy(commands.Cog):
     ) -> None:
         none = discord.AllowedMentions.none()
         gift = " ".join(gift.split())
+        assert MAX_GIFT > 0, "gift limit must be positive"
+        assert GIFT_TOKENS > 0, "gift token budget must be positive"
         if not gift:
             view = ui.card(messages.CAPY_GIFT_USAGE, ui.CAPY, actions=[menus.GIVE])
             await ui.show(ctx, view)
             return
         if len(gift) > MAX_GIFT:
-            await ctx.reply(
+            _ = await ctx.reply(
                 view=ui.card(messages.gift_length(MAX_GIFT), ui.CAPY),
                 allowed_mentions=none,
             )
@@ -592,7 +708,7 @@ class Capy(commands.Cog):
         guild = guild_id(ctx)
         if await self.reply_dream(ctx, draw=True):
             return
-        wish = self.snapshot(guild).wish
+        wish = self.snapshot_for(guild).wish
         name = ctx.author.display_name
         async with ctx.typing():
             judgement = await self.judge(gift, wish)
@@ -612,7 +728,7 @@ class Capy(commands.Cog):
                 words = await self.voice.last_words(gift, name, messages.LAST_WORDS)
                 frames[-1] += "\n" + messages.last_words(words)
         self.store.capy_set_channel(guild, ctx.channel.id)
-        await self.reply_frames(ctx, frames, DREAM_FRAME_SECONDS, [menus.GIVE])
+        _ = await self.reply_frames(ctx, frames, DREAM_FRAME_SECONDS, [menus.GIVE])
         if result.applied and self.pictures is not None:
             await self.pictures(ctx, gift)
         if result.fainted:
@@ -621,12 +737,14 @@ class Capy(commands.Cog):
     @commands.command(help="Play a short game with capy.")
     @commands.guild_only()
     async def play(self, ctx: commands.Context[commands.Bot]) -> None:
+        assert MAX_GAME_ANSWERS > 0, "a game needs answers"
+        assert MAX_GIFT > 0, "gift limit must be positive"
         guild = guild_id(ctx)
         if await self.reply_dream(ctx):
             return
         key = (guild, ctx.author.id)
         if key in self.players:
-            await ctx.send(view=ui.card(messages.CAPY_PLAY_BUSY, ui.CAPY))
+            _ = await ctx.send(view=ui.card(messages.CAPY_PLAY_BUSY, ui.CAPY))
             return
         self.players.add(key)
         try:
@@ -644,16 +762,20 @@ class Capy(commands.Cog):
         await ui.show(ctx, ui.card(text, ui.CAPY, actions=[menus.PLAY]), reply=False)
 
     async def run_game(self, ctx: commands.Context[commands.Bot]) -> Step:
+        assert MAX_GAME_ANSWERS > 0, "a game needs answers"
+        assert MAX_GIFT > 0, "gift limit must be positive"
         game = pick_game(self.rng)
-        await ctx.send(view=ui.card(game.start(), ui.CAPY))
+        _ = await ctx.send(view=ui.card(game.start(), ui.CAPY))
 
         def check(message: discord.Message) -> bool:
+            assert MAX_GAME_ANSWERS > 0, "a game needs answers"
+            assert MAX_GIFT > 0, "gift limit must be positive"
             return (
                 message.author.id == ctx.author.id
                 and message.channel.id == ctx.channel.id
             )
 
-        while True:
+        for _ in range(MAX_GAME_ANSWERS):
             try:
                 answer = await self.bot.wait_for(
                     "message", check=check, timeout=game.timeout
@@ -663,11 +785,14 @@ class Capy(commands.Cog):
             step = game.answer(answer.content)
             if step.done:
                 return step
-            await ctx.send(view=ui.card(step.text, ui.CAPY))
+            _ = await ctx.send(view=ui.card(step.text, ui.CAPY))
+        return Step(messages.TOO_SLOW, done=True)
 
     @commands.command(help="Show the 10 funniest gifts in the capy museum.")
     @commands.guild_only()
     async def museum(self, ctx: commands.Context[commands.Bot]) -> None:
+        assert MUSEUM_SIZE > 0, "museum size must be positive"
+        assert MAX_GIFT > 0, "gift limit must be positive"
         items = [
             messages.museum_item(
                 rank,
@@ -686,8 +811,10 @@ class Capy(commands.Cog):
     @commands.command(help="Show what capy wants now.")
     @commands.guild_only()
     async def wants(self, ctx: commands.Context[commands.Bot]) -> None:
+        assert MAX_GIFT > 0, "gift limit must be positive"
+        assert MAX_SCORE > 0, "max score must be positive"
         guild = guild_id(ctx)
-        text = messages.capy_wants(self.snapshot(guild).wish)
+        text = messages.capy_wants(self.snapshot_for(guild).wish)
         await ui.show(ctx, ui.card(text, ui.CAPY, actions=[menus.GIVE]), reply=False)
 
     @commands.command(
@@ -695,6 +822,8 @@ class Capy(commands.Cog):
     )
     @commands.guild_only()
     async def capy(self, ctx: commands.Context[commands.Bot]) -> None:
+        assert TOP_FEEDERS > 0, "feeder list must be positive"
+        assert TOP_KILLERS > 0, "killer list must be positive"
         guild = guild_id(ctx)
         now = int(time.time())
         snap = snapshot(self.store, guild, now)

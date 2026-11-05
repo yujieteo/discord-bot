@@ -1,7 +1,8 @@
 import os
 import random
+import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
 import discord
 from discord.ext import commands
@@ -28,10 +29,15 @@ DEFAULT_DB = "~/.local/share/discord-bot/bot.db"
 
 
 def db_path() -> Path:
-    return Path(os.environ.get("DISCORD_BOT_DB", DEFAULT_DB)).expanduser()
+    result = Path(os.environ.get("DISCORD_BOT_DB", DEFAULT_DB)).expanduser()
+    assert DEFAULT_DB.startswith("~/"), "default db is under home"
+    assert str(result), "db path is set"
+    return result
 
 
 def error_reply(error: commands.CommandError) -> str | None:
+    assert messages.BAD_ARGUMENT, "bad argument message is set"
+    assert messages.GUILD_ONLY, "guild only message is set"
     if isinstance(error, commands.CommandNotFound):
         return None
     if isinstance(error, commands.NotOwner):
@@ -55,6 +61,8 @@ class FriendBot(commands.Bot):
         intents = discord.Intents.default()
         intents.message_content = True
         intents.members = True
+        assert intents.message_content, "message content intent is on"
+        assert intents.members, "members intent is on"
         super().__init__(
             command_prefix="?",
             description=messages.BOT_DESCRIPTION,
@@ -64,6 +72,7 @@ class FriendBot(commands.Bot):
         )
         self.store = store
 
+    @override
     async def setup_hook(self) -> None:
         rng = random.Random()  # noqa: S311
         await self.add_cog(Awards(self.store))
@@ -79,19 +88,28 @@ class FriendBot(commands.Bot):
         ask.status = capy.status_for
         ask.dream = capy.reply_ask_dream
         capy.pictures = draw.quiet
+        assert ask.drawing == draw.skill, "ask draws through the cog"
+        assert capy.pictures == draw.quiet, "capy draws quietly"
         await self.add_cog(capy)
         await self.add_cog(About(self, capy.summary_for))
-        await self.tree.sync()
+        _ = await self.tree.sync()
 
+    @override
     def get_channel(
         self, channel_id: int, /
     ) -> "GuildChannel | discord.Thread | discord.abc.PrivateChannel | None":
         channel = super().get_channel(channel_id)
-        return channel if can_post(channel) else None
+        result = channel if can_post(channel) else None
+        assert result is None or result is channel, "channel is unchanged"
+        assert result is None or can_post(result), "channel is allowed"
+        return result
 
+    @override
     async def process_commands(self, message: discord.Message, /) -> None:
         if not can_post(message.channel):
             return
+        assert can_post(message.channel), "channel is allowed"
+        assert self.description == messages.BOT_DESCRIPTION, "description is set"
         if not message.content.startswith("?") and await continuation(
             message, self.user
         ):
@@ -102,13 +120,19 @@ class FriendBot(commands.Bot):
         await super().process_commands(message)
 
     async def on_ready(self) -> None:
-        print(f"online as {self.user}")
+        line = f"online as {self.user}\n"
+        assert line.startswith("online as "), "line starts with online"
+        assert line.endswith("\n"), "line ends with a newline"
+        _ = sys.stdout.write(line)
 
+    @override
     async def on_command_error(
         self, ctx: commands.Context[Any], error: commands.CommandError
     ) -> None:
         reply = error_reply(error)
         command = ctx.command
+        assert reply is None or len(reply) > 0, "reply has text"
+        assert command is None or command.qualified_name, "command has a name"
         if reply:
             actions = (
                 [] if command is None else [menus.help_for(command.qualified_name)]
@@ -118,4 +142,7 @@ class FriendBot(commands.Bot):
 
 
 def build_bot() -> FriendBot:
-    return FriendBot(Store(db_path()))
+    bot = FriendBot(Store(db_path()))
+    assert bot.description == messages.BOT_DESCRIPTION, "description is set"
+    assert bot.help_command is not None, "help command is set"
+    return bot

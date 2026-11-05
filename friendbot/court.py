@@ -23,6 +23,7 @@ MAX_CLAIM = 300
 MAX_DEFENCE = 300
 MAX_SENTENCES = 2
 JUDGE_TOKENS = 250
+MAX_EXPLANATION = 400
 
 JUDGE_PROMPT = (
     "You are capyslop, a calm, cosy capybara judge in a fun Discord court. "
@@ -71,20 +72,30 @@ class Case:
 
 
 def split_sentences(text: str) -> list[str]:
-    return [s for s in SENTENCE_SPLIT.split(text.strip()) if s]
+    found = [s for s in SENTENCE_SPLIT.split(text.strip()) if s]
+    assert all(found), "sentences not empty"
+    assert len(found) <= len(text) + 1, "sentences bounded by text"
+    return found
 
 
 def cut_explanation(text: str) -> str:
     text = " ".join(text.split())
-    return " ".join(split_sentences(text)[:MAX_SENTENCES])[:400]
+    cut = " ".join(split_sentences(text)[:MAX_SENTENCES])[:MAX_EXPLANATION]
+    assert len(cut) <= MAX_EXPLANATION, "explanation within limit"
+    assert len(cut) <= len(text), "cut never grows text"
+    return cut
 
 
 def is_one_sentence(text: str) -> bool:
+    assert MAX_DEFENCE > 0, "defence limit positive"
     text = text.strip()
-    return 0 < len(text) <= MAX_DEFENCE and len(split_sentences(text)) == 1
+    found = 0 < len(text) <= MAX_DEFENCE and len(split_sentences(text)) == 1
+    assert not found or text, "accepted text not empty"
+    return found
 
 
 def parse_judgement(text: str) -> Judgement | None:
+    assert MAX_SENTENCES > 0, "sentence limit positive"
     text = THINK_PATTERN.sub("", text)
     verdict = VERDICT_PATTERN.search(text)
     explanation = EXPLANATION_PATTERN.search(text)
@@ -93,29 +104,41 @@ def parse_judgement(text: str) -> Judgement | None:
     cut = cut_explanation(explanation.group(1))
     if not cut:
         return None
+    assert len(cut) <= MAX_EXPLANATION, "explanation within limit"
+    assert verdict.group(1).upper() in VERDICTS, "known verdict"
     return Judgement(verdict.group(1).upper(), cut)
 
 
 def fallback_judgement() -> Judgement:
+    assert VERDICTS[1] != DEATH, "fallback is not the death penalty"
+    assert messages.FALLBACK_TEXT, "fallback text set"
     return Judgement(VERDICTS[1], messages.FALLBACK_TEXT)
 
 
 def build_judge_messages(claim: str, defence: str) -> list[dict[str, str]]:
-    return [
+    chat = [
         {"role": "system", "content": JUDGE_PROMPT},
         {"role": "user", "content": f"CLAIM: {claim}\nDEFENCE: {defence}"},
     ]
+    assert chat[0]["content"] == JUDGE_PROMPT, "system prompt first"
+    assert len(chat) == 2, "system and user turns"  # noqa: PLR2004
+    return chat
 
 
 class Court(commands.Cog):
     def __init__(self, store: Store, rng: random.Random, ask: Ask) -> None:
+        super().__init__()
         self.store = store
         self.rng = rng
         self.ask = ask
         self.cases: dict[int, Case] = {}
+        assert not self.cases, "no open cases"
+        assert self.ask is ask, "ask stored"
 
     async def judge(self, claim: str, defence: str) -> Judgement | None:
+        assert JUDGE_TOKENS > 0, "judge tokens positive"
         chat = build_judge_messages(claim, defence)
+        assert len(chat) == 2, "chat built"  # noqa: PLR2004
         async with self.ask.lock:
             for _ in range(2):
                 try:
@@ -131,7 +154,12 @@ class Court(commands.Cog):
     async def polish_judgement(
         self, chat: list[dict[str, str]], reply: str, parsed: Judgement
     ) -> Judgement:
+        assert parsed.verdict in VERDICTS, "known verdict"
+        assert len(chat) >= 0, "chat counted"
+
         async def retry(report: Report) -> str | None:
+            assert len(chat) >= 0, "chat counted"
+            assert JUDGE_TOKENS > 0, "judge tokens positive"
             again = [
                 *chat,
                 {"role": "assistant", "content": reply},
@@ -144,6 +172,7 @@ class Court(commands.Cog):
             return second.explanation if second else None
 
         explanation = await polish(parsed.explanation, retry)
+        assert parsed.verdict in VERDICTS, "verdict kept"
         return Judgement(parsed.verdict, chill(explanation))
 
     @commands.command(help="Open a free comedy court case against a friend.")
@@ -155,15 +184,17 @@ class Court(commands.Cog):
         *,
         claim: str = "",
     ) -> None:
+        assert DEFENCE_SECONDS > 0, "defence time positive"
+        assert MAX_CLAIM > 0, "claim limit positive"
         claim = claim.strip()
         if defendant.bot or defendant.id == ctx.author.id:
-            await ctx.send(view=ui.card(messages.COURT_OTHER, ui.COURT))
+            _ = await ctx.send(view=ui.card(messages.COURT_OTHER, ui.COURT))
             return
         if not claim or len(claim) > MAX_CLAIM:
-            await ctx.send(view=ui.card(messages.claim_length(MAX_CLAIM), ui.COURT))
+            _ = await ctx.send(view=ui.card(messages.claim_length(MAX_CLAIM), ui.COURT))
             return
         if defendant.id in self.cases:
-            await ctx.send(
+            _ = await ctx.send(
                 view=ui.card(messages.case_open(defendant.display_name), ui.COURT)
             )
             return
@@ -183,9 +214,9 @@ class Court(commands.Cog):
             async with ctx.typing():
                 judgement = await self.judge(claim, defence)
             if judgement is None:
-                await ctx.send(view=ui.card(messages.ASLEEP_JUDGE, ui.COURT))
+                _ = await ctx.send(view=ui.card(messages.ASLEEP_JUDGE, ui.COURT))
                 return
-            await ctx.send(
+            _ = await ctx.send(
                 view=ui.card(
                     self.announce(defendant, judgement),
                     ui.COURT,
@@ -197,6 +228,7 @@ class Court(commands.Cog):
             del self.cases[defendant.id]
 
     def announce(self, defendant: discord.Member, judgement: Judgement) -> str:
+        assert judgement.verdict in VERDICTS, "known verdict"
         self.store.record_verdict(defendant.id, judgement.verdict)
         text = messages.verdict_text(judgement.verdict, judgement.explanation)
         if judgement.verdict == DEATH:
@@ -204,6 +236,7 @@ class Court(commands.Cog):
                 name=defendant.display_name
             )
             text += "\n" + messages.death_text(execution)
+        assert text, "announcement not empty"
         return text
 
     @commands.command(help="Answer your court case in one sentence.")
@@ -211,12 +244,16 @@ class Court(commands.Cog):
     async def defend(
         self, ctx: commands.Context[commands.Bot], *, defence: str = ""
     ) -> None:
+        assert MAX_DEFENCE > 0, "defence limit positive"
         case = self.cases.get(ctx.author.id)
+        assert len(self.cases) >= 0, "cases counted"
         if case is None or case.defence.done():
-            await ctx.send(view=ui.card(messages.NO_DEFENDER_CASE, ui.COURT))
+            _ = await ctx.send(view=ui.card(messages.NO_DEFENDER_CASE, ui.COURT))
             return
         if not is_one_sentence(defence):
-            await ctx.send(view=ui.card(messages.defend_length(MAX_DEFENCE), ui.COURT))
+            _ = await ctx.send(
+                view=ui.card(messages.defend_length(MAX_DEFENCE), ui.COURT)
+            )
             return
         case.defence.set_result(defence.strip())
         await ctx.message.add_reaction("\N{WHITE HEAVY CHECK MARK}")

@@ -38,7 +38,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "pre_retirement.sql"
 
 def existing_database(path: Path) -> None:
     with sqlite3.connect(path) as db:
-        db.executescript(FIXTURE.read_text())
+        db.executescript(FIXTURE.read_text()).close()
 
 
 def retained(db: sqlite3.Connection) -> dict[str, list[Any]]:
@@ -54,11 +54,11 @@ def test_approved_deletion_restores_first_and_preserves_unrelated_data(
     path = tmp_path / "bot.db"
     existing_database(path)
     with sqlite3.connect(path) as db:
-        db.execute(f"PRAGMA journal_mode={journal}")
+        db.execute(f"PRAGMA journal_mode={journal}").close()
         original = logical_digest(db)
         keep = retained(db)
     with pytest.raises(RuntimeError, match="offline"):
-        Store(path)
+        _ = Store(path)
     counts = migrate(path)
     assert counts["cash"] == 1000
     assert counts["market_shares"] == 1
@@ -100,11 +100,11 @@ def test_failed_restore_proof_leaves_active_tables_untouched(
 
     monkeypatch.setattr(retirement, "logical_digest", mismatch)
     with pytest.raises(RuntimeError, match="Restore differs"):
-        migrate(path)
+        _ = migrate(path)
     with sqlite3.connect(path) as db:
         assert logical_digest(db) == original
     with pytest.raises(FileExistsError):
-        migrate(path)
+        _ = migrate(path)
 
 
 def test_expiry_is_deployment_anchored_target_only_and_catches_up_offline(
@@ -113,12 +113,12 @@ def test_expiry_is_deployment_anchored_target_only_and_catches_up_offline(
 ) -> None:
     path = tmp_path / "bot.db"
     existing_database(path)
-    migrate(path)
+    _ = migrate(path)
     backup = backup_dir(path) / BACKUP
     old_backup = path.parent / "older-backup.sqlite3"
-    old_backup.write_text("older backup, outside the retention policy")
+    _ = old_backup.write_text("older backup, outside the retention policy")
     other = backup.parent / "unrelated.txt"
-    other.write_text("unrelated file")
+    _ = other.write_text("unrelated file")
     deployed = 2000000000
     with sqlite3.connect(path) as db:
         assert not cleanup(db, path, deployed + 100 * RETENTION)
@@ -137,7 +137,7 @@ def test_expiry_is_deployment_anchored_target_only_and_catches_up_offline(
 def test_periodic_cleanup_deletes_at_exact_expiry(tmp_path: Path) -> None:
     path = tmp_path / "bot.db"
     existing_database(path)
-    migrate(path)
+    _ = migrate(path)
     with sqlite3.connect(path) as db:
         mark_deployed(db, 100)
         assert cleanup(db, path, 100 + RETENTION)
@@ -146,13 +146,13 @@ def test_periodic_cleanup_deletes_at_exact_expiry(tmp_path: Path) -> None:
 def test_cleanup_refuses_replaced_backup(tmp_path: Path) -> None:
     path = tmp_path / "bot.db"
     existing_database(path)
-    migrate(path)
+    _ = migrate(path)
     backup = backup_dir(path) / BACKUP
-    backup.write_text("not the migration backup")
+    _ = backup.write_text("not the migration backup")
     with sqlite3.connect(path) as db:
         mark_deployed(db, 100)
         with pytest.raises(RuntimeError, match="unknown file"):
-            cleanup(db, path, 100 + RETENTION)
+            _ = cleanup(db, path, 100 + RETENTION)
     assert backup.exists()
 
 
@@ -193,6 +193,14 @@ def test_retired_commands_and_listeners_are_unreachable(
     assert not tables(bot.store.db).intersection(RETIRED)
 
 
+class Typing:
+    async def __aenter__(self) -> None:
+        pass
+
+    async def __aexit__(self, *_: object) -> None:
+        pass
+
+
 @pytest.mark.parametrize("verdict", ["NOT GUILTY", "GUILTY", "GUILTY DEATH PENALTY"])
 def test_free_court_accepts_a_claim_and_defence_without_wallet(
     monkeypatch: pytest.MonkeyPatch,
@@ -207,13 +215,6 @@ def test_free_court_accepts_a_claim_and_defence_without_wallet(
             id=2, display_name="Alex", bot=False, guild=SimpleNamespace(id=1)
         ),
     )
-
-    class Typing:
-        async def __aenter__(self) -> None:
-            pass
-
-        async def __aexit__(self, *_: object) -> None:
-            pass
 
     reactions: list[str] = []
 
@@ -266,7 +267,7 @@ def test_profile_after_upgrade_keeps_awards_and_only_free_court_action(
 ) -> None:
     path = tmp_path / "bot.db"
     existing_database(path)
-    migrate(path)
+    _ = migrate(path)
     store = Store(path)
     profiles = Profiles(store)
     views: list[ui.Card] = []

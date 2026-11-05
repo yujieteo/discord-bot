@@ -2,7 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from typing import cast
+from typing import cast, override
 
 import discord
 from discord.ext import commands
@@ -14,6 +14,7 @@ from friendbot.storage import Store
 
 class OfflineBot(FriendBot):
     @property
+    @override
     def user(self) -> discord.ClientUser:
         return cast("discord.ClientUser", SimpleNamespace(id=8))
 

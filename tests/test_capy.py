@@ -5,7 +5,7 @@ import statistics
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, cast, override
 
 import pytest
 
@@ -99,11 +99,11 @@ def test_max_hp_grows_with_level() -> None:
     assert caprules.max_hp(110) == caprules.max_hp(500) == 200_000
     assert caprules.scale(100, 110) == 66_667
     store = Store(":memory:")
-    store.capy_state(1, 0)
-    store.capy_event(1, CapyEvent(5, "gift", "feast", 10_000), 0, 200_000)
+    _ = store.capy_state(1, 0)
+    _ = store.capy_event(1, CapyEvent(5, "gift", "feast", 10_000), 0, 200_000)
     assert store.capy_state(1, 0).level == caprules.MAX_LEVEL
     assert store.capy_state(1, 0).hp == 300
-    store.capy_event(1, CapyEvent(5, "gift", "feast", 500_000), 0)
+    _ = store.capy_event(1, CapyEvent(5, "gift", "feast", 500_000), 0)
     assert store.capy_state(1, 0).hp == 200_000
     assert snapshot(store, 1, 0).max_hp == 200_000
 
@@ -230,9 +230,9 @@ def test_store_capy_state_decays_and_logs() -> None:
     assert store.capy_state(1, PERIOD).hp == 60
     assert store.capy_state(1, PERIOD + 10).hp == 60
     assert store.capy_event(1, CapyEvent(5, "gift", "melon", 40), 0) == 100
-    store.capy_event(1, CapyEvent(6, "gift", "rock", -10), 0)
-    store.capy_event(1, CapyEvent(5, "gift", "cake", 20), 0)
-    store.capy_event(1, CapyEvent(6, "play", "won", 10), 0)
+    _ = store.capy_event(1, CapyEvent(6, "gift", "rock", -10), 0)
+    _ = store.capy_event(1, CapyEvent(5, "gift", "cake", 20), 0)
+    _ = store.capy_event(1, CapyEvent(6, "play", "won", 10), 0)
     assert store.capy_state(2, 0).hp == caprules.START_HP
     assert store.capy_top(1, 5) == [(5, 60), (6, -10)]
     assert [e.text for e in store.capy_recent(1, 2)] == ["won", "cake"]
@@ -243,7 +243,7 @@ def test_store_capy_state_decays_and_logs() -> None:
     assert worst is not None
     assert worst.text == "rock"
     assert store.capy_extreme_gift(2, best=True) is None
-    store.capy_event(1, CapyEvent(5, "gift", "feast", 300_000), 0)
+    _ = store.capy_event(1, CapyEvent(5, "gift", "feast", 300_000), 0)
     assert store.capy_state(1, 0).hp == 300
 
 
@@ -252,7 +252,7 @@ def test_faint_counts_a_kill_and_sleeps_60_seconds_then_wakes_at_full_hp(
 ) -> None:
     path = tmp_path / "bot.db"
     store = Store(path)
-    store.capy_state(1, 0)
+    _ = store.capy_state(1, 0)
     assert store.capy_event(1, CapyEvent(6, "play", "lost", -500), 0) == 1
     assert store.capy_kills_for(6, 1) == 0
     rock = CapyEvent(5, "gift", "rock", -50)
@@ -271,8 +271,8 @@ def test_faint_counts_a_kill_and_sleeps_60_seconds_then_wakes_at_full_hp(
 
 def test_wake_hp_scales_with_level() -> None:
     store = Store(":memory:")
-    store.capy_state(1, 0)
-    store.capy_event(1, CapyEvent(5, "gift", "rock", -5), 0, 200_000, faint=True)
+    _ = store.capy_state(1, 0)
+    _ = store.capy_event(1, CapyEvent(5, "gift", "rock", -5), 0, 200_000, faint=True)
     assert store.capy_state(1, caprules.FAINT_SECONDS).hp == 200_000
 
 
@@ -282,8 +282,8 @@ def test_old_capy_table_gets_new_columns(tmp_path: Path) -> None:
     old.execute(
         "CREATE TABLE capy (guild_id INTEGER PRIMARY KEY, hp INTEGER NOT NULL,"
         " since INTEGER NOT NULL, wish TEXT NOT NULL)"
-    )
-    old.execute("INSERT INTO capy VALUES (1, 80, 0, 'a watermelon')")
+    ).close()
+    old.execute("INSERT INTO capy VALUES (1, 80, 0, 'a watermelon')").close()
     old.commit()
     old.close()
     state = Store(path).capy_state(1, 0)
@@ -292,9 +292,9 @@ def test_old_capy_table_gets_new_columns(tmp_path: Path) -> None:
 
 def test_status_prompt_reflects_state() -> None:
     store = Store(":memory:")
-    store.capy_state(1, 0)
-    store.capy_event(1, CapyEvent(5, "gift", "a melon", 40), 0)
-    store.capy_event(1, CapyEvent(5, "gift", "a rock", -110), 0)
+    _ = store.capy_state(1, 0)
+    _ = store.capy_event(1, CapyEvent(5, "gift", "a melon", 40), 0)
+    _ = store.capy_event(1, CapyEvent(5, "gift", "a rock", -110), 0)
     text = status_prompt(snapshot(store, 1, 2 * PERIOD))
     assert "level 15." in text
     assert "You have 30 of 300 HP" in text
@@ -331,6 +331,7 @@ class StubAsk(Ask):
         super().__init__("http://stub")
         self.replies = replies
 
+    @override
     async def request(
         self,
         chat: list[dict[str, str]],
@@ -349,6 +350,7 @@ class Rigged(random.Random):
         super().__init__(1)
         self.roll = roll
 
+    @override
     def random(self) -> float:
         return self.roll
 
@@ -383,9 +385,9 @@ def test_judge_retries_once_then_neutral(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_apply_gift_wish_and_level_up() -> None:
     capy = stub_capy([])
     now = int(time.time())
-    capy.store.capy_state(1, now)
+    _ = capy.store.capy_state(1, now)
     need = caprules.LEVEL_XP[15] - caprules.START_XP
-    capy.store.capy_event(1, CapyEvent(2, "gift", "cake", 0), now, need - 1)
+    _ = capy.store.capy_event(1, CapyEvent(2, "gift", "cake", 0), now, need - 1)
     judgement = GiftJudgement(1, food=True, wish=True, reaction="Nom.")
     text = capy.apply_gift(1, 2, "a watermelon", judgement).frames[-1]
     assert "🌟" in text
@@ -400,7 +402,7 @@ def test_apply_gift_wish_and_level_up() -> None:
 def test_apply_gift_faint_and_asleep() -> None:
     capy = stub_capy([])
     now = int(time.time())
-    capy.store.capy_state(1, now)
+    _ = capy.store.capy_state(1, now)
     rock = GiftJudgement(0, food=False, wish=False, reaction="No.")
     capy.rng = rigged(0.0)
     text = capy.apply_gift(1, 7, "a rock", rock).frames[-1]
@@ -453,7 +455,7 @@ def test_gift_reply_is_one_reaction_first_message_with_combo(
     capy = stub_capy([])
     capy.store = Store(tmp_path / "capy.db")
     now = int(time.time())
-    capy.store.capy_state(1, now)
+    _ = capy.store.capy_state(1, now)
     melon = GiftJudgement(5, food=False, wish=False, reaction="Nom.")
     first = capy.apply_gift(1, 2, "a melon", melon).frames
     assert len(first) == 1

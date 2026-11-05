@@ -89,6 +89,7 @@ def test_channel_limit_is_exactly_two_texackers_channels() -> None:
 
 class Spy:
     def __init__(self, guild: int, number: int) -> None:
+        super().__init__()
         self.id = number
         self.guild = SimpleNamespace(id=guild)
         self.sent: list[object] = []

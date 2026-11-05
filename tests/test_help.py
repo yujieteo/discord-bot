@@ -21,8 +21,7 @@ if TYPE_CHECKING:
 
 def all_commands() -> list[commands.Command[Any, ..., Any]]:
     found: list[commands.Command[Any, ..., Any]] = []
-    for name in dir(app):
-        cog = getattr(app, name)
+    for cog in vars(app).values():
         if isinstance(cog, type) and issubclass(cog, commands.Cog):
             for command in cog.__cog_commands__:
                 found.append(command)

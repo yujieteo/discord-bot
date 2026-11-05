@@ -1,7 +1,7 @@
 import asyncio
 import random
 from itertools import pairwise
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, cast, override
 
 import discord
 import pytest
@@ -44,20 +44,21 @@ def test_no_beg_at_or_above_20_percent() -> None:
 
 def test_store_beg_state_and_reset_above_20_percent() -> None:
     store = Store(":memory:")
-    store.capy_state(1, 0)
+    _ = store.capy_state(1, 0)
     assert store.capy_begs() == []
     store.capy_set_channel(1, 10)
     store.capy_set_channel(1, 11)
     assert store.capy_begs() == [(1, 11, Beg(None, 0))]
     store.capy_set_beg(1, Beg(500, 2))
-    store.capy_event(1, CapyEvent(5, "gift", "rock", -50), 0)
+    _ = store.capy_event(1, CapyEvent(5, "gift", "rock", -50), 0)
     assert store.capy_begs() == [(1, 11, Beg(500, 2))]
-    store.capy_event(1, CapyEvent(5, "gift", "melon", 20), 0)
+    _ = store.capy_event(1, CapyEvent(5, "gift", "melon", 20), 0)
     assert store.capy_begs() == [(1, 11, Beg(None, 0))]
 
 
 class FakeChannel(discord.abc.Messageable):
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        super().__init__()
         self.sent: list[str] = []
 
         async def send(content: str | None = None, **kw: object) -> None:
@@ -65,12 +66,14 @@ class FakeChannel(discord.abc.Messageable):
 
         monkeypatch.setattr(self, "send", send)
 
+    @override
     async def _get_channel(self) -> discord.abc.MessageableChannel:
         raise NotImplementedError
 
 
 class FakeBot:
     def __init__(self, channel: FakeChannel | None) -> None:
+        super().__init__()
         self.channel = channel
 
     def get_channel(self, _: int) -> FakeChannel | None:
@@ -84,9 +87,9 @@ def fake_capy(channel: FakeChannel | None, store: Store) -> Capy:
 
 def hungry_store() -> Store:
     store = Store(":memory:")
-    store.capy_state(1, 0)
+    _ = store.capy_state(1, 0)
     store.capy_set_channel(1, 10)
-    store.capy_event(1, CapyEvent(5, "gift", "rock", -50), 0)
+    _ = store.capy_event(1, CapyEvent(5, "gift", "rock", -50), 0)
     return store
 
 
@@ -105,7 +108,7 @@ def test_send_begs_once_and_survives_restart(
 
 def test_no_beg_while_fainted(monkeypatch: pytest.MonkeyPatch) -> None:
     store = hungry_store()
-    store.capy_event(1, CapyEvent(5, "gift", "rock", -500), 0, faint=True)
+    _ = store.capy_event(1, CapyEvent(5, "gift", "rock", -500), 0, faint=True)
     channel = FakeChannel(monkeypatch)
     asyncio.run(fake_capy(channel, store).send_begs(caprules.FAINT_SECONDS - 1))
     assert channel.sent == []

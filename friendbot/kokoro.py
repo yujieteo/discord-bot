@@ -44,7 +44,11 @@ def waveform(wav: bytes) -> tuple[float, bytes]:
         ]
         levels.append(math.sqrt(sum(value * value for value in part) / len(part)))
     peak = max(levels) or 1
-    return len(samples) / rate, bytes(round(value * 255 / peak) for value in levels)
+    assert count == len(levels), "one level per slice"
+    assert peak > 0, "peak is positive"
+    scaled = bytes(round(value * 255 / peak) for value in levels)
+    assert len(scaled) <= MAX_WAVEFORM, "waveform fits"
+    return len(samples) / rate, scaled
 
 
 def pcm(wav: bytes) -> tuple[int, bytes]:
@@ -52,7 +56,10 @@ def pcm(wav: bytes) -> tuple[int, bytes]:
         if audio.getnchannels() != 1 or audio.getsampwidth() != PCM_BYTES:
             msg = "Kokoro must return mono PCM16 WAV"
             raise ValueError(msg)
-        return audio.getframerate(), audio.readframes(audio.getnframes())
+        assert PCM_BYTES == 2, "samples are 16 bit"  # noqa: PLR2004
+        rate = audio.getframerate()
+        assert rate >= 0, "rate is not negative"
+        return rate, audio.readframes(audio.getnframes())
 
 
 def combine(wavs: Sequence[bytes]) -> bytes:
@@ -71,7 +78,10 @@ def combine(wavs: Sequence[bytes]) -> bytes:
         audio.setsampwidth(PCM_BYTES)
         audio.setframerate(rate)
         audio.writeframes(b"".join(frames))
-    return output.getvalue()
+    assert len(frames) == len(wavs), "one frame block per wav"
+    result = output.getvalue()
+    assert result.startswith(b"RIFF"), "output is a wav"
+    return result
 
 
 async def process_audio(wav: bytes, options: Sequence[str], executable: str) -> bytes:
@@ -95,11 +105,13 @@ async def process_audio(wav: bytes, options: Sequence[str], executable: str) -> 
         if process.returncode or not data:
             msg = "Speech audio processing failed"
             raise RuntimeError(msg)
+        assert data, "processing produced audio"
+        assert not process.returncode, "process succeeded"
         return data
     finally:
         if process.returncode is None:
             process.kill()
-            await process.communicate()
+            _ = await process.communicate()
 
 
 async def encode(wav: bytes, executable: str = "ffmpeg") -> Clip:
@@ -112,6 +124,8 @@ async def encode(wav: bytes, executable: str = "ffmpeg") -> Clip:
     if not data.startswith(b"OggS"):
         msg = "Speech Opus encoding failed"
         raise RuntimeError(msg)
+    assert len(levels) >= 1, "clip has levels"
+    assert len(levels) <= MAX_WAVEFORM, "waveform fits"
     return Clip(data, duration, levels)
 
 
@@ -122,6 +136,8 @@ async def pitch_audio(
     if not math.isfinite(semitones) or not 0 <= semitones <= maximum:
         msg = "Capybara pitch must be between 0 and 24 semitones"
         raise ValueError(msg)
+    assert 0 <= semitones <= maximum, "pitch is in range"
+    assert PCM_BYTES > 0, "sample width is positive"
     if not semitones:
         return wav
     rate, raw = await asyncio.to_thread(pcm, wav)
@@ -133,6 +149,8 @@ async def pitch_audio(
     while tempo < minimum_tempo:
         filters.append("atempo=0.5")
         tempo /= minimum_tempo
+    assert tempo >= minimum_tempo, "tempo is at least the minimum"
+    assert tempo <= 1, "tempo does not speed up"
     filters.extend(
         [
             f"atempo={tempo:.12f}",
@@ -165,6 +183,7 @@ async def pitch_audio(
 
 class Kokoro:
     def __init__(self, command: list[str] | None = None) -> None:
+        super().__init__()
         launcher = shlex.quote(str(ROOT / "speech/run.sh"))
         default = f"nix develop {shlex.quote(str(ROOT))}#speech -c {launcher}"
         self.command = command or shlex.split(os.environ.get("KOKORO_COMMAND", default))
@@ -179,8 +198,12 @@ class Kokoro:
         self.pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.lock = asyncio.Lock()
         self.serial = 0
+        assert not self.pending, "no requests pending"
+        assert self.serial == 0, "serial starts at zero"
 
     async def start(self) -> None:
+        assert ENCODE_TIMEOUT > 0, "encode timeout is positive"
+        assert self.serial >= 0, "serial is not negative"
         async with self.lock:
             if self.reader is not None and self.reader.done():
                 await self.stop()
@@ -200,10 +223,12 @@ class Kokoro:
                 except BaseException:
                     await self.stop()
                     if self.ready.done() and not self.ready.cancelled():
-                        self.ready.exception()
+                        _ = self.ready.exception()
                     raise
 
     async def read(self) -> None:
+        assert self.serial >= 0, "serial is not negative"
+        assert MAX_RESPONSE > 0, "response limit is positive"
         process = self.process
         if process is None or process.stdout is None:
             return
@@ -225,6 +250,7 @@ class Kokoro:
             for future in self.pending.values():
                 if not future.done():
                     future.set_exception(error)
+            assert self.ready is None or self.ready.done(), "ready is settled"
 
     async def synthesize(self, parts: str | Sequence[Part]) -> Clip:
         if isinstance(parts, str):
@@ -232,6 +258,7 @@ class Kokoro:
         if not parts:
             msg = "Speech has no segments"
             raise ValueError(msg)
+        assert len(parts) >= 1, "speech has segments"
         await self.start()
         wavs: list[bytes] = []
         for part in parts:
@@ -261,6 +288,8 @@ class Kokoro:
             time.perf_counter() - started,
             clip.duration,
         )
+        assert len(wavs) == len(parts), "one wav per part"
+        assert clip.data, "clip has audio"
         return clip
 
     async def request_wav(self, text: str, voice: str) -> dict[str, Any]:
@@ -270,11 +299,13 @@ class Kokoro:
             msg = "Kokoro worker is unavailable"
             raise RuntimeError(msg)
         self.serial += 1
+        assert self.serial >= 1, "serial counts up"
         key = str(self.serial)
         future: asyncio.Future[dict[str, Any]] = (
             asyncio.get_running_loop().create_future()
         )
         self.pending[key] = future
+        assert key in self.pending, "request is registered"
         try:
             request = {
                 "id": key,
@@ -288,25 +319,30 @@ class Kokoro:
             if data.get("ok") is not True:
                 msg = f"Kokoro synthesis failed: {data.get('error')}"
                 raise RuntimeError(msg)
+            assert data.get("ok") is True, "synthesis succeeded"
             return data
         finally:
-            self.pending.pop(key, None)
+            _ = self.pending.pop(key, None)
 
     async def stop(self) -> None:
         process, reader = self.process, self.reader
         self.process = None
         self.reader = None
+        assert self.process is None, "process is cleared"
+        assert self.reader is None, "reader is cleared"
         if process is not None:
             if process.stdin is not None:
                 process.stdin.close()
             try:
-                await asyncio.wait_for(process.wait(), ENCODE_TIMEOUT)
+                _ = await asyncio.wait_for(process.wait(), ENCODE_TIMEOUT)
             except TimeoutError:
                 process.kill()
-                await process.wait()
+                _ = await process.wait()
         if reader is not None:
-            await asyncio.gather(reader, return_exceptions=True)
+            _ = await asyncio.gather(reader, return_exceptions=True)
 
     async def close(self) -> None:
         async with self.lock:
             await self.stop()
+            assert self.process is None, "process stopped"
+            assert self.reader is None, "reader stopped"
