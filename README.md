@@ -1,6 +1,6 @@
-# discord-bot
+# Capyslop
 
-Basic discord.py bot with one `/ping` command that replies "pong".
+Capyslop: a capybara pet bot for a Discord friend group, with gifts, games, aura, a comedy court and spoken `?ask` answers. discord.py, local llama.cpp model and Kokoro speech.
 
 1. Create the application and token in the Discord developer portal.
 2. Save the token (outside the repository):
@@ -81,7 +81,7 @@ seven days after successful deployment.
 
 [Shared desktop CPU worker](docs/kokoro-worker.md) documents the isolated
 installation, persistent synthesis protocol and measured cold/warm timings.
-This runtime does not yet change bot replies or post audio to Discord.
+The bot uses this runtime for the spoken `?ask` answers described under Commands.
 
 ## Setup notes
 

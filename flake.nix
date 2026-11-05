@@ -1,5 +1,5 @@
 {
-  description = "Basic Discord bot";
+  description = "Capyslop: a capybara pet Discord bot";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   inputs.goose = { url = "github:aardappel/goose"; flake = false; };
   inputs.goosemarklint = { url = "github:yujieteo/goosemarklint"; flake = false; };
