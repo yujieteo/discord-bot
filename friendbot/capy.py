@@ -54,6 +54,7 @@ RECENT_EVENTS = 3
 HUNGRY_HP = 40
 BEG_MINUTES = 5
 DREAM_FRAME_SECONDS = 1.0
+MAX_GAME_ANSWERS = 10
 DREAM_MUSEUM = 3
 
 GIFT_PROMPT = (
@@ -475,14 +476,16 @@ class Capy(commands.Cog):
         except discord.HTTPException:
             log.exception("Capy chat reply failed")
 
-    def snapshot(self, guild: int) -> Snapshot:
+    def snapshot_for(self, guild: int) -> Snapshot:
         return snapshot(self.store, guild, int(time.time()))
 
     def summary_for(self, guild: int) -> str:
-        return summary(self.snapshot(guild))
+        return summary(self.snapshot_for(guild))
 
     def status_for(self, guild: int, user: int) -> str:
-        return status_prompt(self.snapshot(guild), self.store.capy_friend(guild, user))
+        return status_prompt(
+            self.snapshot_for(guild), self.store.capy_friend(guild, user)
+        )
 
     async def judge(self, gift: str, wish: str) -> GiftJudgement:
         chat = build_gift_messages(gift, wish)
@@ -592,7 +595,7 @@ class Capy(commands.Cog):
         guild = guild_id(ctx)
         if await self.reply_dream(ctx, draw=True):
             return
-        wish = self.snapshot(guild).wish
+        wish = self.snapshot_for(guild).wish
         name = ctx.author.display_name
         async with ctx.typing():
             judgement = await self.judge(gift, wish)
@@ -653,7 +656,7 @@ class Capy(commands.Cog):
                 and message.channel.id == ctx.channel.id
             )
 
-        while True:
+        for _ in range(MAX_GAME_ANSWERS):
             try:
                 answer = await self.bot.wait_for(
                     "message", check=check, timeout=game.timeout
@@ -664,6 +667,7 @@ class Capy(commands.Cog):
             if step.done:
                 return step
             await ctx.send(view=ui.card(step.text, ui.CAPY))
+        return Step(messages.TOO_SLOW, done=True)
 
     @commands.command(help="Show the 10 funniest gifts in the capy museum.")
     @commands.guild_only()
@@ -687,7 +691,7 @@ class Capy(commands.Cog):
     @commands.guild_only()
     async def wants(self, ctx: commands.Context[commands.Bot]) -> None:
         guild = guild_id(ctx)
-        text = messages.capy_wants(self.snapshot(guild).wish)
+        text = messages.capy_wants(self.snapshot_for(guild).wish)
         await ui.show(ctx, ui.card(text, ui.CAPY, actions=[menus.GIVE]), reply=False)
 
     @commands.command(

@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import stat
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -169,18 +170,18 @@ def main() -> None:
     args = parser.parse_args()
     path = Path(args.db).expanduser().resolve()
     if args.action == "migrate":
-        print(json.dumps(migrate(path), sort_keys=True))
+        sys.stdout.write(json.dumps(migrate(path), sort_keys=True) + "\n")
         return
     with sqlite3.connect(
         f"{path.as_uri()}?mode={'ro' if args.action == 'inspect' else 'rw'}", uri=True
     ) as db:
         now = int(time.time())
         if args.action == "inspect":
-            print(json.dumps(inspect(db), sort_keys=True))
+            sys.stdout.write(json.dumps(inspect(db), sort_keys=True) + "\n")
         elif args.action == "deployed":
             mark_deployed(db, now)
         else:
-            print(json.dumps({"expired": cleanup(db, path, now)}))
+            sys.stdout.write(json.dumps({"expired": cleanup(db, path, now)}) + "\n")
 
 
 if __name__ == "__main__":

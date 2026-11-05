@@ -433,47 +433,50 @@ def museum_board(items: list[str]) -> str:
 BOT_DESCRIPTION = "Capyslop. Gifts, games and free comedy court."
 
 
-def sample_messages() -> dict[str, str]:
-    samples = {
-        name: value
-        for name, value in globals().items()
-        if name.isupper() and isinstance(value, str)
-    }
-    samples["EXECUTIONS"] = "\n".join(EXECUTIONS).format(name="Alex")
-    samples["BREAKS"] = "\n".join(f"{k}: {v}" for k, v in BREAKS.items())
-    samples.update(
-        gift_length=gift_length(100),
-        gift_result=gift_result("Nom nom. A melon! Splish.", 23, 123, 300, 7),
-        gift_bad=gift_result("Capy does not eat rocks.", -7, 93, 300, 0),
-        judge_asleep="\n".join(line.format(gift="a spoon") for line in JUDGE_ASLEEP),
-        combos="\n".join(
+def _samples_1() -> dict[str, str]:
+    return {
+        "gift_length": gift_length(100),
+        "gift_result": gift_result("Nom nom. A melon! Splish.", 23, 123, 300, 7),
+        "gift_bad": gift_result("Capy does not eat rocks.", -7, 93, 300, 0),
+        "judge_asleep": "\n".join(line.format(gift="a spoon") for line in JUDGE_ASLEEP),
+        "combos": "\n".join(
             combo_line(w, m) for w, m in zip(COMBO_SHOUTS, (1.5, 2, 3), strict=True)
         ),
-        wish_granted=wish_granted("a tiny hat"),
-        level_up=level_up(5, "Chonky Chill Capy"),
-        xp_line=xp_line(13, 2, 16),
-        xp_max=xp_max(200_000),
-        capy_faint=capy_faint("Sam", 3),
-        capy_asleep=capy_asleep(42),
-        last_words="\n".join(map(last_words, LAST_WORDS)),
-        diary_entries="\n".join(diary_entry("2026-11-04", t) for t in DIARY_LINES),
-        dream_start=dream_reply(42, DREAM_START),
-        dream_lines="\n".join(dream_reply(42, t) for t in DREAM_LINES),
-        chat_replies="\n".join(map(chat_reply, CHAT_LINES)),
-        play_win=play_result(FETCH_WIN, 10, 110, 300),
-        play_loss=play_result(TOO_SLOW, -3, 97, 300),
-        riddle_start=riddle_start(RIDDLES[0][0]),
-        riddles="\n".join(q for q, _ in RIDDLES),
-        wishes="\n".join(capy_wants(w) for w in WISHES),
-        riddle_loss=riddle_loss("towel"),
-        guess_start=guess_start(10, 3),
-        guess_hint=guess_hint("higher", 2),
-        guess_not_number=guess_not_number(1),
-        guess_loss=guess_loss(7),
-        capy_wants=capy_wants("a watermelon"),
-        begs="\n".join(BEGS),
-        beg=beg(BEGS[0], 40, 300),
-        capy_board=capy_board(
+        "wish_granted": wish_granted("a tiny hat"),
+        "level_up": level_up(5, "Chonky Chill Capy"),
+        "xp_line": xp_line(13, 2, 16),
+        "xp_max": xp_max(200_000),
+        "capy_faint": capy_faint("Sam", 3),
+        "capy_asleep": capy_asleep(42),
+        "last_words": "\n".join(map(last_words, LAST_WORDS)),
+    }
+
+
+def _samples_2() -> dict[str, str]:
+    return {
+        "diary_entries": "\n".join(diary_entry("2026-11-04", t) for t in DIARY_LINES),
+        "dream_start": dream_reply(42, DREAM_START),
+        "dream_lines": "\n".join(dream_reply(42, t) for t in DREAM_LINES),
+        "chat_replies": "\n".join(map(chat_reply, CHAT_LINES)),
+        "play_win": play_result(FETCH_WIN, 10, 110, 300),
+        "play_loss": play_result(TOO_SLOW, -3, 97, 300),
+        "riddle_start": riddle_start(RIDDLES[0][0]),
+        "riddles": "\n".join(q for q, _ in RIDDLES),
+        "wishes": "\n".join(capy_wants(w) for w in WISHES),
+        "riddle_loss": riddle_loss("towel"),
+        "guess_start": guess_start(10, 3),
+        "guess_hint": guess_hint("higher", 2),
+    }
+
+
+def _samples_3() -> dict[str, str]:
+    return {
+        "guess_not_number": guess_not_number(1),
+        "guess_loss": guess_loss(7),
+        "capy_wants": capy_wants("a watermelon"),
+        "begs": "\n".join(BEGS),
+        "beg": beg(BEGS[0], 40, 300),
+        "capy_board": capy_board(
             name="Fluffy Chill Capy",
             number=3,
             hp=150,
@@ -487,14 +490,14 @@ def sample_messages() -> dict[str, str]:
             killers=[killer_item(1, "Alex", 2)],
             asleep=42,
         ),
-        profile_text=profile_text(
+        "profile_text": profile_text(
             "Sam",
             court="NOT GUILTY 0, GUILTY 2, GUILTY DEATH PENALTY 0",
             death_marks=0,
             capy_kills=1,
             awards=[award_item("Best Nap", "<@2>", "2026-11-04")],
         ),
-        about_text=about_text(
+        "about_text": about_text(
             [
                 ("Owner", "capyblud"),
                 ("Uptime", "2 days 4 hours"),
@@ -502,35 +505,52 @@ def sample_messages() -> dict[str, str]:
             ],
             "https://discord.com/oauth2/authorize?client_id=1&scope=bot",
         ),
-        claim_length=claim_length(300),
-        case_open=case_open("Alex"),
-        court_open=court_open("Alex", "Sam", "Alex ate my pizza."),
-        defend_length=defend_length(300),
-        verdict_text=verdict_text(
+        "claim_length": claim_length(300),
+        "case_open": case_open("Alex"),
+        "court_open": court_open("Alex", "Sam", "Alex ate my pizza."),
+        "defend_length": defend_length(300),
+    }
+
+
+def _samples_4() -> dict[str, str]:
+    return {
+        "verdict_text": verdict_text(
             "GUILTY", "no proof of a good reason. *sinks into the hot spring.*"
         ),
-        death_text=death_text("The court sends Alex into a giant pudding. Splat."),
-        award_length=award_length(100),
-        award_given=award_given("Alex", "Best Nap"),
-        aura_meter=aura_meter("Alex", 4),
-        aura_lines="\n".join(aura_result("Alex", 6, t, None) for t in AURA_LINES),
-        aura_title=aura_result(
+        "death_text": death_text("The court sends Alex into a giant pudding. Splat."),
+        "award_length": award_length(100),
+        "award_given": award_given("Alex", "Best Nap"),
+        "aura_meter": aura_meter("Alex", 4),
+        "aura_lines": "\n".join(aura_result("Alex", 6, t, None) for t in AURA_LINES),
+        "aura_title": aura_result(
             "Alex",
             9,
             AURA_LINES[0],
             aura_title([w[0] for w in TITLE_WORDS]),
         ),
-        aura_titles="\n".join(
+        "aura_titles": "\n".join(
             aura_title([w[i % len(w)] for w in TITLE_WORDS]) + "." for i in range(6)
         ),
-        aura_board=aura_board(
+        "aura_board": aura_board(
             [aura_item("<@2>", "Damp Duke of the Pond", 10, "hugged a duck")]
         ),
-        aura_empty=aura_board([]),
-        museum_board=museum_board([museum_item(1, "a melon", "<@2>", 9, "2026-11-04")]),
-        museum_empty=museum_board([]),
-    )
-    return samples
+        "aura_empty": aura_board([]),
+        "museum_board": museum_board(
+            [museum_item(1, "a melon", "<@2>", 9, "2026-11-04")]
+        ),
+        "museum_empty": museum_board([]),
+    }
+
+
+def sample_messages() -> dict[str, str]:
+    samples = {
+        name: value
+        for name, value in globals().items()
+        if name.isupper() and isinstance(value, str)
+    }
+    samples["EXECUTIONS"] = "\n".join(EXECUTIONS).format(name="Alex")
+    samples["BREAKS"] = "\n".join(f"{k}: {v}" for k, v in BREAKS.items())
+    return samples | _samples_1() | _samples_2() | _samples_3() | _samples_4()
 
 
 DRAW_USAGE = "🖍️ Tell capy what to draw: `?draw a capybara on a motorbike`."

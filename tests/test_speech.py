@@ -243,13 +243,13 @@ def test_missing_permission_leaves_text_and_never_starts_worker(missing: str) ->
         worker = BlockedWorker()
         speech = Speech(worker)
         ctx = Context()
-        permissions = SimpleNamespace(
-            view_channel=True,
-            send_messages=True,
-            attach_files=True,
-            send_voice_messages=True,
-        )
-        setattr(permissions, missing, False)
+        flags = {
+            "view_channel": True,
+            "send_messages": True,
+            "attach_files": True,
+            "send_voice_messages": True,
+        }
+        permissions = SimpleNamespace(**{**flags, missing: False})
         guild = SimpleNamespace(id=1, me=object(), members=[], channels=[], roles=[])
         typed = context(ctx)
         ctx.guild = guild

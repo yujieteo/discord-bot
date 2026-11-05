@@ -1,5 +1,6 @@
 import os
 import random
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -102,7 +103,7 @@ class FriendBot(commands.Bot):
         await super().process_commands(message)
 
     async def on_ready(self) -> None:
-        print(f"online as {self.user}")
+        sys.stdout.write(f"online as {self.user}\n")
 
     async def on_command_error(
         self, ctx: commands.Context[Any], error: commands.CommandError

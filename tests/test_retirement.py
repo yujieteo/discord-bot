@@ -193,6 +193,14 @@ def test_retired_commands_and_listeners_are_unreachable(
     assert not tables(bot.store.db).intersection(RETIRED)
 
 
+class Typing:
+    async def __aenter__(self) -> None:
+        pass
+
+    async def __aexit__(self, *_: object) -> None:
+        pass
+
+
 @pytest.mark.parametrize("verdict", ["NOT GUILTY", "GUILTY", "GUILTY DEATH PENALTY"])
 def test_free_court_accepts_a_claim_and_defence_without_wallet(
     monkeypatch: pytest.MonkeyPatch,
@@ -207,13 +215,6 @@ def test_free_court_accepts_a_claim_and_defence_without_wallet(
             id=2, display_name="Alex", bot=False, guild=SimpleNamespace(id=1)
         ),
     )
-
-    class Typing:
-        async def __aenter__(self) -> None:
-            pass
-
-        async def __aexit__(self, *_: object) -> None:
-            pass
 
     reactions: list[str] = []
 

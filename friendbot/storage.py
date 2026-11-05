@@ -16,8 +16,10 @@ from friendbot.caprules import (
     decay,
     faint_allowed,
     hungry,
-    level,
     max_hp,
+)
+from friendbot.caprules import (
+    level as level_of_xp,
 )
 from friendbot.engagement import Turn
 from friendbot.messages import WISHES
@@ -156,7 +158,7 @@ class CapyState:
 
     @property
     def level(self) -> int:
-        return level(self.xp)
+        return level_of_xp(self.xp)
 
 
 @dataclass(frozen=True)
@@ -224,7 +226,7 @@ class Store:
         for guild, xp in rows.fetchall():
             self.db.execute(
                 "UPDATE capy SET hp = ?, since = ?, fainted = NULL WHERE guild_id = ?",
-                (max_hp(level(int(xp))), now, guild),
+                (max_hp(level_of_xp(int(xp))), now, guild),
             )
         self.db.execute("INSERT INTO capy_rules (name) VALUES (?)", (RESILIENT,))
 
@@ -301,7 +303,7 @@ class Store:
                 (guild,),
             ).fetchone()
             hp, since, fainted = int(row[0]), int(row[1]), row[4]
-            number = level(int(row[3]))
+            number = level_of_xp(int(row[3]))
             if fainted is not None:
                 wake = int(fainted) + FAINT_SECONDS
                 if now < wake:

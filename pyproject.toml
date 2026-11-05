@@ -4,7 +4,12 @@ extend-exclude = ["flake.lock"]
 
 [tool.ruff.lint]
 select = ["ALL"]
-ignore = ["D", "T201", "COM812", "CPY001", "INP001"]
+ignore = [
+  "D",  # style only: the project keeps no comments or docstrings, names and types explain
+  "COM812",  # contradicts the formatter
+  "CPY001",  # style only: no copyright header in a private project
+  "S101",  # assertions are what Power of 10 rule 5 asks for
+]
 
 [tool.pyright]
 typeCheckingMode = "strict"
@@ -12,7 +17,7 @@ include = ["bot.py", "friendbot", "scripts", "tests"]
 extraPaths = ["."]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101", "S311", "PLR2004"]
+"tests/*" = ["S311", "PLR2004"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

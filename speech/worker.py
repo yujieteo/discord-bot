@@ -159,7 +159,8 @@ class Worker:
 
 
 def emit(message: dict[str, object]) -> None:
-    print(json.dumps(message), flush=True)
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
 
 
 def parse_request(line: str) -> tuple[str | int, str, str, float]:
