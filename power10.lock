@@ -1,0 +1,3 @@
+commit = "29f6ae320cf7ca9f0586df278268ee2759199650"
+version = "0.2.1"
+source = "https://github.com/yujieteo/power10-check.git"

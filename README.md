@@ -15,7 +15,7 @@ Capyslop: a capybara pet bot for a Discord friend group, with gifts, games, aura
    ./run.sh
    ```
 
-4. Check the code (ruff with every rule, pyright strict plus unused results, overrides and super calls, no comments, shellcheck, the pinned `power10-check` for Power of 10 rules 1, 2, 4, 5, 6, 8 and 9, and the tests):
+4. Check the code (ruff with every rule, pyright strict plus unused results, overrides and super calls, no comments, shellcheck, the pinned `power10-check` 0.2.1 for Power of 10 rules 1, 2, 4, 5, 6, 8 and 9, built from source by its shared runner, and the tests):
 
    ```sh
    nix develop -c ./scripts/check.sh
