@@ -3,7 +3,7 @@ import logging
 import random
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -281,6 +281,9 @@ class Capy(commands.Cog):
         self.voice = Voice(ask, rng)
         self.players: set[tuple[int, int]] = set()
         self.chats: dict[int, int] = {}
+        self.pictures: (
+            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
+        ) = None
 
     async def cog_load(self) -> None:
         self.capy_loop.start()
@@ -363,7 +366,7 @@ class Capy(commands.Cog):
         member = None if guild is None else guild.get_member(user)
         return None if member is None else member.display_name
 
-    def dream_reply_frames(self, guild: int) -> list[str] | None:
+    def dream_reply(self, guild: int) -> tuple[list[str], str] | None:
         now = int(time.time())
         wake = self.store.capy_state(guild, now).wake
         if wake is None:
@@ -373,20 +376,31 @@ class Capy(commands.Cog):
             text = last.text
         else:
             text = self.rng.choice(messages.DREAM_LINES)
-        return dream_frames(minutes_left(wake, now), text)
+        return dream_frames(minutes_left(wake, now), text), text
+
+    def dream_reply_frames(self, guild: int) -> list[str] | None:
+        reply = self.dream_reply(guild)
+        return None if reply is None else reply[0]
 
     async def reply_ask_dream(self, ctx: commands.Context[commands.Bot]) -> bool:
         return await self.reply_dream(ctx, speak=True)
 
     async def reply_dream(
-        self, ctx: commands.Context[commands.Bot], *, speak: bool = False
+        self,
+        ctx: commands.Context[commands.Bot],
+        *,
+        speak: bool = False,
+        draw: bool = False,
     ) -> bool:
-        frames = None if ctx.guild is None else self.dream_reply_frames(ctx.guild.id)
-        if frames is None:
+        reply = None if ctx.guild is None else self.dream_reply(ctx.guild.id)
+        if reply is None:
             return False
+        frames, text = reply
         message = await self.reply_frames(ctx, frames, DREAM_FRAME_SECONDS)
         if speak and message is not None:
             await self.ask.speak(ctx, frames[-1], message)
+        if draw and self.pictures is not None:
+            await self.pictures(ctx, text)
         return True
 
     async def reply_frames(
@@ -576,7 +590,7 @@ class Capy(commands.Cog):
             )
             return
         guild = guild_id(ctx)
-        if await self.reply_dream(ctx):
+        if await self.reply_dream(ctx, draw=True):
             return
         wish = self.snapshot(guild).wish
         name = ctx.author.display_name
@@ -599,6 +613,8 @@ class Capy(commands.Cog):
                 frames[-1] += "\n" + messages.last_words(words)
         self.store.capy_set_channel(guild, ctx.channel.id)
         await self.reply_frames(ctx, frames, DREAM_FRAME_SECONDS, [menus.GIVE])
+        if result.applied and self.pictures is not None:
+            await self.pictures(ctx, gift)
         if result.fainted:
             await self.dream_if_due(guild, int(time.time()))
 

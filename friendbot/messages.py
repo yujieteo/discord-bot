@@ -531,3 +531,14 @@ def sample_messages() -> dict[str, str]:
         museum_empty=museum_board([]),
     )
     return samples
+
+
+DRAW_USAGE = "🖍️ Tell capy what to draw: `?draw a capybara on a motorbike`."
+DRAW_BLOCKED = (
+    "capy puts the crayon down and looks at the wall. capy will not draw that one.",
+    "capy does not draw that. capy could not explain it to its mother.",
+    "capy hides the crayons under the orange. that one stays undrawn.",
+    "capy tried to draw that and the crayon snapped in fear. ask for something else.",
+)
+DRAW_BUSY = "🖍️ capy has a queue of drawings already. come back with your idea soon."
+DRAW_DOWN = "🖍️ capy dropped the crayons behind the hot spring. no drawing now."

@@ -185,6 +185,7 @@ class Card(discord.ui.LayoutView):
         pick: str = "Pick one",
         topics: Sequence[str] = (),
         colours: Sequence[int] = (),
+        image: str = "",
     ) -> None:
         live = bool(actions or len(pages) > 1 or any(picks))
         super().__init__(timeout=TIMEOUT if live else None)
@@ -195,6 +196,7 @@ class Card(discord.ui.LayoutView):
         self.picks = [list(p) for p in picks]
         self.pick = pick
         self.topics = list(topics)
+        self.image = image
         self.page = 0
         self.closed = False
         self.message: discord.Message | None = None
@@ -235,7 +237,14 @@ class Card(discord.ui.LayoutView):
         colour = self.colour
         if self.page < len(self.colours):
             colour = self.colours[self.page]
-        parts: list[discord.ui.Item[Card]] = [discord.ui.TextDisplay(self.text)]
+        parts: list[discord.ui.Item[Card]] = []
+        if self.text or not self.image:
+            parts.append(discord.ui.TextDisplay(self.text))
+        if self.image:
+            gallery: discord.ui.MediaGallery[Card] = discord.ui.MediaGallery(
+                discord.MediaGalleryItem(f"attachment://{self.image}")
+            )
+            parts.append(gallery)
         footer = self.footer()
         if footer:
             parts.append(discord.ui.TextDisplay(footer))
@@ -272,8 +281,10 @@ def colour_of(command: commands.Command[Any, ..., Any] | None) -> int:
     return COLOURS.get(cog or "", OTHER)
 
 
-def card(text: str, colour: int, *, actions: Sequence[Action] = ()) -> Card:
-    return Card(split_text(text), colour, actions=actions)
+def card(
+    text: str, colour: int, *, actions: Sequence[Action] = (), image: str = ""
+) -> Card:
+    return Card(split_text(text), colour, actions=actions, image=image)
 
 
 def paged(  # noqa: PLR0913

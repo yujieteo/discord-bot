@@ -175,6 +175,7 @@ def test_retired_commands_and_listeners_are_unreachable(
         "museum",
         "wants",
         "play",
+        "draw",
         "about",
     }
     assert {c.name for c in bot.walk_commands()} == expected
@@ -184,6 +185,7 @@ def test_retired_commands_and_listeners_are_unreachable(
         "Aura",
         "Profiles",
         "Court",
+        "Draw",
         "Capy",
         "About",
     }

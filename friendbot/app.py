@@ -14,6 +14,7 @@ from friendbot.awards import Awards
 from friendbot.capy import Capy
 from friendbot.court import Court
 from friendbot.help import Help
+from friendbot.imagegen import Draw
 from friendbot.kokoro import Kokoro
 from friendbot.limits import can_post
 from friendbot.profiles import Profiles
@@ -68,12 +69,16 @@ class FriendBot(commands.Bot):
         await self.add_cog(Awards(self.store))
         ask = Ask(speech=Speech(Kokoro()), store=self.store, rng=rng)
         await self.add_cog(ask)
+        draw = Draw(rng=rng)
+        await self.add_cog(draw)
+        ask.drawing = draw.skill
         await self.add_cog(Aura(self.store, rng, ask))
         await self.add_cog(Profiles(self.store))
         await self.add_cog(Court(self.store, rng, ask))
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
         ask.dream = capy.reply_ask_dream
+        capy.pictures = draw.quiet
         await self.add_cog(capy)
         await self.add_cog(About(self, capy.summary_for))
         await self.tree.sync()

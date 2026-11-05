@@ -16,6 +16,7 @@ from friendbot import ui
 from friendbot.ask_errors import LlmError
 from friendbot.discord_md import to_discord
 from friendbot.engagement import HOOK, WORDINGS, Turn, first_wording, plan_turn
+from friendbot.imagegen import SKILL
 from friendbot.lint import Report, describe, polish
 from friendbot.messages import ASLEEP_REPLY, EMPTY_REPLY
 from friendbot.speech import Speech
@@ -218,6 +219,9 @@ class Ask(commands.Cog):
         self.dream: (
             Callable[[commands.Context[commands.Bot]], Awaitable[bool]] | None
         ) = None
+        self.drawing: (
+            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
+        ) = None
 
     async def cog_unload(self) -> None:
         if self.speech is not None:
@@ -261,6 +265,10 @@ class Ask(commands.Cog):
     async def ask(self, ctx: commands.Context[commands.Bot], *, text: str = "") -> None:
         if not text.strip():
             await self.reply_with_speech(ctx, EMPTY_REPLY)
+            return
+        wanted = SKILL.match(text)
+        if self.drawing is not None and wanted:
+            await self.drawing(ctx, wanted["text"])
             return
         if self.dream is not None and await self.dream(ctx):
             return

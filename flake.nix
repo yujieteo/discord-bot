@@ -22,7 +22,10 @@
         installPhase = "install -D goosemarklint $out/bin/goosemarklint";
       };
     in {
-      packages = forAll (pkgs: { goosemarklint = lint pkgs; });
+      packages = forAll (pkgs: {
+        goosemarklint = lint pkgs;
+        stable-diffusion-cpp = pkgs.stable-diffusion-cpp;
+      });
       devShells = forAll (pkgs: {
         speech = pkgs.mkShell {
           packages = [ pkgs.python312 pkgs.uv pkgs.curl pkgs.coreutils ];
