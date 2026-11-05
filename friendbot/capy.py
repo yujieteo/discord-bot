@@ -514,7 +514,7 @@ class Capy(commands.Cog):
         lines = [
             messages.gift_result(judgement.reaction, change, hp, max_hp(after), xp)
         ]
-        if combo.step:
+        if combo.step and change > 0:
             shout = messages.COMBO_SHOUTS[combo.step - 1]
             lines.append(messages.combo_line(shout, COMBO_MULTIPLIERS[combo.step]))
         if judgement.wish:
