@@ -250,3 +250,45 @@ def test_two_voices_use_one_ordered_clip_at_fixed_speed(tmp_path: Path) -> None:
         ]
 
     asyncio.run(run())
+
+
+def test_cancelled_pitch_processing_terminates_and_drains_its_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        original = asyncio.create_subprocess_exec
+        started = asyncio.Event()
+        processes: list[asyncio.subprocess.Process] = []
+
+        async def spawn(*args: object, **kwargs: object) -> asyncio.subprocess.Process:
+            del args, kwargs
+            script = (
+                "import sys\n"
+                "data=sys.stdin.buffer.read()\n"
+                "while True:\n"
+                " sys.stdout.buffer.write(data)\n"
+                " sys.stdout.buffer.flush()\n"
+            )
+            process = await original(
+                sys.executable,
+                "-c",
+                script,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            processes.append(process)
+            started.set()
+            return process
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+        task = asyncio.create_task(kokoro_module.pitch_audio(FIXTURE.read_bytes(), 12))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert processes[0].returncode is not None
+        assert processes[0].stdout is not None
+        assert await processes[0].stdout.read() == b""
+
+    asyncio.run(run())

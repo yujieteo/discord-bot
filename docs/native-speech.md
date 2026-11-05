@@ -5,8 +5,8 @@ Discord voice message in the same permitted chat. Replies to capyslop's text
 answers enter the same `?ask` path. Voice-only messages have no transcript to
 continue; reply to the text card instead. Fixed model-down, empty-question and
 sleeping replies also get speech, without additional model calls. The sleeping
-reply finishes its existing edits before speech starts. Gifts, games, duels,
-court and unsolicited chat remain text-only.
+reply finishes its existing edits before speech starts. Gifts, games, court
+and unsolicited chat remain text-only.
 
 Speech uses the checked, case-normalized and length-limited final reply.
 Single-asterisk action spans use the narrator; the remaining text uses the
@@ -116,3 +116,45 @@ attachment metadata, then inspect Discord's waveform and play the clip.
 Do not infer audibility from a successful upload or codec inspection. The
 worker's desktop measurements are in the shared worker document; complete
 Discord timing and presentation require the live integration check.
+
+## Measured desktop ask (5 November 2026, Singapore time)
+
+A controlled live test used the actual ask handler, local model, text checker,
+shared worker and Discord upload. It posted a bot-authored question requesting
+this exact answer:
+
+> *stares at the orange.* the orange has hired a lawyer. *looks away.*
+
+The final native clip was 3.96 seconds long. From starting the question send
+to receiving Discord's voice-message response took 7.285 seconds; Discord's
+message creation timestamps differed by 6.772 seconds. This included a fresh
+worker process rather than an already-warm process. Every number below was
+measured; no estimated warm-worker result is substituted.
+
+| Stage | Seconds |
+| --- | --- |
+| Question send | 0.364 |
+| Model answer | 2.420 |
+| Text checking | 0.003 |
+| Text answer send | 0.404 |
+| Worker launch and readiness | 1.784 |
+| First Heart action | 0.548 |
+| Fenrir speech | 0.593 |
+| Capybara pitch processing | 0.024 |
+| Second Heart action | 0.438 |
+| Join | less than 0.001 |
+| Final encoding | 0.064 |
+| Native upload | 0.638 |
+
+The input was a controlled bot-authored test, invoked locally through the real
+ask handler without changing the running service. Human-message gateway
+dispatch and Discord client display delay were not measured. Queue waits were
+below one millisecond. This single example is a baseline for deployment
+observation, not a response-time guarantee.
+
+An earlier short comparison measured three synthesis calls at 1.558 seconds,
+versus 1.223 seconds for one unsegmented call. Pitch processing added 0.022
+seconds and final encoding took 0.064 seconds. The role voices differ, so this
+is the cost of that actual pairing rather than a controlled universal overhead.
+The chipmunk segment kept its sample rate and frame count, with measured median
+fundamental pitch rising from about 135 Hz to 267 Hz.

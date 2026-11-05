@@ -99,7 +99,7 @@ async def process_audio(wav: bytes, options: Sequence[str], executable: str) -> 
     finally:
         if process.returncode is None:
             process.kill()
-            await process.wait()
+            await process.communicate()
 
 
 async def encode(wav: bytes, executable: str = "ffmpeg") -> Clip:
