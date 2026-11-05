@@ -50,6 +50,11 @@ def test_prompt_carries_wording_and_hook() -> None:
     assert full.endswith(HOOK)
     assert "STATUS" in full
     assert "leave" not in HOOK
+    assert "jab" in HOOK
+    assert "not a question" in HOOK
+    assert "safe for work" in HOOK
+    assert "no guilt" in HOOK
+    assert "no pings" in HOOK
     assert first_wording(10) != first_wording(11)
 
 

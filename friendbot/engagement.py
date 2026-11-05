@@ -11,8 +11,10 @@ WORDINGS = {
     "B": "Sometimes end by nudging them toward a command, such as ?givecapy.",
 }
 HOOK = (
-    "End your reply with one small, curious question about something "
-    "the person just said."
+    "End your reply with one playful jab that gently pokes fun at the person "
+    "about something they just said, so they want to answer back. "
+    "It is a jab, not a question. Keep it kind and safe for work, "
+    "with no guilt and no pings."
 )
 
 
