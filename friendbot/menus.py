@@ -19,11 +19,17 @@ DEFEND = Action(
 
 def sue(user: int) -> Action:
     claim = Field("Claim", "what they did", long=True)
-    return Action("⚖️ Sue", f"court <@{user}>", (claim,))
+    action = Action("⚖️ Sue", f"court <@{user}>", (claim,))
+    assert len(action.fields) == 1, "sue has exactly one field"
+    assert bool(action.label), "sue needs a label"
+    return action
 
 
 def help_for(command: str) -> Action:
-    return Action("❔ Help", f"help {command}")
+    action = Action("❔ Help", f"help {command}")
+    assert not action.fields, "help has no fields"
+    assert bool(action.label), "help needs a label"
+    return action
 
 
 def texts() -> list[str]:
@@ -32,4 +38,6 @@ def texts() -> list[str]:
     for action in fixed:
         found.append(action.label)
         found.extend(f"{f.label}: {f.hint}" for f in action.fields)
+    assert len(found) >= len(fixed), "every action contributes a label"
+    assert all(found), "every text must be non-empty"
     return found

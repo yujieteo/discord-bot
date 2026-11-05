@@ -3,7 +3,7 @@ import random
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, cast, override
 
 import discord
 import pytest
@@ -36,6 +36,7 @@ class FakeAsk(Ask):
         self.replies = replies
         self.prompts: list[str] = []
 
+    @override
     async def request(
         self,
         chat: list[dict[str, str]],
@@ -53,6 +54,7 @@ class FakeAsk(Ask):
 
 class FakeChannel(discord.abc.Messageable):
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        super().__init__()
         self.sent: list[str] = []
 
         async def send(content: str | None = None, **kw: object) -> None:
@@ -60,12 +62,14 @@ class FakeChannel(discord.abc.Messageable):
 
         monkeypatch.setattr(self, "send", send)
 
+    @override
     async def _get_channel(self) -> discord.abc.MessageableChannel:
         raise NotImplementedError
 
 
 class FakeBot:
     def __init__(self, channel: FakeChannel) -> None:
+        super().__init__()
         self.channel = channel
         self.user = SimpleNamespace(id=8)
 
@@ -197,6 +201,7 @@ def test_diary_falls_back_when_the_model_is_down(
 
 class FakeMessage:
     def __init__(self, content: str, *, bot: bool = False) -> None:
+        super().__init__()
         self.content = content
         self.reference: SimpleNamespace | None = None
         self.guild = SimpleNamespace(id=1)

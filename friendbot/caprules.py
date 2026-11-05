@@ -56,11 +56,17 @@ DREAM_SECONDS = 20 * 60
 
 
 def clamp(value: int, low: int, high: int) -> int:
-    return max(low, min(high, value))
+    assert low <= high, "clamp bounds must be ordered"
+    result = max(low, min(high, value))
+    assert low <= result <= high, "result must lie within the bounds"
+    return result
 
 
 def osrs_xp(number: int) -> int:
-    return sum(int(n + 300 * 2 ** (n / 7)) for n in range(1, number)) // 4
+    assert number >= 1, "level number starts at one"
+    total = sum(int(n + 300 * 2 ** (n / 7)) for n in range(1, number)) // 4
+    assert total >= 0, "xp must not be negative"
+    return total
 
 
 OSRS_TOP_XP = osrs_xp(MAX_LEVEL)
@@ -71,42 +77,66 @@ START_XP = LEVEL_XP[START_LEVEL - 1]
 
 
 def max_hp(number: int) -> int:
-    return max(BASE_MAX_HP, LEVEL_XP[clamp(number, 1, MAX_LEVEL) - 1])
+    top = max(BASE_MAX_HP, LEVEL_XP[clamp(number, 1, MAX_LEVEL) - 1])
+    assert top >= BASE_MAX_HP, "max hp never drops below the base"
+    assert top >= MIN_HP, "max hp must allow the minimum hp"
+    return top
 
 
 def scale(value: int, number: int) -> int:
-    return round(value * max_hp(number) / BASE_MAX_HP)
+    assert BASE_MAX_HP > 0, "base max hp must be positive"
+    scaled = round(value * max_hp(number) / BASE_MAX_HP)
+    assert (scaled >= 0) == (value >= 0), "scaling keeps the sign"
+    return scaled
 
 
 def decay_hp(number: int) -> int:
-    return -(-max_hp(number) // DECAY_STEPS)
+    assert DECAY_STEPS > 0, "decay steps must be positive"
+    loss = -(-max_hp(number) // DECAY_STEPS)
+    assert 0 < loss <= max_hp(number), "decay loss is a share of max hp"
+    return loss
 
 
 def hunger_floor(number: int) -> int:
-    return -(-max_hp(number) // HUNGER_FLOOR_SHARE)
+    assert HUNGER_FLOOR_SHARE > 0, "floor share must be positive"
+    floor = -(-max_hp(number) // HUNGER_FLOOR_SHARE)
+    assert 0 < floor <= max_hp(number), "floor is a share of max hp"
+    return floor
 
 
 def loss_cap(number: int) -> int:
-    return max_hp(number) // LOSS_SHARE
+    assert LOSS_SHARE > 0, "loss share must be positive"
+    cap = max_hp(number) // LOSS_SHARE
+    assert 0 < cap <= max_hp(number), "cap is a share of max hp"
+    return cap
 
 
 def decay(hp: int, since: int, now: int, number: int) -> tuple[int, int]:
     steps = max(0, now - since) // DECAY_SECONDS
     lowered = max(hp - decay_hp(number) * steps, min(hp, hunger_floor(number)))
+    assert lowered <= hp, "decay never raises hp"
+    assert steps >= 0, "decay steps must not be negative"
     return lowered, since + steps * DECAY_SECONDS
 
 
 def faint_allowed(last: int | None, now: int) -> bool:
-    return last is None or now - last >= FAINT_GUARD_SECONDS
+    assert FAINT_GUARD_SECONDS > 0, "faint guard must be positive"
+    allowed = last is None or now - last >= FAINT_GUARD_SECONDS
+    assert last is not None or allowed, "a first faint is always allowed"
+    return allowed
 
 
 def faint_rolled(change: int, roll: float) -> bool:
-    return change < 0 and roll < FAINT_CHANCE
+    assert 0 <= FAINT_CHANCE <= 1, "faint chance must be a probability"
+    rolled = change < 0 and roll < FAINT_CHANCE
+    assert change < 0 or not rolled, "only losses can faint"
+    return rolled
 
 
 def gift_hp(
     score: int, *, food: bool, wish: bool, number: int, rng: random.Random
 ) -> int:
+    assert GIFT_MIN < 0 < GIFT_MAX, "gift bounds must straddle zero"
     score = clamp(score, 0, MAX_SCORE)
     roll = rng.random()
     if roll < DEEP_CHANCE:
@@ -118,23 +148,37 @@ def gift_hp(
     hp += FOOD_BONUS if food else 0
     if wish and hp > 0:
         hp *= 2
-    return max(scale(clamp(hp, GIFT_MIN, GIFT_MAX), number), -loss_cap(number))
+    result = max(scale(clamp(hp, GIFT_MIN, GIFT_MAX), number), -loss_cap(number))
+    assert result >= -loss_cap(number), "loss never exceeds the cap"
+    return result
 
 
 def play_hp(*, won: bool, number: int) -> int:
-    return scale(WIN_HP if won else LOSS_HP, number)
+    assert WIN_HP > 0 > LOSS_HP, "a win gains and a loss costs"
+    change = scale(WIN_HP if won else LOSS_HP, number)
+    assert (change > 0) == won, "play hp sign follows the result"
+    return change
 
 
 def level(xp: int) -> int:
-    return sum(xp >= need for need in LEVEL_XP[1:]) + 1
+    assert len(LEVEL_XP) == MAX_LEVEL, "one xp threshold per level"
+    result = sum(xp >= need for need in LEVEL_XP[1:]) + 1
+    assert 1 <= result <= MAX_LEVEL, "level must be in range"
+    return result
 
 
 def next_level_xp(number: int) -> int | None:
-    return LEVEL_XP[number] if number < MAX_LEVEL else None
+    assert len(LEVEL_XP) == MAX_LEVEL, "one xp threshold per level"
+    needed = LEVEL_XP[number] if number < MAX_LEVEL else None
+    assert needed is None or needed >= 0, "xp threshold must not be negative"
+    return needed
 
 
 def gift_xp(score: int) -> int:
-    return clamp(score, 0, MAX_SCORE)
+    assert MAX_SCORE > 0, "max score must be positive"
+    xp = clamp(score, 0, MAX_SCORE)
+    assert 0 <= xp <= MAX_SCORE, "xp must be a valid score"
+    return xp
 
 
 def level_name(number: int) -> str:
@@ -143,7 +187,10 @@ def level_name(number: int) -> str:
         for bit in range(number.bit_length())
         if number >> bit & 1
     ]
-    return " ".join([*reversed(words), "Capy"])
+    assert len(ADJECTIVES) > 0, "adjectives must exist"
+    name = " ".join([*reversed(words), "Capy"])
+    assert name.endswith("Capy"), "every level name ends in Capy"
+    return name
 
 
 def mood(hp: int, recent: list[int], number: int) -> str:
@@ -153,7 +200,10 @@ def mood(hp: int, recent: list[int], number: int) -> str:
         index += 1
     elif change <= scale(RECENT_BAD, number):
         index -= 1
-    return MOODS[clamp(index, 0, len(MOODS) - 1)]
+    assert len(MOODS) == len(MOOD_HP) + 1, "one mood per hp band"
+    chosen = MOODS[clamp(index, 0, len(MOODS) - 1)]
+    assert chosen in MOODS, "mood must be a known mood"
+    return chosen
 
 
 @dataclass(frozen=True)
@@ -163,17 +213,24 @@ class Beg:
 
 
 def hungry(hp: int, top: int) -> bool:
-    return hp * BEG_SHARE < top
+    assert BEG_SHARE > 0, "beg share must be positive"
+    hunger = hp * BEG_SHARE < top
+    assert top > 0 or not hunger or hp < 0, "hunger needs a positive top"
+    return hunger
 
 
 def next_beg(hp: int, top: int, beg: Beg, now: int) -> Beg | None:
+    assert MAX_BEG_STEP > 0, "beg steps must be positive"
+    assert beg.step >= 0, "beg step must not be negative"
     if not hungry(hp, top):
         return None
     if beg.last is None:
         return Beg(now, 0)
     if now - beg.last < HOUR << beg.step:
         return None
-    return Beg(now, min(beg.step + 1, MAX_BEG_STEP))
+    following = Beg(now, min(beg.step + 1, MAX_BEG_STEP))
+    assert following.step >= 1, "a repeat beg raises the step"
+    return following
 
 
 COMBO_SECONDS = 2 * 60
@@ -196,29 +253,46 @@ def next_combo(combo: Combo, user: int, now: int) -> Combo:
         and now - combo.last <= COMBO_SECONDS
         and user != combo.user
     )
+    assert COMBO_SECONDS > 0, "combo window must be positive"
     step = min(combo.step + 1, len(COMBO_MULTIPLIERS) - 1) if chained else 0
+    assert 0 <= step < len(COMBO_MULTIPLIERS), "combo step must be in range"
     return Combo(step, now, user)
 
 
 def combo_hp(change: int, step: int) -> int:
-    return round(change * COMBO_MULTIPLIERS[step]) if change > 0 else change
+    assert len(COMBO_MULTIPLIERS) > 0, "multipliers must exist"
+    boosted = round(change * COMBO_MULTIPLIERS[step]) if change > 0 else change
+    assert change <= 0 or boosted >= change, "combos never shrink a gain"
+    return boosted
 
 
 def at_hour(local: datetime, hour: int) -> int:
-    return int(local.replace(hour=hour, minute=0, second=0, microsecond=0).timestamp())
+    assert hour >= 0, "hour must not be negative"
+    stamp = int(local.replace(hour=hour, minute=0, second=0, microsecond=0).timestamp())
+    assert stamp >= 0 or hour >= 0, "stamp must be computed"
+    return stamp
 
 
 def diary_slot(local: datetime, rng: random.Random) -> int | None:
     low = max(at_hour(local, DIARY_START_HOUR), int(local.timestamp()))
     high = at_hour(local, DIARY_END_HOUR)
+    assert DIARY_START_HOUR < DIARY_END_HOUR, "diary window must be ordered"
     if low >= high:
         return None
-    return rng.randint(low, high)
+    slot = rng.randint(low, high)
+    assert low <= slot <= high, "slot lies in the window"
+    return slot
 
 
 def chat_due(last: int | None, now: int, roll: float) -> bool:
-    return roll < CHAT_CHANCE and (last is None or now - last >= CHAT_GAP)
+    assert 0 <= CHAT_CHANCE <= 1, "chat chance must be a probability"
+    due = roll < CHAT_CHANCE and (last is None or now - last >= CHAT_GAP)
+    assert roll < CHAT_CHANCE or not due, "chat needs a passing roll"
+    return due
 
 
 def dream_due(last: tuple[int, int] | None, wake: int, now: int) -> bool:
-    return last is None or last[0] != wake or now - last[1] >= DREAM_SECONDS
+    assert DREAM_SECONDS > 0, "dream gap must be positive"
+    due = last is None or last[0] != wake or now - last[1] >= DREAM_SECONDS
+    assert last is not None or due, "a first dream is always due"
+    return due

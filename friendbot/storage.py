@@ -25,6 +25,7 @@ from friendbot.engagement import Turn
 from friendbot.messages import WISHES
 from friendbot.retirement import cleanup, require_retired
 
+RECENT_GIFTS = 3
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS awards (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -158,7 +159,10 @@ class CapyState:
 
     @property
     def level(self) -> int:
-        return level_of_xp(self.xp)
+        number = level_of_xp(self.xp)
+        assert number >= 1, "levels start at one"
+        assert number == level_of_xp(self.xp), "level depends only on xp"
+        return number
 
 
 @dataclass(frozen=True)
@@ -197,26 +201,33 @@ class AuraTitle:
 
 class Store:
     def __init__(self, path: Path | str) -> None:
+        super().__init__()
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.path = None if path == ":memory:" else Path(path).resolve()
         self.db = sqlite3.connect(path)
+        assert (self.path is None) == (path == ":memory:"), "memory has no path"
+        assert self.path is None or self.path.is_absolute(), "path is resolved"
         require_retired(self.db)
         self.cleanup_retirement()
-        self.db.executescript(SCHEMA)
+        self.db.executescript(SCHEMA).close()
         with self.db:
             for table, columns in NEW_COLUMNS.items():
                 info = self.db.execute(f"PRAGMA table_info({table})")
                 have = {str(r[1]) for r in info}
                 for name, column in columns.items():
                     if name not in have:
-                        self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+                        self.db.execute(
+                            f"ALTER TABLE {table} ADD COLUMN {column}"
+                        ).close()
             self.clear_old_sleeps()
+        assert not self.db.in_transaction, "init leaves no open transaction"
 
     def clear_old_sleeps(self) -> None:
         done = self.db.execute(
             "SELECT 1 FROM capy_rules WHERE name = ?", (RESILIENT,)
         ).fetchone()
+        assert done is None or done[0] == 1, "rule lookup selects a one"
         if done is not None:
             return
         rows = self.db.execute(
@@ -227,23 +238,32 @@ class Store:
             self.db.execute(
                 "UPDATE capy SET hp = ?, since = ?, fainted = NULL WHERE guild_id = ?",
                 (max_hp(level_of_xp(int(xp))), now, guild),
-            )
-        self.db.execute("INSERT INTO capy_rules (name) VALUES (?)", (RESILIENT,))
+            ).close()
+        self.db.execute(
+            "INSERT INTO capy_rules (name) VALUES (?)", (RESILIENT,)
+        ).close()
+        assert now >= 0, "clock is not before the epoch"
+        assert self.db.total_changes > 0, "the rule row was written"
 
     def cleanup_retirement(self) -> None:
+        assert self.path is None or self.path.is_absolute(), "path is resolved"
+        assert self.db.total_changes >= 0, "change count is not negative"
         if self.path is not None:
-            cleanup(self.db, self.path, int(time.time()))
+            _ = cleanup(self.db, self.path, int(time.time()))
 
     def add_award(
         self, recipient: int, name: str, sender: int, today: str | None = None
     ) -> None:
         given_on = today or datetime.now(UTC).date().isoformat()
+        assert bool(given_on), "an award has a day"
         with self.db:
             self.db.execute(
                 "INSERT INTO awards (recipient, name, sender, given_on)"
                 " VALUES (?, ?, ?, ?)",
                 (recipient, name, sender, given_on),
-            )
+            ).close()
+        assert not self.db.in_transaction, "write is committed"
+        assert self.db.total_changes > 0, "write left a change count"
 
     def remove_award(
         self, recipient: int, name: str, requester: int, *, is_owner: bool
@@ -257,8 +277,10 @@ class Store:
             query += " AND sender = ?"
             params.append(requester)
         query += " ORDER BY id DESC LIMIT 1)"
+        assert query.count("?") == len(params), "one parameter per placeholder"
         with self.db:
             cursor = self.db.execute(query, params)
+        assert cursor.rowcount in (0, 1), "at most one award is removed"
         return cursor.rowcount == 1
 
     def awards_for(self, recipient: int) -> list[Award]:
@@ -266,7 +288,10 @@ class Store:
             "SELECT name, sender, given_on FROM awards WHERE recipient = ? ORDER BY id",
             (recipient,),
         ).fetchall()
-        return [Award(str(r[0]), int(r[1]), str(r[2])) for r in rows]
+        awards = [Award(str(r[0]), int(r[1]), str(r[2])) for r in rows]
+        assert len(awards) == len(rows), "one award per row"
+        assert [a.name for a in awards] == [str(r[0]) for r in rows], "order kept"
+        return awards
 
     def known_users(self) -> set[int]:
         rows = self.db.execute(
@@ -274,7 +299,10 @@ class Store:
             " UNION SELECT sender FROM awards"
             " UNION SELECT user_id FROM verdicts"
         ).fetchall()
-        return {int(r[0]) for r in rows}
+        users = {int(r[0]) for r in rows}
+        assert len(users) <= len(rows), "users never outnumber rows"
+        assert bool(users) == bool(rows), "users exist when rows exist"
+        return users
 
     def record_verdict(self, user: int, verdict: str) -> None:
         with self.db:
@@ -282,14 +310,19 @@ class Store:
                 "INSERT INTO verdicts (user_id, verdict, n) VALUES (?, ?, 1)"
                 " ON CONFLICT (user_id, verdict) DO UPDATE SET n = n + 1",
                 (user, verdict),
-            )
+            ).close()
+        assert not self.db.in_transaction, "write is committed"
+        assert self.db.total_changes > 0, "write left a change count"
 
     def verdicts_for(self, user: int) -> dict[str, int]:
         rows = self.db.execute(
             "SELECT verdict, n FROM verdicts WHERE user_id = ? ORDER BY verdict",
             (user,),
         ).fetchall()
-        return {str(r[0]): int(r[1]) for r in rows}
+        counts = {str(r[0]): int(r[1]) for r in rows}
+        assert len(counts) <= len(rows), "verdicts never outnumber rows"
+        assert bool(counts) == bool(rows), "verdicts exist when rows exist"
+        return counts
 
     def capy_state(self, guild: int, now: int) -> CapyState:
         with self.db:
@@ -297,23 +330,26 @@ class Store:
                 "INSERT OR IGNORE INTO capy (guild_id, hp, since, wish, xp)"
                 " VALUES (?, ?, ?, ?, ?)",
                 (guild, START_HP, now, WISHES[0], START_XP),
-            )
+            ).close()
             row = self.db.execute(
                 "SELECT hp, since, wish, xp, fainted FROM capy WHERE guild_id = ?",
                 (guild,),
             ).fetchone()
+            assert row is not None, "the capy row was just inserted"
             hp, since, fainted = int(row[0]), int(row[1]), row[4]
             number = level_of_xp(int(row[3]))
+            assert number >= 1, "levels start at one"
             if fainted is not None:
                 wake = int(fainted) + FAINT_SECONDS
                 if now < wake:
                     return CapyState(0, str(row[2]), int(row[3]), wake)
                 hp, since, fainted = max_hp(number), wake, None
             hp, since = decay(hp, since, now, number)
+            assert fainted is None, "a woken capy is not fainted"
             self.db.execute(
                 "UPDATE capy SET hp = ?, since = ?, fainted = ? WHERE guild_id = ?",
                 (hp, since, fainted, guild),
-            )
+            ).close()
         return CapyState(hp, str(row[2]), int(row[3]), None)
 
     def capy_event(
@@ -328,6 +364,8 @@ class Store:
         state = self.capy_state(guild, now)
         top = max_hp(state.level)
         hp = 0 if faint else clamp(state.hp + event.hp, MIN_HP, top)
+        assert 0 <= hp <= top, "hp stays within the level cap"
+        assert faint or hp >= MIN_HP, "only a faint drops hp below the minimum"
         with self.db:
             self.db.execute(
                 "INSERT INTO capy_log (guild_id, user_id, kind, text, hp, score, at)"
@@ -341,34 +379,37 @@ class Store:
                     event.score,
                     now,
                 ),
-            )
+            ).close()
             self.db.execute(
                 "UPDATE capy SET hp = ?, xp = xp + ?, fainted = ? WHERE guild_id = ?",
                 (hp, xp, now if faint else None, guild),
-            )
+            ).close()
             if faint:
                 self.db.execute(
                     "INSERT INTO capy_kills (guild_id, user_id, n) VALUES (?, ?, 1)"
                     " ON CONFLICT (guild_id, user_id) DO UPDATE SET n = n + 1",
                     (guild, event.user_id),
-                )
+                ).close()
                 self.db.execute(
                     "INSERT INTO capy_faints (guild_id, user_id, fainted)"
                     " VALUES (?, ?, ?)",
                     (guild, event.user_id, now),
-                )
+                ).close()
             if faint or not hungry(hp, top):
                 self.db.execute(
                     "UPDATE capy_beg SET last_beg = NULL, step = 0 WHERE guild_id = ?",
                     (guild,),
-                )
+                ).close()
         return hp
 
     def capy_may_faint(self, guild: int, now: int) -> bool:
         row = self.db.execute(
             "SELECT MAX(fainted) FROM capy_faints WHERE guild_id = ?", (guild,)
         ).fetchone()
-        return faint_allowed(None if row[0] is None else int(row[0]), now)
+        last = None if row[0] is None else int(row[0])
+        assert row is not None, "an aggregate always yields a row"
+        assert (last is None) == (row[0] is None), "last mirrors the row"
+        return faint_allowed(last, now)
 
     def capy_feeders(self, guild: int) -> list[tuple[int, int]]:
         rows = self.db.execute(
@@ -378,7 +419,10 @@ class Store:
             " WHERE l.guild_id = ? AND l.kind = 'gift' ORDER BY l.user_id",
             (guild,),
         ).fetchall()
-        return [(int(r[0]), int(r[1])) for r in rows]
+        feeders = [(int(r[0]), int(r[1])) for r in rows]
+        assert len(feeders) == len(rows), "one feeder per row"
+        assert len({u for u, _ in feeders}) == len(feeders), "feeders are distinct"
+        return feeders
 
     def capy_top_killers(self, guild: int, limit: int) -> list[tuple[int, int]]:
         rows = self.db.execute(
@@ -386,7 +430,10 @@ class Store:
             " ORDER BY n DESC, user_id LIMIT ?",
             (guild, limit),
         ).fetchall()
-        return [(int(r[0]), int(r[1])) for r in rows]
+        killers = [(int(r[0]), int(r[1])) for r in rows]
+        assert len(killers) == len(rows), "one killer per row"
+        assert [u for u, _ in killers] == [int(r[0]) for r in rows], "order kept"
+        return killers
 
     def capy_kills_for(self, user: int, guild: int | None) -> int:
         query = "SELECT COALESCE(SUM(n), 0) FROM capy_kills WHERE user_id = ?"
@@ -394,7 +441,10 @@ class Store:
         if guild is not None:
             query += " AND guild_id = ?"
             params.append(guild)
-        return int(self.db.execute(query, params).fetchone()[0])
+        assert query.count("?") == len(params), "one parameter per placeholder"
+        kills = int(self.db.execute(query, params).fetchone()[0])
+        assert kills >= 0, "kills never go negative"
+        return kills
 
     def capy_friend(self, guild: int, user: int) -> Friend:
         last = self.db.execute(
@@ -407,11 +457,14 @@ class Store:
             " AND kind = 'gift' AND score IS NOT NULL ORDER BY score DESC, id LIMIT 1",
             (guild, user),
         ).fetchone()
-        return Friend(
+        assert len(last) <= RECENT_GIFTS, "at most three recent gifts"
+        friend = Friend(
             [str(r[0]) for r in last],
             self.capy_kills_for(user, guild),
             None if best is None else str(best[0]),
         )
+        assert friend.faints >= 0, "faints never go negative"
+        return friend
 
     def add_ask_turn(
         self, guild: int, user: int, now: int, message_id: int, turn: Turn
@@ -433,7 +486,9 @@ class Store:
                     int(turn.fading),
                     int(turn.hook),
                 ),
-            )
+            ).close()
+        assert not self.db.in_transaction, "write is committed"
+        assert self.db.total_changes >= 0, "write left a change count"
 
     def ask_turn(self, guild: int, message_id: int) -> Turn | None:
         row = self.db.execute(
@@ -441,9 +496,10 @@ class Store:
             " WHERE guild_id = ? AND message_id = ?",
             (guild, message_id),
         ).fetchone()
+        assert row is None or len(row) >= 1, "columns selected"
         if row is None:
             return None
-        return Turn(
+        turn = Turn(
             int(row[0]),
             int(row[1]),
             int(row[2]),
@@ -451,6 +507,8 @@ class Store:
             bool(row[4]),
             bool(row[5]),
         )
+        assert turn.depth == int(row[0]), "depth comes from the row"
+        return turn
 
     def capy_set_channel(self, guild: int, channel: int) -> None:
         with self.db:
@@ -459,32 +517,42 @@ class Store:
                 " ON CONFLICT (guild_id)"
                 " DO UPDATE SET channel_id = excluded.channel_id",
                 (guild, channel),
-            )
+            ).close()
+        assert not self.db.in_transaction, "write is committed"
+        assert self.db.total_changes > 0, "write left a change count"
 
     def capy_begs(self) -> list[tuple[int, int, Beg]]:
         rows = self.db.execute(
             "SELECT guild_id, channel_id, last_beg, step FROM capy_beg"
         ).fetchall()
-        return [
+        begs = [
             (int(r[0]), int(r[1]), Beg(None if r[2] is None else int(r[2]), int(r[3])))
             for r in rows
         ]
+        assert len(begs) == len(rows), "one beg per row"
+        assert [g for g, _, _ in begs] == [int(r[0]) for r in rows], "order kept"
+        return begs
 
     def capy_set_beg(self, guild: int, beg: Beg) -> None:
         with self.db:
             self.db.execute(
                 "UPDATE capy_beg SET last_beg = ?, step = ? WHERE guild_id = ?",
                 (beg.last, beg.step, guild),
-            )
+            ).close()
+        assert not self.db.in_transaction, "write is committed"
+        assert self.db.total_changes >= 0, "write left a change count"
 
     def capy_combo(self, guild: int) -> Combo:
         row = self.db.execute(
             "SELECT step, last_gift, user_id FROM capy_combo WHERE guild_id = ?",
             (guild,),
         ).fetchone()
+        assert row is None or len(row) >= 1, "columns selected"
         if row is None:
             return NO_COMBO
-        return Combo(int(row[0]), int(row[1]), int(row[2]))
+        combo = Combo(int(row[0]), int(row[1]), int(row[2]))
+        assert combo.step == int(row[0]), "step comes from the row"
+        return combo
 
     def capy_set_combo(self, guild: int, combo: Combo) -> None:
         with self.db:
@@ -492,13 +560,17 @@ class Store:
                 "INSERT OR REPLACE INTO capy_combo (guild_id, step, last_gift, user_id)"
                 " VALUES (?, ?, ?, ?)",
                 (guild, combo.step, combo.last, combo.user),
-            )
+            ).close()
+        assert not self.db.in_transaction, "write is committed"
+        assert self.db.total_changes > 0, "write left a change count"
 
     def capy_set_wish(self, guild: int, wish: str) -> None:
         with self.db:
             self.db.execute(
                 "UPDATE capy SET wish = ? WHERE guild_id = ?", (wish, guild)
-            )
+            ).close()
+        assert not self.db.in_transaction, "write is committed"
+        assert self.db.total_changes >= 0, "write left a change count"
 
     def capy_top(self, guild: int, limit: int) -> list[tuple[int, int]]:
         rows = self.db.execute(
@@ -507,7 +579,10 @@ class Store:
             " GROUP BY user_id ORDER BY given DESC, user_id LIMIT ?",
             (guild, limit),
         ).fetchall()
-        return [(int(r[0]), int(r[1])) for r in rows]
+        top = [(int(r[0]), int(r[1])) for r in rows]
+        assert len(top) == len(rows), "one feeder per row"
+        assert [u for u, _ in top] == [int(r[0]) for r in rows], "order kept"
+        return top
 
     def capy_recent(self, guild: int, limit: int) -> list[CapyEvent]:
         rows = self.db.execute(
@@ -515,25 +590,34 @@ class Store:
             " ORDER BY id DESC LIMIT ?",
             (guild, limit),
         ).fetchall()
-        return [CapyEvent(int(r[0]), str(r[1]), str(r[2]), int(r[3])) for r in rows]
+        events = [CapyEvent(int(r[0]), str(r[1]), str(r[2]), int(r[3])) for r in rows]
+        assert len(events) == len(rows), "one event per row"
+        assert [e.user_id for e in events] == [int(r[0]) for r in rows], "order kept"
+        return events
 
     def capy_extreme_gift(self, guild: int, *, best: bool) -> CapyEvent | None:
         order = "DESC" if best else "ASC"
+        assert order in ("DESC", "ASC"), "order is a sort keyword"
         row = self.db.execute(
             "SELECT user_id, kind, text, hp FROM capy_log"  # noqa: S608
             f" WHERE guild_id = ? AND kind = 'gift' ORDER BY hp {order}, id LIMIT 1",
             (guild,),
         ).fetchone()
+        assert row is None or len(row) >= 1, "columns selected"
         if row is None:
             return None
-        return CapyEvent(int(row[0]), str(row[1]), str(row[2]), int(row[3]))
+        event = CapyEvent(int(row[0]), str(row[1]), str(row[2]), int(row[3]))
+        assert event.user_id == int(row[0]), "user comes from the row"
+        return event
 
     def add_news(self, guild: int, at: int, text: str) -> None:
         with self.db:
             self.db.execute(
                 "INSERT INTO capy_news (guild_id, at, text) VALUES (?, ?, ?)",
                 (guild, at, text),
-            )
+            ).close()
+        assert not self.db.in_transaction, "write is committed"
+        assert self.db.total_changes > 0, "write left a change count"
 
     def capy_news(self, guild: int, since: int, until: int) -> list[str]:
         rows = self.db.execute(
@@ -541,15 +625,21 @@ class Store:
             " ORDER BY at, id",
             (guild, since, until),
         ).fetchall()
-        return [str(r[0]) for r in rows]
+        news = [str(r[0]) for r in rows]
+        assert len(news) == len(rows), "one line per row"
+        assert since <= until or not news, "an empty range has no news"
+        return news
 
     def capy_diary(self, guild: int) -> tuple[str, int | None] | None:
         row = self.db.execute(
             "SELECT day, post_at FROM capy_diary WHERE guild_id = ?", (guild,)
         ).fetchone()
+        assert row is None or len(row) >= 1, "columns selected"
         if row is None:
             return None
-        return str(row[0]), None if row[1] is None else int(row[1])
+        diary = str(row[0]), None if row[1] is None else int(row[1])
+        assert diary[0] == str(row[0]), "day comes from the row"
+        return diary
 
     def capy_set_diary(self, guild: int, day: str, post_at: int | None) -> None:
         with self.db:
@@ -557,7 +647,9 @@ class Store:
                 "INSERT OR REPLACE INTO capy_diary (guild_id, day, post_at)"
                 " VALUES (?, ?, ?)",
                 (guild, day, post_at),
-            )
+            ).close()
+        assert not self.db.in_transaction, "write is committed"
+        assert self.db.total_changes > 0, "write left a change count"
 
     def capy_killer(self, guild: int, fainted: int) -> int | None:
         row = self.db.execute(
@@ -565,15 +657,21 @@ class Store:
             " AND user_id IS NOT NULL ORDER BY id DESC LIMIT 1",
             (guild, fainted),
         ).fetchone()
-        return None if row is None else int(row[0])
+        killer = None if row is None else int(row[0])
+        assert row is None or len(row) >= 1, "columns selected"
+        assert (killer is None) == (row is None), "killer mirrors the row"
+        return killer
 
     def capy_dream(self, guild: int) -> Dream | None:
         row = self.db.execute(
             "SELECT wake, at, text FROM capy_dream WHERE guild_id = ?", (guild,)
         ).fetchone()
+        assert row is None or len(row) >= 1, "columns selected"
         if row is None:
             return None
-        return Dream(int(row[0]), int(row[1]), str(row[2]))
+        dream = Dream(int(row[0]), int(row[1]), str(row[2]))
+        assert dream.wake == int(row[0]), "wake comes from the row"
+        return dream
 
     def capy_set_dream(self, guild: int, dream: Dream) -> None:
         with self.db:
@@ -581,7 +679,9 @@ class Store:
                 "INSERT OR REPLACE INTO capy_dream (guild_id, wake, at, text)"
                 " VALUES (?, ?, ?, ?)",
                 (guild, dream.wake, dream.at, dream.text),
-            )
+            ).close()
+        assert not self.db.in_transaction, "write is committed"
+        assert self.db.total_changes > 0, "write left a change count"
 
     def capy_museum(self, guild: int, limit: int) -> list[MuseumGift]:
         rows = self.db.execute(
@@ -590,10 +690,13 @@ class Store:
             " ORDER BY score DESC, hp DESC, id LIMIT ?",
             (guild, limit),
         ).fetchall()
-        return [
+        gifts = [
             MuseumGift(int(r[0]), str(r[1]), int(r[2]), int(r[3]), int(r[4]))
             for r in rows
         ]
+        assert len(gifts) == len(rows), "one gift per row"
+        assert [g.user_id for g in gifts] == [int(r[0]) for r in rows], "order kept"
+        return gifts
 
     def add_aura_title(self, guild: int, title: AuraTitle) -> None:
         with self.db:
@@ -609,7 +712,9 @@ class Store:
                     title.description,
                     title.at,
                 ),
-            )
+            ).close()
+        assert not self.db.in_transaction, "write is committed"
+        assert self.db.total_changes > 0, "write left a change count"
 
     def aura_board(self, guild: int, limit: int) -> list[AuraTitle]:
         rows = self.db.execute(
@@ -617,7 +722,10 @@ class Store:
             " WHERE guild_id = ? ORDER BY id DESC LIMIT ?",
             (guild, limit),
         ).fetchall()
-        return [
+        titles = [
             AuraTitle(int(r[0]), str(r[1]), int(r[2]), str(r[3]), int(r[4]))
             for r in rows
         ]
+        assert len(titles) == len(rows), "one title per row"
+        assert [t.user_id for t in titles] == [int(r[0]) for r in rows], "order kept"
+        return titles

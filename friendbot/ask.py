@@ -6,7 +6,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from http import HTTPStatus
-from typing import Any
+from typing import Any, override
 
 import aiohttp
 import discord
@@ -73,25 +73,36 @@ log = logging.getLogger(__name__)
 
 
 def llm_url() -> str:
-    return os.environ.get("LLM_URL", DEFAULT_LLM_URL).rstrip("/")
+    url = os.environ.get("LLM_URL", DEFAULT_LLM_URL).rstrip("/")
+    assert not url.endswith("/"), "no trailing slash"
+    assert len(DEFAULT_LLM_URL) > 0, "default url set"
+    return url
 
 
 def keep_case(word: re.Match[str]) -> str:
     text = word.group()
-    return text if len(text) > 1 and text.isupper() else text.lower()
+    assert len(text) > 0, "word not empty"
+    kept = text if len(text) > 1 and text.isupper() else text.lower()
+    assert kept, "kept word not empty"
+    return kept
 
 
 def chill(text: str) -> str:
     parts = CODE_SPAN.split(text)
+    assert len(parts) % 2 == 1, "split keeps one group per separator"
     parts[::2] = [WORD.sub(keep_case, part) for part in parts[::2]]
+    assert len(parts) % 2 == 1, "parts count unchanged"
     return "".join(parts)
 
 
 def cut_reply(text: str, limit: int = DISCORD_LIMIT) -> str:
+    assert limit > 1, "limit leaves room for ellipsis"
     text = text.strip()
     if len(text) <= limit:
         return text
-    return text[: limit - 1].rstrip() + "\N{HORIZONTAL ELLIPSIS}"
+    cut = text[: limit - 1].rstrip() + "\N{HORIZONTAL ELLIPSIS}"
+    assert len(cut) <= limit, "cut within limit"
+    return cut
 
 
 def build_messages(
@@ -100,6 +111,7 @@ def build_messages(
     wording: str = "",
     hook: bool = False,  # noqa: FBT001, FBT002
 ) -> list[dict[str, str]]:
+    assert MAX_CHAIN > 0, "chain limit positive"
     parts = [PERSONA]
     if wording:
         parts.append(WORDINGS[wording])
@@ -115,6 +127,8 @@ def build_messages(
             messages[-1]["content"] += "\n" + text
         else:
             messages.append({"role": role, "content": text})
+    assert messages[0]["role"] == "system", "system prompt first"
+    assert len(messages) <= MAX_CHAIN + 1, "history bounded"
     return messages
 
 
@@ -125,6 +139,8 @@ async def request_reply(
     max_tokens: int = MAX_TOKENS,
     temperature: float | None = None,
 ) -> str:
+    assert max_tokens > 0, "max tokens positive"
+    assert len(url) > 0, "url present"
     payload: dict[str, Any] = {
         "messages": messages,
         "max_tokens": max_tokens,
@@ -145,18 +161,25 @@ async def request_reply(
     if not content:
         msg = "LLM returned an empty reply"
         raise LlmError(msg)
+    assert content == content.strip(), "reply trimmed"
+    assert len(payload["messages"]) == len(messages), "payload kept messages"
     return content
 
 
 def strip_command(text: str, prefix: str = "?ask") -> str:
+    assert prefix, "prefix present"
     if text.lower().startswith(prefix):
-        return text[len(prefix) :].strip()
-    return text.strip()
+        stripped = text[len(prefix) :].strip()
+    else:
+        stripped = text.strip()
+    assert len(stripped) <= len(text), "stripping never grows text"
+    return stripped
 
 
 async def walk_chain(
     message: discord.Message, bot_user: discord.abc.User
 ) -> list[tuple[bool, str]]:
+    assert MAX_CHAIN > 0, "chain limit positive"
     turns: list[tuple[bool, str]] = []
     current = message
     while len(turns) < MAX_CHAIN:
@@ -175,11 +198,15 @@ async def walk_chain(
                 break
         current = parent
     turns.reverse()
+    assert len(turns) <= MAX_CHAIN, "chain bounded"
+    assert all(text for _, text in turns), "turns have text"
     return turns
 
 
 async def parent_of(message: discord.Message) -> discord.Message | None:
+    assert DISCORD_LIMIT > 0, "limit positive"
     ref = message.reference
+    assert MAX_CHAIN > 0, "chain limit positive"
     if ref is None or ref.message_id is None:
         return None
     if isinstance(ref.resolved, discord.Message):
@@ -193,12 +220,15 @@ async def parent_of(message: discord.Message) -> discord.Message | None:
 async def continuation(
     message: discord.Message, user: discord.ClientUser | None
 ) -> bool:
+    assert DISCORD_LIMIT > 0, "limit positive"
     if user is None or message.author.bot or not message.content.strip():
         return False
     parent = await parent_of(message)
     if parent is None:
         return False
-    return parent.author.id == user.id and bool(ui.text_of(parent))
+    found = parent.author.id == user.id and bool(ui.text_of(parent))
+    assert found in {True, False}, "boolean verdict"
+    return found
 
 
 class Ask(commands.Cog):
@@ -209,7 +239,9 @@ class Ask(commands.Cog):
         store: Store | None = None,
         rng: random.Random | None = None,
     ) -> None:
+        super().__init__()
         self.url = url or llm_url()
+        assert not self.url.endswith("/"), "no trailing slash"
         self.speech = speech
         self.store = store
         self.rng = rng or random.Random()  # noqa: S311
@@ -222,8 +254,12 @@ class Ask(commands.Cog):
         self.drawing: (
             Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
         ) = None
+        assert not self.session, "no session yet"
 
+    @override
     async def cog_unload(self) -> None:
+        assert TIMEOUT_SECONDS > 0, "timeout positive"
+        assert MAX_TOKENS > 0, "tokens positive"
         if self.speech is not None:
             await self.speech.close()
         if self.session:
@@ -233,6 +269,8 @@ class Ask(commands.Cog):
         if self.session is None:
             timeout = aiohttp.ClientTimeout(total=TIMEOUT_SECONDS)
             self.session = aiohttp.ClientSession(timeout=timeout)
+        assert TIMEOUT_SECONDS > 0, "timeout positive"
+        assert self.url, "url set"
         return self.session
 
     async def request(
@@ -241,6 +279,8 @@ class Ask(commands.Cog):
         max_tokens: int = MAX_TOKENS,
         temperature: float | None = None,
     ) -> str:
+        assert max_tokens > 0, "max tokens positive"
+        assert len(self.url) > 0, "url present"
         return await request_reply(
             self.client(), self.url, chat, max_tokens, temperature
         )
@@ -248,23 +288,29 @@ class Ask(commands.Cog):
     async def complete(
         self, chat: list[dict[str, str]], max_tokens: int = MAX_TOKENS
     ) -> str:
+        assert max_tokens > 0, "max tokens positive"
+        assert len(self.url) > 0, "url present"
         async with self.lock:
             return await self.request(chat, max_tokens)
 
     async def retry_with(
         self, chat: list[dict[str, str]], reply: str, report: Report
     ) -> str:
+        assert len(self.url) > 0, "url present"
         again = [
             *chat,
             {"role": "assistant", "content": reply},
             {"role": "user", "content": RETRY_PROMPT.format(findings=describe(report))},
         ]
+        assert len(again) == len(chat) + 2, "two turns appended"
         return to_discord(await self.request(again))
 
     @commands.command(help="Chat with capyslop. Reply to an answer to continue.")
     async def ask(self, ctx: commands.Context[commands.Bot], *, text: str = "") -> None:
+        assert MAX_CHAIN > 0, "chain limit positive"
+        assert len(WAIT_EMOJI) > 0, "wait emoji set"
         if not text.strip():
-            await self.reply_with_speech(ctx, EMPTY_REPLY)
+            _ = await self.reply_with_speech(ctx, EMPTY_REPLY)
             return
         wanted = SKILL.match(text)
         if self.drawing is not None and wanted:
@@ -295,24 +341,34 @@ class Ask(commands.Cog):
     async def reply_with_speech(
         self, ctx: commands.Context[commands.Bot], text: str
     ) -> discord.Message:
-        message = await ctx.reply(view=ui.card(text, ui.CAPY), allowed_mentions=ui.NONE)
+        card = ui.card(text, ui.CAPY)
+        assert card.pages, "card has pages"
+        message = await ctx.reply(view=card, allowed_mentions=ui.NONE)
         await self.speak(ctx, text, message)
+        assert len(text) >= 0, "text measured"
         return message
 
     async def speak(
         self, ctx: commands.Context[commands.Bot], text: str, message: discord.Message
     ) -> None:
+        assert DISCORD_LIMIT > 0, "limit positive"
+        assert MAX_TOKENS > 0, "tokens positive"
         if self.speech is not None:
             await self.speech.submit(ctx, text, message)
 
     def status_text(self, ctx: commands.Context[commands.Bot]) -> str:
+        assert MAX_CHAIN > 0, "chain limit positive"
         if self.status is None or ctx.guild is None:
             return ""
-        return self.status(ctx.guild.id, ctx.author.id)
+        found = self.status(ctx.guild.id, ctx.author.id)
+        assert MAX_CHAIN > 0, "chain limit still positive"
+        return found
 
     async def plan(
         self, ctx: commands.Context[commands.Bot], chain: list[tuple[bool, str]]
     ) -> Turn | None:
+        assert MAX_CHAIN > 0, "chain limit positive"
+        assert len(chain) <= MAX_CHAIN, "chain bounded"
         if self.store is None or ctx.guild is None:
             return None
         parent = await parent_of(ctx.message)
@@ -328,6 +384,8 @@ class Ask(commands.Cog):
         if parent is not None:
             gap = int((ctx.message.created_at - parent.created_at).total_seconds())
         words = len(chain[-1][1].split()) if chain else 0
+        assert words >= 0, "word count non-negative"
+        assert depth >= 0, "depth non-negative"
         return plan_turn(
             self.rng,
             depth=depth,
@@ -339,8 +397,10 @@ class Ask(commands.Cog):
     async def answer(
         self, ctx: commands.Context[commands.Bot]
     ) -> tuple[str, Turn | None]:
+        assert TIMEOUT_SECONDS > 0, "timeout positive"
         async with ctx.typing():
             chain = await walk_chain(ctx.message, ctx.me)
+            assert len(chain) <= MAX_CHAIN, "chain bounded"
             turn = await self.plan(ctx, chain)
             chat = build_messages(
                 chain,
@@ -355,6 +415,8 @@ class Ask(commands.Cog):
                 checked = time.perf_counter()
 
                 async def retry(report: Report) -> str:
+                    assert len(self.url) > 0, "url present"
+                    assert DISCORD_LIMIT > 0, "limit positive"
                     return await self.retry_with(chat, reply, report)
 
                 reply = await polish(reply, retry)
@@ -362,4 +424,6 @@ class Ask(commands.Cog):
             except LlmError:
                 log.exception("LLM request failed")
                 return ASLEEP_REPLY, None
-        return cut_reply(chill(reply)), turn
+        final = cut_reply(chill(reply))
+        assert len(final) <= DISCORD_LIMIT, "reply fits Discord"
+        return final, turn

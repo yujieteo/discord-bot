@@ -11,6 +11,7 @@ from speech.worker import BusyError, Engine, Samples, Worker, respond
 
 class FailingEngine:
     def __init__(self, entered: Callable[[], None], release: threading.Event) -> None:
+        super().__init__()
         self.entered = entered
         self.release = release
         self.calls: list[str] = []
@@ -32,7 +33,7 @@ class FailingEngine:
 
 async def turn() -> None:
     future = asyncio.get_running_loop().create_future()
-    asyncio.get_running_loop().call_soon(future.set_result, None)
+    _ = asyncio.get_running_loop().call_soon(future.set_result, None)
     await future
 
 
@@ -45,7 +46,7 @@ def test_queue_stays_bounded_after_cancellation_and_recovers() -> None:
         loop = asyncio.get_running_loop()
 
         def notify() -> None:
-            loop.call_soon_threadsafe(entered.set)
+            _ = loop.call_soon_threadsafe(entered.set)
 
         engine = FailingEngine(notify, release)
         loads: list[bool] = []
@@ -55,20 +56,20 @@ def test_queue_stays_bounded_after_cancellation_and_recovers() -> None:
             return engine
 
         worker = Worker(load)
-        await worker.start()
+        _ = await worker.start()
         text = "the hot spring is warm. i have reserved a small corner for you."
         first = asyncio.create_task(worker.synthesize(text))
-        await entered.wait()
+        _ = await entered.wait()
         waiting = [asyncio.create_task(worker.synthesize(text)) for _ in range(3)]
         try:
             await turn()
             with pytest.raises(BusyError):
-                await worker.synthesize(text)
-            first.cancel()
+                _ = await worker.synthesize(text)
+            _ = first.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await first
             with pytest.raises(BusyError):
-                await worker.synthesize(text)
+                _ = await worker.synthesize(text)
             assert len(engine.calls) == 1
             assert loads == [True]
         finally:
@@ -77,11 +78,11 @@ def test_queue_stays_bounded_after_cancellation_and_recovers() -> None:
             assert all(isinstance(result, RuntimeError) for result in results)
             await turn()
             with pytest.raises(RuntimeError, match="inference unavailable"):
-                await worker.synthesize(text)
+                _ = await worker.synthesize(text)
             await worker.close()
         assert len(engine.calls) == 5
         with pytest.raises(RuntimeError, match="not ready"):
-            await worker.synthesize(text)
+            _ = await worker.synthesize(text)
 
     asyncio.run(exercise())
 
@@ -95,7 +96,7 @@ def test_invalid_input_does_not_enter_inference(
         release = threading.Event()
         engine = FailingEngine(lambda: None, release)
         worker = Worker(lambda: engine)
-        await worker.start()
+        _ = await worker.start()
         try:
             for line in (
                 '{"id":"empty","text":"  "}',
@@ -130,7 +131,7 @@ def test_protocol_failure_does_not_leak_text(
         release.set()
         engine = FailingEngine(lambda: None, release)
         worker = Worker(lambda: engine)
-        await worker.start()
+        _ = await worker.start()
         try:
             await respond(worker, '{"id":1,"text":"i am having a small nap."}')
             await respond(worker, '{"id":2,"text":"the water is very warm."}')

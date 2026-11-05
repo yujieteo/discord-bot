@@ -53,8 +53,8 @@ def test_real_http_client_sends_one_native_audio_attachment(
             return web.json_response({"id": "12", "flags": 8192})
 
         app = web.Application()
-        app.router.add_get("/users/@me", login)
-        app.router.add_post("/channels/10/messages", receive)
+        _ = app.router.add_get("/users/@me", login)
+        _ = app.router.add_post("/channels/10/messages", receive)
         runner = web.AppRunner(app)
         await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -62,7 +62,7 @@ def test_real_http_client_sends_one_native_audio_attachment(
         monkeypatch.setattr(Route, "BASE", f"http://127.0.0.1:{runner.addresses[0][1]}")
         client = HTTPClient(asyncio.get_running_loop())
         try:
-            await client.static_login("isolated-test-bot")
+            _ = await client.static_login("isolated-test-bot")
             ctx = cast(
                 "commands.Context[commands.Bot]",
                 SimpleNamespace(
@@ -156,7 +156,7 @@ def test_upload_failure_keeps_transcript_and_never_replays(
         speech = Speech(Worker())
         message = cast("discord.Message", SimpleNamespace(id=11))
         await speech.submit(ctx, "warm water.", message)
-        await asyncio.gather(*speech.tasks)
+        _ = await asyncio.gather(*speech.tasks)
         await speech.submit(ctx, "warm water.", message)
         await speech.close()
         assert sent == ["warm water.", messages.SPEECH_FAILED]

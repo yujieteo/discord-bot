@@ -52,12 +52,12 @@ def test_actual_kokoro_pcm_becomes_opus_with_measured_waveform() -> None:
 
 def test_encoder_failure_leaves_no_running_process() -> None:
     with pytest.raises(RuntimeError, match="encoding failed"):
-        asyncio.run(encode(FIXTURE.read_bytes(), sys.executable))
+        _ = asyncio.run(encode(FIXTURE.read_bytes(), sys.executable))
 
 
 def test_persistent_protocol_correlates_out_of_order_responses(tmp_path: Path) -> None:
     script = tmp_path / "worker.py"
-    script.write_text(
+    _ = script.write_text(
         "import base64,json,sys\n"
         "wav=base64.b64encode(open(sys.argv[1],'rb').read()).decode()\n"
         "print(json.dumps({'ready':True}),flush=True)\n"
@@ -98,13 +98,13 @@ def test_persistent_protocol_correlates_out_of_order_responses(tmp_path: Path) -
 
 def test_worker_failure_before_ready_preserves_caller_control(tmp_path: Path) -> None:
     script = tmp_path / "worker.py"
-    script.write_text("raise SystemExit(1)\n")
+    _ = script.write_text("raise SystemExit(1)\n")
 
     async def run() -> None:
         worker = Kokoro([sys.executable, str(script)])
         try:
             with pytest.raises(RuntimeError, match="worker stopped"):
-                await worker.synthesize("warm water.")
+                _ = await worker.synthesize("warm water.")
         finally:
             await worker.close()
         assert not worker.pending
@@ -115,7 +115,7 @@ def test_worker_failure_before_ready_preserves_caller_control(tmp_path: Path) ->
 
 def test_cancellation_cleans_pending_request_and_closes_worker(tmp_path: Path) -> None:
     script = tmp_path / "worker.py"
-    script.write_text(
+    _ = script.write_text(
         "import json,sys\n"
         "print(json.dumps({'ready':True}),flush=True)\n"
         "for line in sys.stdin: pass\n"
@@ -126,7 +126,7 @@ def test_cancellation_cleans_pending_request_and_closes_worker(tmp_path: Path) -
         await worker.start()
         task = asyncio.create_task(worker.synthesize("warm water."))
         await asyncio.sleep(0)
-        task.cancel()
+        _ = task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert not worker.pending
@@ -141,13 +141,13 @@ def test_startup_timeout_closes_worker_without_replaying(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     script = tmp_path / "worker.py"
-    script.write_text("import sys\nfor line in sys.stdin: pass\n")
+    _ = script.write_text("import sys\nfor line in sys.stdin: pass\n")
     monkeypatch.setattr(kokoro_module, "TIMEOUT", 0)
 
     async def run() -> None:
         worker = Kokoro([sys.executable, str(script)])
         with pytest.raises(TimeoutError):
-            await worker.synthesize("warm water.")
+            _ = await worker.synthesize("warm water.")
         assert worker.process is None
         assert worker.reader is None
         assert not worker.pending
@@ -215,7 +215,7 @@ def test_chipmunk_pitch_preserves_duration_and_word_timing() -> None:
 def test_two_voices_use_one_ordered_clip_at_fixed_speed(tmp_path: Path) -> None:
     script = tmp_path / "worker.py"
     requests = tmp_path / "requests.jsonl"
-    script.write_text(
+    _ = script.write_text(
         "import base64,json,sys\n"
         "wav=base64.b64encode(open(sys.argv[1],'rb').read()).decode()\n"
         "print(json.dumps({'ready':True}),flush=True)\n"
@@ -283,10 +283,10 @@ def test_cancelled_pitch_processing_terminates_and_drains_its_process(
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
         task = asyncio.create_task(kokoro_module.pitch_audio(FIXTURE.read_bytes(), 12))
-        await started.wait()
-        task.cancel()
+        _ = await started.wait()
+        _ = task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
+            _ = await asyncio.wait_for(task, 5)
         assert processes[0].returncode is not None
         assert processes[0].stdout is not None
         assert await processes[0].stdout.read() == b""

@@ -3,7 +3,7 @@ import random
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast, override
 
 from friendbot import caprules, messages
 from friendbot.ask import Ask, LlmError
@@ -27,6 +27,7 @@ class FakeAsk(Ask):
         self.prompts: list[str] = []
         self.temperatures: list[float | None] = []
 
+    @override
     async def request(
         self,
         chat: list[dict[str, str]],
@@ -54,6 +55,7 @@ class FakeBot:
 
 class FakeMessage:
     def __init__(self, log: list[str], text: str) -> None:
+        super().__init__()
         self.log = log
         log.append(text)
 
@@ -63,6 +65,7 @@ class FakeMessage:
 
 class FakeContext:
     def __init__(self) -> None:
+        super().__init__()
         self.guild = SimpleNamespace(id=1)
         self.sent: list[str] = []
 
@@ -72,11 +75,11 @@ class FakeContext:
 
 def killed_store(path: Path | str, faint: int = FAINT) -> Store:
     store = Store(path)
-    store.capy_state(1, faint)
+    _ = store.capy_state(1, faint)
     store.capy_set_channel(1, 10)
-    store.capy_event(1, CapyEvent(8, "gift", "a tax form", 0, 10), faint)
+    _ = store.capy_event(1, CapyEvent(8, "gift", "a tax form", 0, 10), faint)
     store.add_news(1, faint, 'Alex gave capy "a tax form" (+0 HP).')
-    store.capy_event(1, CapyEvent(7, "gift", "a rock", -30, 1), faint, faint=True)
+    _ = store.capy_event(1, CapyEvent(7, "gift", "a rock", -30, 1), faint, faint=True)
     return store
 
 

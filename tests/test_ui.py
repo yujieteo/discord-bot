@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 class Response:
     def __init__(self) -> None:
+        super().__init__()
         self.done = False
         self.calls: list[tuple[str, object]] = []
 
@@ -38,6 +39,7 @@ class Response:
 
 class Sent:
     def __init__(self, channel: int) -> None:
+        super().__init__()
         self.channel = SimpleNamespace(id=channel, guild=SimpleNamespace(id=TEXACKERS))
         self.edits: list[object] = []
 
@@ -60,7 +62,7 @@ def interaction(
 
 
 def run[T](make: "Callable[[], Awaitable[T]]") -> T:
-    return asyncio.run(make())  # pyright: ignore[reportArgumentType]
+    return asyncio.run(make())
 
 
 def controls(view: ui.Card) -> list[discord.ui.Item[ui.Card]]:
@@ -139,7 +141,7 @@ def test_components_do_nothing_in_a_blocked_channel(
         for item in controls(view):
             if isinstance(item, ui.PickMenu):
                 item._values = ["0"]  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
-            await item.callback(found)
+            _ = await item.callback(found)
         await ui.Form(menus.GIVE).on_submit(found)
         return response
 

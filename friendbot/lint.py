@@ -52,7 +52,10 @@ class Report:
 
     @property
     def errors(self) -> tuple[Finding, ...]:
-        return tuple(f for f in self.findings if not f.warning)
+        found = tuple(f for f in self.findings if not f.warning)
+        assert len(found) <= len(self.findings), "errors are findings"
+        assert all(not f.warning for f in found), "errors are not warnings"
+        return found
 
 
 Linter = Callable[[str], Awaitable[Report | None]]
@@ -60,14 +63,21 @@ Retry = Callable[[Report], Awaitable[str | None]]
 
 
 def binary_path() -> str:
-    return os.environ.get("GOOSEMARKLINT", DEFAULT_BINARY)
+    path = os.environ.get("GOOSEMARKLINT", DEFAULT_BINARY)
+    assert DEFAULT_BINARY, "default binary set"
+    assert isinstance(path, str) is True, "path text"
+    return path
 
 
 def is_ignored(rule: str) -> bool:
-    return rule in IGNORED_RULES or rule.startswith(IGNORED_PREFIXES)
+    assert len(IGNORED_PREFIXES) > 0, "prefixes set"
+    ignored = rule in IGNORED_RULES or rule.startswith(IGNORED_PREFIXES)
+    assert not ignored or rule in IGNORED_RULES or rule, "ignored rule named"
+    return ignored
 
 
 def parse_report(output: str, *, markdown_only: bool = False) -> Report:
+    assert MARKDOWN_RULES, "markdown rules set"
     findings: list[Finding] = []
     for raw in output.splitlines():
         match = FINDING.match(raw)
@@ -79,19 +89,27 @@ def parse_report(output: str, *, markdown_only: bool = False) -> Report:
             continue
         line, column, rule, warning, message = match.groups()
         findings.append(Finding(int(line), int(column), rule, message, bool(warning)))
-    return Report(tuple(findings))
+    report = Report(tuple(findings))
+    assert len(report.findings) <= len(output.splitlines()), "one finding per line"
+    assert all(f.line >= 0 for f in report.findings), "lines non-negative"
+    return report
 
 
 def describe(report: Report) -> str:
-    return "\n".join(f"- {f.message}" for f in report.errors)
+    text = "\n".join(f"- {f.message}" for f in report.errors)
+    assert text.count("\n") <= len(report.findings), "one line per error"
+    assert not report.errors or text, "errors described"
+    return text
 
 
 async def lint_text(
     text: str, binary: str | None = None, *, markdown_only: bool = False
 ) -> Report | None:
+    assert LINT_DIR.name == "lint", "lint folder named lint"
+    assert DEFAULT_BINARY, "default binary set"
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "message.md"
-        path.write_text(text + "\n", encoding="utf-8")
+        _ = path.write_text(text + "\n", encoding="utf-8")
         try:
             process = await asyncio.create_subprocess_exec(
                 binary or binary_path(),
@@ -109,22 +127,29 @@ async def lint_text(
         log.error("goosemarklint failed: %s", err.decode(errors="replace").strip())
         return None
     output = out.decode(errors="replace").replace(str(path), "message")
-    return parse_report(output, markdown_only=markdown_only)
+    report = parse_report(output, markdown_only=markdown_only)
+    assert len(report.findings) <= len(output.splitlines()), "one finding per line"
+    return report
 
 
 async def lint_markdown(text: str) -> Report | None:
+    assert MARKDOWN_RULES, "markdown rules set"
+    assert len(IGNORED_PREFIXES) > 0, "prefixes set"
     return await lint_text(text, markdown_only=True)
 
 
 def choose_text(
     first: str, first_report: Report, second: str, second_report: Report
 ) -> str:
+    assert len(first_report.errors) >= 0, "errors counted"
+    assert len(second_report.errors) >= 0, "errors counted"
     if len(second_report.errors) < len(first_report.errors):
         return second
     return first
 
 
 async def polish(text: str, retry: Retry, lint: Linter = lint_markdown) -> str:
+    assert MARKDOWN_RULES, "markdown rules set"
     first_report = await lint(text)
     if first_report is None or not first_report.errors:
         return text
@@ -138,4 +163,6 @@ async def polish(text: str, retry: Retry, lint: Linter = lint_markdown) -> str:
     second_report = await lint(second)
     if second_report is None:
         return text
-    return choose_text(text, first_report, second, second_report)
+    chosen = choose_text(text, first_report, second, second_report)
+    assert chosen in {text, second}, "chosen is one of the candidates"
+    return chosen

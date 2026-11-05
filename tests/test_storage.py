@@ -5,7 +5,7 @@ from friendbot.storage import Store
 
 def test_creates_database_file(tmp_path: Path) -> None:
     path = tmp_path / "nested" / "bot.db"
-    Store(path)
+    _ = Store(path)
     assert path.exists()
 
 

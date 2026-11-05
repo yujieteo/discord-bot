@@ -66,7 +66,7 @@ def test_cut_reply_long_fits_limit() -> None:
 
 async def serve(handler: Handler) -> tuple[web.AppRunner, str]:
     app = web.Application()
-    app.router.add_post("/v1/chat/completions", handler)
+    _ = app.router.add_post("/v1/chat/completions", handler)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -111,7 +111,7 @@ def test_request_reply_errors(response: web.Response) -> None:
         return response
 
     with pytest.raises(LlmError):
-        asyncio.run(call(handler))
+        _ = asyncio.run(call(handler))
 
 
 def test_request_reply_sends_temperature() -> None:
@@ -140,4 +140,4 @@ def test_request_reply_unreachable() -> None:
             return await request_reply(session, "http://127.0.0.1:1", [])
 
     with pytest.raises(LlmError):
-        asyncio.run(run())
+        _ = asyncio.run(run())

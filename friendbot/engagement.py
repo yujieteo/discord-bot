@@ -29,11 +29,16 @@ class Turn:
 
 
 def fading(depth: int, words: int, gap: int) -> bool:
+    assert SHORT_WORDS >= 0, "short word limit must not be negative"
+    assert DEEP_TURNS > 0, "deep turn threshold must be positive"
     return words <= SHORT_WORDS or gap > LONG_GAP_SECONDS or depth >= DEEP_TURNS
 
 
 def first_wording(message_id: int) -> str:
-    return "AB"[message_id % 2]
+    assert len(WORDINGS) == len("AB"), "one wording per letter"
+    wording = "AB"[message_id % 2]
+    assert wording in WORDINGS, "wording must be a known key"
+    return wording
 
 
 def plan_turn(
@@ -44,6 +49,11 @@ def plan_turn(
     gap: int | None,
     wording: str,
 ) -> Turn:
+    assert 0 <= HOOK_ODDS <= 1, "hook odds must be a probability"
+    assert LONG_GAP_SECONDS > 0, "long gap must be positive"
     is_fading = gap is not None and fading(depth, words, gap)
     hook = is_fading and rng.random() < HOOK_ODDS
-    return Turn(depth, words, gap or 0, wording, is_fading, hook)
+    turn = Turn(depth, words, gap or 0, wording, is_fading, hook)
+    assert turn.gap >= 0 or gap is not None, "missing gap must become zero"
+    assert not turn.hook or turn.fading, "a hook only fires on a fading turn"
+    return turn

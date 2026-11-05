@@ -9,6 +9,9 @@ MAX_AWARD_NAME = 100
 
 class Awards(commands.Cog):
     def __init__(self, store: Store) -> None:
+        super().__init__()
+        assert MAX_AWARD_NAME > 0, "award name limit must be positive"
+        assert hasattr(store, "add_award"), "store must support awards"
         self.store = store
 
     @commands.command(help="Give a friend an award.")
@@ -19,16 +22,18 @@ class Awards(commands.Cog):
         *,
         name: str = "",
     ) -> None:
+        assert MAX_AWARD_NAME > 0, "award name limit must be positive"
+        assert friend.id != 0, "friend id must be set"
         name = name.strip()
         if not name or len(name) > MAX_AWARD_NAME:
-            await ctx.send(
+            _ = await ctx.send(
                 view=ui.card(messages.award_length(MAX_AWARD_NAME), ui.FRIENDS)
             )
         elif friend.bot or friend.id == ctx.author.id:
-            await ctx.send(view=ui.card(messages.PICK_OTHER, ui.FRIENDS))
+            _ = await ctx.send(view=ui.card(messages.PICK_OTHER, ui.FRIENDS))
         else:
             self.store.add_award(friend.id, name, ctx.author.id)
-            await ctx.send(
+            _ = await ctx.send(
                 view=ui.card(
                     messages.award_given(friend.display_name, name), ui.FRIENDS
                 )
@@ -42,11 +47,13 @@ class Awards(commands.Cog):
         *,
         name: str = "",
     ) -> None:
+        assert MAX_AWARD_NAME > 0, "award name limit must be positive"
+        assert friend.id != 0, "friend id must be set"
         is_owner = await ctx.bot.is_owner(ctx.author)
         removed = self.store.remove_award(
             friend.id, name.strip(), ctx.author.id, is_owner=is_owner
         )
-        await ctx.send(
+        _ = await ctx.send(
             view=ui.card(
                 messages.AWARD_REMOVED if removed else messages.AWARD_MISSING,
                 ui.FRIENDS,

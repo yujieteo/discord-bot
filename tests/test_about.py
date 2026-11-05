@@ -102,7 +102,7 @@ def test_model_name_from_server() -> None:
 
     async def run() -> str:
         app = web.Application()
-        app.router.add_get("/v1/models", models)
+        _ = app.router.add_get("/v1/models", models)
         runner = web.AppRunner(app)
         await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", 0)

@@ -3,7 +3,7 @@ import random
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, cast, override
 
 from friendbot import messages
 from friendbot.ask import Ask, LlmError
@@ -28,6 +28,7 @@ class FakeAsk(Ask):
         super().__init__("http://127.0.0.1:1")
         self.replies = replies
 
+    @override
     async def request(
         self,
         chat: list[dict[str, str]],
@@ -116,7 +117,7 @@ def test_model_rates_and_names_the_title() -> None:
     rng = random.Random(1)
     rng.random = lambda: 0.999999
     ask = FakeAsk(["9", "Capy saw it.", "Oily Sovereign of the Eternal Lubrication"])
-    asyncio.run(Aura(store, rng, ask).measure(1, friend(5), "oiled the throne"))
+    _ = asyncio.run(Aura(store, rng, ask).measure(1, friend(5), "oiled the throne"))
     assert (
         store.aura_board(1, 5)[0].title == "Oily Sovereign of the Eternal Lubrication"
     )
@@ -134,9 +135,9 @@ def test_museum_ranks_by_score_then_hp_then_age() -> None:
     store = Store(":memory:")
     gifts = [("old", 7, 10), ("rock", 9, -20), ("melon", 9, 30), ("tie", 9, 30)]
     for text, score, hp in gifts:
-        store.capy_event(1, CapyEvent(2, "gift", text, hp, score), 100)
-    store.capy_event(1, CapyEvent(2, "play", "won", 10), 100)
-    store.capy_event(2, CapyEvent(2, "gift", "elsewhere", 1, 10), 100)
+        _ = store.capy_event(1, CapyEvent(2, "gift", text, hp, score), 100)
+    _ = store.capy_event(1, CapyEvent(2, "play", "won", 10), 100)
+    _ = store.capy_event(2, CapyEvent(2, "gift", "elsewhere", 1, 10), 100)
     museum = store.capy_museum(1, 10)
     assert [g.text for g in museum] == ["melon", "tie", "rock", "old"]
     assert (museum[0].score, museum[0].hp, museum[0].at) == (9, 30, 100)
@@ -156,11 +157,11 @@ def test_old_capy_log_migrates_and_old_gifts_stay_out_of_the_museum(
         INSERT INTO capy_log (guild_id, user_id, kind, text, hp)
             VALUES (1, 2, 'gift', 'old melon', 40);
         """
-    )
+    ).close()
     old.commit()
     old.close()
     store = Store(path)
     assert store.capy_museum(1, 10) == []
     assert store.capy_extreme_gift(1, best=True) is not None
-    store.capy_event(1, CapyEvent(2, "gift", "new melon", 5, 3), 100)
+    _ = store.capy_event(1, CapyEvent(2, "gift", "new melon", 5, 3), 100)
     assert [g.text for g in store.capy_museum(1, 10)] == ["new melon"]

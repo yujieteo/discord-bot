@@ -63,7 +63,10 @@ CHAT_PROMPT = (
 
 def first_sentences(text: str, count: int = 1) -> str:
     text = " ".join(to_discord(THINK_PATTERN.sub("", text)).split())
-    return " ".join(split_sentences(text)[:count])[:MAX_LINE]
+    result = " ".join(split_sentences(text)[:count])[:MAX_LINE]
+    assert len(result) <= MAX_LINE, "line stays short"
+    assert count >= 1, "at least one sentence"
+    return result
 
 
 def clean_wish(text: str) -> str:
@@ -76,17 +79,26 @@ def clean_wish(text: str) -> str:
         wish = f"{head.lower()} {rest}"
     if len(wish) > MAX_WISH or "<" in wish or "@" in wish:
         return ""
+    assert len(wish) <= MAX_WISH, "wish stays short"
+    assert "<" not in wish, "wish has no markup"
     return wish
 
 
 def news_text(news: Sequence[str]) -> str:
-    return "\n".join(f"- {item}" for item in news[-MAX_NEWS:])
+    kept = news[-MAX_NEWS:]
+    result = "\n".join(f"- {item}" for item in kept)
+    assert len(kept) <= MAX_NEWS, "news stays short"
+    assert result.startswith("- ") or not kept, "items are bullets"
+    return result
 
 
 class Voice:
     def __init__(self, ask: Ask, rng: random.Random) -> None:
+        super().__init__()
         self.ask = ask
         self.rng = rng
+        assert MAX_LINE > 0, "line limit is positive"
+        assert LINE_TOKENS > 0, "token budget is positive"
 
     async def model_line(
         self,
@@ -99,8 +111,12 @@ class Voice:
             {"role": "system", "content": PERSONA},
             {"role": "user", "content": task},
         ]
+        assert len(chat) == 2, "chat has two turns"  # noqa: PLR2004
+        assert DIARY_TOKENS >= LINE_TOKENS, "diary budget is not smaller"
 
         async def once(turns: list[dict[str, str]]) -> str:
+            assert turns, "request has turns"
+            assert chat[0]["role"] == "system", "chat starts with the persona"
             return clean(await self.ask.request(turns, tokens, temperature))
 
         line = await once(chat)
@@ -116,6 +132,8 @@ class Voice:
                     "content": LINE_RETRY.format(findings=describe(report)),
                 },
             ]
+            assert line, "retry has a line"
+            assert len(again) == 4, "retry adds two turns"  # noqa: PLR2004
             return await once(again) or None
 
         return await polish(line, retry)
@@ -129,6 +147,8 @@ class Voice:
         tokens: int = LINE_TOKENS,
         temperature: float | None = None,
     ) -> str:
+        assert LINE_TOKENS <= DIARY_TOKENS, "token budgets are ordered"
+        assert MAX_LINE > 0, "line limit is positive"
         try:
             async with self.ask.lock:
                 text = await self.model_line(task, clean, tokens, temperature)
@@ -139,33 +159,51 @@ class Voice:
 
     async def last_words(self, gift: str, name: str, fallbacks: Sequence[str]) -> str:
         task = LAST_WORDS_PROMPT.format(name=name, gift=gift)
+        assert task.startswith("A friend named"), "prompt keeps its start"
+        assert len(task) >= len(LAST_WORDS_PROMPT) - 12, "prompt keeps its text"
         return await self.line(task, fallbacks)
 
     async def next_wish(self, wish: str, fallbacks: Sequence[str]) -> str:
         def clean(text: str) -> str:
             new = clean_wish(text)
+            assert len(new) <= MAX_WISH, "wish stays short"
+            assert "<" not in new, "wish has no markup"
             return "" if new.lower() == wish.lower() else new
 
         others = [w for w in fallbacks if w != wish]
+        assert wish not in others, "old wish is dropped"
+        assert len(others) <= len(fallbacks), "others come from fallbacks"
         return await self.line(WISH_PROMPT.format(wish=wish), others, clean=clean)
 
     async def diary(self, news: Sequence[str], fallbacks: Sequence[str]) -> str:
         task = DIARY_PROMPT.format(news=news_text(news))
+        assert task.startswith("Write your diary"), "prompt keeps its start"
+        assert DIARY_TOKENS > 0, "diary budget is positive"
 
         def clean(text: str) -> str:
-            return first_sentences(text, 3)
+            result = first_sentences(text, 3)
+            assert len(result) <= MAX_LINE, "line stays short"
+            assert MAX_LINE >= 3, "line limit fits sentences"  # noqa: PLR2004
+            return result
 
         return await self.line(task, fallbacks, clean=clean, tokens=DIARY_TOKENS)
 
     async def chat(self, name: str, text: str, fallbacks: Sequence[str]) -> str:
         task = CHAT_PROMPT.format(name=name, text=text[:MAX_CHAT])
+        assert task.startswith("A friend named"), "prompt keeps its start"
+        assert MAX_CHAT > 0, "chat limit is positive"
         return await self.line(task, fallbacks)
 
     async def dream(self, facts: Sequence[str], fallbacks: Sequence[str]) -> str:
         task = DREAM_PROMPT.format(facts=news_text(facts))
+        assert task.startswith("You fainted"), "prompt keeps its start"
+        assert DREAM_TEMPERATURE > 0, "temperature is positive"
 
         def clean(text: str) -> str:
-            return first_sentences(text, 3)
+            result = first_sentences(text, 3)
+            assert len(result) <= MAX_LINE, "line stays short"
+            assert MAX_LINE >= 3, "line limit fits sentences"  # noqa: PLR2004
+            return result
 
         return await self.line(
             task,

@@ -34,6 +34,7 @@ PNG = b"\x89PNG\r\n\x1a\nfake"
 
 class FakePainter:
     def __init__(self, *, fail: bool = False) -> None:
+        super().__init__()
         self.fail = fail
         self.prompts: list[str] = []
         self.gate: asyncio.Event | None = None
@@ -41,7 +42,7 @@ class FakePainter:
     async def paint(self, prompt: str) -> bytes:
         self.prompts.append(prompt)
         if self.gate is not None:
-            await self.gate.wait()
+            _ = await self.gate.wait()
         if self.fail:
             msg = "down"
             raise ImageError(msg)
@@ -61,6 +62,7 @@ class Typing:
 
 class FakeMessage:
     def __init__(self) -> None:
+        super().__init__()
         self.reactions: list[str] = []
 
     async def add_reaction(self, emoji: str) -> None:
@@ -77,6 +79,7 @@ class SentMessage:
 
 class FakeContext:
     def __init__(self) -> None:
+        super().__init__()
         self.guild = SimpleNamespace(id=1)
         self.me = object()
         self.message = FakeMessage()
@@ -139,7 +142,7 @@ def test_the_friends_words_get_the_fixed_style_and_a_negative_prompt_exists() ->
 def test_draw_posts_one_picture_card_with_no_caption() -> None:
     painter = FakePainter()
     ctx = FakeContext()
-    asyncio.run(Draw(painter).post(as_ctx(ctx), "a hat", loud=True))
+    _ = asyncio.run(Draw(painter).post(as_ctx(ctx), "a hat", loud=True))
     assert painter.prompts == [f"a hat, {STYLE}"]
     assert ctx.files == [PNG]
     assert ctx.sent == [""]
@@ -149,7 +152,7 @@ def test_blocked_words_get_a_fixed_refusal_and_never_reach_the_model() -> None:
     painter = FakePainter()
     cog = Draw(painter, random.Random(1))
     ctx = FakeContext()
-    asyncio.run(cog.post(as_ctx(ctx), "naked capy", loud=True))
+    _ = asyncio.run(cog.post(as_ctx(ctx), "naked capy", loud=True))
     assert painter.prompts == []
     assert ctx.sent[0] in messages.DRAW_BLOCKED
 
@@ -157,7 +160,7 @@ def test_blocked_words_get_a_fixed_refusal_and_never_reach_the_model() -> None:
 def test_a_down_worker_gets_the_down_line_and_quiet_callers_say_nothing() -> None:
     cog = Draw(FakePainter(fail=True))
     loud, quiet = FakeContext(), FakeContext()
-    asyncio.run(cog.post(as_ctx(loud), "a hat", loud=True))
+    _ = asyncio.run(cog.post(as_ctx(loud), "a hat", loud=True))
     asyncio.run(cog.quiet(as_ctx(quiet), "a hat"))
     assert loud.sent == [messages.DRAW_DOWN]
     assert quiet.sent == []
@@ -175,9 +178,9 @@ def test_one_runs_three_wait_and_the_fifth_request_is_busy() -> None:
         ]
         await asyncio.sleep(0.05)
         assert contexts[1].message.reactions == ["\N{HOURGLASS WITH FLOWING SAND}"]
-        await cog.post(as_ctx(contexts[4]), "a hat", loud=True)
+        _ = await cog.post(as_ctx(contexts[4]), "a hat", loud=True)
         painter.gate.set()
-        await asyncio.gather(*tasks)
+        _ = await asyncio.gather(*tasks)
         assert cog.queued == 0
         return contexts
 
@@ -211,8 +214,8 @@ def test_the_worker_talks_to_the_sd_server_api(monkeypatch: pytest.MonkeyPatch) 
             return web.json_response({"images": [base64.b64encode(PNG).decode()]})
 
         app = web.Application()
-        app.router.add_get("/", home)
-        app.router.add_post("/sdapi/v1/txt2img", txt2img)
+        _ = app.router.add_get("/", home)
+        _ = app.router.add_post("/sdapi/v1/txt2img", txt2img)
         runner = web.AppRunner(app)
         await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -223,7 +226,7 @@ def test_the_worker_talks_to_the_sd_server_api(monkeypatch: pytest.MonkeyPatch) 
         try:
             data = await worker.paint("a hat, crayon drawing")
             with pytest.raises(ImageError):
-                await worker.paint("boom")
+                _ = await worker.paint("boom")
         finally:
             await worker.close()
             await runner.cleanup()

@@ -5,7 +5,7 @@ import base64
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast, override
 
 import discord
 import pytest
@@ -58,6 +58,7 @@ def test_sanitization_preserves_actions_not_markup(text: str, expected: str) -> 
 
 class Context:
     def __init__(self) -> None:
+        super().__init__()
         self.guild: SimpleNamespace | None = None
         self.channel = SimpleNamespace(id=10, guild=None)
         self.message = SimpleNamespace(
@@ -83,6 +84,7 @@ def context(ctx: Context) -> "commands.Context[commands.Bot]":
 
 class BlockedWorker:
     def __init__(self) -> None:
+        super().__init__()
         self.started = asyncio.Event()
         self.release = asyncio.Event()
         self.calls: list[str] = []
@@ -90,7 +92,7 @@ class BlockedWorker:
     async def synthesize(self, parts: "Sequence[Part]") -> Clip:
         self.calls.append(" ".join(part.text for part in parts))
         self.started.set()
-        await self.release.wait()
+        _ = await self.release.wait()
         msg = "worker unavailable"
         raise RuntimeError(msg)
 
@@ -110,12 +112,12 @@ def test_queue_has_one_active_three_waiting_and_keeps_text_on_failure() -> None:
                 "capy is in the spring.",
                 cast("discord.Message", SimpleNamespace(id=number)),
             )
-        await worker.started.wait()
+        _ = await worker.started.wait()
         assert len(speech.tasks) == 4
         assert len(worker.calls) == 1
         assert ctx.sent[-1] == messages.SPEECH_BUSY
         worker.release.set()
-        await asyncio.gather(*speech.tasks)
+        _ = await asyncio.gather(*speech.tasks)
         assert len(worker.calls) == 4
         assert ctx.sent.count(messages.SPEECH_FAILED) == 4
         assert all(f"text {number}" in ctx.sent for number in range(5))
@@ -136,7 +138,7 @@ def test_empty_speech_duplicate_and_shutdown_do_not_start_more_work() -> None:
         message = cast("discord.Message", SimpleNamespace(id=8))
         await speech.submit(ctx, "capy sleeps.", message)
         await speech.submit(ctx, "capy sleeps.", message)
-        await worker.started.wait()
+        _ = await worker.started.wait()
         assert worker.calls == ["capy sleeps."]
         await speech.close()
         assert not speech.tasks
@@ -146,6 +148,7 @@ def test_empty_speech_duplicate_and_shutdown_do_not_start_more_work() -> None:
 
 class RecordingSpeech:
     def __init__(self, ctx: Context) -> None:
+        super().__init__()
         self.ctx = ctx
         self.spoken: list[str] = []
 
@@ -156,6 +159,7 @@ class RecordingSpeech:
 
 
 class AnswerAsk(Ask):
+    @override
     async def answer(self, ctx: object) -> tuple[str, None]:
         del ctx
         return "*floats.* the orange is warm.", None
@@ -176,10 +180,11 @@ def test_ask_posts_final_text_before_speech_including_empty_reply() -> None:
 
 def test_invalid_native_metadata_is_rejected_before_upload() -> None:
     with pytest.raises(ValueError, match="metadata"):
-        voice_payload(Clip(b"", 0, b""), 7)
+        _ = voice_payload(Clip(b"", 0, b""), 7)
 
 
 class FailedAsk(Ask):
+    @override
     async def request(
         self,
         chat: list[dict[str, str]],
@@ -207,6 +212,7 @@ def test_speech_uses_checked_reply_not_unchecked_model_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class ModelAsk(Ask):
+        @override
         async def request(
             self,
             chat: list[dict[str, str]],
@@ -348,9 +354,11 @@ def test_later_role_failure_keeps_text_and_uploads_no_partial_clip(
             super().__init__()
             self.requests: list[tuple[str, str]] = []
 
+        @override
         async def start(self) -> None:
             return None
 
+        @override
         async def request_wav(self, text: str, voice: str) -> dict[str, Any]:
             self.requests.append((text, voice))
             if len(self.requests) > 1:
@@ -377,7 +385,7 @@ def test_later_role_failure_keeps_text_and_uploads_no_partial_clip(
             text,
             cast("discord.Message", SimpleNamespace(id=11)),
         )
-        await asyncio.gather(*speech.tasks)
+        _ = await asyncio.gather(*speech.tasks)
         assert ctx.sent == [text, messages.SPEECH_FAILED]
         assert not uploads
         assert worker.requests == [
