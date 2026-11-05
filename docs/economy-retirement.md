@@ -25,8 +25,8 @@ conversion or compensation:
 
 It retains all other tables, including pet/gift/faint/kill/grudge history,
 awards, aura titles, verdicts and historical diary/news. It does not delete
-Discord messages. Automatic sue-the-giver suggestions stop. Pet tuning and
-active grudge/wake behaviour are a separate change.
+Discord messages. Automatic sue-the-giver suggestions stop. The resilient-pet
+rules stop new grudges and wake-blame messages; old grudge rows stay unused.
 
 ## Approved deployment procedure
 

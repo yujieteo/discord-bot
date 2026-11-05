@@ -15,18 +15,15 @@ from friendbot.ask import COSY, DISCORD_STYLE, Ask, LlmError, chill
 from friendbot.capgames import Step, pick_game
 from friendbot.caprules import (
     COMBO_MULTIPLIERS,
-    DEEP_HP,
     FAINT_SECONDS,
     MAX_SCORE,
     NEUTRAL_SCORE,
-    SUE_MAX,
-    SUE_MIN,
     chat_due,
     combo_hp,
     diary_slot,
     dream_due,
+    faint_rolled,
     gift_hp,
-    gift_range,
     gift_xp,
     level,
     level_name,
@@ -37,7 +34,6 @@ from friendbot.caprules import (
     next_level_xp,
     play_hp,
     scale,
-    spin_numbers,
 )
 from friendbot.court import THINK_PATTERN, cut_explanation, split_sentences
 from friendbot.frames import Sleep, play_frames
@@ -57,7 +53,6 @@ MUSEUM_SIZE = 10
 RECENT_EVENTS = 3
 HUNGRY_HP = 40
 BEG_MINUTES = 5
-SPIN_SECONDS = 0.7
 DREAM_FRAME_SECONDS = 1.0
 DREAM_MUSEUM = 3
 
@@ -68,7 +63,9 @@ GIFT_PROMPT = (
     "Score how funny the gift is from 0 to 10. A boring gift gets a low score. "
     "Say if the gift is real food that a capybara can eat. "
     "Say if the gift matches your wish. "
-    f"Write a short reaction to the gift. {COSY} "
+    "Write a short reaction to the gift. Name the gift and make one funny, "
+    "concrete, deadpan joke about this exact gift. "
+    f"{COSY} "
     "Never be rude or angry. "
     "Keep it safe for work. "
     f"{DISCORD_STYLE} "
@@ -105,6 +102,7 @@ class GiftResult:
     frames: list[str]
     change: int = 0
     fainted: bool = False
+    applied: bool = True
 
 
 @dataclass(frozen=True)
@@ -144,6 +142,11 @@ def neutral_judgement(reaction: str) -> GiftJudgement:
     return GiftJudgement(NEUTRAL_SCORE, food=False, wish=False, reaction=reaction)
 
 
+def fallback_reaction(gift: str, rng: random.Random) -> str:
+    plain = re.sub(r"[^a-z0-9' -]", "", gift.lower()).strip()
+    return rng.choice(messages.JUDGE_ASLEEP).format(gift=f'"{plain or "it"}"')
+
+
 def build_gift_messages(gift: str, wish: str) -> list[dict[str, str]]:
     return [
         {"role": "system", "content": GIFT_PROMPT},
@@ -181,14 +184,7 @@ def summary(snap: Snapshot) -> str:
     return messages.capy_line(snap.name, snap.level, snap.hp, snap.max_hp, snap.mood)
 
 
-GRUDGE_PROMPT = (
-    "This friend gave you a gift that made you faint. "
-    "You feel sad, hurt and confused. Ask this friend why. "
-    "Never be rude, angry or insulting. Never blame them in a mean way."
-)
-
-
-def status_prompt(snap: Snapshot, *, grudge: bool = False) -> str:
+def status_prompt(snap: Snapshot) -> str:
     lines = [
         f"Your status now: you are {snap.name}, level {snap.level}.",
         f"You have {snap.hp} of {snap.max_hp} HP. Your mood is {snap.mood}.",
@@ -204,8 +200,6 @@ def status_prompt(snap: Snapshot, *, grudge: bool = False) -> str:
     if snap.worst and snap.worst != snap.best:
         lines.append(f'Your worst gift so far: "{snap.worst.text}".')
     lines.append("Mention these gifts only sometimes.")
-    if grudge:
-        lines.append(GRUDGE_PROMPT)
     return "\n".join(lines)
 
 
@@ -285,7 +279,6 @@ class Capy(commands.Cog):
         self.store.cleanup_retirement()
         now = int(time.time())
         await self.send_begs(now)
-        await self.send_faint_lines(now)
         await self.send_dreams(now)
         await self.send_diaries(now, datetime.fromtimestamp(now).astimezone())
 
@@ -319,18 +312,6 @@ class Capy(commands.Cog):
             self.store.capy_set_beg(guild, due)
             text = messages.beg(self.rng.choice(messages.BEGS), state.hp, top)
             await self.post(channel_id, text, [menus.GIVE])
-
-    async def send_faint_lines(self, now: int) -> None:
-        for guild, _, _ in self.store.capy_begs():
-            self.store.capy_state(guild, now)
-            for faint in self.store.capy_faints(guild, now, sue=False):
-                self.store.capy_mark_faint(faint.id, sue=False)
-                text = (
-                    messages.CAPY_NEGLECT
-                    if faint.user_id is None
-                    else messages.capy_wake_sad(f"<@{faint.user_id}>")
-                )
-                await self.post(faint.channel_id, text)
 
     async def send_dreams(self, now: int) -> None:
         for guild, _, _ in self.store.capy_begs():
@@ -461,9 +442,8 @@ class Capy(commands.Cog):
     def summary_for(self, guild: int) -> str:
         return summary(self.snapshot(guild))
 
-    def status_for(self, guild: int, user: int) -> str:
-        grudge = self.store.capy_has_grudge(guild, user, int(time.time()))
-        return status_prompt(self.snapshot(guild), grudge=grudge)
+    def status_for(self, guild: int, _user: int) -> str:
+        return status_prompt(self.snapshot(guild))
 
     async def judge(self, gift: str, wish: str) -> GiftJudgement:
         chat = build_gift_messages(gift, wish)
@@ -473,11 +453,11 @@ class Capy(commands.Cog):
                     reply = await self.ask.request(chat, GIFT_TOKENS)
                 except LlmError:
                     log.exception("Gift judge request failed")
-                    return neutral_judgement(messages.CAPY_JUDGE_ASLEEP)
+                    return neutral_judgement(fallback_reaction(gift, self.rng))
                 parsed = parse_gift(reply)
                 if parsed:
                     return await self.polish_reaction(chat, reply, parsed)
-        return neutral_judgement(messages.CAPY_JUDGE_ASLEEP)
+        return neutral_judgement(fallback_reaction(gift, self.rng))
 
     async def polish_reaction(
         self, chat: list[dict[str, str]], reply: str, parsed: GiftJudgement
@@ -497,13 +477,12 @@ class Capy(commands.Cog):
         reaction = await polish(parsed.reaction, retry)
         return GiftJudgement(parsed.score, parsed.food, parsed.wish, chill(reaction))
 
-    def apply_gift(  # noqa: PLR0913
+    def apply_gift(
         self,
         guild: int,
         user: int,
         gift: str,
         judgement: GiftJudgement,
-        channel: int,
         *,
         new_wish: str | None = None,
     ) -> GiftResult:
@@ -511,9 +490,8 @@ class Capy(commands.Cog):
         state = self.store.capy_state(guild, now)
         asleep = asleep_text(state, now)
         if asleep is not None:
-            return GiftResult([asleep])
+            return GiftResult([asleep], applied=False)
         before = state.level
-        grudge = self.store.capy_has_grudge(guild, user, now)
         combo = next_combo(self.store.capy_combo(guild), user, now)
         self.store.capy_set_combo(guild, combo)
         change = combo_hp(
@@ -526,38 +504,29 @@ class Capy(commands.Cog):
             ),
             combo.step,
         )
+        faint = faint_rolled(change, self.rng.random()) and self.store.capy_may_faint(
+            guild, now
+        )
         xp = gift_xp(judgement.score)
         event = CapyEvent(user, "gift", gift, change, judgement.score)
-        hp = self.store.capy_event(guild, event, now, xp)
+        hp = self.store.capy_event(guild, event, now, xp, faint=faint)
         after = level(state.xp + xp)
-        lines: list[str] = []
+        lines = [
+            messages.gift_result(judgement.reaction, change, hp, max_hp(after), xp)
+        ]
         if combo.step:
             shout = messages.COMBO_SHOUTS[combo.step - 1]
             lines.append(messages.combo_line(shout, COMBO_MULTIPLIERS[combo.step]))
-        lines += [
-            messages.gift_result(judgement.reaction, change, hp, max_hp(after)),
-            messages.xp_gain(xp),
-        ]
         if judgement.wish:
             new_wish = new_wish or pick_wish(self.rng, state.wish)
             self.store.capy_set_wish(guild, new_wish)
             lines.append(messages.wish_granted(new_wish))
         if after > before:
             lines.append(messages.level_up(after, level_name(after)))
-        if hp > 0 and change <= -scale(DEEP_HP, before):
-            lines.append(messages.deep_loss(self.rng.choice(messages.DEEP_LOSS_LINES)))
-        if grudge:
-            lines.append(messages.grudge_line(self.rng.choice(messages.GRUDGE_LINES)))
-        if hp == 0:
-            sue_at = now + self.rng.randint(SUE_MIN, SUE_MAX)
-            self.store.capy_record_kill(guild, user, channel, now, sue_at)
+        if faint:
             kills = self.store.capy_kills_for(user, guild)
             lines.append(messages.capy_faint(f"<@{user}>", kills))
-        low, high = gift_range(before, combo.step)
-        kill = -state.hp if -state.hp >= low else None
-        spins = spin_numbers(change, low, high, kill, self.rng)
-        frames = [*map(messages.gift_spin, spins), "\n".join(lines)]
-        return GiftResult(frames, change, fainted=hp == 0)
+        return GiftResult(["\n".join(lines)], change, fainted=faint)
 
     @commands.command(
         help=(
@@ -594,17 +563,17 @@ class Capy(commands.Cog):
                 else None
             )
             result = self.apply_gift(
-                guild, ctx.author.id, gift, judgement, ctx.channel.id, new_wish=new_wish
+                guild, ctx.author.id, gift, judgement, new_wish=new_wish
             )
             frames = result.frames
-            if len(frames) > 1:
+            if result.applied:
                 news = gift_news(name, gift, result.change, fainted=result.fainted)
                 self.store.add_news(guild, int(time.time()), news)
             if result.fainted:
                 words = await self.voice.last_words(gift, name, messages.LAST_WORDS)
                 frames[-1] += "\n" + messages.last_words(words)
         self.store.capy_set_channel(guild, ctx.channel.id)
-        await self.reply_frames(ctx, frames, SPIN_SECONDS, [menus.GIVE])
+        await self.reply_frames(ctx, frames, DREAM_FRAME_SECONDS, [menus.GIVE])
         if result.fainted:
             await self.dream_if_due(guild, int(time.time()))
 
