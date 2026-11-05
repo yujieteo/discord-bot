@@ -39,7 +39,10 @@ def capy_with(store: Store, rng: random.Random) -> Capy:
 
 
 def fixed_gift(monkeypatch: pytest.MonkeyPatch, change: int) -> None:
-    monkeypatch.setattr(capy_module, "gift_hp", lambda *_, **__: change)
+    def fixed(*_: object, **__: object) -> int:
+        return change
+
+    monkeypatch.setattr(capy_module, "gift_hp", fixed)
 
 
 def test_ordinary_damage_alone_never_faints() -> None:
@@ -59,7 +62,7 @@ def test_loss_is_capped_at_ten_percent_and_combo_leaves_it_alone() -> None:
     now = int(time.time())
     capy.store.capy_state(1, now)
     capy.store.capy_set_combo(1, caprules.Combo(2, now, 99))
-    seen = []
+    seen: list[int] = []
     for user in range(30):
         result = capy.apply_gift(1, user, "a rock", ROCK)
         seen.append(result.change)

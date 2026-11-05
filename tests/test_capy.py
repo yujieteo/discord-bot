@@ -443,7 +443,13 @@ def test_combo_multiplies_gains_only() -> None:
     assert caprules.combo_hp(0, 3) == 0
 
 
-def test_gift_reply_is_one_reaction_first_message_with_combo(tmp_path: Path) -> None:
+def test_gift_reply_is_one_reaction_first_message_with_combo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def gain(*_: object, **__: object) -> int:
+        return 20
+
+    monkeypatch.setattr(capy_module, "gift_hp", gain)
     capy = stub_capy([])
     capy.store = Store(tmp_path / "capy.db")
     now = int(time.time())
