@@ -156,9 +156,9 @@ class RecordingSpeech:
 
 
 class AnswerAsk(Ask):
-    async def answer(self, ctx: object) -> str:
+    async def answer(self, ctx: object) -> tuple[str, None]:
         del ctx
-        return "*floats.* the orange is warm."
+        return "*floats.* the orange is warm.", None
 
 
 def test_ask_posts_final_text_before_speech_including_empty_reply() -> None:

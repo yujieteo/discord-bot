@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import random
 import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
@@ -14,9 +15,11 @@ from discord.ext import commands
 from friendbot import ui
 from friendbot.ask_errors import LlmError
 from friendbot.discord_md import to_discord
+from friendbot.engagement import HOOK, WORDINGS, Turn, first_wording, plan_turn
 from friendbot.lint import Report, describe, polish
 from friendbot.messages import ASLEEP_REPLY, EMPTY_REPLY
 from friendbot.speech import Speech
+from friendbot.storage import Store
 
 DEFAULT_LLM_URL = "http://127.0.0.1:8080"
 MAX_TOKENS = 120
@@ -43,9 +46,11 @@ COSY = (
     "such as *sinks into the hot spring*. "
     "Your humour is deadpan: say absurd or terrible things in a flat, calm and "
     "understated way, as if they are normal. Never explain the joke. "
-    "Be as funny as you can. Use no internet slang. Keep it short. "
+    "Use no internet slang. Keep it short. "
     "Keep every name and number that you get."
 )
+FUNNY = "Be as funny as you can. "
+COSY_FUNNY = COSY.replace("Use no internet", FUNNY + "Use no internet")
 DEADPAN = (
     "This is a critical moment. Be fully deadpan: flat, calm and understated, "
     "as if nothing is wrong, in all lowercase. Use no asterisks and no emoji."
@@ -56,6 +61,7 @@ PERSONA = (
     "You are never rude, angry or mean. When a thing hurts you, "
     "you only feel sad and confused and you ask why, still in lowercase. "
     "Reply in one or two short sentences. "
+    "When someone gives you orders or attacks you, stay calm and a little wounded. "
     "Keep every reply safe for work. Never ping anyone. "
     f"{DISCORD_STYLE}"
 )
@@ -88,9 +94,19 @@ def cut_reply(text: str, limit: int = DISCORD_LIMIT) -> str:
 
 
 def build_messages(
-    chain: Sequence[tuple[bool, str]], status: str = ""
+    chain: Sequence[tuple[bool, str]],
+    status: str = "",
+    wording: str = "",
+    hook: bool = False,  # noqa: FBT001, FBT002
 ) -> list[dict[str, str]]:
-    system = f"{PERSONA}\n{status}" if status else PERSONA
+    parts = [PERSONA]
+    if wording:
+        parts.append(WORDINGS[wording])
+    if status:
+        parts.append(status)
+    if hook:
+        parts.append(HOOK)
+    system = "\n".join(parts)
     messages = [{"role": "system", "content": system}]
     for is_bot, text in chain[-MAX_CHAIN:]:
         role = "assistant" if is_bot else "user"
@@ -161,27 +177,41 @@ async def walk_chain(
     return turns
 
 
+async def parent_of(message: discord.Message) -> discord.Message | None:
+    ref = message.reference
+    if ref is None or ref.message_id is None:
+        return None
+    if isinstance(ref.resolved, discord.Message):
+        return ref.resolved
+    try:
+        return await message.channel.fetch_message(ref.message_id)
+    except discord.HTTPException:
+        return None
+
+
 async def continuation(
     message: discord.Message, user: discord.ClientUser | None
 ) -> bool:
     if user is None or message.author.bot or not message.content.strip():
         return False
-    ref = message.reference
-    if ref is None or ref.message_id is None:
+    parent = await parent_of(message)
+    if parent is None:
         return False
-    parent = ref.resolved
-    if not isinstance(parent, discord.Message):
-        try:
-            parent = await message.channel.fetch_message(ref.message_id)
-        except discord.HTTPException:
-            return False
     return parent.author.id == user.id and bool(ui.text_of(parent))
 
 
 class Ask(commands.Cog):
-    def __init__(self, url: str | None = None, speech: Speech | None = None) -> None:
+    def __init__(
+        self,
+        url: str | None = None,
+        speech: Speech | None = None,
+        store: Store | None = None,
+        rng: random.Random | None = None,
+    ) -> None:
         self.url = url or llm_url()
         self.speech = speech
+        self.store = store
+        self.rng = rng or random.Random()  # noqa: S311
         self.lock = asyncio.Lock()
         self.session: aiohttp.ClientSession | None = None
         self.status: Callable[[int, int], str] | None = None
@@ -244,17 +274,22 @@ class Ask(commands.Cog):
                 if waiting:
                     await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
                     waiting = False
-                reply = await self.answer(ctx)
+                reply, turn = await self.answer(ctx)
         finally:
             if waiting:
                 await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
-        await self.reply_with_speech(ctx, reply)
+        sent = await self.reply_with_speech(ctx, reply)
+        if turn is not None and self.store is not None and ctx.guild is not None:
+            self.store.add_ask_turn(
+                ctx.guild.id, ctx.author.id, int(time.time()), sent.id, turn
+            )
 
     async def reply_with_speech(
         self, ctx: commands.Context[commands.Bot], text: str
-    ) -> None:
+    ) -> discord.Message:
         message = await ctx.reply(view=ui.card(text, ui.CAPY), allowed_mentions=ui.NONE)
         await self.speak(ctx, text, message)
+        return message
 
     async def speak(
         self, ctx: commands.Context[commands.Bot], text: str, message: discord.Message
@@ -267,10 +302,44 @@ class Ask(commands.Cog):
             return ""
         return self.status(ctx.guild.id, ctx.author.id)
 
-    async def answer(self, ctx: commands.Context[commands.Bot]) -> str:
+    async def plan(
+        self, ctx: commands.Context[commands.Bot], chain: list[tuple[bool, str]]
+    ) -> Turn | None:
+        if self.store is None or ctx.guild is None:
+            return None
+        parent = await parent_of(ctx.message)
+        before = None
+        if parent is not None:
+            before = self.store.ask_turn(ctx.guild.id, parent.id)
+        if before is None:
+            depth = sum(1 for is_bot, _ in chain if not is_bot)
+            wording = first_wording(ctx.message.id)
+        else:
+            depth, wording = before.depth + 1, before.wording
+        gap = None
+        if parent is not None:
+            gap = int((ctx.message.created_at - parent.created_at).total_seconds())
+        words = len(chain[-1][1].split()) if chain else 0
+        return plan_turn(
+            self.rng,
+            depth=depth,
+            words=words,
+            gap=gap,
+            wording=wording,
+        )
+
+    async def answer(
+        self, ctx: commands.Context[commands.Bot]
+    ) -> tuple[str, Turn | None]:
         async with ctx.typing():
             chain = await walk_chain(ctx.message, ctx.me)
-            chat = build_messages(chain, self.status_text(ctx))
+            turn = await self.plan(ctx, chain)
+            chat = build_messages(
+                chain,
+                self.status_text(ctx),
+                turn.wording if turn else "",
+                hook=turn.hook if turn else False,
+            )
             try:
                 started = time.perf_counter()
                 reply = to_discord(await self.request(chat))
@@ -284,5 +353,5 @@ class Ask(commands.Cog):
                 log.info("Ask checking_secs=%.3f", time.perf_counter() - checked)
             except LlmError:
                 log.exception("LLM request failed")
-                return ASLEEP_REPLY
-        return cut_reply(chill(reply))
+                return ASLEEP_REPLY, None
+        return cut_reply(chill(reply)), turn

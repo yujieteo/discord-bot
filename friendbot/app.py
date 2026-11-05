@@ -66,7 +66,7 @@ class FriendBot(commands.Bot):
     async def setup_hook(self) -> None:
         rng = random.Random()  # noqa: S311
         await self.add_cog(Awards(self.store))
-        ask = Ask(speech=Speech(Kokoro()))
+        ask = Ask(speech=Speech(Kokoro()), store=self.store, rng=rng)
         await self.add_cog(ask)
         await self.add_cog(Aura(self.store, rng, ask))
         await self.add_cog(Profiles(self.store))
