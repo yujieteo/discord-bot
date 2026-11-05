@@ -45,7 +45,12 @@ any friend in the channel may use them.
 
 ## Card rules
 
-Each message is one Components V2 card (`discord.ui.LayoutView`).
+Each text message is one Components V2 card (`discord.ui.LayoutView`).
+After an `?ask` answer or reply continuation, a separate native Discord voice
+message has a play button, waveform and duration. Discord forbids accompanying
+text on that message, so the unchanged text card is its transcript. Other
+event outputs stay text-only. Speech notices are Capy cards and never replace
+the answer.
 `friendbot/ui.py` owns the card; `friendbot/menus.py` owns its actions.
 
 - One container per card; topic accents are Capy brown, Court gold,

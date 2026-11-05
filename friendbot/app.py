@@ -8,14 +8,16 @@ from discord.ext import commands
 
 from friendbot import menus, messages, ui
 from friendbot.about import About
-from friendbot.ask import Ask
+from friendbot.ask import Ask, continuation
 from friendbot.aura import Aura
 from friendbot.awards import Awards
 from friendbot.capy import Capy
 from friendbot.court import Court
 from friendbot.help import Help
+from friendbot.kokoro import Kokoro
 from friendbot.limits import can_post
 from friendbot.profiles import Profiles
+from friendbot.speech import Speech
 from friendbot.storage import Store
 
 if TYPE_CHECKING:
@@ -64,14 +66,14 @@ class FriendBot(commands.Bot):
     async def setup_hook(self) -> None:
         rng = random.Random()  # noqa: S311
         await self.add_cog(Awards(self.store))
-        ask = Ask()
+        ask = Ask(speech=Speech(Kokoro()))
         await self.add_cog(ask)
         await self.add_cog(Aura(self.store, rng, ask))
         await self.add_cog(Profiles(self.store))
         await self.add_cog(Court(self.store, rng, ask))
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
-        ask.dream = capy.reply_dream
+        ask.dream = capy.reply_ask_dream
         await self.add_cog(capy)
         await self.add_cog(About(self, capy.summary_for))
         await self.tree.sync()
@@ -83,8 +85,16 @@ class FriendBot(commands.Bot):
         return channel if can_post(channel) else None
 
     async def process_commands(self, message: discord.Message, /) -> None:
-        if can_post(message.channel):
-            await super().process_commands(message)
+        if not can_post(message.channel):
+            return
+        if not message.content.startswith("?") and await continuation(
+            message, self.user
+        ):
+            ctx = await self.get_context(message)
+            ctx.command = self.get_command("ask")
+            await self.invoke(ctx)
+            return
+        await super().process_commands(message)
 
     async def on_ready(self) -> None:
         print(f"online as {self.user}")
