@@ -1,2 +1,1 @@
-allow	capyslop
-allow	capybara
+allow = ["capyslop", "capybara"]
