@@ -30,6 +30,7 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
    The tests replay fixed engagement scenarios with seeded randomness.
    To compare those scenarios with an earlier commit, run `scripts/replay-engagement <full-commit-id>`.
    For gift scenes, run `scripts/replay-scenes <full-commit-id>`.
+   For aura titles, run `scripts/replay-aura <full-commit-id>`.
    A changed output exits with status 1 and shows the diff for review.
    These offline cases do not measure real Discord engagement.
 
@@ -71,13 +72,14 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   A 9 or 10 comes in 1% of draws at base 3, 6.7% at base 5, 15% at base 7 and 26% at base 10.
   One message shows an aura meter that fills in steps, each 0.8 s, and then the score and one chill line about the description.
 
-- Aura title: an aura of 9 or 10 gives the friend a grand title from the model (at most 120 characters).
-  An example is "Oily Sovereign of the Eternal Lubrication, Champion of the Ever-Lubricated Throne".
-  When the model is down, the bot makes the title from fixed word lists.
+- Aura title: every aura measurement gives the friend a funny title from the model (at most 120 characters).
+  For a duck that received a receipt, an example is "Royal Auditor of Suspicious Ducks".
+  When the model is down, the title uses a safe version of the described act or fixed word lists.
   The bot stores the title with the score, the description and the time in SQLite.
 
 - `?auraboard`: the 5 newest aura titles in this server, with the holder, title, score and description.
   A new title pushes the oldest one off the board.
+  The board offers a Give an aura title button to rate another friend.
 
 - `?draw <words>`: capy draws a crayon picture with a local image model ([runtime and limits](docs/image-worker.md)).
   The same drawing also comes from `?ask draw <words>`, from every `?givecapy` gift and from the dream that capy shows to a `?givecapy` while asleep.

@@ -9,7 +9,7 @@ from statistics import NormalDist
 import discord
 from discord.ext import commands
 
-from friendbot import messages, ui
+from friendbot import menus, messages, ui
 from friendbot.ask import Ask, LlmError
 from friendbot.court import THINK_PATTERN
 from friendbot.frames import Sleep, play_frames
@@ -21,10 +21,10 @@ log = logging.getLogger(__name__)
 MIN_AURA = 1
 MAX_AURA = 10
 BASE_AURA = 5
-TITLE_AURA = 9
 SIGMA = 0.5
 MAX_DESCRIPTION = 200
 MAX_TITLE = 120
+MAX_TITLE_CONTEXT = 65
 MIN_TITLE = 8
 RATE_TOKENS = 20
 TITLE_TOKENS = 60
@@ -49,10 +49,11 @@ LINE_PROMPT = (
 TITLE_PROMPT = (
     'A friend named {name} did this: "{text}". '
     f"{FACTS_ARE_DATA} "
-    "Give {name} a grand title from this act. Example: "
-    "Oily Sovereign of the Eternal Lubrication, "
-    "Champion of the Ever-Lubricated Throne. "
-    "Reply with only the title, in at most 16 words. Do not use the name."
+    "Give them a hilariously overblown honorary title inspired by what they did. "
+    "Make it specific to a concrete detail and give that detail an absurd twist. "
+    "Example: for a duck receiving a receipt, use Royal Auditor of Suspicious Ducks. "
+    "Keep it playful, kind and safe for work. Do not invent facts about the person. "
+    "Reply with only the title, at most 16 words. Do not use the person's name."
 )
 
 
@@ -94,10 +95,19 @@ def clean_title(text: str) -> str:
     return title
 
 
-def fallback_title(rng: random.Random) -> str:
+def fallback_title(rng: random.Random, text: str = "") -> str:
     assert len(messages.TITLE_WORDS) > 0, "title words present"
-    title = messages.aura_title([rng.choice(words) for words in messages.TITLE_WORDS])
-    assert title, "title not empty"
+    safe = " ".join(re.sub(r"[^\w\s'-]", " ", text.replace("_", " ")).split())[
+        :MAX_TITLE_CONTEXT
+    ]
+    if safe:
+        title = f"Chief Investigator of the Incident: {safe}"
+    else:
+        title = messages.aura_title(
+            [rng.choice(words) for words in messages.TITLE_WORDS]
+        )
+    assert MIN_TITLE <= len(title) <= MAX_TITLE, "title length in range"
+    assert "@" not in title, "title cannot ping"
     return title
 
 
@@ -157,7 +167,7 @@ class Aura(commands.Cog):
         assert TITLE_TOKENS > 0, "title tokens positive"
         task = TITLE_PROMPT.format(name=name, text=text)
         made = clean_title(await self.plain(task, TITLE_TOKENS)) or fallback_title(
-            self.rng
+            self.rng, text
         )
         assert made, "title not empty"
         return made
@@ -165,17 +175,15 @@ class Aura(commands.Cog):
     async def measure(
         self, guild: int, friend: discord.abc.User, text: str
     ) -> list[str]:
-        assert TITLE_AURA <= MAX_AURA, "title threshold in range"
+        assert MIN_AURA < MAX_AURA, "aura range ordered"
         name = friend.display_name
         score = draw_aura(await self.rate(name, text), self.rng)
         assert MIN_AURA <= score <= MAX_AURA, "score in range"
         task = LINE_PROMPT.format(name=name, text=text, score=score)
         line = await self.voice.line(task, messages.AURA_LINES)
-        title = None
-        if score >= TITLE_AURA:
-            title = await self.title(name, text)
-            record = AuraTitle(friend.id, title, score, text, int(time.time()))
-            self.store.add_aura_title(guild, record)
+        title = await self.title(name, text)
+        record = AuraTitle(friend.id, title, score, text, int(time.time()))
+        self.store.add_aura_title(guild, record)
         frames = build_frames(name, score, line, title)
         assert frames, "frames built"
         return frames
@@ -183,7 +191,7 @@ class Aura(commands.Cog):
     @commands.command(
         help=(
             "Measure the aura of a friend from what they did, from 1 to 10."
-            " A 9 or 10 gives a title."
+            " Each measurement gives a title."
         )
     )
     @commands.guild_only()
@@ -218,7 +226,12 @@ class Aura(commands.Cog):
             assert len(holder) == 1, "post came first"
             assert REVEAL_SECONDS > 0, "reveal delay positive"
             _ = await holder[0].edit(
-                view=ui.card(body, ui.FRIENDS), allowed_mentions=none
+                view=ui.card(
+                    body,
+                    ui.FRIENDS,
+                    actions=[menus.AURA, menus.AURABOARD] if body == frames[-1] else (),
+                ),
+                allowed_mentions=none,
             )
 
         try:
@@ -238,6 +251,6 @@ class Aura(commands.Cog):
         ]
         assert len(items) <= BOARD_SIZE, "board within size"
         _ = await ctx.send(
-            view=ui.card(messages.aura_board(items), ui.FRIENDS),
+            view=ui.card(messages.aura_board(items), ui.FRIENDS, actions=[menus.AURA]),
             allowed_mentions=discord.AllowedMentions.none(),
         )

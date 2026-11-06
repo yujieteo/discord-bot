@@ -14,6 +14,15 @@ REMIX = Action(
     "remix",
     (Field("Scene number", "1"), Field("New gift", "a tiny spoon", long=True)),
 )
+AURA = Action(
+    "✨ Give an aura title",
+    "aura",
+    (
+        Field("Friend", 'User ID or "Display Name"'),
+        Field("What they did", "gave a duck a receipt", long=True),
+    ),
+)
+AURABOARD = Action("👑 Aura board", "auraboard")
 DEFEND = Action(
     "🛡️ Defend",
     "defend",
@@ -56,6 +65,8 @@ def texts() -> list[str]:
         MUSEUM,
         REMIX,
         DEFEND,
+        AURA,
+        AURABOARD,
         remix_scene(1),
         sue(1),
         help_for("x"),
