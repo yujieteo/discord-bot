@@ -102,6 +102,16 @@ async def replay_delivery() -> list[dict[str, Any]]:
     return events
 
 
+def museum_event(store: Store, scene_id: int) -> dict[str, Any]:
+    callback = store.capy_latest_remix(1, scene_id)
+    assert callback is not None, "the remix is stored"
+    item = cast("Any", callback)
+    gift = getattr(item, "gift", item)
+    result = {"event": "museum", "gift": gift.text, "story": getattr(item, "story", "")}
+    assert result["gift"], "museum displays the gift"
+    return result
+
+
 async def replay_remix() -> list[dict[str, Any]]:
     store = Store(":memory:")
     capy = Capy(
@@ -151,7 +161,11 @@ async def replay_remix() -> list[dict[str, Any]]:
         _ = capy.apply_gift(1, 7, "a crown", judgement)
         prior = capy.apply_gift(1, 8, "a spoon", judgement)
         assert prior.scene is not None, "two gifts form a scene"
-        await capy.give_gift(cast("Any", ctx), "a bowl", prior.scene)
+        store.capy_scene_story(1, prior.scene.id, "The spoon crowns capy.")
+        source = store.capy_scene(1, prior.scene.id)
+        assert source is not None, "the source scene is stored"
+        await capy.give_gift(cast("Any", ctx), "a bowl", source)
+        events.append(museum_event(store, source.id))
     assert events, "remix produces a reply"
     assert events[0]["event"] == "reply", "initial gift reply arrives"
     return events

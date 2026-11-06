@@ -12,7 +12,7 @@ from friendbot import capy as capy_module
 from friendbot import menus, messages, ui
 from friendbot.capy import Capy, GiftJudgement
 from friendbot.scenes import SCENE_WINDOW, Scene, SceneGift, can_pair, scene_text
-from friendbot.storage import Store
+from friendbot.storage import CapyEvent, Store
 from tests.test_capy import stub_capy
 
 
@@ -172,12 +172,16 @@ def test_gift_handler_saves_scene_and_remix_attribution(
     assert replies.await_args is not None
     assert "Inspired by museum scene #1." in replies.await_args.args[1][0]
     assert model.await_count == 2
-    model.assert_awaited_with("a spoon", "a bowl", context="a crown; a spoon")
+    model.assert_awaited_with(
+        "a spoon", "a bowl", context="a crown; a spoon; The spoon crowns capy."
+    )
     callback = capy.store.capy_latest_remix(1, 1)
     assert callback is not None
-    assert callback.text == "a bowl"
+    assert callback.gift.text == "a bowl"
+    assert callback.story == "The spoon crowns capy."
     assert capy.store.capy_latest_remix(2, 1) is None
     assert "a bowl" in capy.museum_scene(1, scene)
+    assert "The spoon crowns capy." in capy.museum_scene(1, scene)
 
 
 def test_museum_scene_picker_targets_the_page(
@@ -282,10 +286,59 @@ def test_remix_uses_selected_scene_when_no_new_pair(
         typing=typing,
     )
     asyncio.run(capy.give_gift(cast("Any", ctx), "a bowl", created.scene))
-    model.assert_awaited_once_with("a spoon", "a bowl", context="a paper crown")
+    model.assert_awaited_once_with(
+        "a spoon", "a bowl", context="a paper crown; a spoon"
+    )
     assert replies.await_args is not None
     assert "The spoon crowns the bowl." in replies.await_args.args[1][0]
     assert len(capy.store.capy_scenes(1, 10)) == 1
     callback = capy.store.capy_latest_remix(1, created.scene.id)
     assert callback is not None
-    assert callback.text == "a bowl"
+    assert callback.gift.text == "a bowl"
+
+
+def test_remix_stories_survive_restart_and_late_results(tmp_path: Path) -> None:
+    path = tmp_path / "bot.db"
+    store = Store(path)
+    _ = store.capy_state(1, 10)
+    _ = store.capy_event(1, CapyEvent(7, "gift", "a hat", 0), 10)
+    first = store.capy_recent_gift(1)
+    assert first is not None
+    store.capy_add_remix(1, 42, first)
+    _ = store.capy_event(1, CapyEvent(8, "gift", "a cup", 0), 11)
+    second = store.capy_recent_gift(1)
+    assert second is not None
+    store.capy_add_remix(1, 42, second)
+    store.capy_remix_story(1, second.id, "The cup floats.")
+    store.capy_remix_story(1, first.id, "The hat returns late.")
+    store.capy_remix_story(2, second.id, "Wrong server.")
+    saved = Store(path).capy_latest_remix(1, 42)
+    assert saved is not None
+    assert saved.gift == second
+    assert saved.story == "The cup floats."
+    assert Store(path).capy_latest_remix(2, 42) is None
+
+
+def test_remix_story_column_upgrades_without_losing_records(tmp_path: Path) -> None:
+    path = tmp_path / "bot.db"
+    store = Store(path)
+    _ = store.capy_state(1, 10)
+    _ = store.capy_event(1, CapyEvent(7, "gift", "a hat", 0), 10)
+    gift = store.capy_recent_gift(1)
+    assert gift is not None
+    store.db.execute("DROP TABLE capy_remixes").close()
+    store.db.execute(
+        "CREATE TABLE capy_remixes (guild_id INTEGER NOT NULL,"
+        " scene_id INTEGER NOT NULL, gift_id INTEGER NOT NULL UNIQUE)"
+    ).close()
+    store.db.execute(
+        "INSERT INTO capy_remixes (guild_id, scene_id, gift_id) VALUES (1, 42, ?)",
+        (gift.id,),
+    ).close()
+    store.db.commit()
+    store.db.close()
+    upgraded = Store(path)
+    saved = upgraded.capy_latest_remix(1, 42)
+    assert saved is not None
+    assert saved.gift == gift
+    assert saved.story == ""

@@ -24,7 +24,7 @@ from friendbot.caprules import (
 from friendbot.engagement import Turn
 from friendbot.messages import WISHES
 from friendbot.retirement import cleanup, require_retired
-from friendbot.scenes import SCENE_TEXT_MAX, Scene, SceneGift
+from friendbot.scenes import SCENE_TEXT_MAX, Remix, Scene, SceneGift
 
 RECENT_GIFTS = 3
 SCHEMA = """
@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS capy_scenes (
 CREATE TABLE IF NOT EXISTS capy_remixes (
     guild_id INTEGER NOT NULL,
     scene_id INTEGER NOT NULL,
-    gift_id INTEGER NOT NULL UNIQUE
+    gift_id INTEGER NOT NULL UNIQUE,
+    story TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS capy_kills (
     guild_id INTEGER NOT NULL,
@@ -147,6 +148,7 @@ NEW_COLUMNS = {
     },
     "capy_log": {"score": "score INTEGER", "at": "at INTEGER"},
     "capy_scenes": {"story": "story TEXT NOT NULL DEFAULT ''"},
+    "capy_remixes": {"story": "story TEXT NOT NULL DEFAULT ''"},
 }
 
 
@@ -778,9 +780,9 @@ class Store:
                 (guild, scene_id, gift.id),
             ).close()
 
-    def capy_latest_remix(self, guild: int, scene_id: int) -> SceneGift | None:
+    def capy_latest_remix(self, guild: int, scene_id: int) -> Remix | None:
         row = self.db.execute(
-            "SELECT g.id, g.user_id, g.text, g.at FROM capy_remixes r"
+            "SELECT g.id, g.user_id, g.text, g.at, r.story FROM capy_remixes r"
             " JOIN capy_log g ON g.id = r.gift_id AND g.guild_id = r.guild_id"
             " WHERE r.guild_id = ? AND r.scene_id = ? ORDER BY g.id DESC LIMIT 1",
             (guild, scene_id),
@@ -790,7 +792,16 @@ class Store:
         gift = SceneGift(int(row[0]), int(row[1]), str(row[2]), int(row[3]))
         assert gift.id > 0, "remix gift has an id"
         assert gift.at >= 0, "remix has a timestamp"
-        return gift
+        return Remix(gift, str(row[4]))
+
+    def capy_remix_story(self, guild: int, gift_id: int, story: str) -> None:
+        assert len(story) <= SCENE_TEXT_MAX, "remix story stays short"
+        assert bool(story), "remix story is not empty"
+        with self.db:
+            self.db.execute(
+                "UPDATE capy_remixes SET story = ? WHERE guild_id = ? AND gift_id = ?",
+                (story, guild, gift_id),
+            ).close()
 
     def capy_scene_story(self, guild: int, scene_id: int, story: str) -> None:
         assert len(story) <= SCENE_TEXT_MAX, "scene story stays short"

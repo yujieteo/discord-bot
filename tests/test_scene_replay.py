@@ -26,7 +26,9 @@ def test_delivery_replay_posts_before_generation() -> None:
 def test_remix_replay_uses_the_selected_scene() -> None:
     first = asyncio.run(replay_remix())
     assert asyncio.run(replay_remix()) == first
-    assert [event["event"] for event in first] == ["reply", "scene_model"]
+    assert [event["event"] for event in first] == ["reply", "scene_model", "museum"]
     assert first[1]["first"] == "a spoon"
     assert first[1]["second"] == "a bowl"
-    assert first[1]["context"] == "a crown"
+    assert first[1]["context"] == "a crown; a spoon; The spoon crowns capy."
+    assert first[2]["gift"] == "a bowl"
+    assert first[2]["story"] == "The spoon crowns the bowl."

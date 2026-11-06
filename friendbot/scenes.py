@@ -25,6 +25,22 @@ class Scene:
     story: str = ""
 
 
+@dataclass(frozen=True)
+class Remix:
+    gift: SceneGift
+    story: str = ""
+
+
+def scene_context(scene: Scene) -> str:
+    facts = [scene.first.text, scene.second.text]
+    if scene.story:
+        facts.append(scene.story)
+    context = "; ".join(facts)
+    assert scene.first.text in context, "first gift is context"
+    assert scene.second.text in context, "second gift is context"
+    return context
+
+
 def can_pair(first: SceneGift | None, second: SceneGift) -> bool:
     assert SCENE_WINDOW > 0, "scene window is positive"
     if first is None or first.user == second.user:
@@ -54,8 +70,11 @@ def scene_text(scene: Scene) -> str:
     return text
 
 
-def remix_text(gift: SceneGift) -> str:
+def remix_text(remix: Remix) -> str:
+    gift = remix.gift
     text = f'↳ <@{gift.user}> added "{gift_text(gift.text)}" from this scene.'
+    if remix.story:
+        text += " " + gift_text(remix.story)
     assert gift.id > 0, "remix gift has an id"
     assert bool(text), "remix line is not empty"
     return text

@@ -48,6 +48,7 @@ from friendbot.scenes import (
     SceneGift,
     can_pair,
     remix_text,
+    scene_context,
     scene_text,
 )
 from friendbot.scenes import (
@@ -869,18 +870,19 @@ class Capy(commands.Cog):
             assert remix is not None, "a standalone remix has a source"
             source, gift = remix
             story = await self.voice.shared_scene(
-                source.second.text, gift.text, context=source.first.text
+                source.second.text, gift.text, context=scene_context(source)
             )
+            self.store.capy_remix_story(guild, gift.id, story)
             frames[-1] += "\n🎨 " + safe_scene_text(story)
             return
         if remix is None:
             story = await self.voice.shared_scene(scene.first.text, scene.second.text)
         else:
-            source, _ = remix
-            context = f"{source.first.text}; {source.second.text}"
+            source, gift = remix
             story = await self.voice.shared_scene(
-                scene.first.text, scene.second.text, context=context
+                scene.first.text, scene.second.text, context=scene_context(source)
             )
+            self.store.capy_remix_story(guild, gift.id, story)
         self.store.capy_scene_story(guild, scene.id, story)
         enriched = replace(scene, story=story)
         frames[-1] = frames[-1].replace(scene_text(scene), scene_text(enriched))
