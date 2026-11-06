@@ -1,6 +1,6 @@
 import asyncio
 
-from tests.scene_replay import replay, replay_delivery
+from tests.scene_replay import replay, replay_delivery, replay_remix
 
 
 def test_scene_replay_is_deterministic() -> None:
@@ -21,3 +21,12 @@ def test_delivery_replay_posts_before_generation() -> None:
     assert [event["event"] for event in first] == ["reply", "scene_model"]
     assert "remix 1" in first[0]["actions"]
     assert "The spoon crowns capy." not in first[0]["text"]
+
+
+def test_remix_replay_uses_the_selected_scene() -> None:
+    first = asyncio.run(replay_remix())
+    assert asyncio.run(replay_remix()) == first
+    assert [event["event"] for event in first] == ["reply", "scene_model"]
+    assert first[1]["first"] == "a spoon"
+    assert first[1]["second"] == "a bowl"
+    assert first[1]["context"] == "a crown"

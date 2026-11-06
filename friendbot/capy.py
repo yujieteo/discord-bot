@@ -50,6 +50,9 @@ from friendbot.scenes import (
     remix_text,
     scene_text,
 )
+from friendbot.scenes import (
+    gift_text as safe_scene_text,
+)
 from friendbot.storage import CapyEvent, CapyState, Dream, Friend, Store
 from friendbot.voice import Voice
 
@@ -117,6 +120,7 @@ class GiftResult:
     fainted: bool = False
     applied: bool = True
     scene: Scene | None = None
+    remix: tuple[Scene, SceneGift] | None = None
 
 
 def gift_actions(result: GiftResult) -> list[ui.Action]:
@@ -775,7 +779,7 @@ class Capy(commands.Cog):
                 guild, ctx.author.id, gift, judgement, new_wish=new_wish
             )
             frames = result.frames
-            self.record_remix(guild, source, result)
+            result = self.record_remix(guild, source, result)
             if result.applied and source is not None:
                 frames[-1] += f"\nInspired by museum scene #{source.id}."
             if result.applied:
@@ -804,19 +808,20 @@ class Capy(commands.Cog):
             ctx, frames, DREAM_FRAME_SECONDS, actions, posted
         )
         view = posted[0] if posted else None
-        await self.update_scene_reply(guild, result.scene, frames, view, message)
+        await self.update_scene_reply(guild, result, frames, view, message)
         assert frames, "gift reply has frames"
         assert actions, "gift reply has actions"
 
     def record_remix(
         self, guild: int, source: Scene | None, result: GiftResult
-    ) -> None:
+    ) -> GiftResult:
         if source is None or not result.applied:
-            return
+            return result
         gift = self.store.capy_recent_gift(guild)
         assert gift is not None, "a remix has a recorded gift"
         self.store.capy_add_remix(guild, source.id, gift)
         assert gift.id > 0, "remix gift has an id"
+        return replace(result, remix=(source, gift))
 
     def museum_scene(self, guild: int, scene: Scene) -> str:
         gift = self.store.capy_latest_remix(guild, scene.id)
@@ -830,14 +835,14 @@ class Capy(commands.Cog):
     async def update_scene_reply(
         self,
         guild: int,
-        scene: Scene | None,
+        result: GiftResult,
         frames: list[str],
         view: ui.Card | None,
         message: discord.Message | None,
     ) -> None:
-        if scene is None:
+        if result.fainted or (result.scene is None and result.remix is None):
             return
-        await self.enrich_scene(guild, scene, frames)
+        await self.enrich_scene(guild, result.scene, frames, remix=result.remix)
         if message is None or view is None or view.closed:
             return
         view.pages = ui.split_text(frames[-1])
@@ -851,11 +856,31 @@ class Capy(commands.Cog):
         assert bool(view.actions), "gift reply has an action"
 
     async def enrich_scene(
-        self, guild: int, scene: Scene | None, frames: list[str]
+        self,
+        guild: int,
+        scene: Scene | None,
+        frames: list[str],
+        *,
+        remix: tuple[Scene, SceneGift] | None = None,
     ) -> None:
-        if scene is None:
+        if scene is None and remix is None:
             return
-        story = await self.voice.shared_scene(scene.first.text, scene.second.text)
+        if scene is None:
+            assert remix is not None, "a standalone remix has a source"
+            source, gift = remix
+            story = await self.voice.shared_scene(
+                source.second.text, gift.text, context=source.first.text
+            )
+            frames[-1] += "\n🎨 " + safe_scene_text(story)
+            return
+        if remix is None:
+            story = await self.voice.shared_scene(scene.first.text, scene.second.text)
+        else:
+            source, _ = remix
+            context = f"{source.first.text}; {source.second.text}"
+            story = await self.voice.shared_scene(
+                scene.first.text, scene.second.text, context=context
+            )
         self.store.capy_scene_story(guild, scene.id, story)
         enriched = replace(scene, story=story)
         frames[-1] = frames[-1].replace(scene_text(scene), scene_text(enriched))

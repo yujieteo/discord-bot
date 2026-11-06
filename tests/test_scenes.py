@@ -135,9 +135,8 @@ def test_gift_handler_saves_scene_and_remix_attribution(
     judgement = GiftJudgement(5, food=False, wish=False, reaction="A gift.")
     monkeypatch.setattr(capy, "judge", AsyncMock(return_value=judgement))
     monkeypatch.setattr(capy, "reply_dream", AsyncMock(return_value=False))
-    monkeypatch.setattr(
-        capy.voice, "shared_scene", AsyncMock(return_value="The spoon crowns capy.")
-    )
+    model = AsyncMock(return_value="The spoon crowns capy.")
+    monkeypatch.setattr(capy.voice, "shared_scene", model)
     replies = AsyncMock()
     monkeypatch.setattr(capy, "reply_frames", replies)
 
@@ -172,6 +171,8 @@ def test_gift_handler_saves_scene_and_remix_attribution(
     asyncio.run(capy.give_gift(cast("Any", ctx), "a bowl", scene))
     assert replies.await_args is not None
     assert "Inspired by museum scene #1." in replies.await_args.args[1][0]
+    assert model.await_count == 2
+    model.assert_awaited_with("a spoon", "a bowl", context="a crown; a spoon")
     callback = capy.store.capy_latest_remix(1, 1)
     assert callback is not None
     assert callback.text == "a bowl"
@@ -248,3 +249,43 @@ def test_gift_reply_is_posted_before_scene_generation(
     assert message.edit.await_args.kwargs["view"] is sent_view[0]
     assert "The spoon crowns capy." in sent_view[0].pages[0]
     assert menus.remix_scene(result.scene.id) in sent_view[0].actions
+
+
+def test_remix_uses_selected_scene_when_no_new_pair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    capy = stub_capy([])
+    judgement = GiftJudgement(5, food=False, wish=False, reaction="A gift.")
+    monkeypatch.setattr(capy, "judge", AsyncMock(return_value=judgement))
+    monkeypatch.setattr(capy, "reply_dream", AsyncMock(return_value=False))
+    model = AsyncMock(return_value="The spoon crowns the bowl.")
+    monkeypatch.setattr(capy.voice, "shared_scene", model)
+    replies = AsyncMock(return_value=None)
+    monkeypatch.setattr(capy, "reply_frames", replies)
+
+    def gain(*_: object, **__: object) -> int:
+        return 20
+
+    monkeypatch.setattr(capy_module, "gift_hp", gain)
+    _ = capy.apply_gift(1, 7, "a paper crown", judgement)
+    created = capy.apply_gift(1, 8, "a spoon", judgement)
+    assert created.scene is not None
+
+    @asynccontextmanager
+    async def typing() -> AsyncGenerator[None]:
+        yield
+
+    ctx = SimpleNamespace(
+        guild=SimpleNamespace(id=1),
+        channel=SimpleNamespace(id=10),
+        author=SimpleNamespace(id=8, display_name="Alex"),
+        typing=typing,
+    )
+    asyncio.run(capy.give_gift(cast("Any", ctx), "a bowl", created.scene))
+    model.assert_awaited_once_with("a spoon", "a bowl", context="a paper crown")
+    assert replies.await_args is not None
+    assert "The spoon crowns the bowl." in replies.await_args.args[1][0]
+    assert len(capy.store.capy_scenes(1, 10)) == 1
+    callback = capy.store.capy_latest_remix(1, created.scene.id)
+    assert callback is not None
+    assert callback.text == "a bowl"

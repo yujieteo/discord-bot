@@ -215,6 +215,7 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   The museum shows the 10 most recent scenes with their scene numbers and contributors.
   Use the Remix button or `?remix <scene number> <gift>` to give a new gift inspired by a scene.
   Each scene shows its most recent remix.
+  A remix gives the model the earlier scene gifts as context for the new scene.
   A new scene has a Remix button that already selects that scene.
   In the museum, choose Remix this scene on a scene page to add a gift without a number.
   This scene window is separate from the 2-minute HP combo.

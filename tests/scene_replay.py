@@ -102,10 +102,69 @@ async def replay_delivery() -> list[dict[str, Any]]:
     return events
 
 
+async def replay_remix() -> list[dict[str, Any]]:
+    store = Store(":memory:")
+    capy = Capy(
+        cast("Any", object()), store, random.Random(3), Ask("http://127.0.0.1:1")
+    )
+    judgement = GiftJudgement(5, food=False, wish=False, reaction="A gift.")
+    events: list[dict[str, Any]] = []
+
+    @asynccontextmanager
+    async def typing() -> AsyncGenerator[None]:
+        yield
+
+    async def scene(first: str, second: str, *, context: str = "") -> str:
+        events.append(
+            {
+                "event": "scene_model",
+                "first": first,
+                "second": second,
+                "context": context,
+            }
+        )
+        return "The spoon crowns the bowl."
+
+    async def reply(
+        _ctx: object,
+        frames: list[str],
+        _delay: float,
+        _actions: Sequence[ui.Action],
+        *_: object,
+    ) -> None:
+        events.append({"event": "reply", "text": frames[0]})
+
+    ctx = SimpleNamespace(
+        guild=SimpleNamespace(id=1),
+        channel=SimpleNamespace(id=10),
+        author=SimpleNamespace(id=8, display_name="Alex"),
+        typing=typing,
+    )
+    with (
+        patch("friendbot.capy.gift_hp", return_value=20),
+        patch("friendbot.capy.time.time", return_value=1000),
+        patch.object(capy, "reply_dream", return_value=False),
+        patch.object(capy, "judge", return_value=judgement),
+        patch.object(capy.voice, "shared_scene", side_effect=scene),
+        patch.object(capy, "reply_frames", side_effect=reply),
+    ):
+        _ = capy.apply_gift(1, 7, "a crown", judgement)
+        prior = capy.apply_gift(1, 8, "a spoon", judgement)
+        assert prior.scene is not None, "two gifts form a scene"
+        await capy.give_gift(cast("Any", ctx), "a bowl", prior.scene)
+    assert events, "remix produces a reply"
+    assert events[0]["event"] == "reply", "initial gift reply arrives"
+    return events
+
+
 def main() -> None:
     _ = sys.stdout.write(
         json.dumps(
-            {"gifts": replay(), "delivery": asyncio.run(replay_delivery())},
+            {
+                "gifts": replay(),
+                "delivery": asyncio.run(replay_delivery()),
+                "remix": asyncio.run(replay_remix()),
+            },
             indent=2,
             sort_keys=True,
         )
