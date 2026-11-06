@@ -25,6 +25,8 @@ BAD_ARGUMENT = "Check the command. Mention a friend like @Alex or give a number.
 UNREADABLE = "I could not read that command."
 NONE_YET = "none yet"
 CAPY_GIFT_USAGE = "🎁 Use `?givecapy <gift>`. Example: `?givecapy a big watermelon`."
+COMBO_INVITE = "🤝 Another friend can build the combo within 2 minutes."
+SCENE_INVITE = "🎨 A friend can add a gift within 24 hours to make a scene."
 CAPY_PLAY_BUSY = "🎲 You already play with capy. Finish that game first."
 JUDGE_ASLEEP = (
     "capy is half asleep in the warm water and accepts {gift} with both paws.",
@@ -589,11 +591,28 @@ def museum_board(items: list[str]) -> str:
     return text
 
 
+def scene_board(items: list[str]) -> str:
+    text = "\n".join(["## 🎨 Shared scenes", *items, "-# Use Remix to add a gift."])
+    assert len(text) <= DISCORD_LIMIT, "scenes fit on one page"
+    assert bool(items), "a scene page is not empty"
+    return text
+
+
 BOT_DESCRIPTION = "Capyslop. Gifts, games and free comedy court."
 
 
 def _samples_1() -> dict[str, str]:
     samples = {
+        "combo_invite": COMBO_INVITE,
+        "scene_invite": SCENE_INVITE,
+        "scene_board": scene_board(
+            [
+                (
+                    '#1: <@1> gave "a crown". <@2> added "a spoon". '
+                    "Capy puts them together for a small adventure."
+                )
+            ]
+        ),
         "gift_length": gift_length(100),
         "gift_result": gift_result("Nom nom. A melon! Splish.", 23, 123, 300, 7),
         "gift_bad": gift_result("Capy does not eat rocks.", -7, 93, 300, 0),

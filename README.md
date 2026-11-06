@@ -29,6 +29,8 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
    The shared runner builds the pinned Power of 10 checker from source.
    The tests replay fixed engagement scenarios with seeded randomness.
    To compare those scenarios with an earlier commit, run `scripts/replay-engagement <full-commit-id>`.
+   For gift scenes, run `scripts/replay-scenes <full-commit-id>`.
+   For aura titles, run `scripts/replay-aura <full-commit-id>`.
    A changed output exits with status 1 and shows the diff for review.
    These offline cases do not measure real Discord engagement.
 
@@ -70,13 +72,14 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   A 9 or 10 comes in 1% of draws at base 3, 6.7% at base 5, 15% at base 7 and 26% at base 10.
   One message shows an aura meter that fills in steps, each 0.8 s, and then the score and one chill line about the description.
 
-- Aura title: an aura of 9 or 10 gives the friend a grand title from the model (at most 120 characters).
-  An example is "Oily Sovereign of the Eternal Lubrication, Champion of the Ever-Lubricated Throne".
-  When the model is down, the bot makes the title from fixed word lists.
+- Aura title: every aura measurement gives the friend a funny title from the model (at most 120 characters).
+  For a duck that received a receipt, an example is "Royal Auditor of Suspicious Ducks".
+  When the model is down, the title uses a safe version of the described act or fixed word lists.
   The bot stores the title with the score, the description and the time in SQLite.
 
 - `?auraboard`: the 5 newest aura titles in this server, with the holder, title, score and description.
   A new title pushes the oldest one off the board.
+  The board offers a Give an aura title button to rate another friend.
 
 - `?draw <words>`: capy draws a crayon picture with a local image model ([runtime and limits](docs/image-worker.md)).
   The same drawing also comes from `?ask draw <words>`, from every `?givecapy` gift and from the dream that capy shows to a `?givecapy` while asleep.
@@ -160,7 +163,8 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
 - Dreams: while capy sleeps after a faint, capy dreams.
   The dream comes at the faint.
   A dream is 1 to 3 outrageous and absurd sentences from the model at temperature 1.2.
-  The facts are the gifts of that day with their givers and up to 3 random museum gifts.
+  The facts are events from that server on that day and up to 3 random museum gifts.
+  The prompt asks capy to turn one or two group events into a dream and keep the people and gifts recognizable.
   They also include the friend who made capy faint.
   Dream text goes through goosemarklint.
   When the model is down or its reply is bad, capy uses a fixed dream line.
@@ -181,6 +185,7 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   A loss never takes capy below 1 HP.
   Each gift also gives XP equal to its score (0 to 10), even when it loses HP.
   The reply shows the reaction first and the HP, level and XP lines after it.
+  A normal gift reply offers Give, Wish and Museum buttons and invites another friend to continue the combo.
   When the model is down or the bot cannot read its reply twice, the score is 5.
   The reaction is one fixed line that names the gift.
 - Combo: in each server, a gift from a different friend within 2 minutes of the last gift moves the combo one step.
@@ -205,10 +210,23 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   A tie goes to the higher HP change, then to the earlier gift.
   Each row shows the rank, gift, giver, score and date.
   Gifts from before this feature have no stored score and are not in the museum.
+  When two different friends give consecutive gifts within 24 hours, capy makes a shared scene from both gifts.
+  Capy replies with a fixed scene line before it asks the model to write the scene.
+  The model then writes a short scene from those gifts and updates the same reply.
+  When the model cannot, the fixed line stays.
+  The museum shows the 10 most recent scenes with their scene numbers and contributors.
+  Use the Remix button or `?remix <scene number> <gift>` to give a new gift inspired by a scene.
+  Each scene shows its most recent remix and its short continuation.
+  A remix gives the model the earlier scene gifts and scene text as context for the new scene.
+  A new scene has a Remix button that already selects that scene.
+  In the museum, choose Remix this scene on a scene page to add a gift without a number.
+  This scene window is separate from the 2-minute HP combo.
+  Scenes use stored gift records in the same server and do not send notifications.
 - `?wants`: the current wish of capy.
   A gift that matches the wish gets the bonus.
-  Then the model makes the next wish from the previous wish.
-  The new wish is one thing that is more specific and more impossible, for example "a spoon that remembers me".
+  Then the model makes the next wish using that member’s previous gift in this server, or their current gift if there is no previous gift.
+  The wish includes their display name as inspiration, for example "a spoon that remembers the sea inspired by Sam".
+  The gift prompt tells the judge that any friend can fulfil it and that the name is only inspiration.
   A wish has at most 60 characters.
   When the model is down, or its wish is too long or the same, capy picks a different wish from the fixed list.
 - Diary: once each day in each server, capy posts one diary entry of at most 3 sentences in the channel of the last gift.

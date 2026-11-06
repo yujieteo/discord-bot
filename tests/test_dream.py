@@ -109,12 +109,16 @@ def test_dream_builds_up_in_2_or_3_edits() -> None:
 def test_dream_comes_at_the_faint_and_a_restart_makes_no_extra(tmp_path: Path) -> None:
     path = tmp_path / "bot.db"
     ask = FakeAsk(DREAM)
-    capy = fake_capy(killed_store(path), ask)
+    store = killed_store(path)
+    store.add_news(2, FAINT, "A secret event in another server.")
+    capy = fake_capy(store, ask)
     asyncio.run(capy.send_dreams(FAINT))
     assert capy.store.capy_dream(1) == Dream(WAKE, FAINT, DREAM)
     assert ask.temperatures == [DREAM_TEMPERATURE]
     assert "Sam gave you the gift that made you faint." in ask.prompts[0]
     assert "a tax form" in ask.prompts[0]
+    assert "another server" not in ask.prompts[0]
+    assert "Choose one or two group events" in ask.prompts[0]
     assert '"a rock" is a gift in your museum.' in ask.prompts[0]
     restarted = fake_capy(Store(path), ask)
     asyncio.run(restarted.send_dreams(FAINT + 30))
