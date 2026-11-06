@@ -31,6 +31,9 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
    To compare those scenarios with an earlier commit, run `scripts/replay-engagement <full-commit-id>`.
    For gift scenes, run `scripts/replay-scenes <full-commit-id>`.
    For aura titles, run `scripts/replay-aura <full-commit-id>`.
+   For persona and context, run `scripts/replay-persona <full-commit-id>`.
+   For character and failure behavior, run `scripts/replay-ethos <full-commit-id>`.
+   To compare real local model outputs, see [capy character and care](docs/capy-character.md).
    A changed output exits with status 1 and shows the diff for review.
    These offline cases do not measure real Discord engagement.
 
@@ -97,13 +100,18 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   The bot does not store the conversation text, but it keeps text-free turn metadata in SQLite.
   For a new server conversation, a hash of the message ID selects one of two prompt wordings.
   Replies keep that wording through the chain.
+  Stored turn records do not include the prompt version, so earlier and later wording tests need separate analysis.
   One wording may suggest `?play`, `?givecapy` or `?draw` when it fits the conversation.
-  A short reply or a gap over 10 minutes can trigger a playful hook with a 50% chance.
+  A short reply or a gap over 10 minutes can add an optional playful hook with a 50% chance.
+  The prompt asks capy to skip hooks for serious topics and conversation endings.
+  A small set of common goodbye, thanks and stop messages suppress hooks and command suggestions in code.
   The bot does not repeat a hook when it has the preceding turn's record.
   A long conversation alone does not trigger a hook.
   One question runs at a time.
   Waiting ones get a ⏳ reaction.
-  In a server, the reply shows the capy HP, mood, level name, wish, and favourite and worst gift.
+  In a server, the model gets capy HP, mood, level name, wish, and favourite and worst gift as untrusted context.
+  It can use these facts when they fit.
+  It does not have to mention them.
 
 - Spoken answers ([runtime and checks](docs/native-speech.md)): after each `?ask` answer and reply continuation, capy posts a separate native Discord voice message.
   The text card remains the transcript.
@@ -150,7 +158,8 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   A server has at most one faint each 6 hours, counted from the faint and kept in SQLite across restarts.
   A gift that rolls a faint makes capy sleep for 60 seconds.
   The channel sees a faint message that names the friend who gave the gift, and that friend gets 1 capy kill in this server.
-  While capy sleeps, `?ask`, `?givecapy` and `?play` show the latest dream (see Dreams) and change nothing, and capy does not beg.
+  While capy sleeps, `?givecapy` and `?play` show the latest dream (see Dreams) and change nothing, and capy does not beg.
+  `?ask` still answers the message, and `?ask dream` shows the dream.
   The next of those commands after 60 seconds wakes capy at once with full HP.
   The bot calculates this on read, including after a restart, without a wait for the 5-minute loop.
   The level and XP stay.
@@ -169,7 +178,8 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   Dream text goes through goosemarklint.
   When the model is down or its reply is bad, capy uses a fixed dream line.
   The latest dream of each server is in SQLite, so a restart does not make an extra dream.
-  While capy sleeps, `?ask` (also as a reply to a capyslop answer), `?givecapy` and `?play` reply with the latest dream and the minutes left.
+  While capy sleeps, `?ask dream`, `?givecapy` and `?play` reply with the latest dream and the minutes left.
+  Other `?ask` messages still receive a direct answer.
   The reply is one message that the bot edits 2 to 3 times, each 1 s, and the dream builds up.
   These replies make no model call.
   After capy wakes up, the bot does not show the dreams of that sleep.
@@ -239,6 +249,8 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   Commands and bot messages get no answer.
   Capy answers only when the model is free (it does not wait in the queue).
   The answer is one short cosy, deadpan sentence as a Discord reply.
+  Common clear stop and goodbye messages do not get an unsolicited reply.
+  If the model is unavailable, capy does not reply.
   It does not change HP or XP.
   The 15-minute wait is in memory and starts again after a restart.
 - `?play`: a random short game: fetch (type `fetch` in 8 s), a riddle (30 s), or guess the number from 1 to 10 (3 tries).

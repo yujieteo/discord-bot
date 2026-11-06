@@ -1,9 +1,11 @@
 from tests.engagement_replay import replay
 
-A_PROMPT = "Sometimes end by saying what you want next."
+A_PROMPT = (
+    "If it fits, add a small playful twist or a relevant callback. A reply may end."
+)
 B_PROMPT = (
-    "Only when it fits the conversation, occasionally suggest one existing "
-    "command: ?play, ?givecapy, or ?draw. Never pressure them."
+    "Only when it naturally fits, you may suggest one existing command: "
+    "?play, ?givecapy, or ?draw. Never pressure anyone."
 )
 
 

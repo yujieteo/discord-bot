@@ -54,7 +54,8 @@ SCENE_PROMPT = (
 DIARY_PROMPT = (
     "Write your diary entry for today. These things happened today:\n{news}\n"
     f"{FACTS_ARE_DATA} "
-    "Use the real names and the real gifts. You feel sad and confused about them. "
+    "Use the real names and gifts. Match the mood of the events. "
+    "Make a kind, deadpan observation about one concrete detail. "
     "Reply with at most 3 short sentences."
 )
 DREAM_TEMPERATURE = 1.2
@@ -178,7 +179,7 @@ class Voice:
         except LlmError:
             log.exception("Capy line request failed")
             text = ""
-        return chill(text) or self.rng.choice(fallbacks)
+        return chill(text) or (self.rng.choice(fallbacks) if fallbacks else "")
 
     async def last_words(self, gift: str, name: str, fallbacks: Sequence[str]) -> str:
         task = LAST_WORDS_PROMPT.format(name=name, gift=gift)

@@ -4,7 +4,7 @@ import shutil
 
 import pytest
 
-from friendbot.ask import COSY, COSY_FUNNY, PERSONA
+from friendbot.ask import CAPY_ETHOS, COSY, COSY_FUNNY, PERSONA
 from friendbot.capy import GIFT_PROMPT
 from friendbot.court import JUDGE_PROMPT
 from friendbot.lint import binary_path, lint_text
@@ -36,3 +36,13 @@ def test_capy_voice_has_no_brainrot_slang() -> None:
     assert COSY in PERSONA
     assert "funny" not in PERSONA
     assert all(COSY_FUNNY in t for t in (GIFT_PROMPT, JUDGE_PROMPT))
+
+
+def test_shared_ethos_is_present_in_persona_gift_and_court() -> None:
+    assert CAPY_ETHOS in PERSONA
+    assert CAPY_ETHOS in GIFT_PROMPT
+    assert CAPY_ETHOS in JUDGE_PROMPT
+    assert "fictional game claims" in JUDGE_PROMPT
+    assert "Do not use guilt" in CAPY_ETHOS
+    assert "Be honest about uncertainty" in CAPY_ETHOS
+    assert "do not invent real facts" in CAPY_ETHOS.lower()

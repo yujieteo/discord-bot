@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, cast, override
 from unittest.mock import AsyncMock, patch
 
 from friendbot import menus, messages, ui
-from friendbot.ask import Ask, LlmError
+from friendbot.ask import CAPY_ETHOS, Ask, LlmError
 from friendbot.aura import (
     MAX_TITLE,
     Aura,
@@ -31,6 +31,7 @@ class FakeAsk(Ask):
         super().__init__("http://127.0.0.1:1")
         self.replies = replies
         self.prompts: list[str] = []
+        self.systems: list[str] = []
 
     @override
     async def request(
@@ -40,6 +41,8 @@ class FakeAsk(Ask):
         temperature: float | None = None,
     ) -> str:
         self.prompts.append(chat[-1]["content"])
+        if chat[0]["role"] == "system":
+            self.systems.append(chat[0]["content"])
         del max_tokens, temperature
         reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
         if reply is None:
@@ -189,6 +192,8 @@ def test_every_score_grants_a_title_and_stores_it() -> None:
             )
         assert "Royal Auditor of Suspicious Ducks" in frames[-1]
         assert f"**{score}/10**" in frames[-1]
+        assert all(CAPY_ETHOS in system for system in ask.systems)
+        assert len(ask.systems) == len(ask.prompts)
         prompt = ask.prompts[-1]
         assert "gave a duck a receipt" in prompt
         assert "specific to a concrete detail" in prompt

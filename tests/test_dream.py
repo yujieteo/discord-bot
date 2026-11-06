@@ -4,6 +4,9 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast, override
+from unittest.mock import AsyncMock
+
+import pytest
 
 from friendbot import caprules, messages
 from friendbot.ask import Ask, LlmError
@@ -155,13 +158,13 @@ def test_awake_capy_shows_no_dream() -> None:
     assert not ctx.sent
 
 
-def test_ask_while_asleep_shows_the_dream_and_skips_the_model() -> None:
+def test_explicit_dream_request_while_asleep_skips_the_model() -> None:
     capy = fake_capy(killed_store(":memory:", int(time.time())), FakeAsk(None))
     ask = FakeAsk("Hello.")
     ask.dream = capy.reply_dream
     ctx = FakeContext()
     callback = cast("Any", Ask.ask.callback)
-    asyncio.run(callback(ask, as_ctx(ctx), text="hi"))
+    asyncio.run(callback(ask, as_ctx(ctx), text="dream"))
     assert not ask.prompts
     assert ctx.sent[-1].startswith("💤")
 
@@ -181,7 +184,22 @@ def test_approved_ask_speech_uses_final_dream_without_new_model_call() -> None:
     context = ctx
     ask.speak = speak
     ask.dream = capy.reply_ask_dream
-    asyncio.run(cast("Any", Ask.ask.callback)(ask, as_ctx(ctx), text="hi"))
+    asyncio.run(cast("Any", Ask.ask.callback)(ask, as_ctx(ctx), text="dream"))
     assert not ask.prompts
     assert spoken == [ctx.sent[-1]]
     assert len(ctx.sent) >= 3
+
+
+def test_serious_question_is_not_replaced_by_a_dream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ask = FakeAsk(None)
+    dream = AsyncMock(return_value=True)
+    answer = AsyncMock(return_value=("i am sorry to hear that.", None))
+    monkeypatch.setattr(ask, "dream", dream)
+    monkeypatch.setattr(ask, "answer", answer)
+    ctx = FakeContext()
+    asyncio.run(cast("Any", Ask.ask.callback)(ask, as_ctx(ctx), text="my dog died"))
+    dream.assert_not_awaited()
+    answer.assert_awaited_once()
+    assert ctx.sent == ["i am sorry to hear that."]
