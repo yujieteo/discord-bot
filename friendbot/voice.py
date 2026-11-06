@@ -15,6 +15,9 @@ MAX_LINE = 400
 MAX_WISH = 60
 MAX_CHAT = 300
 MAX_NEWS = 20
+CHAT_TURNS = 2
+RETRY_TURNS = 4
+MIN_LINE_LIMIT = 3
 ARTICLES = ("A", "An", "The")
 
 LINE_RETRY = (
@@ -111,7 +114,7 @@ class Voice:
             {"role": "system", "content": PERSONA},
             {"role": "user", "content": task},
         ]
-        assert len(chat) == 2, "chat has two turns"  # noqa: PLR2004
+        assert len(chat) == CHAT_TURNS, "chat has two turns"
         assert DIARY_TOKENS >= LINE_TOKENS, "diary budget is not smaller"
 
         async def once(turns: list[dict[str, str]]) -> str:
@@ -133,7 +136,7 @@ class Voice:
                 },
             ]
             assert line, "retry has a line"
-            assert len(again) == 4, "retry adds two turns"  # noqa: PLR2004
+            assert len(again) == RETRY_TURNS, "retry adds two turns"
             return await once(again) or None
 
         return await polish(line, retry)
@@ -183,7 +186,7 @@ class Voice:
         def clean(text: str) -> str:
             result = first_sentences(text, 3)
             assert len(result) <= MAX_LINE, "line stays short"
-            assert MAX_LINE >= 3, "line limit fits sentences"  # noqa: PLR2004
+            assert MAX_LINE >= MIN_LINE_LIMIT, "line limit fits sentences"
             return result
 
         return await self.line(task, fallbacks, clean=clean, tokens=DIARY_TOKENS)
@@ -202,7 +205,7 @@ class Voice:
         def clean(text: str) -> str:
             result = first_sentences(text, 3)
             assert len(result) <= MAX_LINE, "line stays short"
-            assert MAX_LINE >= 3, "line limit fits sentences"  # noqa: PLR2004
+            assert MAX_LINE >= MIN_LINE_LIMIT, "line limit fits sentences"
             return result
 
         return await self.line(

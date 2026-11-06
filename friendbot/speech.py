@@ -22,6 +22,8 @@ log = logging.getLogger(__name__)
 MAX_PENDING = 4
 HISTORY = 1024
 MAX_WAVEFORM = 256
+MAX_USER_ID_DIGITS = 20
+VOICE_MESSAGE_FLAG = 8192
 
 
 @dataclass(frozen=True)
@@ -93,7 +95,7 @@ def names_in(ctx: commands.Context[commands.Bot]) -> dict[str, str]:
         names.update({str(channel.id): channel.name for channel in ctx.guild.channels})
         names.update({str(user.id): user.display_name for user in ctx.guild.members})
     assert all(key.isdecimal() for key in names), "keys are ids"
-    assert all(len(key) <= 20 for key in names), "ids are short"  # noqa: PLR2004
+    assert all(len(key) <= MAX_USER_ID_DIGITS for key in names), "ids are short"
     return names
 
 
@@ -129,7 +131,7 @@ def voice_payload(clip: Clip, nonce: int) -> dict[str, object]:
         msg = "Invalid speech audio metadata"
         raise ValueError(msg)
     payload: dict[str, object] = {
-        "flags": 8192,
+        "flags": VOICE_MESSAGE_FLAG,
         "nonce": str(nonce),
         "enforce_nonce": True,
         "allowed_mentions": {"parse": []},
@@ -142,7 +144,7 @@ def voice_payload(clip: Clip, nonce: int) -> dict[str, object]:
             }
         ],
     }
-    assert payload["flags"] == 8192, "payload is a voice message"  # noqa: PLR2004
+    assert payload["flags"] == VOICE_MESSAGE_FLAG, "payload is a voice message"
     assert len(clip.waveform) <= MAX_WAVEFORM, "waveform fits"
     return payload
 

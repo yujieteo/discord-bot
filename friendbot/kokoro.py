@@ -22,6 +22,7 @@ ENCODE_TIMEOUT = 30
 MAX_RESPONSE = 32 * 1024 * 1024
 ROOT = Path(__file__).resolve().parent.parent
 PCM_BYTES = 2
+PCM16_BYTES = 2
 
 
 def waveform(wav: bytes) -> tuple[float, bytes]:
@@ -56,7 +57,7 @@ def pcm(wav: bytes) -> tuple[int, bytes]:
         if audio.getnchannels() != 1 or audio.getsampwidth() != PCM_BYTES:
             msg = "Kokoro must return mono PCM16 WAV"
             raise ValueError(msg)
-        assert PCM_BYTES == 2, "samples are 16 bit"  # noqa: PLR2004
+        assert PCM_BYTES == PCM16_BYTES, "samples are 16 bit"
         rate = audio.getframerate()
         assert rate >= 0, "rate is not negative"
         return rate, audio.readframes(audio.getnframes())

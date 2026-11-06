@@ -31,6 +31,7 @@ TITLE_TOKENS = 60
 BOARD_SIZE = 5
 REVEAL_SECONDS = 0.8
 REVEAL_STEPS = 4
+MIN_REVEAL_FRAMES = 2
 NORMAL = NormalDist()
 NUMBER = re.compile(r"\d+")
 
@@ -113,7 +114,7 @@ def build_frames(name: str, score: int, line: str, title: str | None) -> list[st
     assert 0 <= score <= MAX_AURA, "score in range"
     frames = [messages.aura_meter(name, n) for n in reveal_levels(score)]
     frames.append(messages.aura_result(name, score, line, title))
-    assert len(frames) >= 2, "meter frames and result"  # noqa: PLR2004
+    assert len(frames) >= MIN_REVEAL_FRAMES, "meter frames and result"
     return frames
 
 

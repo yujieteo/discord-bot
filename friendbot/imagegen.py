@@ -6,6 +6,7 @@ import logging
 import os
 import random
 import re
+import secrets
 import shlex
 from pathlib import Path
 from typing import Any, Protocol, override
@@ -28,6 +29,7 @@ MAX_PROMPT = 200
 MAX_QUEUE = 4
 START_TIMEOUT = 120
 DRAW_TIMEOUT = 120
+HTTP_OK = 200
 POLL_SECONDS = 0.5
 FILENAME = "capy-drawing.png"
 WAIT_EMOJI = "\N{HOURGLASS WITH FLOWING SAND}"
@@ -204,7 +206,7 @@ class StableDiffusion:
         assert POLL_SECONDS > 0, "poll interval is positive"
         try:
             async with self.client().get(f"{sd_url()}/") as resp:
-                return resp.status == 200  # noqa: PLR2004
+                return resp.status == HTTP_OK
         except (aiohttp.ClientError, TimeoutError):
             return False
 
@@ -250,7 +252,7 @@ class StableDiffusion:
             async with self.client().post(
                 f"{sd_url()}/sdapi/v1/txt2img", json=payload
             ) as resp:
-                if resp.status != 200:  # noqa: PLR2004
+                if resp.status != HTTP_OK:
                     msg = f"Image worker returned HTTP {resp.status}"
                     raise ImageError(msg)
                 data: Any = await resp.json()
@@ -293,7 +295,7 @@ class Draw(commands.Cog):
     ) -> None:
         super().__init__()
         self.painter: Painter = painter or StableDiffusion()
-        self.rng = rng or random.Random()  # noqa: S311
+        self.rng = rng or secrets.SystemRandom()
         self.lock = asyncio.Lock()
         self.queued = 0
         assert MAX_QUEUE > 0, "queue limit is positive"

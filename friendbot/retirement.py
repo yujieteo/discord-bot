@@ -9,25 +9,26 @@ import tempfile
 import time
 from pathlib import Path
 
-RETIRED = (
-    "wallets",
-    "market_stocks",
-    "market_history",
-    "market_ticks",
-    "market_events",
-    "market_shares",
-    "market_buys",
-    "market_shorts",
-    "market_channels",
-    "ipos",
-    "ipo_bids",
-    "bets",
-    "predict_markets",
-    "predict_positions",
-    "predict_evidence",
-    "records",
-    "rivalries",
-)
+RETIRED_COUNT_SQL = {
+    "wallets": 'SELECT COUNT(*) FROM "wallets"',
+    "market_stocks": 'SELECT COUNT(*) FROM "market_stocks"',
+    "market_history": 'SELECT COUNT(*) FROM "market_history"',
+    "market_ticks": 'SELECT COUNT(*) FROM "market_ticks"',
+    "market_events": 'SELECT COUNT(*) FROM "market_events"',
+    "market_shares": 'SELECT COUNT(*) FROM "market_shares"',
+    "market_buys": 'SELECT COUNT(*) FROM "market_buys"',
+    "market_shorts": 'SELECT COUNT(*) FROM "market_shorts"',
+    "market_channels": 'SELECT COUNT(*) FROM "market_channels"',
+    "ipos": 'SELECT COUNT(*) FROM "ipos"',
+    "ipo_bids": 'SELECT COUNT(*) FROM "ipo_bids"',
+    "bets": 'SELECT COUNT(*) FROM "bets"',
+    "predict_markets": 'SELECT COUNT(*) FROM "predict_markets"',
+    "predict_positions": 'SELECT COUNT(*) FROM "predict_positions"',
+    "predict_evidence": 'SELECT COUNT(*) FROM "predict_evidence"',
+    "records": 'SELECT COUNT(*) FROM "records"',
+    "rivalries": 'SELECT COUNT(*) FROM "rivalries"',
+}
+RETIRED = tuple(RETIRED_COUNT_SQL)
 RETENTION = 7 * 24 * 60 * 60
 METADATA = "economy_retirement"
 BACKUP = "verified.sqlite3"
@@ -77,7 +78,7 @@ def inspect(db: sqlite3.Connection) -> dict[str, int | float]:
     found = tables(db).intersection(RETIRED)
     result: dict[str, int | float] = {}
     for table in sorted(found):
-        result[table] = int(db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])  # noqa: S608
+        result[table] = int(db.execute(RETIRED_COUNT_SQL[table]).fetchone()[0])
     if "wallets" in found:
         result["cash"] = float(
             db.execute("SELECT COALESCE(SUM(cash), 0) FROM wallets").fetchone()[0]

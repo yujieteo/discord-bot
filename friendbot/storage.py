@@ -596,11 +596,17 @@ class Store:
         return events
 
     def capy_extreme_gift(self, guild: int, *, best: bool) -> CapyEvent | None:
-        order = "DESC" if best else "ASC"
-        assert order in ("DESC", "ASC"), "order is a sort keyword"
+        best_query = (
+            "SELECT user_id, kind, text, hp FROM capy_log"
+            " WHERE guild_id = ? AND kind = 'gift' ORDER BY hp DESC, id LIMIT 1"
+        )
+        worst_query = (
+            "SELECT user_id, kind, text, hp FROM capy_log"
+            " WHERE guild_id = ? AND kind = 'gift' ORDER BY hp ASC, id LIMIT 1"
+        )
+        assert best_query != worst_query, "extremes use distinct orderings"
         row = self.db.execute(
-            "SELECT user_id, kind, text, hp FROM capy_log"  # noqa: S608
-            f" WHERE guild_id = ? AND kind = 'gift' ORDER BY hp {order}, id LIMIT 1",
+            best_query if best else worst_query,
             (guild,),
         ).fetchone()
         assert row is None or len(row) >= 1, "columns selected"

@@ -41,9 +41,14 @@ def existing_database(path: Path) -> None:
         db.executescript(FIXTURE.read_text()).close()
 
 
-def retained(db: sqlite3.Connection) -> dict[str, list[Any]]:
-    names = tables(db) - set(RETIRED) - {"sqlite_sequence", "economy_retirement"}
-    return {name: db.execute(f'SELECT * FROM "{name}"').fetchall() for name in names}  # noqa: S608
+def retained(db: sqlite3.Connection) -> list[str]:
+    with sqlite3.connect(":memory:") as copy:
+        db.backup(copy)
+        for name in (*RETIRED, "economy_retirement"):
+            quoted = '"' + name.replace('"', '""') + '"'
+            query = "DROP TABLE IF EXISTS " + quoted
+            copy.execute(query).close()
+        return list(copy.iterdump())
 
 
 @pytest.mark.parametrize("journal", ["delete", "wal"])

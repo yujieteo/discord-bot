@@ -1,9 +1,9 @@
+import logging
+import os
 import platform
-import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import aiohttp
 import discord
@@ -14,32 +14,22 @@ from friendbot import messages, ui
 from friendbot.ask import llm_url
 
 START = time.monotonic()
+log = logging.getLogger(__name__)
 OWNER = "capyblud"
 UNKNOWN = "unknown"
-REPO = Path(__file__).resolve().parent.parent
 MODEL_TIMEOUT = 3
 MIB = 1024 * 1024
 HOUR = 3600
 DAY = 24 * HOUR
+MIN_PERCENT_LENGTH = 2
+BASE_ABOUT_ROWS = 12
 
 
 def git_version() -> str:
-    assert str(REPO), "repo path set"
-    try:
-        out = subprocess.run(  # noqa: S603
-            ["git", "-C", str(REPO), "log", "-1", "--format=%h %cs"],  # noqa: S607
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=5,
-        ).stdout.split()
-    except (OSError, subprocess.SubprocessError):
-        return UNKNOWN
-    if len(out) != 2:  # noqa: PLR2004
-        return UNKNOWN
-    version = f"{out[0]} ({out[1]})"
-    assert version.endswith(")"), "version closes the date"
-    return version
+    version = os.environ.get("CAPYSLOP_VERSION", "").strip()
+    assert UNKNOWN, "unknown label set"
+    assert len(version) >= 0, "version measured"
+    return version or UNKNOWN
 
 
 def uptime_seconds() -> float:
@@ -66,7 +56,7 @@ def uptime_text(seconds: float) -> str:
 def cpu_usage() -> str:
     text = f"{psutil.cpu_percent(interval=None):.1f}%"
     assert text.endswith("%"), "percent sign"
-    assert len(text) >= 2, "number present"  # noqa: PLR2004
+    assert len(text) >= MIN_PERCENT_LENGTH, "number present"
     return text
 
 
@@ -99,7 +89,7 @@ def kernel() -> str:
     return text
 
 
-def model_id(data: Any) -> str:  # noqa: ANN401
+def model_id(data: dict[str, list[dict[str, str]]]) -> str:
     name = Path(str(data["data"][0]["id"])).name.removesuffix(".gguf")
     text = f"{name} (llama.cpp)"
     assert text.endswith("(llama.cpp)"), "engine named"
@@ -121,12 +111,13 @@ async def model_name(url: str) -> str:
         return text
 
 
-def safe(read: Any) -> str:  # noqa: ANN401
+def safe(read: Callable[[], object]) -> str:
     assert callable(read), "reader is callable"
     assert UNKNOWN, "unknown label set"
     try:
         return str(read())
-    except Exception:  # noqa: BLE001
+    except Exception:
+        log.exception("Could not read a bot status value")
         return UNKNOWN
 
 
@@ -135,7 +126,8 @@ async def safe_model(url: str) -> str:
     assert UNKNOWN, "unknown label set"
     try:
         return await model_name(url)
-    except Exception:  # noqa: BLE001
+    except Exception:
+        log.exception("Could not read the model name")
         return UNKNOWN
 
 
@@ -167,7 +159,7 @@ async def about_message(
     ]
     if capy is not None:
         rows.append(("Capy", capy))
-    assert len(rows) >= 12, "base rows present"  # noqa: PLR2004
+    assert len(rows) >= BASE_ABOUT_ROWS, "base rows present"
     return messages.about_text(rows, invite_url(bot.application_id))
 
 

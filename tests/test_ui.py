@@ -12,7 +12,9 @@ from friendbot.lint import lint_text
 from tests.test_limits import OTHER, loaded_bot
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Callable, Coroutine
+
+    from discord.types.components import ContainerComponent
 
 
 class Response:
@@ -61,7 +63,7 @@ def interaction(
     return cast("discord.Interaction", found), response
 
 
-def run[T](make: "Callable[[], Awaitable[T]]") -> T:
+def run[T](make: "Callable[[], Coroutine[Any, Any, T]]") -> T:
     return asyncio.run(make())
 
 
@@ -140,7 +142,7 @@ def test_components_do_nothing_in_a_blocked_channel(
         assert not await view.interaction_check(found)
         for item in controls(view):
             if isinstance(item, ui.PickMenu):
-                item._values = ["0"]  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+                monkeypatch.setattr(item, "_values", ["0"])
             _ = await item.callback(found)
         await ui.Form(menus.GIVE).on_submit(found)
         return response
@@ -200,7 +202,7 @@ def test_a_form_adds_its_fields_to_the_command(
         await button.callback(found)
         form = cast("ui.Form", response.calls[0][1])
         for text, value in zip(form.inputs, (" a big watermelon ",), strict=True):
-            text._value = value  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+            monkeypatch.setattr(text, "_value", value)
         await form.on_submit(found)
         return response
 
@@ -233,7 +235,7 @@ def test_ask_reads_the_text_of_a_card() -> None:
 
     view = run(make)
     parts = [
-        discord.components._component_factory(c)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+        discord.Container(cast("ContainerComponent", c), None)
         for c in view.to_components()
     ]
     parsed = cast("discord.Message", SimpleNamespace(content="", components=parts))

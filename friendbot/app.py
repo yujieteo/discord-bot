@@ -1,5 +1,5 @@
 import os
-import random
+import secrets
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, override
@@ -74,7 +74,7 @@ class FriendBot(commands.Bot):
 
     @override
     async def setup_hook(self) -> None:
-        rng = random.Random()  # noqa: S311
+        rng = secrets.SystemRandom()
         await self.add_cog(Awards(self.store))
         ask = Ask(speech=Speech(Kokoro()), store=self.store, rng=rng)
         await self.add_cog(ask)

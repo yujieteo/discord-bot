@@ -1,6 +1,5 @@
 import asyncio
 import platform
-import subprocess
 from types import SimpleNamespace
 from typing import cast
 
@@ -81,18 +80,16 @@ def test_os_name_reads_pretty_name(monkeypatch: pytest.MonkeyPatch) -> None:
     assert about.os_name() == "NixOS 26.05"
 
 
-def test_git_version_without_git(monkeypatch: pytest.MonkeyPatch) -> None:
-    def no_git(*_: object, **__: object) -> None:
-        raise FileNotFoundError
-
-    monkeypatch.setattr(subprocess, "run", no_git)
+def test_git_version_without_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CAPYSLOP_VERSION", raising=False)
+    assert about.git_version() == "unknown"
+    monkeypatch.setenv("CAPYSLOP_VERSION", "  ")
     assert about.git_version() == "unknown"
 
 
-def test_git_version_format() -> None:
-    commit, day = about.git_version().split()
-    assert len(commit) >= 7
-    assert day.startswith("(")
+def test_git_version_from_launcher(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CAPYSLOP_VERSION", "abc1234 (2024-01-01)")
+    assert about.git_version() == "abc1234 (2024-01-01)"
 
 
 def test_model_name_from_server() -> None:

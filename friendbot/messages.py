@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from typing import TypedDict, Unpack
 
 DISCORD_LIMIT = 2000
 PICK_OTHER = "Pick another friend. Do not pick yourself or a bot."
@@ -464,21 +465,34 @@ def gift_item(name: str, gift: str, hp: int) -> str:
     return text
 
 
-def capy_board(  # noqa: PLR0913
-    *,
-    name: str,
-    number: int,
-    hp: int,
-    max_hp: int,
-    xp: str,
-    mood: str,
-    wish: str,
-    best: str,
-    worst: str,
-    top: list[str],
-    killers: list[str],
-    asleep: int | None,
-) -> str:
+class CapyBoard(TypedDict):
+    name: str
+    number: int
+    hp: int
+    max_hp: int
+    xp: str
+    mood: str
+    wish: str
+    best: str
+    worst: str
+    top: list[str]
+    killers: list[str]
+    asleep: int | None
+
+
+def capy_board(**board: Unpack[CapyBoard]) -> str:
+    name = board["name"]
+    number = board["number"]
+    hp = board["hp"]
+    max_hp = board["max_hp"]
+    xp = board["xp"]
+    mood = board["mood"]
+    wish = board["wish"]
+    best = board["best"]
+    worst = board["worst"]
+    top = board["top"]
+    killers = board["killers"]
+    asleep = board["asleep"]
     lines = [f"## 🦫 {name}", f"❤️ {hp_bar(hp, max_hp)} {hp}/{max_hp} HP"]
     if asleep is not None:
         lines.append(capy_asleep(asleep))

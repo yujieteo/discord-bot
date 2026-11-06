@@ -24,6 +24,7 @@ MAX_DEFENCE = 300
 MAX_SENTENCES = 2
 JUDGE_TOKENS = 250
 MAX_EXPLANATION = 400
+JUDGE_MESSAGE_COUNT = 2
 
 JUDGE_PROMPT = (
     "You are capyslop, a calm, cosy capybara judge in a fun Discord court. "
@@ -121,7 +122,7 @@ def build_judge_messages(claim: str, defence: str) -> list[dict[str, str]]:
         {"role": "user", "content": f"CLAIM: {claim}\nDEFENCE: {defence}"},
     ]
     assert chat[0]["content"] == JUDGE_PROMPT, "system prompt first"
-    assert len(chat) == 2, "system and user turns"  # noqa: PLR2004
+    assert len(chat) == JUDGE_MESSAGE_COUNT, "system and user turns"
     return chat
 
 
@@ -138,7 +139,7 @@ class Court(commands.Cog):
     async def judge(self, claim: str, defence: str) -> Judgement | None:
         assert JUDGE_TOKENS > 0, "judge tokens positive"
         chat = build_judge_messages(claim, defence)
-        assert len(chat) == 2, "chat built"  # noqa: PLR2004
+        assert len(chat) == JUDGE_MESSAGE_COUNT, "chat built"
         async with self.ask.lock:
             for _ in range(2):
                 try:

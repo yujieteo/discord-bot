@@ -19,11 +19,11 @@
     "goosemarklint": {
       "flake": false,
       "locked": {
-        "lastModified": 1793752955,
-        "narHash": "sha256-yWFn+YlWjHl5ZsfJCvdC4W1EPF/dFYKA4pk4lPgoPUM=",
+        "lastModified": 1793923958,
+        "narHash": "sha256-2pLnyZDfSyOjD5uiiY+UdOhePUPEBJvjbqlAQlhnqso=",
         "owner": "yujieteo",
         "repo": "goosemarklint",
-        "rev": "088e04ee52ce83772e7fcb4212f7d5006061cd03",
+        "rev": "803793d42e1877416b17b0afc31887ba940a6114",
         "type": "github"
       },
       "original": {
