@@ -305,8 +305,10 @@ def test_status_prompt_reflects_state() -> None:
     assert messages.WISHES[0] in text
     assert '"a melon"' in text
     assert '"a rock"' in text
-    system = build_messages([(False, "hi")], text)[0]["content"]
-    assert system.endswith(text)
+    prompts = build_messages([(False, "hi")], text)
+    assert text not in prompts[0]["content"]
+    assert "very hungry" in prompts[1]["content"]
+    assert "Complain" not in prompts[1]["content"]
 
 
 def test_games() -> None:

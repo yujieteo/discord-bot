@@ -12,7 +12,15 @@ import discord
 from discord.ext import commands, tasks
 
 from friendbot import menus, messages, ui
-from friendbot.ask import COSY_FUNNY, DISCORD_STYLE, Ask, LlmError, chill, continuation
+from friendbot.ask import (
+    CAPY_ETHOS,
+    COSY_FUNNY,
+    DISCORD_STYLE,
+    Ask,
+    LlmError,
+    chill,
+    continuation,
+)
 from friendbot.capgames import Step, pick_game
 from friendbot.caprules import (
     COMBO_MULTIPLIERS,
@@ -37,6 +45,7 @@ from friendbot.caprules import (
     scale,
 )
 from friendbot.court import THINK_PATTERN, cut_explanation, split_sentences
+from friendbot.engagement import is_closing
 from friendbot.frames import Sleep, play_frames
 from friendbot.limits import can_post
 from friendbot.lint import Report, describe, polish
@@ -82,7 +91,7 @@ GIFT_PROMPT = (
     "Write a short reaction to the gift. Name one distinctive detail and give "
     "it one absurd, concrete, deadpan consequence. "
     "Do not invent facts about the giver. "
-    f"{COSY_FUNNY} "
+    f"{COSY_FUNNY} {CAPY_ETHOS} "
     "Never be rude or angry. "
     "Keep it safe for work. "
     f"{DISCORD_STYLE} "
@@ -254,18 +263,16 @@ def status_prompt(snap: Snapshot, friend: Friend | None = None) -> str:
     lines = [
         f"Your status now: you are {snap.name}, level {snap.level}.",
         f"You have {snap.hp} of {snap.max_hp} HP. Your mood is {snap.mood}.",
-        f"Let the {snap.mood} mood show in every reply.",
-        f"You wish for {snap.wish}. Sometimes ask friends for it with ?givecapy.",
+        f"Your current wish is {snap.wish}.",
     ]
     if snap.wake is not None:
-        lines.append("You fainted and you are asleep. Talk in your sleep.")
+        lines.append("You fainted and you are asleep.")
     elif snap.hp < scale(HUNGRY_HP, snap.level):
-        lines.append("You are very hungry and weak. Complain about it.")
+        lines.append("You are very hungry and weak.")
     if snap.best:
         lines.append(f'Your favourite gift so far: "{snap.best.text}".')
     if snap.worst and snap.worst != snap.best:
         lines.append(f'Your worst gift so far: "{snap.worst.text}".')
-    lines.append("Mention these gifts only sometimes.")
     if friend is not None:
         lines.extend(friend_lines(friend))
     assert len(lines) > 1, "status has its base lines"
@@ -580,6 +587,8 @@ class Capy(commands.Cog):
         text = message.content.strip()
         if guild is None or message.author.bot or not text or text.startswith("?"):
             return
+        if is_closing(text):
+            return
         if not can_post(message.channel):
             return
         if await continuation(message, self.bot.user):
@@ -590,7 +599,9 @@ class Capy(commands.Cog):
             return
         self.chats[guild.id] = now
         name = message.author.display_name
-        line = await self.voice.chat(name, text, messages.CHAT_LINES)
+        line = await self.voice.chat(name, text, ())
+        if not line:
+            return
         try:
             _ = await message.reply(
                 view=ui.card(messages.chat_reply(line), ui.CAPY),

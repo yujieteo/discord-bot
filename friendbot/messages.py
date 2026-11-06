@@ -10,9 +10,7 @@ ASLEEP_JUDGE = "💤 The judge is asleep. The court dismisses the case."
 FALLBACK_TEXT = (
     "the judge fell asleep in the hot spring. no proof reached the water, so guilty."
 )
-ASLEEP_REPLY = (
-    "💤 capy is asleep in the hot spring with an orange on its head. try later."
-)
+ASLEEP_REPLY = "capy cannot answer right now. please try again later."
 EMPTY_REPLY = "*waits in the warm grass.* capy hears only the wind. ask something?"
 SPEECH_BUSY = "Speech is busy. Your text reply is above."
 SPEECH_PERMISSION = "I cannot send a voice message here. Your text reply is above."
@@ -85,7 +83,7 @@ DIARY_LINES = (
 )
 CHAT_LINES = (
     "*sinks lower into the hot spring.* capy heard that.",
-    "capy agrees. capy does not know why. the orange on its head also agrees.",
+    "capy heard that. the orange remains on duty.",
     "capy will think about this in the bath. for a long time. maybe forever.",
 )
 DREAM_START = "…"
@@ -136,14 +134,11 @@ TITLE_WORDS = (
 MUSEUM_EMPTY = "The museum has no gifts yet."
 BEGS = (
     "capy is hungry. capy now looks at the grass in a new way.",
-    "*stares at you from the hot spring.* capy is not asking for food. capy is asking.",
-    "capy is weak. the orange on its head looks tasty now.",
+    "*checks the menu.* the menu is one leaf.",
+    "capy has appointed the orange head chef. the orange has no comment.",
     "capy looks at the empty bowl. the bowl looks back. neither of them has food.",
-    "capy is too hungry to swim. capy floats. it is the same, but sadder.",
-    (
-        "capy sits in the warm grass and waits for a gift. capy is patient."
-        " capy is also starving."
-    ),
+    "capy floats past the kitchen. the kitchen is a rock.",
+    ("capy has set the table. the table is one leaf. the leaf has a reservation."),
 )
 EXECUTIONS = (
     "the court trebuchet launches {name} into a giant pudding. splat. this is fiction.",
@@ -603,6 +598,7 @@ BOT_DESCRIPTION = "Capyslop. Gifts, games and free comedy court."
 
 def _samples_1() -> dict[str, str]:
     samples = {
+        "ask_offline": ASLEEP_REPLY,
         "combo_invite": COMBO_INVITE,
         "scene_invite": SCENE_INVITE,
         "scene_board": scene_board(

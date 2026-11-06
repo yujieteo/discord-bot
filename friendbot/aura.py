@@ -10,7 +10,7 @@ import discord
 from discord.ext import commands
 
 from friendbot import menus, messages, ui
-from friendbot.ask import Ask, LlmError
+from friendbot.ask import CAPY_ETHOS, Ask, LlmError
 from friendbot.court import THINK_PATTERN
 from friendbot.frames import Sleep, play_frames
 from friendbot.storage import AuraTitle, Store
@@ -147,8 +147,12 @@ class Aura(commands.Cog):
 
     async def plain(self, task: str, tokens: int) -> str:
         assert tokens > 0, "tokens positive"
-        chat = [{"role": "user", "content": task}]
-        assert len(chat) == 1, "single turn"
+        chat = [
+            {"role": "system", "content": CAPY_ETHOS},
+            {"role": "user", "content": task},
+        ]
+        assert chat[0]["role"] == "system", "ethos is in the system role"
+        assert chat[-1]["role"] == "user", "task is in the user role"
         try:
             async with self.ask.lock:
                 return await self.ask.request(chat, tokens)
