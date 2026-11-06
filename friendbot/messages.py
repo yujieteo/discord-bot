@@ -25,6 +25,7 @@ BAD_ARGUMENT = "Check the command. Mention a friend like @Alex or give a number.
 UNREADABLE = "I could not read that command."
 NONE_YET = "none yet"
 CAPY_GIFT_USAGE = "🎁 Use `?givecapy <gift>`. Example: `?givecapy a big watermelon`."
+COMBO_INVITE = "🤝 Another friend can build the combo within 2 minutes."
 CAPY_PLAY_BUSY = "🎲 You already play with capy. Finish that game first."
 JUDGE_ASLEEP = (
     "capy is half asleep in the warm water and accepts {gift} with both paws.",
@@ -594,6 +595,7 @@ BOT_DESCRIPTION = "Capyslop. Gifts, games and free comedy court."
 
 def _samples_1() -> dict[str, str]:
     samples = {
+        "combo_invite": COMBO_INVITE,
         "gift_length": gift_length(100),
         "gift_result": gift_result("Nom nom. A melon! Splish.", 23, 123, 300, 7),
         "gift_bad": gift_result("Capy does not eat rocks.", -7, 93, 300, 0),

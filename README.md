@@ -160,7 +160,8 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
 - Dreams: while capy sleeps after a faint, capy dreams.
   The dream comes at the faint.
   A dream is 1 to 3 outrageous and absurd sentences from the model at temperature 1.2.
-  The facts are the gifts of that day with their givers and up to 3 random museum gifts.
+  The facts are events from that server on that day and up to 3 random museum gifts.
+  The prompt asks capy to turn one or two group events into a dream and keep the people and gifts recognizable.
   They also include the friend who made capy faint.
   Dream text goes through goosemarklint.
   When the model is down or its reply is bad, capy uses a fixed dream line.
@@ -181,6 +182,7 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   A loss never takes capy below 1 HP.
   Each gift also gives XP equal to its score (0 to 10), even when it loses HP.
   The reply shows the reaction first and the HP, level and XP lines after it.
+  A normal gift reply offers Give, Wish and Museum buttons and invites another friend to continue the combo.
   When the model is down or the bot cannot read its reply twice, the score is 5.
   The reaction is one fixed line that names the gift.
 - Combo: in each server, a gift from a different friend within 2 minutes of the last gift moves the combo one step.
@@ -207,8 +209,9 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   Gifts from before this feature have no stored score and are not in the museum.
 - `?wants`: the current wish of capy.
   A gift that matches the wish gets the bonus.
-  Then the model makes the next wish from the previous wish.
-  The new wish is one thing that is more specific and more impossible, for example "a spoon that remembers me".
+  Then the model makes the next wish using that member’s previous gift in this server, or their current gift if there is no previous gift.
+  The wish includes their display name as inspiration, for example "a spoon that remembers the sea inspired by Sam".
+  The gift prompt tells the judge that any friend can fulfil it and that the name is only inspiration.
   A wish has at most 60 characters.
   When the model is down, or its wish is too long or the same, capy picks a different wish from the fixed list.
 - Diary: once each day in each server, capy posts one diary entry of at most 3 sentences in the channel of the last gift.

@@ -595,6 +595,18 @@ class Store:
         assert [e.user_id for e in events] == [int(r[0]) for r in rows], "order kept"
         return events
 
+    def capy_last_gift(self, guild: int, user: int) -> str | None:
+        row = self.db.execute(
+            "SELECT text FROM capy_log"
+            " WHERE guild_id = ? AND user_id = ? AND kind = 'gift'"
+            " ORDER BY id DESC LIMIT 1",
+            (guild, user),
+        ).fetchone()
+        assert row is None or len(row) == 1, "one gift column selected"
+        gift = None if row is None else str(row[0])
+        assert gift is None or isinstance(gift, str), "gift is text"
+        return gift
+
     def capy_extreme_gift(self, guild: int, *, best: bool) -> CapyEvent | None:
         best_query = (
             "SELECT user_id, kind, text, hp FROM capy_log"

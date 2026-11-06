@@ -1,12 +1,26 @@
 from pathlib import Path
 
-from friendbot.storage import Store
+from friendbot.storage import CapyEvent, Store
 
 
 def test_creates_database_file(tmp_path: Path) -> None:
     path = tmp_path / "nested" / "bot.db"
     _ = Store(path)
     assert path.exists()
+
+
+def test_last_gift_is_scoped_to_member_and_server() -> None:
+    store = Store(":memory:")
+    for guild in (1, 2):
+        _ = store.capy_state(guild, 0)
+    _ = store.capy_event(1, CapyEvent(7, "gift", "a boat", 1), 1)
+    _ = store.capy_event(1, CapyEvent(8, "gift", "a melon", 1), 2)
+    _ = store.capy_event(2, CapyEvent(7, "gift", "a secret", 1), 3)
+    _ = store.capy_event(1, CapyEvent(7, "play", "fetch", 1), 4)
+    assert store.capy_last_gift(1, 7) == "a boat"
+    assert store.capy_last_gift(1, 8) == "a melon"
+    assert store.capy_last_gift(2, 7) == "a secret"
+    assert store.capy_last_gift(1, 9) is None
 
 
 def test_award_saved_with_details() -> None:

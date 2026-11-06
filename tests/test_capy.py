@@ -3,13 +3,16 @@ import random
 import sqlite3
 import statistics
 import time
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, cast, override
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast, override
+from unittest.mock import AsyncMock
 
 import pytest
 
-from friendbot import caprules, messages
+from friendbot import caprules, menus, messages
 from friendbot import capy as capy_module
 from friendbot.ask import Ask, LlmError, build_messages
 from friendbot.capgames import Fetch, Guess, Riddle, pick_game
@@ -477,3 +480,64 @@ def test_gift_reply_is_one_reaction_first_message_with_combo(
     asyncio.run(capy_module.play_frames(frames, record, record, no_sleep))
     assert sent == frames
     assert capy.store.capy_combo(1).step == 0
+
+
+def test_gift_card_uses_member_history_and_offers_next_actions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    capy = stub_capy([])
+    now = int(time.time())
+    _ = capy.store.capy_event(1, CapyEvent(7, "gift", "a tiny boat", 1, 5), now)
+    _ = capy.store.capy_event(2, CapyEvent(7, "gift", "another server", 1, 5), now)
+    wish = AsyncMock(return_value="a boat inspired by Sam")
+    reply = AsyncMock()
+    monkeypatch.setattr(capy.voice, "next_wish", wish)
+    monkeypatch.setattr(capy, "reply_dream", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        capy,
+        "judge",
+        AsyncMock(
+            return_value=GiftJudgement(5, food=False, wish=True, reaction="Boat.")
+        ),
+    )
+    monkeypatch.setattr(capy, "reply_frames", reply)
+
+    def gain(*_: object, **__: object) -> int:
+        return 20
+
+    monkeypatch.setattr(capy_module, "gift_hp", gain)
+
+    @asynccontextmanager
+    async def typing() -> AsyncGenerator[None]:
+        yield
+
+    ctx = SimpleNamespace(
+        guild=SimpleNamespace(id=1),
+        author=SimpleNamespace(id=7, display_name="Sam"),
+        channel=SimpleNamespace(id=10),
+        typing=typing,
+    )
+    asyncio.run(cast("Any", Capy.givecapy.callback)(capy, ctx, gift="a melon"))
+    assert wish.await_args is not None
+    assert reply.await_args is not None
+    assert wish.await_args.kwargs == {"name": "Sam", "gift": "a tiny boat"}
+    assert reply.await_args.args[3] == [menus.GIVE, menus.WANTS, menus.MUSEUM]
+    assert messages.COMBO_INVITE in reply.await_args.args[1][0]
+
+
+def test_faint_does_not_invite_a_combo(monkeypatch: pytest.MonkeyPatch) -> None:
+    capy = stub_capy([])
+
+    def loss(*_: object, **__: object) -> int:
+        return -20
+
+    def faint(*_: object, **__: object) -> bool:
+        return True
+
+    monkeypatch.setattr(capy_module, "gift_hp", loss)
+    monkeypatch.setattr(capy_module, "faint_rolled", faint)
+    result = capy.apply_gift(
+        1, 7, "a rock", GiftJudgement(1, food=False, wish=False, reaction="Rock.")
+    )
+    assert result.fainted
+    assert messages.COMBO_INVITE not in " ".join(result.frames)
