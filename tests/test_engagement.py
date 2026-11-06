@@ -22,10 +22,10 @@ from friendbot.engagement import (
 from friendbot.storage import CapyEvent, Store
 
 
-def test_fade_rule_flags_each_sign() -> None:
+def test_fade_rule_uses_short_replies_and_long_gaps() -> None:
     assert fading(depth=1, words=3, gap=5)
     assert fading(depth=1, words=12, gap=601)
-    assert fading(depth=4, words=12, gap=5)
+    assert not fading(depth=4, words=12, gap=5)
     assert not fading(depth=3, words=4, gap=600)
 
 
@@ -34,7 +34,7 @@ def test_hook_needs_a_fading_reply() -> None:
     fresh = plan_turn(rng, depth=1, words=1, gap=None, wording="A")
     assert not fresh.fading
     assert not fresh.hook
-    long = [plan_turn(rng, depth=5, words=9, gap=1, wording="A") for _ in range(200)]
+    long = [plan_turn(rng, depth=5, words=2, gap=1, wording="A") for _ in range(200)]
     assert all(t.fading for t in long)
     assert 60 < sum(t.hook for t in long) < 140
     calm = plan_turn(rng, depth=2, words=9, gap=1, wording="A")
@@ -55,7 +55,19 @@ def test_prompt_carries_wording_and_hook() -> None:
     assert "safe for work" in HOOK
     assert "no guilt" in HOOK
     assert "no pings" in HOOK
-    assert first_wording(10) != first_wording(11)
+    assert first_wording(10) == first_wording(10)
+
+
+def test_snowflake_assignments_use_more_than_the_low_sequence_bit() -> None:
+    assignments = [first_wording(i << 22) for i in range(1000)]
+    assert 400 < assignments.count("A") < 600
+    assert 400 < assignments.count("B") < 600
+
+
+def test_negative_gap_is_clamped() -> None:
+    turn = plan_turn(random.Random(1), depth=4, words=1, gap=-5, wording="A")
+    assert turn.gap == 0
+    assert turn.fading
 
 
 def test_friend_facts_reach_the_prompt() -> None:
@@ -107,6 +119,32 @@ class FakeAsk(Ask):
         del max_tokens, temperature
         self.systems.append(chat[0]["content"])
         return "mm, the stew?"
+
+
+def test_plan_respects_previous_hook() -> None:
+    async def run() -> None:
+        store = Store(":memory:")
+        ask = FakeAsk(store)
+        parent = SimpleNamespace(id=50, created_at=datetime(2026, 1, 1, tzinfo=UTC))
+        store.add_ask_turn(
+            1,
+            7,
+            0,
+            50,
+            Turn(depth=3, words=2, gap=10, wording="B", fading=True, hook=True),
+        )
+        message = SimpleNamespace(
+            id=60, created_at=datetime(2026, 1, 1, 0, 0, 30, tzinfo=UTC)
+        )
+        ctx = SimpleNamespace(guild=SimpleNamespace(id=1), message=message)
+        with patch("friendbot.ask.parent_of", return_value=parent):
+            turn = await ask.plan(cast("Any", ctx), [(False, "ok")])
+        assert turn is not None
+        assert turn.fading
+        assert not turn.hook
+        assert turn.wording == "B"
+
+    asyncio.run(run())
 
 
 def test_ask_records_a_text_free_row_and_hooks_a_short_reply() -> None:

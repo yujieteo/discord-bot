@@ -3,8 +3,10 @@ import logging
 import os
 import random
 import re
+import secrets
 import time
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from http import HTTPStatus
 from typing import Any, override
 
@@ -15,7 +17,13 @@ from discord.ext import commands
 from friendbot import ui
 from friendbot.ask_errors import LlmError
 from friendbot.discord_md import to_discord
-from friendbot.engagement import HOOK, WORDINGS, Turn, first_wording, plan_turn
+from friendbot.engagement import (
+    HOOK,
+    WORDINGS,
+    Turn,
+    first_wording,
+    plan_turn,
+)
 from friendbot.imagegen import SKILL
 from friendbot.lint import Report, describe, polish
 from friendbot.messages import ASLEEP_REPLY, EMPTY_REPLY
@@ -109,7 +117,8 @@ def build_messages(
     chain: Sequence[tuple[bool, str]],
     status: str = "",
     wording: str = "",
-    hook: bool = False,  # noqa: FBT001, FBT002
+    *,
+    hook: bool = False,
 ) -> list[dict[str, str]]:
     assert MAX_CHAIN > 0, "chain limit positive"
     parts = [PERSONA]
@@ -244,7 +253,7 @@ class Ask(commands.Cog):
         assert not self.url.endswith("/"), "no trailing slash"
         self.speech = speech
         self.store = store
-        self.rng = rng or random.Random()  # noqa: S311
+        self.rng = rng or secrets.SystemRandom()
         self.lock = asyncio.Lock()
         self.session: aiohttp.ClientSession | None = None
         self.status: Callable[[int, int], str] | None = None
@@ -386,13 +395,16 @@ class Ask(commands.Cog):
         words = len(chain[-1][1].split()) if chain else 0
         assert words >= 0, "word count non-negative"
         assert depth >= 0, "depth non-negative"
-        return plan_turn(
+        turn = plan_turn(
             self.rng,
             depth=depth,
             words=words,
             gap=gap,
             wording=wording,
         )
+        if before is not None and before.hook and turn.hook:
+            return replace(turn, hook=False)
+        return turn
 
     async def answer(
         self, ctx: commands.Context[commands.Bot]

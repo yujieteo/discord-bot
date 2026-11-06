@@ -13,4 +13,6 @@ MSG
 fi
 DISCORD_TOKEN="$(cat "${TOKEN_FILE}")"
 export DISCORD_TOKEN
+CAPYSLOP_VERSION="$("$(dirname "$0")/scripts/git-version" "$(dirname "$0")")"
+export CAPYSLOP_VERSION
 exec nix develop "$(dirname "$0")" -c python "$(dirname "$0")/bot.py"

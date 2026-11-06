@@ -73,6 +73,7 @@ def load_engine(assets: Path, threads: int) -> Engine:
 
 LOGGER = logging.getLogger(__name__)
 MAX_TEXT = 4000
+MAX_THREADS = 8
 MIN_SPEED = 0.5
 MAX_SPEED = 2
 MAX_PENDING = 4
@@ -257,9 +258,11 @@ def main() -> None:
     _ = parser.add_argument(
         "--assets", type=Path, default=Path.home() / ".local/share/kokoro"
     )
-    _ = parser.add_argument("--threads", type=int, default=2, choices=range(1, 9))
+    _ = parser.add_argument(
+        "--threads", type=int, default=2, choices=range(1, MAX_THREADS + 1)
+    )
     args = parser.parse_args()
-    assert 1 <= args.threads <= 8, "threads are in range"  # noqa: PLR2004
+    assert 1 <= args.threads <= MAX_THREADS, "threads are in range"
     assert args.assets, "assets path is set"
     asyncio.run(serve(args.assets, args.threads))
 

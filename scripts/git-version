@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+set -eu
+[ "$#" -eq 1 ] || exit 2
+if version=$(git -C "$1" log -1 --format='%h (%cs)' 2>/dev/null); then
+  printf '%s\n' "${version}"
+else
+  printf '%s\n' unknown
+fi

@@ -1,7 +1,7 @@
 import copy
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, override
+from typing import Any, NotRequired, TypedDict, Unpack, override
 
 import discord
 from discord.ext import commands
@@ -27,6 +27,7 @@ ROW = 5
 LABEL = 45
 BUTTON = 80
 OPTION = 100
+MIN_PAGED_COUNT = 2
 NONE = discord.AllowedMentions.none()
 PRIMARY = discord.ButtonStyle.primary
 SECONDARY = discord.ButtonStyle.secondary
@@ -210,19 +211,28 @@ class TopicMenu(discord.ui.Select["Card"]):
             await self.view.turn(interaction, int(self.values[0]))
 
 
+class CardOptions(TypedDict):
+    actions: NotRequired[Sequence[Action]]
+    picks: NotRequired[Sequence[Sequence[Action]]]
+    pick: NotRequired[str]
+    topics: NotRequired[Sequence[str]]
+    colours: NotRequired[Sequence[int]]
+    image: NotRequired[str]
+
+
 class Card(discord.ui.LayoutView):
-    def __init__(  # noqa: PLR0913
+    def __init__(
         self,
         pages: Sequence[str],
         colour: int,
-        *,
-        actions: Sequence[Action] = (),
-        picks: Sequence[Sequence[Action]] = (),
-        pick: str = "Pick one",
-        topics: Sequence[str] = (),
-        colours: Sequence[int] = (),
-        image: str = "",
+        **options: Unpack[CardOptions],
     ) -> None:
+        actions = options.get("actions", ())
+        picks = options.get("picks", ())
+        pick = options.get("pick", "Pick one")
+        topics = options.get("topics", ())
+        colours = options.get("colours", ())
+        image = options.get("image", "")
         assert colour >= 0, "colour non-negative"
         live = bool(actions or len(pages) > 1 or any(picks))
         super().__init__(timeout=TIMEOUT if live else None)
@@ -250,7 +260,7 @@ class Card(discord.ui.LayoutView):
 
     def footer(self) -> str:
         assert 0 <= self.page < len(self.pages), "page in range"
-        if len(self.pages) < 2:  # noqa: PLR2004
+        if len(self.pages) < MIN_PAGED_COUNT:
             return ""
         line = f"-# Page {self.page + 1} of {len(self.pages)}"
         assert line.startswith("-# "), "footer is small text"
@@ -354,15 +364,21 @@ def card(
     return made
 
 
-def paged(  # noqa: PLR0913
+class PagedOptions(TypedDict):
+    actions: NotRequired[Sequence[Action]]
+    choices: NotRequired[Sequence[Action]]
+    pick: NotRequired[str]
+
+
+def paged(
     render: Callable[[list[str]], str],
     items: Sequence[str],
     colour: int,
-    *,
-    actions: Sequence[Action] = (),
-    choices: Sequence[Action] = (),
-    pick: str = "Pick one",
+    **options: Unpack[PagedOptions],
 ) -> Card:
+    actions = options.get("actions", ())
+    choices = options.get("choices", ())
+    pick = options.get("pick", "Pick one")
     assert colour >= 0, "colour non-negative"
     groups = chunks(choices) if choices else []
     pages: list[str] = []

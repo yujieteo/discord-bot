@@ -63,7 +63,7 @@ class FakeChannel(discord.abc.Messageable):
         monkeypatch.setattr(self, "send", send)
 
     @override
-    async def _get_channel(self) -> discord.abc.MessageableChannel:
+    async def _get_channel(self) -> "discord.abc.MessageableChannel":
         raise NotImplementedError
 
 

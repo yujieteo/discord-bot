@@ -19,4 +19,5 @@ pyright "${files[@]}"
 python scripts/no_comments.py "${files[@]}"
 scripts/power10-check
 uvx --from shellcheck-py==0.11.0.1 shellcheck -o all "${shells[@]}"
+tests/test-git-version.sh
 python -m pytest -q
