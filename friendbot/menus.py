@@ -9,12 +9,28 @@ GIVE = Action(
 PLAY = Action("🎲 Play", "play")
 WANTS = Action("✨ Wish", "wants")
 MUSEUM = Action("🏛️ Museum", "museum")
+REMIX = Action(
+    "🎨 Remix a scene",
+    "remix",
+    (Field("Scene number", "1"), Field("New gift", "a tiny spoon", long=True)),
+)
 DEFEND = Action(
     "🛡️ Defend",
     "defend",
     (Field("Defence", "one sentence", long=True),),
     main=True,
 )
+
+
+def remix_scene(scene_id: int) -> Action:
+    action = Action(
+        "🎨 Remix this scene",
+        f"remix {scene_id}",
+        (Field("New gift", "a tiny spoon", long=True),),
+    )
+    assert scene_id > 0, "scene has an id"
+    assert len(action.fields) == 1, "the scene number is already selected"
+    return action
 
 
 def sue(user: int) -> Action:
@@ -33,7 +49,17 @@ def help_for(command: str) -> Action:
 
 
 def texts() -> list[str]:
-    fixed = [GIVE, PLAY, WANTS, MUSEUM, DEFEND, sue(1), help_for("x")]
+    fixed = [
+        GIVE,
+        PLAY,
+        WANTS,
+        MUSEUM,
+        REMIX,
+        DEFEND,
+        remix_scene(1),
+        sue(1),
+        help_for("x"),
+    ]
     found: list[str] = []
     for action in fixed:
         found.append(action.label)

@@ -6,6 +6,7 @@ from friendbot.ask import DEADPAN, PERSONA, Ask, LlmError, chill
 from friendbot.court import THINK_PATTERN, split_sentences
 from friendbot.discord_md import to_discord
 from friendbot.lint import Report, describe, polish
+from friendbot.scenes import SCENE_FALLBACK, SCENE_TEXT_MAX
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +43,13 @@ WISH_PROMPT = (
     "Do not include a person's name. "
     "Example: a spoon that remembers me. "
     "Reply with only the wish, in at most 8 words, with no full stop."
+)
+SCENE_PROMPT = (
+    'A friend gave "{first}" and another gave "{second}". '
+    f"{FACTS_ARE_DATA} "
+    "Invent one short, absurd and kind scene where both gifts interact. "
+    "Use the gifts as details. Do not invent facts about the people. "
+    "Reply with one sentence of at most 100 characters and no mentions."
 )
 DIARY_PROMPT = (
     "Write your diary entry for today. These things happened today:\n{news}\n"
@@ -177,6 +185,21 @@ class Voice:
         assert task.startswith("A friend named"), "prompt keeps its start"
         assert len(task) >= len(LAST_WORDS_PROMPT) - 12, "prompt keeps its text"
         return await self.line(task, fallbacks)
+
+    async def shared_scene(self, first: str, second: str) -> str:
+        def clean(text: str) -> str:
+            line = first_sentences(text)
+            if len(line) > SCENE_TEXT_MAX or "@" in line or "<" in line:
+                return ""
+            assert len(line) <= SCENE_TEXT_MAX, "scene stays short"
+            assert "@" not in line, "scene has no mentions"
+            return line
+
+        task = SCENE_PROMPT.format(first=first, second=second)
+        fallback = (SCENE_FALLBACK,)
+        assert first, "first gift is present"
+        assert second, "second gift is present"
+        return await self.line(task, fallback, clean=clean)
 
     async def next_wish(
         self, wish: str, fallbacks: Sequence[str], *, name: str = "", gift: str = ""

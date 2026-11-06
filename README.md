@@ -29,6 +29,7 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
    The shared runner builds the pinned Power of 10 checker from source.
    The tests replay fixed engagement scenarios with seeded randomness.
    To compare those scenarios with an earlier commit, run `scripts/replay-engagement <full-commit-id>`.
+   For gift scenes, run `scripts/replay-scenes <full-commit-id>`.
    A changed output exits with status 1 and shows the diff for review.
    These offline cases do not measure real Discord engagement.
 
@@ -207,6 +208,17 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   A tie goes to the higher HP change, then to the earlier gift.
   Each row shows the rank, gift, giver, score and date.
   Gifts from before this feature have no stored score and are not in the museum.
+  When two different friends give consecutive gifts within 24 hours, capy makes a shared scene from both gifts.
+  Capy replies with a fixed scene line before it asks the model to write the scene.
+  The model then writes a short scene from those gifts and updates the same reply.
+  When the model cannot, the fixed line stays.
+  The museum shows the 10 most recent scenes with their scene numbers and contributors.
+  Use the Remix button or `?remix <scene number> <gift>` to give a new gift inspired by a scene.
+  Each scene shows its most recent remix.
+  A new scene has a Remix button that already selects that scene.
+  In the museum, choose Remix this scene on a scene page to add a gift without a number.
+  This scene window is separate from the 2-minute HP combo.
+  Scenes use stored gift records in the same server and do not send notifications.
 - `?wants`: the current wish of capy.
   A gift that matches the wish gets the bonus.
   Then the model makes the next wish using that member’s previous gift in this server, or their current gift if there is no previous gift.

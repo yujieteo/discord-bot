@@ -178,6 +178,7 @@ def test_retired_commands_and_listeners_are_unreachable(
         "givecapy",
         "capy",
         "museum",
+        "remix",
         "wants",
         "play",
         "draw",

@@ -523,6 +523,7 @@ def test_gift_card_uses_member_history_and_offers_next_actions(
     assert wish.await_args.kwargs == {"name": "Sam", "gift": "a tiny boat"}
     assert reply.await_args.args[3] == [menus.GIVE, menus.WANTS, menus.MUSEUM]
     assert messages.COMBO_INVITE in reply.await_args.args[1][0]
+    assert messages.SCENE_INVITE in reply.await_args.args[1][0]
 
 
 def test_faint_does_not_invite_a_combo(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -541,3 +542,4 @@ def test_faint_does_not_invite_a_combo(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert result.fainted
     assert messages.COMBO_INVITE not in " ".join(result.frames)
+    assert messages.SCENE_INVITE not in " ".join(result.frames)

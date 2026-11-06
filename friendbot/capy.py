@@ -4,7 +4,7 @@ import random
 import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import override
 
@@ -41,6 +41,15 @@ from friendbot.frames import Sleep, play_frames
 from friendbot.limits import can_post
 from friendbot.lint import Report, describe, polish
 from friendbot.news import gift_news
+from friendbot.scenes import (
+    SCENE_LIMIT,
+    SCENE_TEXT_MAX,
+    Scene,
+    SceneGift,
+    can_pair,
+    remix_text,
+    scene_text,
+)
 from friendbot.storage import CapyEvent, CapyState, Dream, Friend, Store
 from friendbot.voice import Voice
 
@@ -107,6 +116,18 @@ class GiftResult:
     change: int = 0
     fainted: bool = False
     applied: bool = True
+    scene: Scene | None = None
+
+
+def gift_actions(result: GiftResult) -> list[ui.Action]:
+    actions = [menus.GIVE, menus.WANTS, menus.MUSEUM]
+    assert actions[0] == menus.GIVE, "give is the first action"
+    assert menus.MUSEUM in actions, "normal gifts offer the museum"
+    if not result.applied or result.fainted:
+        return [menus.GIVE]
+    if result.scene is not None:
+        actions.insert(1, menus.remix_scene(result.scene.id))
+    return actions
 
 
 @dataclass(frozen=True)
@@ -493,6 +514,7 @@ class Capy(commands.Cog):
         frames: list[str],
         delay: float,
         actions: Sequence[ui.Action] = (),
+        capture: list[ui.Card] | None = None,
     ) -> discord.Message | None:
         assert delay >= 0, "delay must not be negative"
         views = ui.frames(frames, ui.CAPY, actions)
@@ -519,6 +541,8 @@ class Capy(commands.Cog):
         except discord.HTTPException:
             log.exception("Capy reply update failed")
             return None
+        if capture is not None:
+            capture.append(views[-1])
         assert len(holder) == 1, "one message holds the frames"
         assert delay >= 0, "delay must not be negative"
         return holder[0]
@@ -644,6 +668,7 @@ class Capy(commands.Cog):
         if asleep is not None:
             return GiftResult([asleep], applied=False)
         before = state.level
+        previous = self.store.capy_recent_gift(guild)
         combo = next_combo(self.store.capy_combo(guild), user, now)
         self.store.capy_set_combo(guild, combo)
         change = combo_hp(
@@ -675,15 +700,27 @@ class Capy(commands.Cog):
             lines.append(messages.wish_granted(new_wish))
         if after > before:
             lines.append(messages.level_up(after, level_name(after)))
+        scene = None if faint else self.record_scene(guild, previous)
         if faint:
             kills = self.store.capy_kills_for(user, guild)
             lines.append(messages.capy_faint(f"<@{user}>", kills))
         else:
             lines.append(messages.COMBO_INVITE)
-        result = GiftResult(["\n".join(lines)], change, fainted=faint)
+            lines.append(messages.SCENE_INVITE if scene is None else scene_text(scene))
+        result = GiftResult(["\n".join(lines)], change, fainted=faint, scene=scene)
         assert len(result.frames) == 1, "a gift gives one frame"
         assert result.applied, "an applied gift is marked applied"
         return result
+
+    def record_scene(self, guild: int, previous: SceneGift | None) -> Scene | None:
+        current = self.store.capy_recent_gift(guild)
+        assert current is not None, "a gift was just recorded"
+        if not can_pair(previous, current) or previous is None:
+            return None
+        scene_id = self.store.capy_add_scene(guild, previous, current)
+        scene = Scene(scene_id, previous, current)
+        assert scene.id > 0, "stored scene has an id"
+        return scene
 
     @commands.command(
         help=(
@@ -694,6 +731,14 @@ class Capy(commands.Cog):
     @commands.guild_only()
     async def givecapy(
         self, ctx: commands.Context[commands.Bot], *, gift: str = ""
+    ) -> None:
+        await self.give_gift(ctx, gift)
+
+    async def give_gift(
+        self,
+        ctx: commands.Context[commands.Bot],
+        gift: str,
+        source: Scene | None = None,
     ) -> None:
         none = discord.AllowedMentions.none()
         gift = " ".join(gift.split())
@@ -730,6 +775,9 @@ class Capy(commands.Cog):
                 guild, ctx.author.id, gift, judgement, new_wish=new_wish
             )
             frames = result.frames
+            self.record_remix(guild, source, result)
+            if result.applied and source is not None:
+                frames[-1] += f"\nInspired by museum scene #{source.id}."
             if result.applied:
                 news = gift_news(name, gift, result.change, fainted=result.fainted)
                 self.store.add_news(guild, int(time.time()), news)
@@ -737,16 +785,94 @@ class Capy(commands.Cog):
                 words = await self.voice.last_words(gift, name, messages.LAST_WORDS)
                 frames[-1] += "\n" + messages.last_words(words)
         self.store.capy_set_channel(guild, ctx.channel.id)
-        actions = (
-            [menus.GIVE, menus.WANTS, menus.MUSEUM]
-            if result.applied and not result.fainted
-            else [menus.GIVE]
-        )
-        _ = await self.reply_frames(ctx, frames, DREAM_FRAME_SECONDS, actions)
+        await self.post_gift(ctx, guild, result, frames)
         if result.applied and self.pictures is not None:
             await self.pictures(ctx, gift)
         if result.fainted:
             await self.dream_if_due(guild, int(time.time()))
+
+    async def post_gift(
+        self,
+        ctx: commands.Context[commands.Bot],
+        guild: int,
+        result: GiftResult,
+        frames: list[str],
+    ) -> None:
+        actions = gift_actions(result)
+        posted: list[ui.Card] = []
+        message = await self.reply_frames(
+            ctx, frames, DREAM_FRAME_SECONDS, actions, posted
+        )
+        view = posted[0] if posted else None
+        await self.update_scene_reply(guild, result.scene, frames, view, message)
+        assert frames, "gift reply has frames"
+        assert actions, "gift reply has actions"
+
+    def record_remix(
+        self, guild: int, source: Scene | None, result: GiftResult
+    ) -> None:
+        if source is None or not result.applied:
+            return
+        gift = self.store.capy_recent_gift(guild)
+        assert gift is not None, "a remix has a recorded gift"
+        self.store.capy_add_remix(guild, source.id, gift)
+        assert gift.id > 0, "remix gift has an id"
+
+    def museum_scene(self, guild: int, scene: Scene) -> str:
+        gift = self.store.capy_latest_remix(guild, scene.id)
+        text = scene_text(scene)
+        if gift is not None:
+            text += "\n" + remix_text(gift)
+        assert text.startswith(f"#{scene.id}:"), "scene keeps its id"
+        assert bool(text), "scene has display text"
+        return text
+
+    async def update_scene_reply(
+        self,
+        guild: int,
+        scene: Scene | None,
+        frames: list[str],
+        view: ui.Card | None,
+        message: discord.Message | None,
+    ) -> None:
+        if scene is None:
+            return
+        await self.enrich_scene(guild, scene, frames)
+        if message is None or view is None or view.closed:
+            return
+        view.pages = ui.split_text(frames[-1])
+        view.page = 0
+        view.build()
+        try:
+            _ = await message.edit(view=view, allowed_mentions=ui.NONE)
+        except discord.HTTPException:
+            log.exception("Could not update the scene reply")
+        assert len(frames) == 1, "gift has one frame"
+        assert bool(view.actions), "gift reply has an action"
+
+    async def enrich_scene(
+        self, guild: int, scene: Scene | None, frames: list[str]
+    ) -> None:
+        if scene is None:
+            return
+        story = await self.voice.shared_scene(scene.first.text, scene.second.text)
+        self.store.capy_scene_story(guild, scene.id, story)
+        enriched = replace(scene, story=story)
+        frames[-1] = frames[-1].replace(scene_text(scene), scene_text(enriched))
+        assert len(story) <= SCENE_TEXT_MAX, "scene story stays short"
+        assert scene_text(enriched) in frames[-1], "reply contains the scene"
+
+    @commands.command(help="Give a gift inspired by a museum scene.")
+    @commands.guild_only()
+    async def remix(
+        self, ctx: commands.Context[commands.Bot], scene_id: int, *, gift: str = ""
+    ) -> None:
+        assert MAX_GIFT > 0, "gift limit must be positive"
+        scene = self.store.capy_scene(guild_id(ctx), max(0, scene_id))
+        if scene is None:
+            await ui.show(ctx, ui.card("That scene is not in this museum.", ui.CAPY))
+            return
+        await self.give_gift(ctx, gift, source=scene)
 
     @commands.command(help="Play a short game with capy.")
     @commands.guild_only()
@@ -819,7 +945,20 @@ class Capy(commands.Cog):
                 self.store.capy_museum(guild_id(ctx), MUSEUM_SIZE), 1
             )
         ]
-        view = ui.card(messages.museum_board(items), ui.CAPY, actions=[menus.GIVE])
+        scenes = self.store.capy_scenes(guild_id(ctx), MUSEUM_SIZE)
+        scene_lines = [self.museum_scene(guild_id(ctx), scene) for scene in scenes]
+        pages = [messages.museum_board(items)]
+        pages += [
+            messages.scene_board(group)
+            for group in ui.chunks(scene_lines, SCENE_LIMIT)
+            if group
+        ]
+        actions = [menus.GIVE, menus.REMIX] if scenes else [menus.GIVE]
+        picks: list[list[ui.Action]] = [[]]
+        picks.extend([menus.remix_scene(scene.id)] for scene in scenes)
+        view = ui.Card(
+            pages, ui.CAPY, actions=actions, picks=picks, pick="Remix this scene"
+        )
         await ui.show(ctx, view, reply=False)
 
     @commands.command(help="Show what capy wants now.")
