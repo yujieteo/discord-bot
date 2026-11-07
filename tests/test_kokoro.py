@@ -156,9 +156,14 @@ def test_startup_timeout_closes_worker_without_replaying(
     asyncio.run(run())
 
 
-def test_chipmunk_pitch_preserves_duration_and_word_timing() -> None:
+@pytest.mark.parametrize(
+    "semitones",
+    [12, float(kokoro_module.DEFAULT_PITCH)],
+    ids=["chipmunk", "old-capybara-default"],
+)
+def test_pitch_shift_preserves_duration_and_word_timing(semitones: float) -> None:
     original = FIXTURE.read_bytes()
-    shifted = asyncio.run(kokoro_module.pitch_audio(original, 12))
+    shifted = asyncio.run(kokoro_module.pitch_audio(original, semitones))
     rate, before = kokoro_module.pcm(original)
     after_rate, after = kokoro_module.pcm(shifted)
     assert rate == after_rate
@@ -207,12 +212,12 @@ def test_chipmunk_pitch_preserves_duration_and_word_timing() -> None:
                 values.append(sample_rate / min(peaks))
         return statistics.median(values)
 
-    expected_ratio = 2 ** (12 / 12)
+    expected_ratio = 2 ** (semitones / 12)
     measured_ratio = fundamental(after) / fundamental(before)
     assert expected_ratio * 0.9 < measured_ratio < expected_ratio * 1.1
 
 
-def test_two_voices_use_one_ordered_clip_at_fixed_speed(tmp_path: Path) -> None:
+def test_two_voices_use_one_ordered_clip_at_role_speeds(tmp_path: Path) -> None:
     script = tmp_path / "worker.py"
     requests = tmp_path / "requests.jsonl"
     _ = script.write_text(
@@ -241,8 +246,10 @@ def test_two_voices_use_one_ordered_clip_at_fixed_speed(tmp_path: Path) -> None:
         finally:
             await worker.close()
         data = [json.loads(line) for line in requests.read_text().splitlines()]
-        assert [item["voice"] for item in data] == ["af_heart", "am_fenrir", "af_heart"]
-        assert [item["speed"] for item in data] == [1, 1, 1]
+        old = kokoro_module.DEFAULT_VOICE
+        assert [item["voice"] for item in data] == ["af_heart", old, "af_heart"]
+        slow = float(kokoro_module.DEFAULT_SPEED)
+        assert [item["speed"] for item in data] == [1, slow, 1]
         assert [item["text"] for item in data] == [
             "stares at the orange.",
             "the orange has hired a lawyer.",

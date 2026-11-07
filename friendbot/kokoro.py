@@ -23,6 +23,11 @@ MAX_RESPONSE = 32 * 1024 * 1024
 ROOT = Path(__file__).resolve().parent.parent
 PCM_BYTES = 2
 PCM16_BYTES = 2
+MIN_PITCH = -12
+MAX_PITCH = 24
+DEFAULT_VOICE = "am_onyx"
+DEFAULT_PITCH = "-2"
+DEFAULT_SPEED = "0.8"
 
 
 def waveform(wav: bytes) -> tuple[float, bytes]:
@@ -133,11 +138,10 @@ async def encode(wav: bytes, executable: str = "ffmpeg") -> Clip:
 async def pitch_audio(
     wav: bytes, semitones: float, executable: str = "ffmpeg"
 ) -> bytes:
-    maximum = 24
-    if not math.isfinite(semitones) or not 0 <= semitones <= maximum:
-        msg = "Capybara pitch must be between 0 and 24 semitones"
+    if not math.isfinite(semitones) or not MIN_PITCH <= semitones <= MAX_PITCH:
+        msg = "Capybara pitch must be between -12 and 24 semitones"
         raise ValueError(msg)
-    assert 0 <= semitones <= maximum, "pitch is in range"
+    assert MIN_PITCH <= semitones <= MAX_PITCH, "pitch is in range"
     assert PCM_BYTES > 0, "sample width is positive"
     if not semitones:
         return wav
@@ -151,7 +155,7 @@ async def pitch_audio(
         filters.append("atempo=0.5")
         tempo /= minimum_tempo
     assert tempo >= minimum_tempo, "tempo is at least the minimum"
-    assert tempo <= 1, "tempo does not speed up"
+    assert tempo <= 2 ** (-MIN_PITCH / 12), "tempo stays within one octave"
     filters.extend(
         [
             f"atempo={tempo:.12f}",
@@ -188,10 +192,11 @@ class Kokoro:
         launcher = shlex.quote(str(ROOT / "speech/run.sh"))
         default = f"nix develop {shlex.quote(str(ROOT))}#speech -c {launcher}"
         self.command = command or shlex.split(os.environ.get("KOKORO_COMMAND", default))
-        self.voice = os.environ.get("KOKORO_VOICE", "am_fenrir")
+        self.voice = os.environ.get("KOKORO_VOICE", DEFAULT_VOICE)
         self.narrator_voice = os.environ.get("KOKORO_NARRATOR_VOICE", "af_heart")
-        self.pitch = os.environ.get("KOKORO_PITCH_SEMITONES", "12")
-        self.speed = os.environ.get("KOKORO_SPEED", "1")
+        self.pitch = os.environ.get("KOKORO_PITCH_SEMITONES", DEFAULT_PITCH)
+        self.speed = os.environ.get("KOKORO_SPEED", DEFAULT_SPEED)
+        self.narrator_speed = os.environ.get("KOKORO_NARRATOR_SPEED", "1")
         self.encoder = os.environ.get("KOKORO_FFMPEG", "ffmpeg")
         self.process: asyncio.subprocess.Process | None = None
         self.reader: asyncio.Task[None] | None = None
@@ -264,7 +269,8 @@ class Kokoro:
         wavs: list[bytes] = []
         for part in parts:
             voice = self.narrator_voice if part.narrator else self.voice
-            data = await self.request_wav(part.text, voice)
+            speed = self.narrator_speed if part.narrator else self.speed
+            data = await self.request_wav(part.text, voice, float(speed))
             wav = base64.b64decode(data["wav_base64"], validate=True)
             log.info(
                 "Speech part: narrator=%s worker_queue=%s synthesis=%s wav=%s",
@@ -293,7 +299,9 @@ class Kokoro:
         assert clip.data, "clip has audio"
         return clip
 
-    async def request_wav(self, text: str, voice: str) -> dict[str, Any]:
+    async def request_wav(
+        self, text: str, voice: str, speed: float = 1
+    ) -> dict[str, Any]:
         await self.start()
         process = self.process
         if process is None or process.stdin is None:
@@ -312,7 +320,7 @@ class Kokoro:
                 "id": key,
                 "text": text,
                 "voice": voice,
-                "speed": float(self.speed),
+                "speed": speed,
             }
             process.stdin.write((json.dumps(request) + "\n").encode())
             await process.stdin.drain()

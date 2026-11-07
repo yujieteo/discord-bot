@@ -115,9 +115,9 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
 
 - Spoken answers ([runtime and checks](docs/native-speech.md)): after each `?ask` answer and reply continuation, capy posts a separate native Discord voice message.
   The text card remains the transcript.
-  Capybara speech uses chipmunk Fenrir (+12 semitones).
-  Asterisk-wrapped actions use normal Heart narration.
-  Both stay at speed 1, and their parts join in order into one clip.
+  Capybara speech uses Onyx, the deepest installed male voice, lowered by 2 semitones and slowed to speed 0.8 for an old, weary sound.
+  Asterisk-wrapped actions use normal Heart narration at speed 1.
+  Their parts join in order into one clip.
   This includes fixed fallback and sleeping replies.
   Gifts, court and unsolicited chat stay text-only.
   Speech reads the final checked answer, removes formatting, links and code, and resolves mentions to names.
@@ -129,10 +129,12 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   It never changes permissions.
 
 - Voice: capy writes in lowercase.
-  Capy is a calm and cosy capybara.
-  Its own small world has hot springs, an orange on its head, naps, warm grass and friends who sit near it.
-  It adds short roleplay actions in asterisks, for example *sinks into the hot spring*, and uses no internet slang.
-  The humour is deadpan: flat, calm and understated lines about absurd or terrible events.
+  Capy is a very old capybara: tired, slow and a bit cranky.
+  Its knees ache and it would rather nap in the hot spring with an orange on its head.
+  It grumbles about noise, stairs, being woken up and the modern world, but never about the person it talks to.
+  Under the grumbling it is kind and still helps.
+  It adds short roleplay actions in asterisks, for example *groans and sinks back into the hot spring*, and uses no internet slang.
+  The humour is deadpan: flat, weary and understated lines about absurd or terrible events.
   At critical moments capy is fully deadpan, with no actions or emoji (still lowercase).
   These moments are a faint and its last words and a `GUILTY DEATH PENALTY` verdict.
   Capy is never rude or angry.
@@ -248,7 +250,7 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
 - Chat answers: capy answers a normal message in a server channel with a 37% chance, at most once each 15 minutes in each server.
   Commands and bot messages get no answer.
   Capy answers only when the model is free (it does not wait in the queue).
-  The answer is one short cosy, deadpan sentence as a Discord reply.
+  The answer is one short weary, deadpan sentence as a Discord reply.
   Common clear stop and goodbye messages do not get an unsolicited reply.
   If the model is unavailable, capy does not reply.
   It does not change HP or XP.
