@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import Any, cast, override
 from unittest.mock import patch
 
-from friendbot.ask import CONTEXT_PREFIX, PERSONA, Ask, build_messages
+from friendbot.ask import CONTEXT_PREFIX, PERSONA, Ask, build_messages, strip_label
 from friendbot.capy import snapshot, status_prompt
 from friendbot.engagement import (
     HOOK,
@@ -22,6 +22,7 @@ from friendbot.engagement import (
     plan_turn,
     prompt_wording,
 )
+from friendbot.personas import DEFAULT_PERSONA, PERSONAS
 from friendbot.storage import CapyEvent, Store
 
 
@@ -159,7 +160,7 @@ def test_turn_row_holds_no_text() -> None:
     assert "text" not in columns
     assert "content" not in columns
     row = store.db.execute("SELECT * FROM ask_turns").fetchone()
-    assert all(isinstance(v, int) or v == "B" for v in row)
+    assert all(isinstance(v, int) or v in {"B", "old_man"} for v in row)
     assert isinstance(store.db, sqlite3.Connection)
 
 
@@ -263,3 +264,63 @@ def test_ask_records_a_text_free_row_and_hooks_a_short_reply() -> None:
         assert all(WORDINGS["B"] in s for s in ask.systems)
 
     asyncio.run(run())
+
+
+def test_persona_roll_is_saved_and_inherited() -> None:
+    async def run() -> None:
+        store = Store(":memory:")
+        ask = FakeAsk(store)
+        ctx = SimpleNamespace(
+            guild=SimpleNamespace(id=1),
+            message=SimpleNamespace(
+                id=60, created_at=datetime(2026, 1, 1, tzinfo=UTC), reference=None
+            ),
+        )
+        seen: set[str] = set()
+        for _ in range(60):
+            turn = await ask.plan(cast("Any", ctx), [(False, "hi")])
+            assert turn is not None
+            seen.add(turn.persona)
+        assert seen == set(PERSONAS)
+        parent = SimpleNamespace(id=50, created_at=datetime(2026, 1, 1, tzinfo=UTC))
+        store.add_ask_turn(
+            1,
+            7,
+            0,
+            50,
+            Turn(
+                depth=2,
+                words=3,
+                gap=10,
+                wording="A",
+                fading=False,
+                hook=False,
+                persona="karen",
+            ),
+        )
+        assert store.ask_turn(1, 50) is not None
+        with patch("friendbot.ask.parent_of", return_value=parent):
+            turn = await ask.plan(cast("Any", ctx), [(False, "hi")])
+        assert turn is not None
+        assert turn.persona == "karen"
+
+    asyncio.run(run())
+
+
+def test_persona_prompts_and_voices_differ() -> None:
+    systems = {
+        key: build_messages([(False, "hi")], persona=key)[0]["content"]
+        for key in PERSONAS
+    }
+    assert len(set(systems.values())) == len(PERSONAS)
+    assert systems[DEFAULT_PERSONA] == build_messages([(False, "hi")])[0]["content"]
+    assert "cannot speak words" in systems["baby"]
+    assert "shopping trolley" in systems["karen"]
+    voices = [p.voice for p in PERSONAS.values() if p.voice]
+    assert len(set(voices)) == len(voices) == 4
+
+
+def test_label_line_is_not_history_or_speech() -> None:
+    assert strip_label("-# baby capy\neep!") == "eep!"
+    assert strip_label("-# not a label") == "-# not a label"
+    assert strip_label("plain") == "plain"

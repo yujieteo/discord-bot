@@ -16,6 +16,7 @@ from friendbot import speech as speech_module
 from friendbot.ask import Ask, LlmError
 from friendbot.kokoro import DEFAULT_VOICE, Kokoro
 from friendbot.limits import TEXACKERS
+from friendbot.personas import Voice
 from friendbot.speech import (
     Clip,
     Part,
@@ -89,7 +90,10 @@ class BlockedWorker:
         self.release = asyncio.Event()
         self.calls: list[str] = []
 
-    async def synthesize(self, parts: "Sequence[Part]") -> Clip:
+    async def synthesize(
+        self, parts: "Sequence[Part]", voice: Voice | None = None
+    ) -> Clip:
+        assert voice is None
         self.calls.append(" ".join(part.text for part in parts))
         self.started.set()
         _ = await self.release.wait()
@@ -152,7 +156,10 @@ class RecordingSpeech:
         self.ctx = ctx
         self.spoken: list[str] = []
 
-    async def submit(self, _: object, text: str, message: object) -> None:
+    async def submit(
+        self, _: object, text: str, message: object, voice: object = None
+    ) -> None:
+        del voice
         assert self.ctx.sent[-1] == text
         assert message is not None
         self.spoken.append(text)

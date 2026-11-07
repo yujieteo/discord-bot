@@ -80,6 +80,7 @@ class Turn:
     wording: str
     fading: bool
     hook: bool
+    persona: str = "old_man"
 
 
 def prompt_wording(turn: Turn | None, text: str) -> str:

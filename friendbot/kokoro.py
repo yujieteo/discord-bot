@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from friendbot.personas import Voice
 from friendbot.speech import MAX_WAVEFORM, Clip, Part
 
 log = logging.getLogger(__name__)
@@ -258,7 +259,9 @@ class Kokoro:
                     future.set_exception(error)
             assert self.ready is None or self.ready.done(), "ready is settled"
 
-    async def synthesize(self, parts: str | Sequence[Part]) -> Clip:
+    async def synthesize(
+        self, parts: str | Sequence[Part], voice: Voice | None = None
+    ) -> Clip:
         if isinstance(parts, str):
             parts = (Part(narrator=False, text=parts),)
         if not parts:
@@ -268,9 +271,12 @@ class Kokoro:
         await self.start()
         wavs: list[bytes] = []
         for part in parts:
-            voice = self.narrator_voice if part.narrator else self.voice
+            name = self.narrator_voice if part.narrator else self.voice
             speed = self.narrator_speed if part.narrator else self.speed
-            data = await self.request_wav(part.text, voice, float(speed))
+            pitch = self.pitch
+            if voice is not None and not part.narrator:
+                name, pitch, speed = voice.name, str(voice.pitch), str(voice.speed)
+            data = await self.request_wav(part.text, name, float(speed))
             wav = base64.b64decode(data["wav_base64"], validate=True)
             log.info(
                 "Speech part: narrator=%s worker_queue=%s synthesis=%s wav=%s",
@@ -281,7 +287,7 @@ class Kokoro:
             )
             if not part.narrator:
                 started = time.perf_counter()
-                wav = await pitch_audio(wav, float(self.pitch), self.encoder)
+                wav = await pitch_audio(wav, float(pitch), self.encoder)
                 log.info("Speech pitch_secs=%.6f", time.perf_counter() - started)
             wavs.append(wav)
         started = time.perf_counter()
