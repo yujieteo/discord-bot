@@ -5,6 +5,7 @@ import json
 import math
 import statistics
 import sys
+import tempfile
 from array import array
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import pytest
 
 from friendbot import kokoro as kokoro_module
 from friendbot.kokoro import Kokoro, encode, waveform
+from friendbot.personas import Voice
 from friendbot.speech import Clip, Part
 
 FIXTURE = Path(__file__).parent / "fixtures/kokoro-warm-water.wav"
@@ -297,5 +299,38 @@ def test_cancelled_pitch_processing_terminates_and_drains_its_process(
         assert processes[0].returncode is not None
         assert processes[0].stdout is not None
         assert await processes[0].stdout.read() == b""
+
+    asyncio.run(run())
+
+
+def test_persona_voice_replaces_capybara_voice_only() -> None:
+    requests = Path(tempfile.mkdtemp()) / "requests.jsonl"
+    script = Path(requests.parent) / "worker.py"
+    _ = script.write_text(
+        "import base64,json,sys\n"
+        "wav=base64.b64encode(open(sys.argv[1],'rb').read()).decode()\n"
+        "print(json.dumps({'ready':True}),flush=True)\n"
+        "for line in sys.stdin:\n"
+        " request=json.loads(line)\n"
+        " with open(sys.argv[2],'a') as log: log.write(line)\n"
+        " response={'id':request['id'],'ok':True,'wav_base64':wav}\n"
+        " print(json.dumps(response),flush=True)\n"
+    )
+
+    async def run() -> None:
+        worker = Kokoro([sys.executable, str(script), str(FIXTURE), str(requests)])
+        try:
+            _ = await worker.synthesize(
+                (
+                    Part(narrator=True, text="blinks."),
+                    Part(narrator=False, text="eep!"),
+                ),
+                Voice("af_sky", 14, 1.1),
+            )
+        finally:
+            await worker.close()
+        data = [json.loads(line) for line in requests.read_text().splitlines()]
+        assert [item["voice"] for item in data] == ["af_heart", "af_sky"]
+        assert [item["speed"] for item in data] == [1, 1.1]
 
     asyncio.run(run())

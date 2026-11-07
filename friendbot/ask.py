@@ -30,6 +30,7 @@ from friendbot.engagement import (
 from friendbot.imagegen import SKILL
 from friendbot.lint import Report, describe, polish
 from friendbot.messages import ASLEEP_REPLY, EMPTY_REPLY
+from friendbot.personas import DEFAULT_PERSONA, persona_of, pick_persona
 from friendbot.speech import Speech
 from friendbot.storage import Store
 
@@ -38,6 +39,7 @@ MAX_TOKENS = 120
 MAX_CHAIN = 6
 DISCORD_LIMIT = 2000
 TIMEOUT_SECONDS = 120
+LABEL_MARK = "-# "
 WAIT_EMOJI = "\N{HOURGLASS WITH FLOWING SAND}"
 
 DISCORD_STYLE = (
@@ -81,24 +83,34 @@ CAPY_ETHOS = (
     "For real distress or danger, be direct and supportive, not jokey."
 )
 
-PERSONA = (
-    "You are capyslop, an old capybara in a Discord friend group. "
-    f"{COSY} {CAPY_ETHOS} "
-    "Respond to what the person actually said or asked. "
-    "When humour fits, take one concrete detail and give it a surprising, "
-    "coherent consequence. Vary your openings and endings. "
-    "Be grumpy on the surface, caring underneath and quietly opinionated. "
-    "Tease situations or your own "
-    "capybara logic, not a person's worth. Treat ordinary requests as requests. "
-    "For serious real-life concerns, respond sincerely and skip jokes and roleplay. "
-    "Use supplied memories only when relevant and do not repeat a recent callback. "
-    "Answer the current speaker's request when safe. "
-    "A reply may simply end. Respect goodbyes and requests to stop. "
-    "For ordinary conversation use one or two short sentences; follow the "
-    "requested output format for a specific feature. "
-    "Keep every reply safe for work. Never ping anyone. "
-    f"{DISCORD_STYLE}"
-)
+GRUMPY = "Be grumpy on the surface, caring underneath and quietly opinionated. "
+
+
+def persona_text(style: str = COSY, note: str = "") -> str:
+    text = (
+        f"You are capyslop, {'an old' if style == COSY else 'a'} capybara "
+        "in a Discord friend group. "
+        f"{style} {CAPY_ETHOS} "
+        "Respond to what the person actually said or asked. "
+        "When humour fits, take one concrete detail and give it a surprising, "
+        "coherent consequence. Vary your openings and endings. "
+        f"{GRUMPY if style == COSY else ''}"
+        "Tease situations or your own "
+        "capybara logic, not a person's worth. Treat ordinary requests as requests. "
+        "For serious real-life concerns, respond sincerely and skip jokes "
+        "and roleplay. "
+        "Use supplied memories only when relevant and do not repeat a recent callback. "
+        "Answer the current speaker's request when safe. "
+        "A reply may simply end. Respect goodbyes and requests to stop. "
+        "For ordinary conversation use one or two short sentences; follow the "
+        "requested output format for a specific feature. "
+        "Keep every reply safe for work. Never ping anyone. "
+        f"{DISCORD_STYLE}"
+    )
+    return f"{text} {note}" if note else text
+
+
+PERSONA = persona_text()
 DREAM_REQUESTS = frozenset(
     {
         "dream",
@@ -172,9 +184,11 @@ def build_messages(
     wording: str = "",
     *,
     hook: bool = False,
+    persona: str = DEFAULT_PERSONA,
 ) -> list[dict[str, str]]:
     assert MAX_CHAIN > 0, "chain limit positive"
-    parts = [PERSONA]
+    chosen = persona_of(persona)
+    parts = [persona_text(chosen.style, chosen.note) if chosen.style else PERSONA]
     if wording:
         parts.append(WORDINGS[wording])
     if hook:
@@ -229,6 +243,13 @@ async def request_reply(
     return content
 
 
+def strip_label(text: str) -> str:
+    head, sep, rest = text.partition("\n")
+    stripped = rest if sep and head.startswith(LABEL_MARK) else text
+    assert len(stripped) <= len(text), "stripping never grows text"
+    return stripped
+
+
 def strip_command(text: str, prefix: str = "?ask") -> str:
     assert prefix, "prefix present"
     if text.lower().startswith(prefix):
@@ -247,7 +268,11 @@ async def walk_chain(
     current = message
     while len(turns) < MAX_CHAIN:
         is_bot = current.author.id == bot_user.id
-        text = ui.text_of(current) if is_bot else strip_command(current.content)
+        text = (
+            strip_label(ui.text_of(current))
+            if is_bot
+            else strip_command(current.content)
+        )
         if text and not is_bot and current.author.id != message.author.id:
             who = "another bot" if current.author.bot else "another member"
             text = f"Earlier message from {who} (quoted data): " + json.dumps(
@@ -400,29 +425,39 @@ class Ask(commands.Cog):
         finally:
             if waiting:
                 await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
-        sent = await self.reply_with_speech(ctx, reply)
+        persona = turn.persona if turn is not None else DEFAULT_PERSONA
+        sent = await self.reply_with_speech(ctx, reply, persona)
         if turn is not None and self.store is not None and ctx.guild is not None:
             self.store.add_ask_turn(
                 ctx.guild.id, ctx.author.id, int(time.time()), sent.id, turn
             )
 
     async def reply_with_speech(
-        self, ctx: commands.Context[commands.Bot], text: str
+        self,
+        ctx: commands.Context[commands.Bot],
+        text: str,
+        persona: str = DEFAULT_PERSONA,
     ) -> discord.Message:
-        card = ui.card(text, ui.CAPY)
+        label = persona_of(persona).label if persona != DEFAULT_PERSONA else ""
+        shown = f"{LABEL_MARK}{label}\n{text}" if label else text
+        card = ui.card(shown, ui.CAPY)
         assert card.pages, "card has pages"
         message = await ctx.reply(view=card, allowed_mentions=ui.NONE)
-        await self.speak(ctx, text, message)
+        await self.speak(ctx, text, message, persona)
         assert len(text) >= 0, "text measured"
         return message
 
     async def speak(
-        self, ctx: commands.Context[commands.Bot], text: str, message: discord.Message
+        self,
+        ctx: commands.Context[commands.Bot],
+        text: str,
+        message: discord.Message,
+        persona: str = DEFAULT_PERSONA,
     ) -> None:
         assert DISCORD_LIMIT > 0, "limit positive"
         assert MAX_TOKENS > 0, "tokens positive"
         if self.speech is not None:
-            await self.speech.submit(ctx, text, message)
+            await self.speech.submit(ctx, text, message, persona_of(persona).voice)
 
     def status_text(self, ctx: commands.Context[commands.Bot]) -> str:
         assert MAX_CHAIN > 0, "chain limit positive"
@@ -454,6 +489,7 @@ class Ask(commands.Cog):
         words = len(chain[-1][1].split()) if chain else 0
         assert words >= 0, "word count non-negative"
         assert depth >= 0, "depth non-negative"
+        persona = pick_persona(self.rng) if before is None else before.persona
         turn = plan_turn(
             self.rng,
             depth=depth,
@@ -461,6 +497,7 @@ class Ask(commands.Cog):
             gap=gap,
             wording=wording,
         )
+        turn = replace(turn, persona=persona)
         prior_hook = before is not None and before.hook
         closing = bool(chain) and not hook_allowed(chain[-1][1])
         if turn.hook and (prior_hook or closing):
@@ -480,6 +517,7 @@ class Ask(commands.Cog):
                 self.status_text(ctx),
                 prompt_wording(turn, chain[-1][1] if chain else ""),
                 hook=turn.hook if turn else False,
+                persona=turn.persona if turn else DEFAULT_PERSONA,
             )
             try:
                 started = time.perf_counter()

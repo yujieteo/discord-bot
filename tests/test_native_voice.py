@@ -15,6 +15,7 @@ from discord.http import HTTPClient, Route
 from friendbot import messages
 from friendbot import speech as speech_module
 from friendbot.kokoro import encode
+from friendbot.personas import Voice
 from friendbot.speech import Clip, Part, Speech, upload, voice_payload
 from tests.said import said
 
@@ -126,7 +127,10 @@ def test_upload_failure_keeps_transcript_and_never_replays(
         sent = ["warm water."]
 
         class Worker:
-            async def synthesize(self, parts: "Sequence[Part]") -> Clip:
+            async def synthesize(
+                self, parts: "Sequence[Part]", voice: Voice | None = None
+            ) -> Clip:
+                assert voice is None
                 assert tuple(parts) == (Part(narrator=False, text="warm water."),)
                 return clip
 

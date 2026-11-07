@@ -128,6 +128,7 @@ CREATE TABLE IF NOT EXISTS ask_turns (
     wording TEXT NOT NULL,
     fading INTEGER NOT NULL,
     hook INTEGER NOT NULL,
+    persona TEXT NOT NULL DEFAULT 'old_man',
     UNIQUE (guild_id, message_id)
 );
 CREATE TABLE IF NOT EXISTS aura_titles (
@@ -149,6 +150,7 @@ NEW_COLUMNS = {
     "capy_log": {"score": "score INTEGER", "at": "at INTEGER"},
     "capy_scenes": {"story": "story TEXT NOT NULL DEFAULT ''"},
     "capy_remixes": {"story": "story TEXT NOT NULL DEFAULT ''"},
+    "ask_turns": {"persona": "persona TEXT NOT NULL DEFAULT 'old_man'"},
 }
 
 
@@ -488,8 +490,8 @@ class Store:
         with self.db:
             self.db.execute(
                 "INSERT OR IGNORE INTO ask_turns (guild_id, user_id, at, message_id,"
-                " depth, words, gap, wording, fading, hook)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " depth, words, gap, wording, fading, hook, persona)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     guild,
                     user,
@@ -501,6 +503,7 @@ class Store:
                     turn.wording,
                     int(turn.fading),
                     int(turn.hook),
+                    turn.persona,
                 ),
             ).close()
         assert not self.db.in_transaction, "write is committed"
@@ -508,7 +511,7 @@ class Store:
 
     def ask_turn(self, guild: int, message_id: int) -> Turn | None:
         row = self.db.execute(
-            "SELECT depth, words, gap, wording, fading, hook FROM ask_turns"
+            "SELECT depth, words, gap, wording, fading, hook, persona FROM ask_turns"
             " WHERE guild_id = ? AND message_id = ?",
             (guild, message_id),
         ).fetchone()
@@ -522,6 +525,7 @@ class Store:
             str(row[3]),
             bool(row[4]),
             bool(row[5]),
+            str(row[6]),
         )
         assert turn.depth == int(row[0]), "depth comes from the row"
         return turn

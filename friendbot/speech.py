@@ -17,6 +17,7 @@ from discord.http import Route
 
 from friendbot import messages, ui
 from friendbot.limits import can_post
+from friendbot.personas import Voice
 
 log = logging.getLogger(__name__)
 MAX_PENDING = 4
@@ -40,7 +41,9 @@ class Part:
 
 
 class Worker(Protocol):
-    async def synthesize(self, parts: Sequence[Part]) -> Clip: ...
+    async def synthesize(
+        self, parts: Sequence[Part], voice: Voice | None = None
+    ) -> Clip: ...
     async def close(self) -> None: ...
 
 
@@ -185,7 +188,11 @@ class Speech:
         assert not self.tasks, "no tasks at start"
 
     async def submit(
-        self, ctx: commands.Context[commands.Bot], text: str, message: discord.Message
+        self,
+        ctx: commands.Context[commands.Bot],
+        text: str,
+        message: discord.Message,
+        voice: Voice | None = None,
     ) -> None:
         if message.id in self.seen or not can_post(ctx.channel):
             return
@@ -204,7 +211,7 @@ class Speech:
         assert not self.lock.locked() or self.tasks, "a locked queue has tasks"
         assert self.seen[-1] == message.id, "message is remembered"
         task = asyncio.create_task(
-            self.post(ctx, spoken, message.id, time.perf_counter())
+            self.post(ctx, spoken, message.id, time.perf_counter(), voice)
         )
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
@@ -225,6 +232,7 @@ class Speech:
         text: Sequence[Part],
         nonce: int,
         queued: float,
+        voice: Voice | None = None,
     ) -> None:
         async with self.lock:
             assert self.lock.locked(), "post holds the lock"
@@ -234,7 +242,7 @@ class Speech:
                 if not permitted(ctx):
                     await self.notice(ctx, messages.SPEECH_PERMISSION)
                     return
-                clip = await self.worker.synthesize(text)
+                clip = await self.worker.synthesize(text, voice)
                 if permitted(ctx):
                     started = time.perf_counter()
                     await upload(ctx, clip, nonce)

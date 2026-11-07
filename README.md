@@ -128,6 +128,13 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   The bot needs View Channel, Send Messages, Attach Files and Send Voice Messages, plus Send Messages in Threads for threads.
   It never changes permissions.
 
+- Personas: each new `?ask` conversation picks one of five at random (equal odds) and keeps it for replies in that thread; the pick is saved in the `ask_turns` table.
+  The five are the old man (grandpa capy, the default and the voice described below), a young male capy, a young female capy, a baby capy that only squeaks, and Karen capy, a furious old lady.
+  Each has its own text style and Kokoro voice (voice, pitch, speed) in `friendbot/personas.py`.
+  Non-default replies show a small name line above the text.
+  The baby squeaks in a high voice; for real distress its narrator action says one plain, kind sentence.
+  Karen may snap at the person in a comic way, with no slurs, threats or jabs at real traits.
+  Only `?ask` replies and their voice messages use personas; chat, dreams, the diary, gifts and the court stay the old man.
 - Voice: capy writes in lowercase.
   Capy is a very old capybara: tired, slow and a bit cranky.
   Its knees ache and it would rather nap in the hot spring with an orange on its head.
@@ -137,7 +144,7 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   The humour is deadpan: flat, weary and understated lines about absurd or terrible events.
   At critical moments capy is fully deadpan, with no actions or emoji (still lowercase).
   These moments are a faint and its last words and a `GUILTY DEATH PENALTY` verdict.
-  Capy is never rude or angry.
+  Capy is never rude or angry, except that the Karen persona (below) may snap at the person in a comic way.
   The bot lowercases model text, but keeps words in capitals (`GUILTY`, `HP`), code, mentions and links.
   For each short model line, the bot gives the model 2 or 3 real facts.
   Each model feature has fixed fallback lines in `friendbot/messages.py` for when the model is down.

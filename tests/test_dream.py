@@ -175,7 +175,10 @@ def test_approved_ask_speech_uses_final_dream_without_new_model_call() -> None:
     ctx = FakeContext()
     spoken: list[str] = []
 
-    async def speak(ctx: object, text: str, message: object) -> None:
+    async def speak(
+        ctx: object, text: str, message: object, persona: str = "old_man"
+    ) -> None:
+        del persona
         del ctx
         assert message is not None
         assert context.sent[-1] == text
