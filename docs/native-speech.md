@@ -19,8 +19,10 @@ Empty parts disappear, adjacent parts of the same role combine, and all remainin
 The text card stays unchanged and remains the transcript.
 Empty sanitized speech produces no clip.
 
-The captain selected Fenrir (`am_fenrir`) raised by 12 semitones for capybara speech and normal Heart (`af_heart`) for narrator actions.
-Both synthesize at speed 1.
+Capy is an old, tired and cranky capybara, so its speech uses a deep, slow and weary old man's voice.
+Capybara speech uses Onyx (`am_onyx`), the deepest installed male voice, lowered by 2 semitones and synthesized at speed 0.8.
+Narrator actions use normal Heart (`af_heart`) at speed 1.
+The earlier capybara voice was Fenrir (`am_fenrir`) raised by 12 semitones at speed 1.
 Each contiguous part needs one worker call: action, speech, action uses three calls rather than one.
 The bot joins their PCM audio into one WAV and uploads one native voice message, never separate clips per character.
 
@@ -48,10 +50,11 @@ Optional environment settings:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `KOKORO_COMMAND` | Nix launcher above | Shell-style argument list, executed without a shell. Use an absolute service launcher when appropriate. |
-| `KOKORO_VOICE` | `am_fenrir` | Installed English capybara voice. |
+| `KOKORO_VOICE` | `am_onyx` | Installed English capybara voice. |
 | `KOKORO_NARRATOR_VOICE` | `af_heart` | Contrasting narrator voice, at normal pitch. |
-| `KOKORO_PITCH_SEMITONES` | `12` | Post-synthesis capybara pitch shift, 0–24 semitones. |
-| `KOKORO_SPEED` | `1` | Shared synthesis speed. Pitch shifting does not change it. |
+| `KOKORO_PITCH_SEMITONES` | `-2` | Post-synthesis capybara pitch shift, −12 to 24 semitones. |
+| `KOKORO_SPEED` | `0.8` | Capybara synthesis speed. Pitch shifting does not change it. |
+| `KOKORO_NARRATOR_SPEED` | `1` | Narrator synthesis speed. |
 | `KOKORO_FFMPEG` | `ffmpeg` | Encoder executable, preferably an absolute service path. |
 | `KOKORO_ASSETS` | `~/.local/share/kokoro` | Shared model, voices and runtime. Inherited by the worker launcher. |
 
@@ -69,6 +72,7 @@ Narrator parts receive none.
 The declared FFmpeg build lacks the optional dedicated pitch filter, so the pipeline changes the sample clock, resamples, then compensates with `atempo`.
 It restores and checks the exact original sample rate and frame count rather than merely speed up the speech.
 Temporary processing rate is not the final playback speed.
+A downward shift uses the same steps with `atempo` above 1.
 
 The bot concatenates the PCM parts in order and writes one mono 48 kHz, 32 kbps Opus/Ogg stream through pipes.
 It computes actual duration and a maximum 256-byte RMS waveform from the final joined audio.

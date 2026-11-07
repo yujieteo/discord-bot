@@ -14,7 +14,7 @@ from friendbot import ask as ask_module
 from friendbot import messages
 from friendbot import speech as speech_module
 from friendbot.ask import Ask, LlmError
-from friendbot.kokoro import Kokoro
+from friendbot.kokoro import DEFAULT_VOICE, Kokoro
 from friendbot.limits import TEXACKERS
 from friendbot.speech import (
     Clip,
@@ -359,7 +359,10 @@ def test_later_role_failure_keeps_text_and_uploads_no_partial_clip(
             return None
 
         @override
-        async def request_wav(self, text: str, voice: str) -> dict[str, Any]:
+        async def request_wav(
+            self, text: str, voice: str, speed: float = 1
+        ) -> dict[str, Any]:
+            del speed
             self.requests.append((text, voice))
             if len(self.requests) > 1:
                 msg = "second segment failed"
@@ -390,7 +393,7 @@ def test_later_role_failure_keeps_text_and_uploads_no_partial_clip(
         assert not uploads
         assert worker.requests == [
             ("stares at the orange.", "af_heart"),
-            ("the orange has hired a lawyer.", "am_fenrir"),
+            ("the orange has hired a lawyer.", DEFAULT_VOICE),
         ]
         await speech.close()
 
