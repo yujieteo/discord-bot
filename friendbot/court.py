@@ -10,7 +10,6 @@ from discord.ext import commands
 
 from friendbot import menus, messages, ui
 from friendbot.ask import CAPY_ETHOS, COSY_FUNNY, DISCORD_STYLE, Ask, LlmError, chill
-from friendbot.lint import Report, describe, polish
 from friendbot.news import verdict_news
 from friendbot.storage import Store
 
@@ -45,12 +44,6 @@ JUDGE_PROMPT = (
     "VERDICT: <NOT GUILTY or GUILTY or GUILTY DEATH PENALTY>\n"
     "EXPLANATION: <at most 2 short sentences>"
 )
-EXPLANATION_RETRY = (
-    "The explanation has these Markdown errors:\n{findings}\n"
-    "Reply again in exactly the same format. Fix every error. "
-    "Keep the same verdict."
-)
-
 VERDICT_PATTERN = re.compile(
     r"^\W*VERDICT\W*:[\s*]*(NOT GUILTY|GUILTY DEATH PENALTY|GUILTY)\W*$",
     re.IGNORECASE | re.MULTILINE,
@@ -151,32 +144,8 @@ class Court(commands.Cog):
                     return None
                 parsed = parse_judgement(reply)
                 if parsed:
-                    return await self.polish_judgement(chat, reply, parsed)
+                    return Judgement(parsed.verdict, chill(parsed.explanation))
         return fallback_judgement()
-
-    async def polish_judgement(
-        self, chat: list[dict[str, str]], reply: str, parsed: Judgement
-    ) -> Judgement:
-        assert parsed.verdict in VERDICTS, "known verdict"
-        assert len(chat) >= 0, "chat counted"
-
-        async def retry(report: Report) -> str | None:
-            assert len(chat) >= 0, "chat counted"
-            assert JUDGE_TOKENS > 0, "judge tokens positive"
-            again = [
-                *chat,
-                {"role": "assistant", "content": reply},
-                {
-                    "role": "user",
-                    "content": EXPLANATION_RETRY.format(findings=describe(report)),
-                },
-            ]
-            second = parse_judgement(await self.ask.request(again, JUDGE_TOKENS))
-            return second.explanation if second else None
-
-        explanation = await polish(parsed.explanation, retry)
-        assert parsed.verdict in VERDICTS, "verdict kept"
-        return Judgement(parsed.verdict, chill(explanation))
 
     @commands.command(help="Open a free comedy court case against a friend.")
     @commands.guild_only()

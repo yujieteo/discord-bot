@@ -6,12 +6,9 @@ from discord.ext import commands
 
 from friendbot.ask_text import (
     MAX_TOKENS,
-    RETRY_PROMPT,
     TIMEOUT_SECONDS,
     request_reply,
 )
-from friendbot.discord_md import to_discord
-from friendbot.lint import Report, describe
 from friendbot.speech import Speech
 
 
@@ -52,15 +49,3 @@ class AskClient(commands.Cog):
         return await request_reply(
             self.client(), self.url, chat, max_tokens, temperature
         )
-
-    async def retry_with(
-        self, chat: list[dict[str, str]], reply: str, report: Report
-    ) -> str:
-        assert len(self.url) > 0, "url present"
-        again = [
-            *chat,
-            {"role": "assistant", "content": reply},
-            {"role": "user", "content": RETRY_PROMPT.format(findings=describe(report))},
-        ]
-        assert len(again) == len(chat) + 2, "two turns appended"
-        return to_discord(await self.request(again))

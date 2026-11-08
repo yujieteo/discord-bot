@@ -45,12 +45,6 @@ DISCORD_STYLE = (
 )
 
 
-RETRY_PROMPT = (
-    "Your reply has these Markdown errors:\n{findings}\n"
-    "Write the reply again in the same voice. Fix every error. "
-    "Keep it short. Send only the new reply."
-)
-
 
 COSY = (
     "Write all in lowercase. You are a very old capybara: tired, slow and a "

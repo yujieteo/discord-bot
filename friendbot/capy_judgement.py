@@ -35,12 +35,6 @@ GIFT_PROMPT = (
     "WISH: <YES or NO>\n"
     "REACTION: <at most 2 short sentences>"
 )
-REACTION_RETRY = (
-    "The reaction has these Markdown errors:\n{findings}\n"
-    "Reply again in exactly the same format. Fix every error. "
-    "Keep the same score."
-)
-
 SCORE_PATTERN = re.compile(r"^\W*SCORE\W*:[\s*]*(\d+)", re.IGNORECASE | re.MULTILINE)
 FOOD_PATTERN = re.compile(r"^\W*FOOD\W*:[\s*]*(YES|NO)\b", re.IGNORECASE | re.MULTILINE)
 WISH_PATTERN = re.compile(r"^\W*WISH\W*:[\s*]*(YES|NO)\b", re.IGNORECASE | re.MULTILINE)

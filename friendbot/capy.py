@@ -28,7 +28,6 @@ from friendbot.capy_judgement import (
     FOOD_PATTERN,
     GIFT_PROMPT,
     REACTION_PATTERN,
-    REACTION_RETRY,
     SCORE_PATTERN,
     WISH_PATTERN,
     build_gift_messages,
@@ -72,7 +71,6 @@ from friendbot.capy_types import (
 from friendbot.engagement import is_closing
 from friendbot.frames import Sleep, play_frames
 from friendbot.limits import can_post
-from friendbot.lint import Report, describe, polish
 from friendbot.storage import Store
 from friendbot.voice import Voice
 
@@ -93,7 +91,6 @@ __all__ = [
     "MAX_GIFT",
     "MUSEUM_SIZE",
     "REACTION_PATTERN",
-    "REACTION_RETRY",
     "RECENT_EVENTS",
     "SCORE_PATTERN",
     "TOP_FEEDERS",
@@ -223,31 +220,10 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
                     return neutral_judgement(fallback_reaction(gift, self.rng))
                 parsed = parse_gift(reply)
                 if parsed:
-                    return await self.polish_reaction(chat, reply, parsed)
+                    return GiftJudgement(
+                        parsed.score, parsed.food, parsed.wish, chill(parsed.reaction)
+                    )
         return neutral_judgement(fallback_reaction(gift, self.rng))
-
-    async def polish_reaction(
-        self, chat: list[dict[str, str]], reply: str, parsed: GiftJudgement
-    ) -> GiftJudgement:
-        assert GIFT_TOKENS > 0, "gift token budget must be positive"
-        assert MAX_SCORE > 0, "max score must be positive"
-
-        async def retry(report: Report) -> str | None:
-            assert GIFT_TOKENS > 0, "gift token budget must be positive"
-            assert MAX_SCORE > 0, "max score must be positive"
-            again = [
-                *chat,
-                {"role": "assistant", "content": reply},
-                {
-                    "role": "user",
-                    "content": REACTION_RETRY.format(findings=describe(report)),
-                },
-            ]
-            second = parse_gift(await self.ask.request(again, GIFT_TOKENS))
-            return second.reaction if second else None
-
-        reaction = await polish(parsed.reaction, retry)
-        return GiftJudgement(parsed.score, parsed.food, parsed.wish, chill(reaction))
 
     def gift_change(self, judgement: GiftJudgement, number: int) -> int:
         return gift_hp(

@@ -75,10 +75,6 @@ class CapyContext(Protocol):
 
     def museum_scene(self, guild: int, scene: Scene) -> str: ...
 
-    async def polish_reaction(
-        self, chat: list[dict[str, str]], reply: str, parsed: GiftJudgement
-    ) -> GiftJudgement: ...
-
     async def post(
         self, channel_id: int | None, text: str, actions: Sequence[ui.Action] = ()
     ) -> None: ...

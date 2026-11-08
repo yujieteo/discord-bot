@@ -21,7 +21,6 @@ from friendbot.engagement import (
     prompt_wording,
 )
 from friendbot.imagegen import SKILL
-from friendbot.lint import Report, polish
 from friendbot.messages import ASLEEP_REPLY, EMPTY_REPLY
 from friendbot.personas import (
     DEFAULT_PERSONA,
@@ -61,7 +60,6 @@ MAX_CHAIN = ask_text.MAX_CHAIN
 MAX_TOKENS = ask_text.MAX_TOKENS
 PERSONA = ask_text.PERSONA
 RECENT_TURNS = ask_text.RECENT_TURNS
-RETRY_PROMPT = ask_text.RETRY_PROMPT
 TIMEOUT_SECONDS = ask_text.TIMEOUT_SECONDS
 WAIT_EMOJI = ask_text.WAIT_EMOJI
 WORD = ask_text.WORD
@@ -290,15 +288,6 @@ class Ask(AskClient):
         started = time.perf_counter()
         reply = to_discord(await self.request(chat))
         log.info("Ask model_secs=%.3f", time.perf_counter() - started)
-        checked = time.perf_counter()
-
-        async def retry(report: Report) -> str:
-            assert len(self.url) > 0, "url present"
-            assert DISCORD_LIMIT > 0, "limit positive"
-            return await self.retry_with(chat, reply, report)
-
-        reply = await polish(reply, retry)
-        log.info("Ask checking_secs=%.3f", time.perf_counter() - checked)
         return reply
 
     async def answer(
