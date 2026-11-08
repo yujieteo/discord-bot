@@ -1,8 +1,22 @@
+import ast
 import sys
 import tokenize
 from pathlib import Path
 
-ALLOWED_PREFIXES = ("#!", "# https://", "# pyright:", "# noqa")
+ALLOWED_PREFIXES = ("#!", "# https://")
+
+
+def docstring_lines(path: Path) -> list[int]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    lines: list[int] = []
+    for node in ast.walk(tree):
+        if not isinstance(
+            node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        ):
+            continue
+        if ast.get_docstring(node, clean=False) is not None:
+            lines.append(node.body[0].lineno)
+    return lines
 
 
 def comment_lines(path: Path) -> list[int]:
@@ -15,7 +29,7 @@ def comment_lines(path: Path) -> list[int]:
             and not token.string.startswith(ALLOWED_PREFIXES)
         ]
     assert all(line >= 1 for line in lines), "lines are numbered from one"
-    return lines
+    return sorted(set(lines + docstring_lines(path)))
 
 
 def main() -> int:

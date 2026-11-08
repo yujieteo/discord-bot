@@ -5,9 +5,6 @@ import json
 import logging
 import random
 import sys
-from contextlib import nullcontext
-from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any, cast, override
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -19,13 +16,23 @@ from friendbot.engagement import Turn
 from friendbot.storage import Store
 
 if __package__:
-    from .persona_replay import CASES, CONTEXT
+    from .persona_replay import CASES, CONTEXT, replay_context
 else:
-    from persona_replay import CASES, CONTEXT
+    from persona_replay import CASES, CONTEXT, replay_context
 
 SEED = 17
 TEMPERATURE = 0.0
 DEFAULT_URL = "http://127.0.0.1:8080"
+MODEL_ERRORS = (
+    aiohttp.ClientError,
+    TimeoutError,
+    KeyError,
+    IndexError,
+    TypeError,
+    AttributeError,
+    ValueError,
+    LlmError,
+)
 
 
 def local_url(url: str) -> str:
@@ -112,33 +119,14 @@ class RecordingAsk(Ask):
                     }
                 )
                 return raw
-        except (
-            aiohttp.ClientError,
-            TimeoutError,
-            KeyError,
-            IndexError,
-            TypeError,
-            AttributeError,
-            ValueError,
-            LlmError,
-        ) as exc:
+        except MODEL_ERRORS as exc:
             self.failure = str(exc)
             raise LlmError(self.failure) from exc
 
 
 async def replay_case(url: str, name: str, text: str) -> dict[str, Any]:
     ask = RecordingAsk(url)
-    parent = SimpleNamespace(id=50, created_at=datetime(2026, 1, 1, tzinfo=UTC))
-    message = SimpleNamespace(
-        id=60, created_at=datetime(2026, 1, 1, 0, 0, 30, tzinfo=UTC)
-    )
-    ctx = SimpleNamespace(
-        guild=SimpleNamespace(id=1),
-        author=SimpleNamespace(id=7),
-        message=message,
-        me=SimpleNamespace(id=8),
-        typing=nullcontext,
-    )
+    ctx, parent = replay_context()
     turn = Turn(
         depth=2, words=len(text.split()), gap=30, wording="B", fading=True, hook=True
     )

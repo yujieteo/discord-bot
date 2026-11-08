@@ -204,31 +204,33 @@ class Court(commands.Cog):
         case = Case(ctx.channel, asyncio.get_running_loop().create_future())
         self.cases[defendant.id] = case
         try:
-            text = messages.court_open(
-                defendant.display_name, ctx.author.display_name, claim
-            )
-            await ui.show(
-                ctx, ui.card(text, ui.COURT, actions=[menus.DEFEND]), reply=False
-            )
-            try:
-                defence = await asyncio.wait_for(case.defence, DEFENCE_SECONDS)
-            except TimeoutError:
-                defence = messages.NO_DEFENCE
-            async with ctx.typing():
-                judgement = await self.judge(claim, defence)
-            if judgement is None:
-                _ = await ctx.send(view=ui.card(messages.ASLEEP_JUDGE, ui.COURT))
-                return
-            _ = await ctx.send(
-                view=ui.card(
-                    self.announce(defendant, judgement),
-                    ui.COURT,
-                )
-            )
-            news = verdict_news(defendant.display_name, judgement.verdict, claim)
-            self.store.add_news(defendant.guild.id, int(time.time()), news)
+            await self.resolve_case(ctx, defendant, claim, case)
         finally:
             del self.cases[defendant.id]
+
+    async def resolve_case(
+        self,
+        ctx: commands.Context[commands.Bot],
+        defendant: discord.Member,
+        claim: str,
+        case: Case,
+    ) -> None:
+        text = messages.court_open(
+            defendant.display_name, ctx.author.display_name, claim
+        )
+        await ui.show(ctx, ui.card(text, ui.COURT, actions=[menus.DEFEND]), reply=False)
+        try:
+            defence = await asyncio.wait_for(case.defence, DEFENCE_SECONDS)
+        except TimeoutError:
+            defence = messages.NO_DEFENCE
+        async with ctx.typing():
+            judgement = await self.judge(claim, defence)
+        if judgement is None:
+            _ = await ctx.send(view=ui.card(messages.ASLEEP_JUDGE, ui.COURT))
+            return
+        _ = await ctx.send(view=ui.card(self.announce(defendant, judgement), ui.COURT))
+        news = verdict_news(defendant.display_name, judgement.verdict, claim)
+        self.store.add_news(defendant.guild.id, int(time.time()), news)
 
     def announce(self, defendant: discord.Member, judgement: Judgement) -> str:
         assert judgement.verdict in VERDICTS, "known verdict"

@@ -81,6 +81,8 @@ class FriendBot(commands.Bot):
         draw = Draw(rng=rng)
         await self.add_cog(draw)
         ask.drawing = draw.skill
+        draw.turn = ask.plan
+        draw.record = ask.remember
         await self.add_cog(Aura(self.store, rng, ask))
         await self.add_cog(Profiles(self.store))
         await self.add_cog(Court(self.store, rng, ask))

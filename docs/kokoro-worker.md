@@ -1,49 +1,49 @@
 # Shared desktop CPU speech worker
 
-This is the shared synthesis worker from piece 1 of DIB-4's approved Kokoro plan.
-[Native Kokoro answers](native-speech.md) documents the bot integration.
-Worker setup changes no model configuration, credentials, services, dotfiles or vid files.
+This is the shared speech worker from part 1 of DIB-4's approved Kokoro plan.
+See [Native Kokoro answers](native-speech.md) for how the bot uses it.
+Setup changes no model settings, login data, services, dotfiles or vid files.
 
-## Install once, share the assets
+## Install once and share the files
 
-From this project on the desktop:
+Run this from the project on the desktop:
 
 ```sh
 nix develop .#speech -c ./speech/setup.sh
 nix develop .#speech -c ./speech/run.sh
 ```
 
-The isolated speech shell declares Python 3.12, uv, curl, coreutils and the C++ runtime required by ONNX wheels on NixOS.
-The bot's existing Python environment and default check shell stay unchanged.
-`speech/uv.lock` pins the CPU-only runtime dependency set.
-The environment selects no GPU package or inference provider.
+The separate speech shell has Python 3.12, uv, curl and coreutils.
+It also has the C++ runtime that ONNX wheels need on NixOS.
+The bot's current Python setup and default check shell stay the same.
+`speech/uv.lock` pins the packages for the CPU-only runtime.
+This setup picks no GPU package or inference provider.
 
-Assets default to `~/.local/share/kokoro`:
+Files go in `~/.local/share/kokoro` by default:
 
-- `kokoro-v1.0.onnx`: upstream full-precision English-compatible model.
-- `voices-v1.0.bin`: upstream voice pack, including `af_heart`.
-- `runtime/`: isolated Python environment shared by worker invocations.
+- `kokoro-v1.0.onnx`: the full-precision upstream model, which supports English.
+- `voices-v1.0.bin`: the upstream voice pack. It includes `af_heart`.
+- `runtime/`: a separate Python setup shared by runs of the worker.
 
-`KOKORO_ASSETS=/absolute/path` overrides this location for both scripts.
-Point it at compatible existing assets instead of another download.
-Setup checks the SHA-256 digests published with the upstream `model-files-v1.1` release.
-Existing files with different digests cause an error, not replacement.
-New downloads use temporary files in the destination directory.
-Setup renames them only after verification.
-Setup reuses verified files on subsequent runs.
-It needs about 354 MB for model/voice assets, plus the Python environment and normal Nix/uv caches.
-It requires no sudo or system rebuild.
+`KOKORO_ASSETS=/absolute/path` sets this path for both scripts.
+You can point it at files that work with this model instead of fetching them again.
+Setup checks the SHA-256 digests from the upstream `model-files-v1.1` release.
+If a file exists but has the wrong digest, setup fails. It does not replace that file.
+New downloads use temp files in the target folder.
+Setup checks them before it renames them. Later runs reuse files that pass the check.
+The model and voices need about 354 MB.
+Allow more space for Python and the usual Nix/uv caches.
+No sudo or system rebuild is needed.
 
-The approved plan mentioned `~/.cache/vid`.
-That location, `~/src/vid`, `~/.cache/kokoro` and `~/.local/share/kokoro` were absent in the desktop inspection.
-This provisions the latter as a neutral shared location.
-It does not relocate or reconfigure vid.
-Other projects may opt into these assets.
+The approved plan named `~/.cache/vid`.
+That path, `~/src/vid`, `~/.cache/kokoro` and `~/.local/share/kokoro` were absent when the desktop was checked.
+Setup creates the last path as a shared place that does not belong to vid.
+It does not move vid or change its setup. Other projects can choose to use these files.
 
-## Persistent subprocess contract
+## How to use one long-lived process
 
 Start **one** process and keep it alive.
-Do not launch a worker per answer.
+Do not start a worker for each answer.
 Wait for its first stdout JSON line:
 
 ```json
@@ -57,121 +57,128 @@ Send one UTF-8 JSON object per stdin line:
 ```
 
 `id` must be a string or integer.
-`text` must be nonblank and at most 4000 characters.
-Defaults are voice `af_heart`, speed 1, English `en-us`.
-Speed must be finite and between 0.5 and 2.
-Choose only voices present in the installed voice pack.
-The caller must sanitize text first.
-This worker does not interpret Discord formatting or mentions.
-Do not send credentials.
+`text` must not be blank. Its limit is 4000 characters.
+Defaults are voice `af_heart`, speed 1 and English `en-us`.
+Speed must be finite and from 0.5 to 2.
+Use only voices in the installed pack.
+The caller must clean the text first.
+This worker does not parse Discord markup or mentions.
+Do not send login data or secrets.
 
-Each accepted request returns one stdout JSON object containing:
+Each request that gets a slot returns one stdout JSON object with these fields:
 
-- `id`, `ok: true`, `wav_base64`: a complete, base64-encoded mono PCM16 WAV.
-- `sample_rate`, `duration_secs`: measured from the actual samples.
-- `queue_secs`: time waiting for the sole synthesis thread.
-- `synthesis_secs`: engine time, including phonemization and synthesis.
-- `wav_encoding_secs`: PCM/WAV/base64 preparation, not Opus encoding or upload.
+- `id`, `ok: true`, `wav_base64`: a full mono PCM16 WAV, encoded as base64.
+- `sample_rate`, `duration_secs`: measured from the real samples.
+- `queue_secs`: time spent waiting for the one speech thread.
+- `synthesis_secs`: time in the engine. This includes phonemization and synthesis.
+- `wav_encoding_secs`: time to form PCM, WAV and base64. It excludes Opus and upload time.
 
-The CPU provider is explicit, with two intra-op threads and one inter-op thread by default.
+The code selects the CPU provider. By default, it uses two intra-op threads and one inter-op thread.
 `./speech/run.sh --threads N` accepts 1 through 8.
-Synthesis and model loading run outside the event loop.
-The single model instance stays warm until stdin closes.
-EOF drains accepted requests and exits.
-Abrupt process termination loses outstanding responses.
-The caller must not blindly replay requests after an uncertain upload in its own layer.
+Speech and model load work runs outside the event loop.
+The one model instance stays warm until stdin closes.
+At EOF, the worker finishes the requests it took, then exits.
+An abrupt stop loses replies that are not done.
+If the caller is unsure whether its upload worked, it must not blindly retry the request.
 
-The worker admits **one active job and at most three waiting**.
-Extra requests return `{"id":"...","ok":false,"error":"busy"}` immediately.
-Invalid input returns `invalid_request`, including unsupported voices.
-Other engine failures return `synthesis_failed`.
-Invalid JSON has a null id.
-There is no automatic synthesis retry.
-Cancellation by a Python API caller does not release admission capacity until the actual thread finishes.
-Failures release their slot and later requests can succeed.
+The worker takes **one active job and at most three waiting**.
+Extra requests get `{"id":"...","ok":false,"error":"busy"}` at once.
+Bad input, such as a voice that is not in the pack, returns `invalid_request`.
+Other engine errors return `synthesis_failed`.
+Bad JSON has a null id.
+Speech does not retry on its own.
+If a Python API caller cancels, the slot stays in use until the real thread ends.
+A failed job frees its slot. Later jobs can still work.
 
-Read stdout continuously and correlate responses by id: a busy response can precede the earlier accepted requests.
-Keep ids unique until their requests finish.
-Use stderr only for diagnostics, never as protocol data.
-The worker writes no local clip files.
-WAV bytes exist in memory and the subprocess pipe only.
-The integration must not log or keep `wav_base64`.
-It must manage process shutdown and handle a worker that fails before readiness.
-There is no network listener or authentication surface in this worker.
+Read stdout all the time and match replies by id.
+A busy reply can arrive before replies for earlier jobs.
+Do not reuse an id until its job is done.
+Use stderr only for logs, not as part of the data format.
+The worker writes no local clip files. WAV bytes stay in memory and the process pipe.
+The caller must not log or keep `wav_base64`.
+It must handle shutdown and a worker that fails before it is ready.
+The worker has no network listener or login surface.
 
-The importable `Worker` in `speech/worker.py` offers `start`, `synthesize` and `close` for clients already using this Python environment.
-The bot can instead use the subprocess so its own Python dependencies do not change.
+Python clients in this setup can import `Worker` from `speech/worker.py`.
+It offers `start`, `synthesize` and `close`.
+The bot can use a subprocess instead. This keeps its own Python packages unchanged.
 
-## Measurement procedure and limits
+## How to measure it and what that proves
 
-Start a fresh worker and record process-to-ready and `startup_secs`.
-Then send sanitized fallback, empty-reply fallback and conversational sentences.
+Start a fresh worker. Record the time from launch to ready and `startup_secs`.
+Send clean fallback text, empty-reply fallback text and chat sentences.
 Repeat them without a restart.
-Decode WAV in memory and check its channels, sample width, rate, frame count, duration and non-silence.
-Compare `synthesis_secs / duration_secs` (real-time factor), not audio duration against an unseparated end-to-end request time.
+Decode WAV in memory. Check its channels, sample width, rate, frame count and length.
+Check that the clip is not silent.
+Compare `synthesis_secs / duration_secs`, the real-time factor.
+Do not compare clip length with a full request time that mixes stages.
 
-For contention, compare an isolated local llama.cpp completion with one during synthesis.
+To check load sharing, time a local llama.cpp reply alone and then during speech.
 Use the same fixed prompt and seed, 256 predicted tokens and no prompt cache.
 Wait for the first streamed model token before speech starts.
-Confirm the model remains running throughout speech.
-Do not change the model service or use bot conversations.
-Send a burst of six requests: four should complete and two should return busy.
-Follow an invalid request and an engine failure with a valid request to check recovery.
+Check that the model keeps running throughout speech.
+Do not change the model service or use bot chats.
+Send a burst of six requests. Four should finish and two should return busy.
+Send a valid request after bad input, and again after an engine error, to check recovery.
 These checks need no Discord posts.
 
-The worker's metrics exclude language generation/checking, Opus conversion, Discord upload and playback.
-Cold here means a new process, not a purged OS filesystem cache.
-Small sample comparisons do not establish a latency SLA, streaming output, perceptual audio quality or absence of model contention.
+Worker times exclude model text and its checks, Opus conversion, Discord upload and playback.
+“Cold” here means a new process. It does not mean a cleared OS file cache.
+Small samples do not prove a latency SLA or show streaming output.
+They do not prove that audio sounds good or that speech never competes with the model.
 
-### Desktop measurement (5 November 2026, Singapore time)
+### Desktop test on 5 November 2026
 
-Ryzen 7 5800X.
-`af_heart`, speed 1, two CPU threads, full-precision model.
-The bot and local model services remained active with their settings unchanged.
-Two full benchmark passes succeeded.
-These are the final Nix-interpreter pass:
+The test date uses Singapore time. The CPU was a Ryzen 7 5800X.
+The test used `af_heart`, speed 1, two CPU threads and the full-precision model.
+The bot and local model services stayed active. Their settings did not change.
+Two full benchmark runs passed. These results are from the final Nix-interpreter run:
 
-| Measurement | Observed result |
+| Test | Result |
 | --- | --- |
-| Fresh process engine/import startup | 1.231 s |
-| Fresh process ready, including SSH and Nix launcher | 1.993 s |
-| First synthesis after startup | 1.412 s for 4.277 s audio |
-| Subsequent five idle syntheses | 1.265–1.441 s for 3.862–4.277 s audio |
-| Three syntheses during model generation | 1.311–1.461 s for 3.862–4.277 s audio |
-| Synthesis real-time factor, all nine calls | 0.318–0.342 |
-| WAV/base64 preparation | less than 0.4 ms per clip |
-| Six-request burst | four successful WAVs, two busy responses |
-| Burst queue waiting | about 0, 1.419, 2.799, 4.189 s |
-| Model alone, 256 output tokens | 33.49 tokens/s, 7.643 s generation |
-| Same model request with speech | 33.07 tokens/s, 7.740 s generation |
+| Fresh process engine and import startup | 1.231 s |
+| Fresh process ready, with SSH and Nix launch | 1.993 s |
+| First speech after startup | 1.412 s for 4.277 s audio |
+| Next five idle speech jobs | 1.265–1.441 s for 3.862–4.277 s audio |
+| Three speech jobs while the model made text | 1.311–1.461 s for 3.862–4.277 s audio |
+| Speech real-time factor, all nine calls | 0.318–0.342 |
+| WAV/base64 work | less than 0.4 ms per clip |
+| Six-request burst | four valid WAVs, two busy replies |
+| Wait in the burst queue | about 0, 1.419, 2.799, 4.189 s |
+| Model alone, 256 output tokens | 33.49 tokens/s, 7.643 s to make text |
+| Same model request with speech | 33.07 tokens/s, 7.740 s to make text |
 
-All nine normal clips and the four admitted burst clips decoded as mono 24 kHz PCM16 WAV.
-Their measured frame durations matched the returned durations and their peaks/RMS were nonzero.
-An empty request and an unsupported voice returned errors, and a following valid request produced a 1.390 s WAV.
-The worker wrote no clip files.
-A model first-token signal established real overlap, and model generation remained active until all three concurrent clips finished.
+All nine normal clips and the four burst clips that got slots decoded as mono 24 kHz PCM16 WAV.
+Their frame-based lengths matched the returned lengths. Their peaks and RMS were nonzero.
+An empty request and a voice not in the pack returned errors.
+The next valid request made a 1.390 s WAV. The worker wrote no clip files.
+A first-token signal from the model proved that the work did overlap.
+The model kept making text until all three speech clips were done.
 
-In this one paired model comparison, throughput fell about 1.3%.
-This is not a controlled contention study.
-Repeated runs, longer answers and concurrent bot workloads may differ.
-These short clips synthesize faster than their playback length, but the measurement did not cover the complete Discord reply delay.
-This work did not verify audible playback, pronunciation, Opus conversion or Discord output.
+In this one paired test, model throughput fell about 1.3%.
+This is not a controlled study of how they compete for CPU time.
+More runs, longer answers and other bot work at the same time may give different results.
+These short clips take less time to make than to play.
+The test did not cover the full wait for a Discord reply.
+It did not check audible playback, pronunciation, Opus conversion or Discord output.
 
-## Integration boundary
+## Where the bot takes over
 
-The bot integration preserves final text replies first, then queues native 48 kHz Opus/Ogg voice messages with a waveform.
-It sanitizes speech, checks permissions, handles failures and keeps audio in memory.
-It never synthesizes on the bot's event loop.
-Native Discord appearance and audible playback need a separately approved live posting test.
+The bot sends final text first. It then queues native 48 kHz Opus/Ogg voice posts with a waveform.
+It cleans speech text, checks access, handles errors and keeps audio in memory.
+It never makes speech on the bot's event loop.
+A live post with separate consent is needed to check how it looks and sounds in Discord.
 
-A permanent service environment belongs in dotfiles `machines/desktop.nix`: Declare this isolated runtime/launcher, shared asset access and FFmpeg.
-Do not rely on interactive PATH or the bot Python.
-This project does not edit that flake, enable a service or do a desktop rebuild.
-A captain-controlled rebuild can follow the separately reviewed deployment change.
+A lasting service setup belongs in dotfiles `machines/desktop.nix`.
+Declare this separate runtime and launcher, shared file access and FFmpeg there.
+Do not rely on an interactive PATH or the bot's Python.
+This project does not edit that flake, enable a service or rebuild the desktop.
+The captain can rebuild after a separate review of the deploy change.
 
-## Checks and upstream
+## Checks and sources
 
-The ordinary project gate covers worker types, lint and deterministic admission, cancellation and failure tests without a model download:
+The normal project gate checks worker types and lint.
+It runs fixed tests for queue slots, cancelled jobs and errors. It needs no model download:
 
 ```sh
 nix develop -c ./scripts/check.sh

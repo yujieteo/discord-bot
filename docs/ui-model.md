@@ -1,10 +1,10 @@
 # Capyslop UI model
 
 The code, bot text and this model use the same names.
-The bot is transient: a friend opens a card, reads it, and goes back to the chat.
+A friend opens a card, reads it, then goes back to chat.
 Controls use no more than three rows.
 
-## Concepts and actions
+## Things and actions
 
 | Object | State | Actions | Result |
 | --- | --- | --- | --- |
@@ -12,21 +12,23 @@ Controls use no more than three rows.
 | Gift | text, giver, HP change, score, time | give | The judge scores the gift. The museum keeps the funniest. |
 | Game | kind, answer, tries | play, answer | A win gives HP. |
 | Museum | ten top gifts | view, give | Each row shows rank, gift, giver, score and day. |
-| Case | accuser, defendant, claim, defence, verdict | sue, defend | The judge gives a fictional verdict and sentence, without money. |
-| Aura | score, title | measure | A score of nine or ten gives a title on the board. |
-| Award | name, sender, day | award, unaward | The award appears on the friend's profile. |
-| Profile | verdicts, fictional death marks, capy kills, awards | view, sue | Another friend's profile offers a court claim. |
+| Case | accuser, defendant, claim, defence, verdict | sue, defend | The judge gives a make-believe verdict and sentence. No money is used. |
+| Aura | score, title | measure | Every score gives a title. The board keeps the five newest. |
+| Award | name, sender, day | award, unaward | The award is shown on the friend's profile. |
+| Profile | verdicts, make-believe death marks, capy kills, awards | view, sue | Another friend's profile offers a court claim. |
 | Help | topics, command text | view, choose topic | Each topic shows the full command help. |
 | Card | pages, current page, actions, timeout | turn page, press action | A control runs its command as the friend who pressed it. |
 
-The bot no longer offers duels, wallets, trading or betting objects.
-Their commands, help topics, buttons, profile sections, listeners and scheduled posts are gone.
-Old diary/news mentions and Discord messages remain history, not active controls.
+The bot no longer offers duels, wallets, trades or bets.
+Their commands, help topics, buttons and profile sections are gone.
+So are their listeners and timed posts.
+Old diary/news text and Discord posts stay as history. They are not live controls.
 Court cases have no fees, fines, refunds, seizures or market evidence.
-The bot no longer posts automatic sue-the-giver suggestions.
-Pet rules are otherwise unchanged until the separate resilient-pet change.
+The bot no longer asks friends to sue a gift giver.
+Hunger stops at its floor and cannot cause a faint.
+Only rare harmful gifts can cause a faint. New grudges and wake-blame posts are off.
 
-## Object-action matrix
+## Views and actions
 
 | Object | View | Main action | Other actions | Pages |
 | --- | --- | --- | --- | --- |
@@ -38,52 +40,50 @@ Pet rules are otherwise unchanged until the separate resilient-pet change.
 | Help | `?help` | Choose topic | next or previous page | topics |
 | Error | command failure | Help for that command | none | none |
 
-Gift → HP/XP → museum and diary event.
-Court verdict → profile verdict count and diary event.
-Buttons and forms invoke commands with the presser as author, never the card opener.
-Page and topic controls change only the shared view.
-Any friend in the channel may use them.
+A gift changes HP/XP and adds a museum and diary event.
+A court verdict adds to the profile verdict count and diary.
+Buttons and forms run commands as the friend who pressed them, not the card opener.
+Page and topic controls change only the shared view. Any friend in the channel may use them.
 
 ## Card rules
 
-Each text message is one Components V2 card (`discord.ui.LayoutView`).
-After an `?ask` answer or reply continuation, a separate native Discord voice message has a play button, waveform and duration.
-Discord forbids accompanying text on that message, so the unchanged text card is its transcript.
-Other event outputs stay text-only.
-Speech notices are Capy cards and never replace the answer.
-`friendbot/ui.py` owns the card.
-`friendbot/menus.py` owns its actions.
+Each text post is one Components V2 card (`discord.ui.LayoutView`).
+Each `?ask` answer and reply in its chain gets a separate native Discord voice post.
+That post has a play button, waveform and clip length.
+Discord bans text in that post. The unchanged text card shows the words that were said.
+Other events stay text-only.
+Speech notices are Capy cards. They never replace the answer.
+`friendbot/ui.py` owns the card. `friendbot/menus.py` owns its actions.
 
 - One container per card.
-  Topic accents are Capy brown, Court gold, Friends red and Other blurple.
-- Object/list cards use `## emoji Name`.
+  Topic colors are Capy brown, Court gold, Friends red and Other blurple.
+- Object and list cards use `## emoji Name`.
   Short results have no title.
-- Labels use `**Label:**`, lists use `-` or numbered markers, and secondary notes use `-#` subtext.
+- Labels use `**Label:**`. Lists use `-` or numbers. Extra notes use `-#` subtext.
 - Times use `<t:unix:R>`.
-  Mentions use `<@id>`, with allowed mentions disabled.
-- Actions sit below the text, with at most one primary button.
+  Mentions use `<@id>`, with allowed mentions off.
+- Actions sit below the text. There is at most one primary button.
 - Lists page after ten items or 3,800 characters.
-  The first page disables Previous, and the last page disables Next.
-  Lists are not silently truncated.
-- Forms explain their input with a placeholder.
-  Typed syntax remains in help.
-  Cards do not duplicate a button with a "Use this command" hint.
+  Previous is off on the first page. Next is off on the last page.
+  Lists are not cut short without a notice.
+- Forms use placeholder text to explain the input.
+  Typed syntax stays in help. Cards do not repeat a button with a "Use this command" hint.
 - Controls expire after five minutes.
-  The bot removes them, keeping the text.
-  Restart stops listeners on old cards.
-  Old controls can then fail until timeout.
-- Every callback, form and timeout edit checks the channel restriction before it posts.
+  The bot removes them and keeps the text.
+  Restart stops listeners on old cards. Old controls can then fail until timeout.
+- Each callback, form and timeout edit checks the channel limits before it posts.
   In TeXackers, the bot permits only capyslop-only and all-bots.
 
-## Verification boundaries
+## What the checks prove
 
-Discord owns native layout, press feedback and rendering.
-Local checks inspect actual Components V2 payloads, command dispatch, pagination, forms and channel restrictions without a Discord connection.
-Offline screenshots show generated message text, not a claim of native Discord rendering.
-Live posts require their own approval.
+Discord handles native layout, press feedback and how cards look.
+Local checks read real Components V2 payloads. They test command dispatch, pages, forms and channel limits.
+These checks do not connect to Discord.
+Offline screenshots show the text the bot makes. They do not show native Discord rendering.
+Live posts need their own consent.
 
-`test_ui.py` covers page/content limits, control dispatch, form arguments, blocked-channel silence and fixed-text lint.
-`test_help.py` covers full help and topic pages.
-`test_retirement.py` covers the retained command/cog set, free court and migration.
-The changes add no new control animations.
-Existing gift, dream and aura frames keep their shared playback helper in `friendbot/frames.py`.
+`test_ui.py` checks page and text limits, control dispatch, form args, silence in blocked channels and fixed-text lint.
+`test_help.py` checks full help and topic pages.
+`test_retirement.py` checks the kept commands and cogs, free court and the data cutover.
+The changes add no new motion to controls.
+Gift, dream and aura frames keep their shared playback helper in `friendbot/frames.py`.

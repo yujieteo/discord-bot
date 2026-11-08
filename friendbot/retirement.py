@@ -88,6 +88,48 @@ def inspect(db: sqlite3.Connection) -> dict[str, int | float]:
     return result
 
 
+def create_backup(path: Path) -> Path:
+    folder = backup_dir(path)
+    folder.mkdir(mode=0o700)
+    backup = folder / BACKUP
+    fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.close(fd)
+    with (
+        sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True) as source,
+        sqlite3.connect(backup) as copy,
+    ):
+        source.backup(copy)
+    return backup
+
+
+def verify_backup(db: sqlite3.Connection, backup: Path) -> None:
+    with sqlite3.connect(backup) as copy:
+        if copy.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+            msg = "Backup integrity check failed; active tables were not deleted."
+            raise RuntimeError(msg)
+        with (
+            tempfile.TemporaryDirectory(dir=backup.parent) as scratch,
+            sqlite3.connect(Path(scratch) / "restored.sqlite3") as restored,
+        ):
+            copy.backup(restored)
+            if restored.execute("PRAGMA integrity_check").fetchone() != (
+                "ok",
+            ) or logical_digest(restored) != logical_digest(db):
+                msg = "Restore differs; active tables were not deleted."
+                raise RuntimeError(msg)
+
+
+def sync_backup(backup: Path) -> None:
+    with backup.open("rb") as stream:
+        os.fsync(stream.fileno())
+    for directory in (backup.parent, backup.parent.parent):
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 def migrate(path: Path) -> dict[str, int | float]:
     assert BACKUP.endswith(".sqlite3"), "backup is a database file"
     assert RETENTION > 0, "retention is positive"
@@ -100,38 +142,9 @@ def migrate(path: Path) -> dict[str, int | float]:
         counts = inspect(db)
         if not tables(db).intersection(RETIRED):
             return counts
-        folder = backup_dir(path)
-        folder.mkdir(mode=0o700)
-        backup = folder / BACKUP
-        fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        os.close(fd)
-        with (
-            sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True) as source,
-            sqlite3.connect(backup) as copy,
-        ):
-            source.backup(copy)
-        with sqlite3.connect(backup) as copy:
-            if copy.execute("PRAGMA integrity_check").fetchone() != ("ok",):
-                msg = "Backup integrity check failed; active tables were not deleted."
-                raise RuntimeError(msg)
-            with (
-                tempfile.TemporaryDirectory(dir=folder) as scratch,
-                sqlite3.connect(Path(scratch) / "restored.sqlite3") as restored,
-            ):
-                copy.backup(restored)
-                if restored.execute("PRAGMA integrity_check").fetchone() != (
-                    "ok",
-                ) or logical_digest(restored) != logical_digest(db):
-                    msg = "Restore differs; active tables were not deleted."
-                    raise RuntimeError(msg)
-        with backup.open("rb") as stream:
-            os.fsync(stream.fileno())
-        for directory in (folder, folder.parent):
-            fd = os.open(directory, os.O_RDONLY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+        backup = create_backup(path)
+        verify_backup(db, backup)
+        sync_backup(backup)
         db.execute(
             "CREATE TABLE economy_retirement (id INTEGER PRIMARY KEY CHECK(id=1),"
             " backup_sha256 TEXT NOT NULL, deployed_at INTEGER,"

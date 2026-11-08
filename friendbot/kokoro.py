@@ -1,94 +1,37 @@
 import asyncio
 import base64
-import io
 import json
 import logging
 import math
 import os
 import shlex
-import sys
 import time
-import wave
-from array import array
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from friendbot import kokoro_audio
+from friendbot.kokoro_audio import pitch_filters, pitch_options
 from friendbot.personas import Voice
 from friendbot.speech import MAX_WAVEFORM, Clip, Part
+
+PCM16_BYTES = kokoro_audio.PCM16_BYTES
+PCM_BYTES = kokoro_audio.PCM_BYTES
+combine = kokoro_audio.combine
+pcm = kokoro_audio.pcm
+waveform = kokoro_audio.waveform
+
 
 log = logging.getLogger(__name__)
 TIMEOUT = 120
 ENCODE_TIMEOUT = 30
 MAX_RESPONSE = 32 * 1024 * 1024
 ROOT = Path(__file__).resolve().parent.parent
-PCM_BYTES = 2
-PCM16_BYTES = 2
 MIN_PITCH = -12
 MAX_PITCH = 24
 DEFAULT_VOICE = "am_onyx"
 DEFAULT_PITCH = "-2"
 DEFAULT_SPEED = "0.8"
-
-
-def waveform(wav: bytes) -> tuple[float, bytes]:
-    with wave.open(io.BytesIO(wav), "rb") as audio:
-        if audio.getnchannels() != 1 or audio.getsampwidth() != PCM_BYTES:
-            msg = "Kokoro must return mono PCM16 WAV"
-            raise ValueError(msg)
-        rate = audio.getframerate()
-        samples = array("h", audio.readframes(audio.getnframes()))
-    if sys.byteorder != "little":
-        samples.byteswap()
-    if not samples:
-        msg = "Kokoro returned empty audio"
-        raise ValueError(msg)
-    count = min(MAX_WAVEFORM, len(samples))
-    levels: list[float] = []
-    for index in range(count):
-        part = samples[
-            index * len(samples) // count : (index + 1) * len(samples) // count
-        ]
-        levels.append(math.sqrt(sum(value * value for value in part) / len(part)))
-    peak = max(levels) or 1
-    assert count == len(levels), "one level per slice"
-    assert peak > 0, "peak is positive"
-    scaled = bytes(round(value * 255 / peak) for value in levels)
-    assert len(scaled) <= MAX_WAVEFORM, "waveform fits"
-    return len(samples) / rate, scaled
-
-
-def pcm(wav: bytes) -> tuple[int, bytes]:
-    with wave.open(io.BytesIO(wav), "rb") as audio:
-        if audio.getnchannels() != 1 or audio.getsampwidth() != PCM_BYTES:
-            msg = "Kokoro must return mono PCM16 WAV"
-            raise ValueError(msg)
-        assert PCM_BYTES == PCM16_BYTES, "samples are 16 bit"
-        rate = audio.getframerate()
-        assert rate >= 0, "rate is not negative"
-        return rate, audio.readframes(audio.getnframes())
-
-
-def combine(wavs: Sequence[bytes]) -> bytes:
-    output = io.BytesIO()
-    rate = 0
-    frames: list[bytes] = []
-    for wav in wavs:
-        current, raw = pcm(wav)
-        if rate and rate != current:
-            msg = "Speech segments must have the same sample rate"
-            raise ValueError(msg)
-        rate = current
-        frames.append(raw)
-    with wave.open(output, "wb") as audio:
-        audio.setnchannels(1)
-        audio.setsampwidth(PCM_BYTES)
-        audio.setframerate(rate)
-        audio.writeframes(b"".join(frames))
-    assert len(frames) == len(wavs), "one frame block per wav"
-    result = output.getvalue()
-    assert result.startswith(b"RIFF"), "output is a wav"
-    return result
 
 
 async def process_audio(wav: bytes, options: Sequence[str], executable: str) -> bytes:
@@ -147,37 +90,10 @@ async def pitch_audio(
     if not semitones:
         return wav
     rate, raw = await asyncio.to_thread(pcm, wav)
-    frames = len(raw) // PCM_BYTES
-    shifted = round(rate * 2 ** (semitones / 12))
-    tempo = rate / shifted
-    filters = [f"asetrate={shifted}", f"aresample={rate}"]
-    minimum_tempo = 0.5
-    while tempo < minimum_tempo:
-        filters.append("atempo=0.5")
-        tempo /= minimum_tempo
-    assert tempo >= minimum_tempo, "tempo is at least the minimum"
-    assert tempo <= 2 ** (-MIN_PITCH / 12), "tempo stays within one octave"
-    filters.extend(
-        [
-            f"atempo={tempo:.12f}",
-            f"apad=whole_len={frames}",
-            f"atrim=end_sample={frames}",
-        ]
-    )
+    filters = pitch_filters(rate, len(raw) // PCM_BYTES, semitones)
     result = await process_audio(
         wav,
-        [
-            "-af",
-            ",".join(filters),
-            "-ac",
-            "1",
-            "-ar",
-            str(rate),
-            "-c:a",
-            "pcm_s16le",
-            "-f",
-            "wav",
-        ],
+        pitch_options(rate, filters),
         executable,
     )
     actual_rate, actual = await asyncio.to_thread(pcm, result)
@@ -269,27 +185,7 @@ class Kokoro:
             raise ValueError(msg)
         assert len(parts) >= 1, "speech has segments"
         await self.start()
-        wavs: list[bytes] = []
-        for part in parts:
-            name = self.narrator_voice if part.narrator else self.voice
-            speed = self.narrator_speed if part.narrator else self.speed
-            pitch = self.pitch
-            if voice is not None and not part.narrator:
-                name, pitch, speed = voice.name, str(voice.pitch), str(voice.speed)
-            data = await self.request_wav(part.text, name, float(speed))
-            wav = base64.b64decode(data["wav_base64"], validate=True)
-            log.info(
-                "Speech part: narrator=%s worker_queue=%s synthesis=%s wav=%s",
-                part.narrator,
-                data.get("queue_secs"),
-                data.get("synthesis_secs"),
-                data.get("wav_encoding_secs"),
-            )
-            if not part.narrator:
-                started = time.perf_counter()
-                wav = await pitch_audio(wav, float(pitch), self.encoder)
-                log.info("Speech pitch_secs=%.6f", time.perf_counter() - started)
-            wavs.append(wav)
+        wavs = [await self.synthesize_part(part, voice) for part in parts]
         started = time.perf_counter()
         joined = await asyncio.to_thread(combine, wavs)
         log.info("Speech join_secs=%.6f", time.perf_counter() - started)
@@ -304,6 +200,27 @@ class Kokoro:
         assert len(wavs) == len(parts), "one wav per part"
         assert clip.data, "clip has audio"
         return clip
+
+    async def synthesize_part(self, part: Part, voice: Voice | None) -> bytes:
+        name = self.narrator_voice if part.narrator else self.voice
+        speed = self.narrator_speed if part.narrator else self.speed
+        pitch = self.pitch
+        if voice is not None and not part.narrator:
+            name, pitch, speed = voice.name, str(voice.pitch), str(voice.speed)
+        data = await self.request_wav(part.text, name, float(speed))
+        wav = base64.b64decode(data["wav_base64"], validate=True)
+        log.info(
+            "Speech part: narrator=%s worker_queue=%s synthesis=%s wav=%s",
+            part.narrator,
+            data.get("queue_secs"),
+            data.get("synthesis_secs"),
+            data.get("wav_encoding_secs"),
+        )
+        if not part.narrator:
+            started = time.perf_counter()
+            wav = await pitch_audio(wav, float(pitch), self.encoder)
+            log.info("Speech pitch_secs=%.6f", time.perf_counter() - started)
+        return wav
 
     async def request_wav(
         self, text: str, voice: str, speed: float = 1

@@ -7,7 +7,7 @@ def test_scene_replay_is_deterministic() -> None:
     first = replay()
     assert replay() == first
     assert [item["change"] for item in first] == [20, 30, 20, 20]
-    assert "within 24 hours" in first[0]["frames"][0]
+    assert "within 24 hours" not in first[0]["frames"][0]
     assert "#1:" not in first[0]["frames"][0]
     assert "#1:" in first[1]["frames"][0]
     assert "within 24 hours" not in first[1]["frames"][0]

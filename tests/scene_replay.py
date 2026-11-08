@@ -48,30 +48,47 @@ def replay() -> list[dict[str, Any]]:
     return events
 
 
-async def replay_delivery() -> list[dict[str, Any]]:
-    store = Store(":memory:")
-    capy = Capy(
-        cast("Any", object()), store, random.Random(3), Ask("http://127.0.0.1:1")
-    )
-    judgement = GiftJudgement(5, food=False, wish=False, reaction="A gift.")
-    events: list[dict[str, Any]] = []
+class SceneRecorder:
+    def __init__(self) -> None:
+        super().__init__()
+        self.events: list[dict[str, Any]] = []
 
     @asynccontextmanager
-    async def typing() -> AsyncGenerator[None]:
+    async def typing(self) -> AsyncGenerator[None]:
         yield
 
-    async def scene(_first: str, _second: str) -> str:
-        events.append({"event": "scene_model"})
+    def context(self) -> SimpleNamespace:
+        return SimpleNamespace(
+            guild=SimpleNamespace(id=1),
+            channel=SimpleNamespace(id=10),
+            author=SimpleNamespace(id=8, display_name="Alex"),
+            typing=self.typing,
+        )
+
+    async def scene(self, _first: str, _second: str) -> str:
+        self.events.append({"event": "scene_model"})
         return "The spoon crowns capy."
 
+    async def remix(self, first: str, second: str, *, context: str = "") -> str:
+        self.events.append(
+            {
+                "event": "scene_model",
+                "first": first,
+                "second": second,
+                "context": context,
+            }
+        )
+        return "The spoon crowns the bowl."
+
     async def reply(
+        self,
         _ctx: object,
         frames: list[str],
         _delay: float,
         actions: Sequence[ui.Action],
         *_: object,
     ) -> None:
-        events.append(
+        self.events.append(
             {
                 "event": "reply",
                 "text": frames[0],
@@ -79,27 +96,39 @@ async def replay_delivery() -> list[dict[str, Any]]:
             }
         )
 
-    ctx = SimpleNamespace(
-        guild=SimpleNamespace(id=1),
-        channel=SimpleNamespace(id=10),
-        author=SimpleNamespace(id=8, display_name="Alex"),
-        typing=typing,
+    async def remix_reply(
+        self,
+        _ctx: object,
+        frames: list[str],
+        _delay: float,
+        _actions: Sequence[ui.Action],
+        *_: object,
+    ) -> None:
+        self.events.append({"event": "reply", "text": frames[0]})
+
+
+async def replay_delivery() -> list[dict[str, Any]]:
+    store = Store(":memory:")
+    capy = Capy(
+        cast("Any", object()), store, random.Random(3), Ask("http://127.0.0.1:1")
     )
+    judgement = GiftJudgement(5, food=False, wish=False, reaction="A gift.")
+    recorder = SceneRecorder()
     with (
         patch("friendbot.capy.gift_hp", return_value=20),
         patch("friendbot.capy.time.time", return_value=1000),
         patch.object(capy, "reply_dream", return_value=False),
         patch.object(capy, "judge", return_value=judgement),
-        patch.object(capy.voice, "shared_scene", side_effect=scene),
-        patch.object(capy, "reply_frames", side_effect=reply),
+        patch.object(capy.voice, "shared_scene", side_effect=recorder.scene),
+        patch.object(capy, "reply_frames", side_effect=recorder.reply),
     ):
         _ = capy.apply_gift(1, 7, "a crown", judgement)
-        await capy.give_gift(cast("Any", ctx), "a spoon")
-    assert len(events) == 2, "one reply and one scene generation"
-    assert {event["event"] for event in events} == {"reply", "scene_model"}, (
+        await capy.give_gift(cast("Any", recorder.context()), "a spoon")
+    assert len(recorder.events) == 2, "one reply and one scene generation"
+    assert {event["event"] for event in recorder.events} == {"reply", "scene_model"}, (
         "both events"
     )
-    return events
+    return recorder.events
 
 
 def museum_event(store: Store, scene_id: int) -> dict[str, Any]:
@@ -118,45 +147,14 @@ async def replay_remix() -> list[dict[str, Any]]:
         cast("Any", object()), store, random.Random(3), Ask("http://127.0.0.1:1")
     )
     judgement = GiftJudgement(5, food=False, wish=False, reaction="A gift.")
-    events: list[dict[str, Any]] = []
-
-    @asynccontextmanager
-    async def typing() -> AsyncGenerator[None]:
-        yield
-
-    async def scene(first: str, second: str, *, context: str = "") -> str:
-        events.append(
-            {
-                "event": "scene_model",
-                "first": first,
-                "second": second,
-                "context": context,
-            }
-        )
-        return "The spoon crowns the bowl."
-
-    async def reply(
-        _ctx: object,
-        frames: list[str],
-        _delay: float,
-        _actions: Sequence[ui.Action],
-        *_: object,
-    ) -> None:
-        events.append({"event": "reply", "text": frames[0]})
-
-    ctx = SimpleNamespace(
-        guild=SimpleNamespace(id=1),
-        channel=SimpleNamespace(id=10),
-        author=SimpleNamespace(id=8, display_name="Alex"),
-        typing=typing,
-    )
+    recorder = SceneRecorder()
     with (
         patch("friendbot.capy.gift_hp", return_value=20),
         patch("friendbot.capy.time.time", return_value=1000),
         patch.object(capy, "reply_dream", return_value=False),
         patch.object(capy, "judge", return_value=judgement),
-        patch.object(capy.voice, "shared_scene", side_effect=scene),
-        patch.object(capy, "reply_frames", side_effect=reply),
+        patch.object(capy.voice, "shared_scene", side_effect=recorder.remix),
+        patch.object(capy, "reply_frames", side_effect=recorder.remix_reply),
     ):
         _ = capy.apply_gift(1, 7, "a crown", judgement)
         prior = capy.apply_gift(1, 8, "a spoon", judgement)
@@ -164,11 +162,11 @@ async def replay_remix() -> list[dict[str, Any]]:
         store.capy_scene_story(1, prior.scene.id, "The spoon crowns capy.")
         source = store.capy_scene(1, prior.scene.id)
         assert source is not None, "the source scene is stored"
-        await capy.give_gift(cast("Any", ctx), "a bowl", source)
-        events.append(museum_event(store, source.id))
-    assert events, "remix produces a reply"
-    assert events[0]["event"] == "reply", "initial gift reply arrives"
-    return events
+        await capy.give_gift(cast("Any", recorder.context()), "a bowl", source)
+        recorder.events.append(museum_event(store, source.id))
+    assert recorder.events, "remix produces a reply"
+    assert recorder.events[0]["event"] == "reply", "initial gift reply arrives"
+    return recorder.events
 
 
 def main() -> None:

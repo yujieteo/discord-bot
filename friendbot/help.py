@@ -8,7 +8,7 @@ from friendbot.ui import OTHER as OTHER_COLOUR
 from friendbot.ui import Card, colour_of, show
 
 TOPICS: dict[str, tuple[str, ...]] = {
-    "🦫 Capy": ("capy", "givecapy", "play", "wants", "museum"),
+    "🦫 Capy": ("capy", "capys", "capyproject", "givecapy", "play", "wants", "museum"),
     "⚖️ Court": ("court", "defend"),
     "⚔️ Friends": ("aura", "auraboard", "award", "unaward", "profile"),
 }

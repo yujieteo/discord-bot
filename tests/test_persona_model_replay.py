@@ -82,6 +82,39 @@ def test_model_replay_reports_server_failure(status: int) -> None:
     asyncio.run(run())
 
 
+async def current_revision(git: str, root: Path) -> str:
+    git_process = await asyncio.create_subprocess_exec(
+        git,
+        "rev-parse",
+        "HEAD",
+        cwd=root,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    revision_output, revision_error = await git_process.communicate()
+    assert git_process.returncode == 0, revision_error.decode()
+    return revision_output.decode().strip()
+
+
+async def serve_model() -> tuple[web.AppRunner, str]:
+    async def handler(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "model": "scripted-test-server",
+                "choices": [{"message": {"content": "The orange is here."}}],
+            }
+        )
+
+    app = web.Application()
+    _ = app.router.add_post("/v1/chat/completions", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    url = f"http://127.0.0.1:{runner.addresses[0][1]}"
+    return runner, url
+
+
 def test_model_comparison_writes_both_input_output_records(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parent.parent
     git = shutil.which("git")
@@ -89,33 +122,8 @@ def test_model_comparison_writes_both_input_output_records(tmp_path: Path) -> No
     output = tmp_path / "comparison"
 
     async def run() -> None:
-        git_process = await asyncio.create_subprocess_exec(
-            git,
-            "rev-parse",
-            "HEAD",
-            cwd=root,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        revision_output, revision_error = await git_process.communicate()
-        assert git_process.returncode == 0, revision_error.decode()
-        revision = revision_output.decode().strip()
-
-        async def handler(_request: web.Request) -> web.Response:
-            return web.json_response(
-                {
-                    "model": "scripted-test-server",
-                    "choices": [{"message": {"content": "The orange is here."}}],
-                }
-            )
-
-        app = web.Application()
-        _ = app.router.add_post("/v1/chat/completions", handler)
-        runner = web.AppRunner(app)
-        await runner.setup()
-        site = web.TCPSite(runner, "127.0.0.1", 0)
-        await site.start()
-        url = f"http://127.0.0.1:{runner.addresses[0][1]}"
+        revision = await current_revision(git, root)
+        runner, url = await serve_model()
         try:
             process = await asyncio.create_subprocess_exec(
                 str(root / "scripts/compare-persona-model"),

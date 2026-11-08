@@ -8,11 +8,13 @@ ignore = [
   "D",  # style only: the project keeps no comments or docstrings, names and types explain
   "COM812",  # contradicts the formatter
   "CPY001",  # style only: no copyright header in a private project
-  "S101",  # assertions are what Power of 10 rule 5 asks for
+  "S101",  # assertions enforce runtime and test contracts
 ]
 
-[tool.pyright]
+[tool.basedpyright]
 typeCheckingMode = "strict"
+pythonVersion = "3.12"
+failOnWarnings = true
 include = ["bot.py", "friendbot", "scripts", "speech", "tests"]
 extraPaths = ["."]
 reportUnusedCallResult = "error"

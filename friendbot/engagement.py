@@ -12,8 +12,9 @@ WORDINGS = {
         "If it fits, add a small playful twist or a relevant callback. A reply may end."
     ),
     "B": (
-        "Only when it naturally fits, you may suggest one existing command: "
-        "?play, ?givecapy, or ?draw. Never pressure anyone."
+        "Offer one small playful choice only when it fits the current request. "
+        "Explain an existing control only if asked how to use the bot. "
+        "Do not invite gifts or repeat invitations. A reply may end."
     ),
 }
 HOOK = (
@@ -81,6 +82,7 @@ class Turn:
     fading: bool
     hook: bool
     persona: str = "old_man"
+    callback: str = ""
 
 
 def prompt_wording(turn: Turn | None, text: str) -> str:
