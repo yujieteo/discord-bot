@@ -1,4 +1,4 @@
-from friendbot import capy_messages, message_samples, message_text, social_messages
+from friendbot import capy_messages, message_text, social_messages
 
 CapyBoard = capy_messages.CapyBoard
 beg = capy_messages.beg
@@ -30,8 +30,6 @@ signed = capy_messages.signed
 wish_granted = capy_messages.wish_granted
 xp_line = capy_messages.xp_line
 xp_max = capy_messages.xp_max
-
-sample_messages = message_samples.sample_messages
 
 ABOUT_HEAD = message_text.ABOUT_HEAD
 ASLEEP_JUDGE = message_text.ASLEEP_JUDGE

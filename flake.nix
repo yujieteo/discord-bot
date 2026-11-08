@@ -34,12 +34,8 @@
         };
         default = pkgs.mkShell {
           packages = [
-            (pkgs.python3.withPackages (ps: [ ps.discordpy ps.psutil ps.types-psutil ps.pytest ]))
+            (pkgs.python3.withPackages (ps: [ ps.discordpy ps.psutil ]))
             pkgs.ffmpeg-headless
-            pkgs.cmake
-            pkgs.ruff
-            pkgs.basedpyright
-            pkgs.uv
             (lint pkgs)
           ];
         };

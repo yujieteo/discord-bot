@@ -14,7 +14,7 @@ from friendbot.caprules import (
 )
 from friendbot.messages import WISHES
 from friendbot.storage_database import Database
-from friendbot.storage_models import CapyEvent, CapyState, Friend
+from friendbot.storage_models import CapyEvent, CapyState
 
 RECENT_GIFTS = 3
 
@@ -112,19 +112,6 @@ class CapyStorage(Database):
         assert (last is None) == (row[0] is None), "last mirrors the row"
         return faint_allowed(last, now)
 
-    def capy_feeders(self, guild: int) -> list[tuple[int, int]]:
-        rows = self.db.execute(
-            "SELECT DISTINCT l.user_id, COALESCE(k.n, 0) FROM capy_log l"
-            " LEFT JOIN capy_kills k"
-            " ON k.guild_id = l.guild_id AND k.user_id = l.user_id"
-            " WHERE l.guild_id = ? AND l.kind = 'gift' ORDER BY l.user_id",
-            (guild,),
-        ).fetchall()
-        feeders = [(int(r[0]), int(r[1])) for r in rows]
-        assert len(feeders) == len(rows), "one feeder per row"
-        assert len({u for u, _ in feeders}) == len(feeders), "feeders are distinct"
-        return feeders
-
     def capy_top_killers(self, guild: int, limit: int) -> list[tuple[int, int]]:
         rows = self.db.execute(
             "SELECT user_id, n FROM capy_kills WHERE guild_id = ?"
@@ -146,26 +133,6 @@ class CapyStorage(Database):
         kills = int(self.db.execute(query, params).fetchone()[0])
         assert kills >= 0, "kills never go negative"
         return kills
-
-    def capy_friend(self, guild: int, user: int) -> Friend:
-        last = self.db.execute(
-            "SELECT text FROM capy_log WHERE guild_id = ? AND user_id = ?"
-            " AND kind = 'gift' ORDER BY id DESC LIMIT 3",
-            (guild, user),
-        ).fetchall()
-        best = self.db.execute(
-            "SELECT text FROM capy_log WHERE guild_id = ? AND user_id = ?"
-            " AND kind = 'gift' AND score IS NOT NULL ORDER BY score DESC, id LIMIT 1",
-            (guild, user),
-        ).fetchone()
-        assert len(last) <= RECENT_GIFTS, "at most three recent gifts"
-        friend = Friend(
-            [str(r[0]) for r in last],
-            self.capy_kills_for(user, guild),
-            None if best is None else str(best[0]),
-        )
-        assert friend.faints >= 0, "faints never go negative"
-        return friend
 
     def capy_top(self, guild: int, limit: int) -> list[tuple[int, int]]:
         rows = self.db.execute(

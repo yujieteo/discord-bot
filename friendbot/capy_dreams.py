@@ -119,13 +119,6 @@ class CapyDreams:
         assert minutes_left(wake, now) >= 1, "a dream shows a minute"
         return frames, text
 
-    def dream_reply_frames(self: CapyContext, guild: int) -> list[str] | None:
-        reply = self.dream_reply(guild)
-        frames = None if reply is None else reply[0]
-        assert frames is None or len(frames) >= 1, "a dream has a frame"
-        assert DREAM_FRAME_SECONDS > 0, "dream frame delay must be positive"
-        return frames
-
     async def reply_ask_dream(
         self: CapyContext, ctx: commands.Context[commands.Bot]
     ) -> bool:

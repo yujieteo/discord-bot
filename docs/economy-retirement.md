@@ -106,11 +106,3 @@ If a backup has changed, the operator must check the error.
 It does not grant consent to delete an unknown file.
 Manual cleanup uses `python -m friendbot.retirement cleanup --db "$DB"` with the same checks.
 The saved record stays. It prevents a repeat cutover or a new deploy time.
-
-## Local checks
-
-`tests/fixtures/pre_retirement.sql` keeps the old schema. It has realistic holdings, court and pet examples.
-These come from old tests and sample messages. They are not from the captain's live database.
-Tests prove restore-before-delete, rollback on failure and the expiry bounds.
-They cover restart and offline cleanup, access modes, kept history and free court.
-Run `nix develop -c ./scripts/check.sh`.

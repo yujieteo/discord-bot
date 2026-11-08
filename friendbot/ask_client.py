@@ -53,14 +53,6 @@ class AskClient(commands.Cog):
             self.client(), self.url, chat, max_tokens, temperature
         )
 
-    async def complete(
-        self, chat: list[dict[str, str]], max_tokens: int = MAX_TOKENS
-    ) -> str:
-        assert max_tokens > 0, "max tokens positive"
-        assert len(self.url) > 0, "url present"
-        async with self.lock:
-            return await self.request(chat, max_tokens)
-
     async def retry_with(
         self, chat: list[dict[str, str]], reply: str, report: Report
     ) -> str:

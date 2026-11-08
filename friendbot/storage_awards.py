@@ -48,17 +48,6 @@ class AwardStorage(Database):
         assert [a.name for a in awards] == [str(r[0]) for r in rows], "order kept"
         return awards
 
-    def known_users(self) -> set[int]:
-        rows = self.db.execute(
-            "SELECT recipient FROM awards"
-            " UNION SELECT sender FROM awards"
-            " UNION SELECT user_id FROM verdicts"
-        ).fetchall()
-        users = {int(r[0]) for r in rows}
-        assert len(users) <= len(rows), "users never outnumber rows"
-        assert bool(users) == bool(rows), "users exist when rows exist"
-        return users
-
     def record_verdict(self, user: int, verdict: str) -> None:
         with self.db:
             self.db.execute(

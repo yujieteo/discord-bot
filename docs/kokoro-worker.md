@@ -1,7 +1,6 @@
 # Shared desktop CPU speech worker
 
 This is the shared speech worker from part 1 of DIB-4's approved Kokoro plan.
-See [Native Kokoro answers](native-speech.md) for how the bot uses it.
 Setup changes no model settings, login data, services, dotfiles or vid files.
 
 ## Install once and share the files
@@ -175,15 +174,7 @@ Do not rely on an interactive PATH or the bot's Python.
 This project does not edit that flake, enable a service or rebuild the desktop.
 The captain can rebuild after a separate review of the deploy change.
 
-## Checks and sources
-
-The normal project gate checks worker types and lint.
-It runs fixed tests for queue slots, cancelled jobs and errors. It needs no model download:
-
-```sh
-nix develop -c ./scripts/check.sh
-nix develop -c python -m pytest -q tests/test_speech_worker.py
-```
+## Sources
 
 - [Kokoro ONNX](https://github.com/thewh1teagle/kokoro-onnx)
 - [Pinned model/voice release](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.1)
