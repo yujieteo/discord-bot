@@ -2,7 +2,7 @@ import sys
 import tokenize
 from pathlib import Path
 
-ALLOWED_PREFIXES = ("#!", "# https://", "# pyright:", "# noqa")
+ALLOWED_PREFIXES = ("#!", "# https://")
 
 
 def comment_lines(path: Path) -> list[int]:

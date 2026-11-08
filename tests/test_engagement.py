@@ -315,7 +315,8 @@ def test_persona_prompts_and_voices_differ() -> None:
     assert len(set(systems.values())) == len(PERSONAS)
     assert systems[DEFAULT_PERSONA] == build_messages([(False, "hi")])[0]["content"]
     assert "cannot speak words" in systems["baby"]
-    assert "shopping trolley" in systems["karen"]
+    assert "standards inspector" in systems["karen"]
+    assert "not the person asking for help" in systems["karen"]
     voices = [p.voice for p in PERSONAS.values() if p.voice]
     assert len(set(voices)) == len(voices) == 4
 

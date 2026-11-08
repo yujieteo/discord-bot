@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -uo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "${root}" || exit 1
+git rev-parse --is-inside-work-tree > /dev/null || exit 1
+python scripts/blueprint_source.py || exit 1
+
+scan() {
+  awk -v lang="$2" -v file="$1" -v maxfn=35 -v maxfile=350 -v rules="$3" \
+    -f bin/awk/scan.awk -f bin/awk/fn.awk -f bin/awk/lang.awk \
+    -f bin/awk/hot.awk "$1"
+}
+
+function_values() {
+  local file listed result=0 status
+  listed=$(bin/rules --list) || return 1
+  while IFS= read -r file; do
+    case "${file}" in *.py|*.pyi) ;; *) continue ;; esac
+    status=0
+    scan "${file}" py fnvalue || status=$?
+    [[ ${status} -le 1 ]] || return "${status}"
+    [[ ${status} -eq 0 ]] || result=1
+  done <<< "${listed}"
+  return "${result}"
+}
+
+shell_comments() {
+  local file listed first language result=0 status
+  listed=$(bin/rules --list) || return 1
+  while IFS= read -r file; do
+    language=
+    case "${file}" in
+      *.sh|*.bash) language="sh" ;;
+      *.awk) language="awk" ;;
+      *)
+        first=
+        if IFS= read -r first < "${file}"; then :; fi
+        if [[ ${first} =~ ^#!.*[/\ ](sh|bash|ksh)(\ |$) ]]; then language="sh"; fi
+        ;;
+    esac
+    [[ -n ${language} ]] || continue
+    status=0
+    scan "${file}" "${language}" comment || status=$?
+    [[ ${status} -le 1 ]] || return "${status}"
+    [[ ${status} -eq 0 ]] || result=1
+  done <<< "${listed}"
+  return "${result}"
+}
+
+if [[ ${1:-} == --function-values && $# -eq 1 ]]; then
+  function_values
+  exit $?
+fi
+[[ $# -eq 0 ]] || { echo 'usage: scripts/blueprint-check [--function-values]' >&2; exit 2; }
+failed=0
+bin/rules || failed=1
+shell_comments || failed=1
+bin/mdgrade || failed=1
+[[ ${failed} -eq 0 ]] || exit 1
+echo 'Blueprint source rules and Markdown grade passed.'

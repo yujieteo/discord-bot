@@ -51,7 +51,7 @@ def test_scene_is_saved_and_scoped_to_server(
     judgement = GiftJudgement(5, food=False, wish=False, reaction="A gift.")
     first = capy.apply_gift(1, 7, "a crown", judgement)
     second = capy.apply_gift(1, 8, "a spoon", judgement)
-    assert messages.SCENE_INVITE in first.frames[0]
+    assert messages.SCENE_INVITE not in first.frames[0]
     assert messages.SCENE_INVITE not in second.frames[0]
     assert first.change == 20
     assert second.change == 30

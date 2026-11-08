@@ -25,8 +25,9 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
    nix develop -c ./scripts/check.sh
    ```
 
-   The gate runs strict Ruff and Pyright, comment and shell checks, Power of 10 checks and tests.
-   The shared runner builds the pinned Power of 10 checker from source.
+   The gate runs strict Ruff and Pyright, comment and shell checks, pinned Blueprint rules and tests.
+   [Code checks](docs/validation.md) lists the source, strict limits and known tool gaps.
+   A failed Blueprint stage stays failed even when all tests pass.
    The tests replay fixed engagement scenarios with seeded randomness.
    To compare those scenarios with an earlier commit, run `scripts/replay-engagement <full-commit-id>`.
    For gift scenes, run `scripts/replay-scenes <full-commit-id>`.
@@ -84,7 +85,13 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   A new title pushes the oldest one off the board.
   The board offers a Give an aura title button to rate another friend.
 
-- `?draw <words>`: capy draws a crayon picture with a local image model ([runtime and limits](docs/image-worker.md)).
+- `?draw <words>`: capy draws with a local image model ([runtime and limits](docs/image-worker.md)).
+  Choose an artist with `?draw Pip, a duck` or `?ask Karen, draw a duck`.
+  Grandpa uses sepia crayons, Pip blue inventor sketches, Mabel watercolor collages,
+  Pebble bright finger paint, and Karen precise inspection diagrams.
+  Self-portraits include the chosen capybara's visible features.
+  A new plain `?draw` uses Grandpa. Replies inherit the selected capybara.
+  Text and drawing-error cards identify the artist and preserve reply continuity.
   The same drawing also comes from `?ask draw <words>`, from every `?givecapy` gift and from the dream that capy shows to a `?givecapy` while asleep.
   Sexual, nudity and gore words get a fixed refusal.
   One picture runs at a time, at most 3 wait, then capy says it is busy.
@@ -101,7 +108,7 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   For a new server conversation, a hash of the message ID selects one of two prompt wordings.
   Replies keep that wording through the chain.
   Stored turn records do not include the prompt version, so earlier and later wording tests need separate analysis.
-  One wording may suggest `?play`, `?givecapy` or `?draw` when it fits the conversation.
+  The wordings allow a playful twist or a small choice. Commands are explained only when asked.
   A short reply or a gap over 10 minutes can add an optional playful hook with a 50% chance.
   The prompt asks capy to skip hooks for serious topics and conversation endings.
   A small set of common goodbye, thanks and stop messages suppress hooks and command suggestions in code.
@@ -109,9 +116,16 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   A long conversation alone does not trigger a hook.
   One question runs at a time.
   Waiting ones get a ⏳ reaction.
-  In a server, the model gets capy HP, mood, level name, wish, and favourite and worst gift as untrusted context.
-  It can use these facts when they fit.
-  It does not have to mention them.
+  The model receives shared server pet HP, mood, level and wish as untrusted game data.
+  It does not receive everyone else's gift history on every turn.
+  At most one relevant gift, aura title or museum contribution from the current speaker
+  in the current server can be supplied as an optional callback.
+  Recall considers the newest 12 gifts and 12 aura titles within 90 days.
+  It uses topic overlap, quotes data as JSON, and never fetches other members' source text.
+  A persisted 10-minute cooldown and the last five source IDs suppress repeated callbacks.
+  A callback is recorded only after the text card is sent. Model or Discord failures do not consume it.
+  Missing recall evidence is stated plainly. No shared history is invented.
+  These controls limit retrieved evidence, not a model's ability to make a mistake.
 
 - Spoken answers ([runtime and checks](docs/native-speech.md)): after each `?ask` answer and reply continuation, capy posts a separate native Discord voice message.
   The text card remains the transcript.
@@ -128,13 +142,37 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   The bot needs View Channel, Send Messages, Attach Files and Send Voice Messages, plus Send Messages in Threads for threads.
   It never changes permissions.
 
-- Personas: each new `?ask` conversation picks one of five at random (equal odds) and keeps it for replies in that thread; the pick is saved in the `ask_turns` table.
-  The five are the old man (grandpa capy, the default and the voice described below), a young male capy, a young female capy, a baby capy that only squeaks, and Karen capy, a furious old lady.
-  Each has its own text style and Kokoro voice (voice, pitch, speed) in `friendbot/personas.py`.
-  Non-default replies show a small name line above the text.
-  The baby squeaks in a high voice; for real distress its narrator action says one plain, kind sentence.
-  Karen may snap at the person in a comic way, with no slurs, threats or jabs at real traits.
-  Only `?ask` replies and their voice messages use personas; chat, dreams, the diary, gifts and the court stay the old man.
+- `?capys`: meet five fictional capybara characters and choose one with a button.
+  - Grandpa: a peace-loving elder who secretly treasures odd gifts. Silver whiskers, spectacles and an orange on his head.
+  - Pip: an earnest young male inventor who overengineers harmless solutions. Brass goggles and a blue work apron.
+  - Mabel: an observant young female collector of small treasures. Green scarf and patchwork satchel.
+  - Pebble: a curious baby who squeaks, sniffs and gently investigates things. Oversized paws and a yellow bib.
+  - Karen: a dramatic standards inspector who demands better service on people's behalf. Purple visor and red clipboard.
+  Each has a different text style, drawing style and compatible Kokoro voice profile.
+  Every `?ask` card names the speaker, including Grandpa.
+  Choose one with `?ask Pip, hello`, `?ask can I talk to Mabel?`, or `?ask switch to Grandpa`.
+  Clear descriptive aliases such as `baby capy` and `young female capybara` also work.
+  A fresh unnamed `?ask` still chooses randomly with equal odds. Replies keep that character,
+  including after drawings or service-error notices. Explicit requests override the inherited choice.
+  Quoted, negated, ambiguous and incidental mentions do not change characters.
+  The saved keys remain `old_man`, `young_male`, `young_female`, `baby` and `karen`.
+  Server continuity survives restarts through `ask_turns`. Direct-message continuity is
+  limited to a 128-entry in-memory cache and receives no server memory or project context.
+  The baby retains its squeak-only voice. For real distress its narrator action says a plain, kind sentence.
+  Karen's outrage targets bad service, faulty objects and unfair rules, not the person asking for help.
+  Chat, dreams, the diary, gifts and court remain Grandpa's surfaces.
+
+- `?capyproject start Pip`: opt into a small fictional project for one character in this server.
+  Each character has a fixed project, such as Grandpa's quiet nook or Mabel's tiny museum.
+  Three distinct milestones connect existing features: give a gift, grant the shared wish,
+  and contribute to a saved shared museum scene.
+  A scene credits both contributors, without showing one member's private project to another.
+  Each milestone counts once. Three milestones complete the project, and completion does not auto-reset.
+  Use `?capyproject status Pip`, `finish Pip`, `stop Pip`, or `restart Pip`.
+  Finish and stop work at any stage. Only an explicit restart clears old progress.
+  State belongs to the member, server and character. Giving gifts never starts a project.
+  Projects have no timer, penalty, guilt, automatic reminder or extra game reward.
+
 - Voice: capy writes in lowercase.
   Capy is a very old capybara: tired, slow and a bit cranky.
   Its knees ache and it would rather nap in the hot spring with an orange on its head.
@@ -144,7 +182,7 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   The humour is deadpan: flat, weary and understated lines about absurd or terrible events.
   At critical moments capy is fully deadpan, with no actions or emoji (still lowercase).
   These moments are a faint and its last words and a `GUILTY DEATH PENALTY` verdict.
-  Capy is never rude or angry, except that the Karen persona (below) may snap at the person in a comic way.
+  Karen can be dramatically angry at situations, but does not insult the person asking for help.
   The bot lowercases model text, but keeps words in capitals (`GUILTY`, `HP`), code, mentions and links.
   For each short model line, the bot gives the model 2 or 3 real facts.
   Each model feature has fixed fallback lines in `friendbot/messages.py` for when the model is down.
@@ -204,7 +242,7 @@ Capyslop is a Discord pet bot with gifts, games, aura, a comedy court, drawings 
   A loss never takes capy below 1 HP.
   Each gift also gives XP equal to its score (0 to 10), even when it loses HP.
   The reply shows the reaction first and the HP, level and XP lines after it.
-  A normal gift reply offers Give, Wish and Museum buttons and invites another friend to continue the combo.
+  A normal gift reply keeps the Give, Wish and Museum buttons without repeating combo or scene invitations.
   When the model is down or the bot cannot read its reply twice, the score is 5.
   The reaction is one fixed line that names the gift.
 - Combo: in each server, a gift from a different friend within 2 minutes of the last gift moves the combo one step.

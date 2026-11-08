@@ -1,0 +1,16 @@
+{
+  "source": "https://github.com/yujieteo/blueprint",
+  "commit": "6f7e29da98ad3f98812b56f922886a60364d27e3",
+  "files": {
+    "bin/rules": "5d40ce9b5b51d2a82a8110acac590c999193a57ae1ba25e0e4d2f11324605055",
+    "bin/mdgrade": "a37dacc9369994a21ad8d4faaaee2db1cb4441e59bb9befcdfa33e253d327224",
+    "bin/suppress.re": "c2b2149f219347faf3ae6ee0afa3fa39636e550a08130a57b447b1f0bf180c71",
+    "bin/awk/cover.awk": "1e64c1e1fe4b1516930d6903a1800fbf47001b809b0a558a370f047f06983e5b",
+    "bin/awk/fn.awk": "46a91d9f624b0f272c6937ba5e508417f43259a82ef30bf935c5cb08e18b2fb2",
+    "bin/awk/grade.awk": "97731d42d4e454f6ce1f4ebc7210a33f2c31c4d422d5e4f2fdc19692c78cfbd0",
+    "bin/awk/hot.awk": "ad1ac7a38efaa9ea3273b61c31e4a7b120635bc1209d078d99e7dcf3e6bb81a0",
+    "bin/awk/lang.awk": "c05eaf800f9bb8f1614c212d71b99061dde1ccd00853ad5132b58fb93c6b7d6d",
+    "bin/awk/scan.awk": "1554ae5cdefd071d3da8a35830d02bc46dd62df27413786e4c80ca89185adeb0",
+    "bin/BLUEPRINT-LICENSE": "fca92eed9409d92e166d37a514636cd4e4714cb83d7692133e1a06775a6a7ecf"
+  }
+}

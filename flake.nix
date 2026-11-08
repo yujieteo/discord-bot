@@ -39,6 +39,7 @@
             pkgs.cmake
             pkgs.ruff
             pkgs.pyright
+            pkgs.uv
             (lint pkgs)
           ];
         };

@@ -170,6 +170,8 @@ def test_retired_commands_and_listeners_are_unreachable(
         "award",
         "unaward",
         "ask",
+        "capys",
+        "capyproject",
         "aura",
         "auraboard",
         "profile",

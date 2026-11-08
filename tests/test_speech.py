@@ -3,6 +3,7 @@
 import asyncio
 import base64
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast, override
@@ -13,7 +14,7 @@ import pytest
 from friendbot import ask as ask_module
 from friendbot import messages
 from friendbot import speech as speech_module
-from friendbot.ask import Ask, LlmError
+from friendbot.ask import Ask, LlmError, strip_label
 from friendbot.kokoro import DEFAULT_VOICE, Kokoro
 from friendbot.limits import TEXACKERS
 from friendbot.personas import Voice
@@ -63,11 +64,14 @@ class Context:
         self.guild: SimpleNamespace | None = None
         self.channel = SimpleNamespace(id=10, guild=None)
         self.message = SimpleNamespace(
+            id=12,
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
             mentions=[],
             content="?ask hello",
             reference=None,
             author=SimpleNamespace(id=7),
         )
+        self.author = self.message.author
         self.me = SimpleNamespace(id=8)
         self.sent: list[str] = []
 
@@ -160,7 +164,7 @@ class RecordingSpeech:
         self, _: object, text: str, message: object, voice: object = None
     ) -> None:
         del voice
-        assert self.ctx.sent[-1] == text
+        assert strip_label(self.ctx.sent[-1]) == text
         assert message is not None
         self.spoken.append(text)
 
@@ -209,8 +213,8 @@ def test_model_failure_still_posts_and_speaks_fixed_fallback() -> None:
         speech = RecordingSpeech(ctx)
         ask = FailedAsk(speech=cast("Speech", speech))
         await cast("Any", Ask.ask.callback)(ask, context(ctx), text="hello")
-        assert ctx.sent == [messages.ASLEEP_REPLY]
-        assert speech.spoken == ctx.sent
+        assert [strip_label(text) for text in ctx.sent] == [messages.ASLEEP_REPLY]
+        assert speech.spoken == [strip_label(text) for text in ctx.sent]
 
     asyncio.run(run())
 
@@ -242,7 +246,7 @@ def test_speech_uses_checked_reply_not_unchecked_model_text(
         ask = ModelAsk(speech=cast("Speech", speech))
         await cast("Any", Ask.ask.callback)(ask, context(ctx), text="hello")
         assert speech.spoken == ["*floats.* a warm orange."]
-        assert ctx.sent == speech.spoken
+        assert [strip_label(text) for text in ctx.sent] == speech.spoken
 
     asyncio.run(run())
 

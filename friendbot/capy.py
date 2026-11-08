@@ -44,12 +44,14 @@ from friendbot.caprules import (
     play_hp,
     scale,
 )
+from friendbot.continuity import PROJECT_EVENTS, PROJECTS, ProjectEvent, project_text
 from friendbot.court import THINK_PATTERN, cut_explanation, split_sentences
 from friendbot.engagement import is_closing
 from friendbot.frames import Sleep, play_frames
 from friendbot.limits import can_post
 from friendbot.lint import Report, describe, polish
 from friendbot.news import gift_news
+from friendbot.personas import requested_persona
 from friendbot.scenes import (
     SCENE_LIMIT,
     SCENE_TEXT_MAX,
@@ -624,8 +626,13 @@ class Capy(commands.Cog):
     def status_for(self, guild: int, user: int) -> str:
         assert MAX_GIFT > 0, "gift limit must be positive"
         assert HUNGRY_HP > 0, "hungry hp must be positive"
-        return status_prompt(
-            self.snapshot_for(guild), self.store.capy_friend(guild, user)
+        del user
+        snap = self.snapshot_for(guild)
+        return (
+            "Shared server pet game state (not a separate pet per character): "
+            f"level {snap.level}, {snap.hp}/{snap.max_hp} HP, mood {snap.mood}. "
+            f"The shared game wish is {snap.wish}. "
+            "These are fictional game details, not a request for food or attention."
         )
 
     async def judge(self, gift: str, wish: str) -> GiftJudgement:
@@ -720,13 +727,91 @@ class Capy(commands.Cog):
         if faint:
             kills = self.store.capy_kills_for(user, guild)
             lines.append(messages.capy_faint(f"<@{user}>", kills))
-        else:
-            lines.append(messages.COMBO_INVITE)
-            lines.append(messages.SCENE_INVITE if scene is None else scene_text(scene))
+        elif scene is not None:
+            lines.append(scene_text(scene))
+        events: list[ProjectEvent] = ["gift"]
+        if judgement.wish:
+            events.append("wish")
+        if scene is not None:
+            events.append("museum")
+        lines.extend(self.advance_projects(guild, user, events, now))
         result = GiftResult(["\n".join(lines)], change, fainted=faint, scene=scene)
         assert len(result.frames) == 1, "a gift gives one frame"
         assert result.applied, "an applied gift is marked applied"
         return result
+
+    def advance_projects(
+        self, guild: int, user: int, events: Sequence[ProjectEvent], now: int
+    ) -> list[str]:
+        changed = {
+            p.persona: p
+            for event in events
+            for p in self.store.advance_capy_projects(guild, user, event, now)
+        }
+        assert len(events) <= len(PROJECT_EVENTS), (
+            "only gift, wish and museum can advance a project"
+        )
+        assert len(changed) <= len(PROJECTS), "one current project per capybara"
+        return [
+            f"{PROJECTS[p.persona].title}: {p.status}, {p.progress}/3."
+            for p in changed.values()
+        ]
+
+    @commands.command(
+        help="An optional, fictional three-step capy project: "
+        "?capyproject start pip. Use status, finish, stop or restart with a name. "
+        "Gifts, granted wishes and saved museum scenes mark one step each. "
+        "No timer or penalty. Finish or stop at any time."
+    )
+    async def capyproject(
+        self,
+        ctx: commands.Context[commands.Bot],
+        action: str = "status",
+        *,
+        capy: str = "grandpa",
+    ) -> None:
+        assert MAX_GIFT > 0, "gift limit is positive"
+        if ctx.guild is None:
+            await ui.show(ctx, ui.card("Capy projects stay in their server.", ui.CAPY))
+            return
+        persona = requested_persona(f"switch to {capy}")
+        action = action.casefold()
+        if persona is None or action not in {
+            "start",
+            "restart",
+            "status",
+            "finish",
+            "stop",
+        }:
+            await ui.show(
+                ctx,
+                ui.card(
+                    "Use `?capyproject start Pip` (or Grandpa, Mabel, Pebble, Karen). "
+                    "Actions: start, status, finish, stop, restart. "
+                    "`?capys` meets the cast.",
+                    ui.CAPY,
+                ),
+            )
+            return
+        guild, user = ctx.guild.id, ctx.author.id
+        project = self.store.capy_project(guild, user, persona)
+        if action in {"start", "restart"}:
+            project = self.store.start_capy_project(
+                guild, user, persona, int(time.time()), restart=action == "restart"
+            )
+        elif action == "finish":
+            project = self.store.finish_capy_project(guild, user, persona)
+        elif action == "stop":
+            project = self.store.stop_capy_project(guild, user, persona)
+        text = (
+            project_text(project)
+            if project
+            else (
+                "No project started for this capybara. "
+                "It is optional. `?help capyproject` shows the controls."
+            )
+        )
+        await ui.show(ctx, ui.card(text, ui.CAPY))
 
     def record_scene(self, guild: int, previous: SceneGift | None) -> Scene | None:
         current = self.store.capy_recent_gift(guild)
@@ -735,6 +820,7 @@ class Capy(commands.Cog):
             return None
         scene_id = self.store.capy_add_scene(guild, previous, current)
         scene = Scene(scene_id, previous, current)
+        _ = self.store.advance_capy_projects(guild, previous.user, "museum", current.at)
         assert scene.id > 0, "stored scene has an id"
         return scene
 
@@ -832,8 +918,12 @@ class Capy(commands.Cog):
         gift = self.store.capy_recent_gift(guild)
         assert gift is not None, "a remix has a recorded gift"
         self.store.capy_add_remix(guild, source.id, gift)
+        updates = self.advance_projects(guild, gift.user, ["museum"], gift.at)
+        frames = (
+            [result.frames[0] + "\n" + "\n".join(updates)] if updates else result.frames
+        )
         assert gift.id > 0, "remix gift has an id"
-        return replace(result, remix=(source, gift))
+        return replace(result, frames=frames, remix=(source, gift))
 
     def museum_scene(self, guild: int, scene: Scene) -> str:
         gift = self.store.capy_latest_remix(guild, scene.id)

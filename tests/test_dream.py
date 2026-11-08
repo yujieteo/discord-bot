@@ -205,4 +205,6 @@ def test_serious_question_is_not_replaced_by_a_dream(
     asyncio.run(cast("Any", Ask.ask.callback)(ask, as_ctx(ctx), text="my dog died"))
     dream.assert_not_awaited()
     answer.assert_awaited_once()
-    assert ctx.sent == ["i am sorry to hear that."]
+    assert len(ctx.sent) == 1
+    assert ctx.sent[0].startswith("-# grandpa")
+    assert ctx.sent[0].endswith("i am sorry to hear that.")

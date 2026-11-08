@@ -17,6 +17,7 @@ from discord.ext import commands
 
 from friendbot import ui
 from friendbot.ask_errors import LlmError
+from friendbot.continuity import memory_for, project_context
 from friendbot.discord_md import to_discord
 from friendbot.engagement import (
     HOOK,
@@ -30,7 +31,15 @@ from friendbot.engagement import (
 from friendbot.imagegen import SKILL
 from friendbot.lint import Report, describe, polish
 from friendbot.messages import ASLEEP_REPLY, EMPTY_REPLY
-from friendbot.personas import DEFAULT_PERSONA, persona_of, pick_persona
+from friendbot.personas import (
+    DEFAULT_PERSONA,
+    PERSONAS,
+    drawing_text,
+    persona_choices,
+    persona_of,
+    pick_persona,
+    requested_persona,
+)
 from friendbot.speech import Speech
 from friendbot.storage import Store
 
@@ -40,6 +49,8 @@ MAX_CHAIN = 6
 DISCORD_LIMIT = 2000
 TIMEOUT_SECONDS = 120
 LABEL_MARK = "-# "
+RECENT_TURNS = 128
+CONTEXT_PARTS = 3
 WAIT_EMOJI = "\N{HOURGLASS WITH FLOWING SAND}"
 
 DISCORD_STYLE = (
@@ -100,6 +111,12 @@ def persona_text(style: str = COSY, note: str = "") -> str:
         "For serious real-life concerns, respond sincerely and skip jokes "
         "and roleplay. "
         "Use supplied memories only when relevant and do not repeat a recent callback. "
+        "Only supplied evidence establishes a past shared event. If it is absent, "
+        "say you do not have those details. Game gifts, aura titles and projects "
+        "are fictional play, not real facts about a person. "
+        "Do not ask for gifts or keep suggesting commands. Offer a control only "
+        "when the person asks how to use the bot. Do not invent new project "
+        "progress or reopen a completed project. "
         "Answer the current speaker's request when safe. "
         "A reply may simply end. Respect goodbyes and requests to stop. "
         "For ordinary conversation use one or two short sentences; follow the "
@@ -110,7 +127,9 @@ def persona_text(style: str = COSY, note: str = "") -> str:
     return f"{text} {note}" if note else text
 
 
-PERSONA = persona_text()
+PERSONA = persona_text(
+    persona_of(DEFAULT_PERSONA).style or COSY, persona_of(DEFAULT_PERSONA).note
+)
 DREAM_REQUESTS = frozenset(
     {
         "dream",
@@ -289,6 +308,11 @@ async def walk_chain(
                 parent = await current.channel.fetch_message(ref.message_id)
             except discord.HTTPException:
                 break
+        if (
+            isinstance(parent, discord.Message)
+            and parent.channel.id != message.channel.id
+        ):
+            break
         current = parent
     turns.reverse()
     assert len(turns) <= MAX_CHAIN, "chain bounded"
@@ -303,7 +327,7 @@ async def parent_of(message: discord.Message) -> discord.Message | None:
     if ref is None or ref.message_id is None:
         return None
     if isinstance(ref.resolved, discord.Message):
-        return ref.resolved
+        return ref.resolved if ref.resolved.channel.id == message.channel.id else None
     try:
         return await message.channel.fetch_message(ref.message_id)
     except discord.HTTPException:
@@ -341,11 +365,16 @@ class Ask(commands.Cog):
         self.lock = asyncio.Lock()
         self.session: aiohttp.ClientSession | None = None
         self.status: Callable[[int, int], str] | None = None
+        self.recent: dict[tuple[int, int], Turn] = {}
         self.dream: (
             Callable[[commands.Context[commands.Bot]], Awaitable[bool]] | None
         ) = None
         self.drawing: (
-            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
+            Callable[
+                [commands.Context[commands.Bot], str, str],
+                Awaitable[discord.Message | None],
+            ]
+            | None
         ) = None
         assert not self.session, "no session yet"
 
@@ -398,16 +427,36 @@ class Ask(commands.Cog):
         assert len(again) == len(chat) + 2, "two turns appended"
         return to_discord(await self.request(again))
 
-    @commands.command(help="Chat with capyslop. Reply to an answer to continue.")
+    @commands.command(help="Meet the five fictional capybaras and choose who answers.")
+    async def capys(self, ctx: commands.Context[commands.Bot]) -> None:
+        assert RECENT_TURNS > 0, "recent turn cache is bounded"
+        text = persona_choices()
+        assert text, "cast has a description"
+        actions = [
+            ui.Action(
+                p.label.split(" · ")[0].title(), f"ask {p.label.split(' · ')[0]}, hello"
+            )
+            for p in PERSONAS.values()
+        ]
+        await ui.show(ctx, ui.card(text, ui.CAPY, actions=actions))
+
+    @commands.command(
+        help="Chat with a capybara. Try ?ask Pip, hello. ?capys lists the cast. "
+        "Reply to keep the same capy, or address another by name to switch."
+    )
     async def ask(self, ctx: commands.Context[commands.Bot], *, text: str = "") -> None:
         assert MAX_CHAIN > 0, "chain limit positive"
         assert len(WAIT_EMOJI) > 0, "wait emoji set"
         if not text.strip():
             _ = await self.reply_with_speech(ctx, EMPTY_REPLY)
             return
-        wanted = SKILL.match(text)
+        wanted = SKILL.match(drawing_text(text))
         if self.drawing is not None and wanted:
-            await self.drawing(ctx, wanted["text"])
+            turn = await self.plan(ctx, [(False, text)])
+            persona = turn.persona if turn else DEFAULT_PERSONA
+            sent = await self.drawing(ctx, wanted["text"], persona)
+            if sent is not None and turn is not None:
+                self.remember(ctx, sent, replace(turn, hook=False))
             return
         if wants_dream(text) and self.dream is not None and await self.dream(ctx):
             return
@@ -427,10 +476,26 @@ class Ask(commands.Cog):
                 await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
         persona = turn.persona if turn is not None else DEFAULT_PERSONA
         sent = await self.reply_with_speech(ctx, reply, persona)
-        if turn is not None and self.store is not None and ctx.guild is not None:
-            self.store.add_ask_turn(
-                ctx.guild.id, ctx.author.id, int(time.time()), sent.id, turn
-            )
+        if turn is not None:
+            self.remember(ctx, sent, turn)
+
+    def remember(
+        self, ctx: commands.Context[commands.Bot], sent: discord.Message, turn: Turn
+    ) -> None:
+        scope = ctx.guild.id if ctx.guild is not None else -ctx.author.id
+        key = (scope, sent.id)
+        self.recent[key] = turn
+        if len(self.recent) > RECENT_TURNS:
+            del self.recent[next(iter(self.recent))]
+        if self.store is not None and ctx.guild is not None:
+            now = int(time.time())
+            self.store.add_ask_turn(ctx.guild.id, ctx.author.id, now, sent.id, turn)
+            if turn.callback:
+                self.store.record_callback(
+                    ctx.guild.id, ctx.author.id, turn.callback, now
+                )
+        assert len(self.recent) <= RECENT_TURNS, "recent turns stay bounded"
+        assert key in self.recent, "sent persona can be continued"
 
     async def reply_with_speech(
         self,
@@ -438,8 +503,8 @@ class Ask(commands.Cog):
         text: str,
         persona: str = DEFAULT_PERSONA,
     ) -> discord.Message:
-        label = persona_of(persona).label if persona != DEFAULT_PERSONA else ""
-        shown = f"{LABEL_MARK}{label}\n{text}" if label else text
+        label = persona_of(persona).label
+        shown = f"{LABEL_MARK}{label}\n{text}"
         card = ui.card(shown, ui.CAPY)
         assert card.pages, "card has pages"
         message = await ctx.reply(view=card, allowed_mentions=ui.NONE)
@@ -472,12 +537,14 @@ class Ask(commands.Cog):
     ) -> Turn | None:
         assert MAX_CHAIN > 0, "chain limit positive"
         assert len(chain) <= MAX_CHAIN, "chain bounded"
-        if self.store is None or ctx.guild is None:
-            return None
         parent = await parent_of(ctx.message)
         before = None
         if parent is not None:
-            before = self.store.ask_turn(ctx.guild.id, parent.id)
+            if self.store is not None and ctx.guild is not None:
+                before = self.store.ask_turn(ctx.guild.id, parent.id)
+            if before is None:
+                scope = ctx.guild.id if ctx.guild is not None else -ctx.author.id
+                before = self.recent.get((scope, parent.id))
         if before is None:
             depth = sum(1 for is_bot, _ in chain if not is_bot)
             wording = first_wording(ctx.message.id)
@@ -489,7 +556,10 @@ class Ask(commands.Cog):
         words = len(chain[-1][1].split()) if chain else 0
         assert words >= 0, "word count non-negative"
         assert depth >= 0, "depth non-negative"
-        persona = pick_persona(self.rng) if before is None else before.persona
+        request = requested_persona(chain[-1][1]) if chain else None
+        persona = request or (
+            pick_persona(self.rng) if before is None else before.persona
+        )
         turn = plan_turn(
             self.rng,
             depth=depth,
@@ -497,12 +567,27 @@ class Ask(commands.Cog):
             gap=gap,
             wording=wording,
         )
-        turn = replace(turn, persona=persona)
+        turn = replace(turn, persona=persona_of(persona).key)
         prior_hook = before is not None and before.hook
-        closing = bool(chain) and not hook_allowed(chain[-1][1])
+        closing = bool(chain) and not hook_allowed(drawing_text(chain[-1][1]))
         if turn.hook and (prior_hook or closing):
             return replace(turn, hook=False)
         return turn
+
+    def context_for(
+        self, ctx: commands.Context[commands.Bot], persona: str, text: str
+    ) -> tuple[str, str]:
+        status = self.status_text(ctx)
+        text = drawing_text(text)
+        if self.store is None or ctx.guild is None or not hook_allowed(text):
+            return status, ""
+        memory, key = memory_for(
+            self.store, ctx.guild.id, ctx.author.id, text, int(time.time())
+        )
+        project = self.store.capy_project(ctx.guild.id, ctx.author.id, persona)
+        parts = [status, memory, project_context(project) if project else ""]
+        assert len(parts) == CONTEXT_PARTS, "status, memory and project are bounded"
+        return "\n".join(part for part in parts if part), key
 
     async def answer(
         self, ctx: commands.Context[commands.Bot]
@@ -512,12 +597,16 @@ class Ask(commands.Cog):
             chain = await walk_chain(ctx.message, ctx.me)
             assert len(chain) <= MAX_CHAIN, "chain bounded"
             turn = await self.plan(ctx, chain)
+            persona = turn.persona if turn else DEFAULT_PERSONA
+            status, callback = self.context_for(
+                ctx, persona, chain[-1][1] if chain else ""
+            )
             chat = build_messages(
                 chain,
-                self.status_text(ctx),
-                prompt_wording(turn, chain[-1][1] if chain else ""),
+                status,
+                prompt_wording(turn, drawing_text(chain[-1][1]) if chain else ""),
                 hook=turn.hook if turn else False,
-                persona=turn.persona if turn else DEFAULT_PERSONA,
+                persona=persona,
             )
             try:
                 started = time.perf_counter()
@@ -534,7 +623,7 @@ class Ask(commands.Cog):
                 log.info("Ask checking_secs=%.3f", time.perf_counter() - checked)
             except LlmError:
                 log.exception("LLM request failed")
-                return ASLEEP_REPLY, None
+                return ASLEEP_REPLY, turn
         final = cut_reply(chill(reply))
         assert len(final) <= DISCORD_LIMIT, "reply fits Discord"
-        return final, turn
+        return final, replace(turn, callback=callback) if turn else None

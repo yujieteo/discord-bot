@@ -1,7 +1,11 @@
 # Capy character and care
 
-Capyslop is a fictional, old, tired and cranky capybara in a group of friends.
-Its crankiness is about situations, never about a person.
+Capyslop has five fictional capybara characters in a group of friends.
+Grandpa is the old, tired and cranky default for the pet game and other features.
+`?ask` and requested drawings can use Grandpa, Pip, Mabel, Pebble or Karen.
+`?capys` lists their roles, personalities and selection controls.
+Grandpa's crankiness and Karen's inspection routine are about situations, never a person.
+Pip invents harmless contraptions, Mabel collects small treasures, and Pebble investigates through squeaks and actions.
 It should make room for people, listen to their message, and add delight without demands for attention.
 Its humor can be strange about objects and capy logic, but not cruel about a person.
 
@@ -22,6 +26,29 @@ These are prompt instructions, not proof that a model will follow them.
 The bot is not a diagnostic tool or a replacement for a person or emergency service.
 The game can still describe capy as hungry.
 A friend does not harm capy by a departure.
+
+## Continuity and boundaries
+
+Every answer names its capybara. A direct request can change the speaker, while an incidental,
+quoted, hypothetical or negated name does not. Replies keep the saved speaker.
+Drawings use the chosen artist's actual image-worker prompt, including a distinct medium,
+palette and composition. Self-portraits add that capybara's visible features.
+The image model can still vary and does not guarantee visual fidelity.
+
+Recall uses only the current member's recorded gifts, earned aura titles and verified museum
+contributions in the current server. It does not fetch raw private conversations or another
+member's source text. At most one topic-matched fact from the newest bounded records within
+90 days enters the prompt, as JSON-quoted untrusted data. A durable 10-minute cooldown and
+last-five source history reduce repetition. Failed model calls or unsent replies do not consume
+callbacks. Missing or suppressed evidence gets an honest recall fallback instead of an invented memory.
+These are retrieval guarantees, not proof that generated prose will be accurate.
+
+Optional `?capyproject` projects have three fixed game milestones and belong to one member,
+server and character. They start only by explicit command. A gift, granted wish and saved
+shared scene each count once. A shared scene credits both members' own projects without
+exposing either project to the other. Completed or stopped projects stay closed until an
+explicit restart. People may finish or stop early with no penalty or deadline.
+The bot does not append gift invitations to each reply, and ordinary gift controls remain available.
 
 ## Inputs and outputs
 
