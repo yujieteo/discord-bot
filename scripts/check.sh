@@ -8,7 +8,7 @@ shells=()
 upstream_shells=()
 for f in "${tracked[@]}"; do
   [[ -f ${f} ]] || continue
-  [[ ${f} == *.py ]] && files+=("${f}")
+  [[ ${f} == *.py || ${f} == *.pyi ]] && files+=("${f}")
   first=
   if IFS= read -r first <"${f}"; then :; fi
   if [[ ${f} == *.sh || ${first} =~ ^#!.*[/\ ](sh|bash|ksh)(\ |$) ]]; then
@@ -34,8 +34,9 @@ step() {
 
 step Ruff ruff check "${files[@]}"
 step Format ruff format --check "${files[@]}"
-step Pyright pyright "${files[@]}"
+step Basedpyright basedpyright "${files[@]}"
 step Comments python scripts/no_comments.py "${files[@]}"
+step 'Python function sizes' python scripts/blueprint_python.py "${files[@]}"
 step Blueprint scripts/blueprint-check
 step ShellCheck uvx --from shellcheck-py==0.11.0.1 shellcheck -o all "${shells[@]}"
 step 'Blueprint ShellCheck' uvx --from shellcheck-py==0.11.0.1 shellcheck \

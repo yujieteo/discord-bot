@@ -1,5 +1,3 @@
-"""DIB-29: ?draw, the word filter, the queue and pictures for gifts and dreams."""
-
 import asyncio
 import base64
 import random
@@ -200,28 +198,35 @@ def test_ask_draws_only_when_asked_to_draw() -> None:
     assert SKILL.match("draw") is None
 
 
+async def serve_images(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> web.AppRunner:
+    async def home(_: web.Request) -> web.Response:
+        return web.Response(text="Stable Diffusion Server is running")
+
+    async def txt2img(request: web.Request) -> web.Response:
+        seen.update(await request.json())
+        if seen["prompt"].startswith("boom"):
+            return web.Response(status=500)
+        return web.json_response({"images": [base64.b64encode(PNG).decode()]})
+
+    app = web.Application()
+    _ = app.router.add_get("/", home)
+    _ = app.router.add_post("/sdapi/v1/txt2img", txt2img)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = runner.addresses[0][1]
+    monkeypatch.setenv("IMAGE_PORT", str(port))
+    return runner
+
+
 def test_the_worker_talks_to_the_sd_server_api(monkeypatch: pytest.MonkeyPatch) -> None:
     async def run() -> tuple[bytes, dict[str, Any], str]:
         seen: dict[str, Any] = {}
 
-        async def home(_: web.Request) -> web.Response:
-            return web.Response(text="Stable Diffusion Server is running")
-
-        async def txt2img(request: web.Request) -> web.Response:
-            seen.update(await request.json())
-            if seen["prompt"].startswith("boom"):
-                return web.Response(status=500)
-            return web.json_response({"images": [base64.b64encode(PNG).decode()]})
-
-        app = web.Application()
-        _ = app.router.add_get("/", home)
-        _ = app.router.add_post("/sdapi/v1/txt2img", txt2img)
-        runner = web.AppRunner(app)
-        await runner.setup()
-        site = web.TCPSite(runner, "127.0.0.1", 0)
-        await site.start()
-        port = runner.addresses[0][1]
-        monkeypatch.setenv("IMAGE_PORT", str(port))
+        runner = await serve_images(seen, monkeypatch)
         worker = StableDiffusion(["sleep", "30"])
         try:
             data = await worker.paint("a hat, crayon drawing")

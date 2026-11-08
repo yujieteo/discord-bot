@@ -159,8 +159,7 @@ def test_hunger_stops_at_the_floor_without_a_faint_or_a_plea(
     assert Store(path).capy_state(1, week + HOUR).hp == state.hp
 
 
-def test_old_sleep_is_cleared_once_and_history_is_kept(tmp_path: Path) -> None:
-    path = tmp_path / "bot.db"
+def old_sleep_database(path: Path) -> None:
     db = sqlite3.connect(path)
     db.executescript(
         "CREATE TABLE capy (guild_id INTEGER PRIMARY KEY, hp INTEGER NOT NULL,"
@@ -185,6 +184,11 @@ def test_old_sleep_is_cleared_once_and_history_is_kept(tmp_path: Path) -> None:
     ).close()
     db.commit()
     db.close()
+
+
+def test_old_sleep_is_cleared_once_and_history_is_kept(tmp_path: Path) -> None:
+    path = tmp_path / "bot.db"
+    old_sleep_database(path)
     store = Store(path)
     now = int(time.time())
     state = store.capy_state(1, now)

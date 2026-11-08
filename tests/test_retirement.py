@@ -161,32 +161,34 @@ def test_cleanup_refuses_replaced_backup(tmp_path: Path) -> None:
     assert backup.exists()
 
 
+EXPECTED_COMMANDS = {
+    "help",
+    "award",
+    "unaward",
+    "ask",
+    "capys",
+    "capyproject",
+    "aura",
+    "auraboard",
+    "profile",
+    "court",
+    "defend",
+    "givecapy",
+    "capy",
+    "museum",
+    "remix",
+    "wants",
+    "play",
+    "draw",
+    "about",
+}
+
+
 def test_retired_commands_and_listeners_are_unreachable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bot = loaded_bot(monkeypatch)
-    expected = {
-        "help",
-        "award",
-        "unaward",
-        "ask",
-        "capys",
-        "capyproject",
-        "aura",
-        "auraboard",
-        "profile",
-        "court",
-        "defend",
-        "givecapy",
-        "capy",
-        "museum",
-        "remix",
-        "wants",
-        "play",
-        "draw",
-        "about",
-    }
-    assert {c.name for c in bot.walk_commands()} == expected
+    assert {c.name for c in bot.walk_commands()} == EXPECTED_COMMANDS
     assert set(bot.cogs) == {
         "Awards",
         "Ask",
@@ -209,6 +211,35 @@ class Typing:
         pass
 
 
+class CourtContext:
+    def __init__(self, court: Court) -> None:
+        super().__init__()
+        self.court = court
+        self.sent: list[str] = []
+        self.reactions: list[str] = []
+        self.channel = SimpleNamespace(id=10)
+        self.author = SimpleNamespace(id=1, display_name="Sam")
+
+    async def react(self, emoji: str) -> None:
+        self.reactions.append(emoji)
+
+    async def send(self, text: str | None = None, **kwargs: object) -> None:
+        self.sent.append(said(text, kwargs.get("view")))
+        case = self.court.cases.get(2)
+        if case is not None and not case.defence.done():
+            answer = SimpleNamespace(
+                author=SimpleNamespace(id=2),
+                message=SimpleNamespace(add_reaction=self.react),
+            )
+            defend = cast(
+                "Callable[..., Coroutine[Any, Any, None]]", self.court.defend.callback
+            )
+            await defend(self.court, answer, defence="The orange rolled away.")
+
+    def typing(self) -> Typing:
+        return Typing()
+
+
 @pytest.mark.parametrize("verdict", ["NOT GUILTY", "GUILTY", "GUILTY DEATH PENALTY"])
 def test_free_court_accepts_a_claim_and_defence_without_wallet(
     monkeypatch: pytest.MonkeyPatch,
@@ -216,7 +247,7 @@ def test_free_court_accepts_a_claim_and_defence_without_wallet(
 ) -> None:
     store = Store(":memory:")
     court = Court(store, random.Random(1), Ask("http://stub"))
-    sent: list[str] = []
+    recorder = CourtContext(court)
     defendant = cast(
         "discord.Member",
         SimpleNamespace(
@@ -224,45 +255,20 @@ def test_free_court_accepts_a_claim_and_defence_without_wallet(
         ),
     )
 
-    reactions: list[str] = []
-
-    async def react(emoji: str) -> None:
-        reactions.append(emoji)
-
-    class Context:
-        channel = SimpleNamespace(id=10)
-        author = SimpleNamespace(id=1, display_name="Sam")
-
-        async def send(self, text: str | None = None, **kwargs: object) -> None:
-            sent.append(said(text, kwargs.get("view")))
-            case = court.cases.get(2)
-            if case is not None and not case.defence.done():
-                answer = SimpleNamespace(
-                    author=SimpleNamespace(id=2),
-                    message=SimpleNamespace(add_reaction=react),
-                )
-                defend = cast(
-                    "Callable[..., Coroutine[Any, Any, None]]", court.defend.callback
-                )
-                await defend(court, answer, defence="The orange rolled away.")
-
-        def typing(self) -> Typing:
-            return Typing()
-
     async def judge(claim: str, defence: str) -> Judgement:
         assert claim == "hid the orange"
         assert defence == "The orange rolled away."
         return Judgement(verdict, "the orange has spoken.")
 
     monkeypatch.setattr(court, "judge", judge)
-    ctx = cast("commands.Context[commands.Bot]", Context())
+    ctx = cast("commands.Context[commands.Bot]", recorder)
     invoke = cast("Callable[..., Coroutine[Any, Any, None]]", court.court.callback)
     asyncio.run(invoke(court, ctx, defendant, claim="hid the orange"))
-    assert len(sent) == 2
-    assert "this court is free" in sent[0]
-    assert verdict in sent[1]
-    assert ("💀" in sent[1]) == (verdict == "GUILTY DEATH PENALTY")
-    assert reactions == ["✅"]
+    assert len(recorder.sent) == 2
+    assert "this court is free" in recorder.sent[0]
+    assert verdict in recorder.sent[1]
+    assert ("💀" in recorder.sent[1]) == (verdict == "GUILTY DEATH PENALTY")
+    assert recorder.reactions == ["✅"]
     assert store.verdicts_for(2) == {verdict: 1}
     assert not court.cases
     assert not tables(store.db).intersection(RETIRED)

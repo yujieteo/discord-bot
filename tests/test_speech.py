@@ -1,5 +1,3 @@
-"""DIB-4: text first, bounded speech, native transport and failure isolation."""
-
 import asyncio
 import base64
 from contextlib import nullcontext
@@ -8,7 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast, override
 
-import discord
 import pytest
 
 from friendbot import ask as ask_module
@@ -16,46 +13,19 @@ from friendbot import messages
 from friendbot import speech as speech_module
 from friendbot.ask import Ask, LlmError, strip_label
 from friendbot.kokoro import DEFAULT_VOICE, Kokoro
-from friendbot.limits import TEXACKERS
 from friendbot.personas import Voice
 from friendbot.speech import (
     Clip,
     Part,
     Speech,
-    permitted,
-    speech_parts,
-    speech_text,
-    voice_payload,
 )
 from tests.said import said
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    import discord
     from discord.ext import commands
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        (
-            "*sinks into the hot spring.* **hello** <@7>.",
-            "sinks into the hot spring. hello Sam.",
-        ),
-        ("use `?givecapy` at https://example.com.", "use at"),
-        ("```python\nprint('hello')\n```", ""),
-        ("`unfinished code", ""),
-        ("``use `code` here`` capy floats.", "capy floats."),
-        ("[the spring](https://example.com) ~~is~~ warm", "the spring is warm"),
-        ("<@!7> <@&8> <#9> <:capy:10>", "Sam friends capyslop-only capy"),
-        ("***", ""),
-    ],
-)
-def test_sanitization_preserves_actions_not_markup(text: str, expected: str) -> None:
-    assert (
-        speech_text(text, {"7": "Sam", "8": "friends", "9": "capyslop-only"})
-        == expected
-    )
 
 
 class Context:
@@ -189,11 +159,6 @@ def test_ask_posts_final_text_before_speech_including_empty_reply() -> None:
     asyncio.run(run())
 
 
-def test_invalid_native_metadata_is_rejected_before_upload() -> None:
-    with pytest.raises(ValueError, match="metadata"):
-        _ = voice_payload(Clip(b"", 0, b""), 7)
-
-
 class FailedAsk(Ask):
     @override
     async def request(
@@ -251,136 +216,31 @@ def test_speech_uses_checked_reply_not_unchecked_model_text(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(
-    "missing",
-    ["view_channel", "send_messages", "attach_files", "send_voice_messages"],
-)
-def test_missing_permission_leaves_text_and_never_starts_worker(missing: str) -> None:
-    async def run() -> None:
-        worker = BlockedWorker()
-        speech = Speech(worker)
-        ctx = Context()
-        flags = {
-            "view_channel": True,
-            "send_messages": True,
-            "attach_files": True,
-            "send_voice_messages": True,
-        }
-        permissions = SimpleNamespace(**{**flags, missing: False})
-        guild = SimpleNamespace(id=1, me=object(), members=[], channels=[], roles=[])
-        typed = context(ctx)
-        ctx.guild = guild
-        ctx.channel.guild = guild
+class FailedPart(Kokoro):
+    def __init__(self) -> None:
+        super().__init__()
+        self.requests: list[tuple[str, str]] = []
 
-        def permissions_for(_: object) -> SimpleNamespace:
-            return permissions
+    @override
+    async def start(self) -> None:
+        return None
 
-        ctx.channel.permissions_for = permissions_for
-        ctx.sent.append("capy floats.")
-        await speech.submit(
-            typed, "capy floats.", cast("discord.Message", SimpleNamespace(id=8))
-        )
-        assert ctx.sent == ["capy floats.", messages.SPEECH_PERMISSION]
-        assert not speech.tasks
-        assert not worker.calls
-
-    asyncio.run(run())
-
-
-def test_speech_stays_silent_in_restricted_channels() -> None:
-    async def run() -> None:
-        worker = BlockedWorker()
-        speech = Speech(worker)
-        ctx = Context()
-        ctx.channel.guild = SimpleNamespace(id=TEXACKERS)
-        await speech.submit(
-            context(ctx), "capy floats.", cast("discord.Message", SimpleNamespace(id=8))
-        )
-        assert not ctx.sent
-        assert not speech.tasks
-
-    asyncio.run(run())
-
-
-def test_threads_require_thread_send_permission(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    permissions = discord.Permissions.all()
-    permissions.send_messages = False
-
-    def permissions_for(thread: object, member: object) -> discord.Permissions:
-        del thread, member
-        return permissions
-
-    monkeypatch.setattr(discord.Thread, "permissions_for", permissions_for)
-    thread = object.__new__(discord.Thread)
-    thread.id = 10
-    thread.guild = cast("discord.Guild", SimpleNamespace(id=1))
-    ctx = cast(
-        "commands.Context[commands.Bot]",
-        SimpleNamespace(channel=thread, guild=SimpleNamespace(me=object())),
-    )
-    assert permitted(ctx)
-    permissions.send_messages_in_threads = False
-    assert not permitted(ctx)
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        (
-            "*stares at the orange.* the orange has hired a lawyer. *looks away.*",
-            (
-                Part(narrator=True, text="stares at the orange."),
-                Part(narrator=False, text="the orange has hired a lawyer."),
-                Part(narrator=True, text="looks away."),
-            ),
-        ),
-        (
-            "yes, the water is always warm. *sinks deeper into the hot spring*",
-            (
-                Part(narrator=False, text="yes, the water is always warm."),
-                Part(narrator=True, text="sinks deeper into the hot spring"),
-            ),
-        ),
-        (
-            "**warm water.** `*not an action*`",
-            (Part(narrator=False, text="warm water."),),
-        ),
-        ("```*not speech*```", ()),
-    ],
-)
-def test_captain_requested_narrator_actions_keep_their_order(
-    text: str,
-    expected: tuple[Part, ...],
-) -> None:
-    assert speech_parts(text, {}) == expected
+    @override
+    async def request_wav(
+        self, text: str, voice: str, speed: float = 1
+    ) -> dict[str, Any]:
+        del speed
+        self.requests.append((text, voice))
+        if len(self.requests) > 1:
+            msg = "second segment failed"
+            raise RuntimeError(msg)
+        fixture = Path(__file__).parent / "fixtures/kokoro-warm-water.wav"
+        return {"wav_base64": base64.b64encode(fixture.read_bytes()).decode()}
 
 
 def test_later_role_failure_keeps_text_and_uploads_no_partial_clip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class FailedPart(Kokoro):
-        def __init__(self) -> None:
-            super().__init__()
-            self.requests: list[tuple[str, str]] = []
-
-        @override
-        async def start(self) -> None:
-            return None
-
-        @override
-        async def request_wav(
-            self, text: str, voice: str, speed: float = 1
-        ) -> dict[str, Any]:
-            del speed
-            self.requests.append((text, voice))
-            if len(self.requests) > 1:
-                msg = "second segment failed"
-                raise RuntimeError(msg)
-            fixture = Path(__file__).parent / "fixtures/kokoro-warm-water.wav"
-            return {"wav_base64": base64.b64encode(fixture.read_bytes()).decode()}
-
     async def run() -> None:
         uploads: list[int] = []
 

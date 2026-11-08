@@ -1,8 +1,9 @@
 # Code checks
 
 Run `nix develop -c ./scripts/check.sh`.
-The gate runs each step, shows all failed steps, and exits with a nonzero code if any step fails.
-A test pass alone is not a full gate pass.
+The project gate runs each step and shows all failed steps. It exits with a nonzero code if any step fails.
+A test pass alone is not a full project gate pass.
+This project gate is not the full upstream Blueprint gate. See the gaps below.
 
 ## Blueprint source
 
@@ -22,8 +23,10 @@ No fetch, token or model call is needed to run them.
 ## Strict limits
 
 `rules.conf` uses the source's supported rule list.
-Files must have at most 350 lines.
+Code files must have at most 350 lines.
 Each function must have at most 35 lines.
+`scripts/blueprint_python.py` also checks Python syntax trees.
+It counts physical lines for all functions, including nested and async ones.
 Docs must score below grade 4.0.
 There are no old-code caps, debt lists or grace paths.
 Old code and new code use the same limits.
@@ -37,13 +40,20 @@ The hash check guards those files, and ShellCheck checks their shell code.
 
 ## Checks that fit this bot
 
-- Ruff keeps all the project's strict rules and its format check.
-- Strict Pyright reads every Python file in the Git file list, plus new files not yet staged.
-  It does not use Blueprint's text check, which only reads basedpyright's config.
-- The Python token check bans comments while keeping SQL strings as code data.
-  Blueprint's text scan marks many such strings as comments.
+- Ruff keeps the project's strict rules and format check, with the same prior exceptions.
+  Assertions stay on for runtime and test contracts through the `S101` exception.
+  Test-only `S311` and `PLR2004` exceptions keep test RNGs and numeric constants.
+  No new ignore was added. This is not the exact upstream Ruff config.
+  Project formatting uses 88 columns, while upstream uses 120.
+- Basedpyright reads every Python file in the Git file list, plus new files not yet staged.
+  It uses strict mode for Python 3.12 and fails on warnings.
+  All the earlier explicit type checks stay on. Basedpyright's all mode is not the required gate.
+  The exact source `typecover` rule checks the paths in `[tool.basedpyright]`.
+- The Python token check bans comments while keeping multiline SQL strings as code data.
+  A syntax-tree check also bans module, class, function and async function docstrings.
+  Blueprint's text scan marks many SQL strings as comments.
   A shebang and a `# https://` source credit remain valid.
-  Check-off comments are no longer allowed.
+  Check-off comments are not allowed.
   Shell and AWK files still use the source's comment rule.
 - Pytest stays. Its tests prove bot state and Discord flows.
   Deleting tests to meet the source's native-test ban would lose checks.
@@ -60,10 +70,19 @@ No stub stands in for it.
 
 ## Scope and proof
 
-`scripts/blueprint-check` runs the pinned source rules and doc grade.
+`scripts/blueprint-check` runs the pinned rules chosen for this project and the doc grade.
 It returns nonzero on any failure.
 The tests use the real source tools on small valid and invalid files.
 They check line limits, loops, self calls, check-off lines, new files, missing inputs, source hashes and doc grade.
+They also check Python docstrings, nested function sizes and type coverage.
+
+Run `scripts/blueprint-check --upstream-rules` for all exact upstream rules.
+It uses an isolated copy and does not change the pinned source bytes.
+It returns nonzero when rules fail. The callback and native-test conflicts remain real gaps.
+A green project profile must not be called a full upstream pass.
+The exact upstream Ruff config and Basedpyright all mode are not claimed to pass.
+The project has no TypeScript, Go, Rust or hot-code workloads to test.
+The upstream eval, context-size and expiry harness is not copied or claimed to run.
 
 The source scanner reads text, not a full syntax tree.
 A clean scan does not prove the code is safe or correct.

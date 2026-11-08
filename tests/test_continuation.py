@@ -1,5 +1,3 @@
-"""DIB-4: replying to capyslop continues through the same ask path."""
-
 import asyncio
 from types import SimpleNamespace
 from typing import cast, override

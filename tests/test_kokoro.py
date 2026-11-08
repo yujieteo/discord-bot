@@ -1,12 +1,7 @@
-"""DIB-4 and DIB-7: persistent real worker protocol and in-memory native encoding."""
-
 import asyncio
 import json
-import math
-import statistics
 import sys
 import tempfile
-from array import array
 from pathlib import Path
 
 import pytest
@@ -15,6 +10,33 @@ from friendbot import kokoro as kokoro_module
 from friendbot.kokoro import Kokoro, encode, waveform
 from friendbot.personas import Voice
 from friendbot.speech import Clip, Part
+from tests.audio_metrics import centroid, fundamental
+
+OUT_OF_ORDER_WORKER = (
+    "import base64,json,sys\n"
+    "wav=base64.b64encode(open(sys.argv[1],'rb').read()).decode()\n"
+    "print(json.dumps({'ready':True}),flush=True)\n"
+    "first=json.loads(sys.stdin.readline())\n"
+    "second=json.loads(sys.stdin.readline())\n"
+    "print(json.dumps({'id':second['id'],'ok':False,'error':'busy'}),flush=True)\n"
+    "print(json.dumps({'id':first['id'],'ok':True,'wav_base64':wav}),flush=True)\n"
+    "for line in sys.stdin:\n"
+    " request=json.loads(line)\n"
+    " response={'id':request['id'],'ok':True,'wav_base64':wav}\n"
+    " print(json.dumps(response),flush=True)\n"
+)
+
+LOGGING_WORKER = (
+    "import base64,json,sys\n"
+    "wav=base64.b64encode(open(sys.argv[1],'rb').read()).decode()\n"
+    "print(json.dumps({'ready':True}),flush=True)\n"
+    "for line in sys.stdin:\n"
+    " request=json.loads(line)\n"
+    " with open(sys.argv[2],'a') as log: log.write(line)\n"
+    " response={'id':request['id'],'ok':True,'wav_base64':wav}\n"
+    " print(json.dumps(response),flush=True)\n"
+)
+
 
 FIXTURE = Path(__file__).parent / "fixtures/kokoro-warm-water.wav"
 
@@ -59,19 +81,7 @@ def test_encoder_failure_leaves_no_running_process() -> None:
 
 def test_persistent_protocol_correlates_out_of_order_responses(tmp_path: Path) -> None:
     script = tmp_path / "worker.py"
-    _ = script.write_text(
-        "import base64,json,sys\n"
-        "wav=base64.b64encode(open(sys.argv[1],'rb').read()).decode()\n"
-        "print(json.dumps({'ready':True}),flush=True)\n"
-        "first=json.loads(sys.stdin.readline())\n"
-        "second=json.loads(sys.stdin.readline())\n"
-        "print(json.dumps({'id':second['id'],'ok':False,'error':'busy'}),flush=True)\n"
-        "print(json.dumps({'id':first['id'],'ok':True,'wav_base64':wav}),flush=True)\n"
-        "for line in sys.stdin:\n"
-        " request=json.loads(line)\n"
-        " response={'id':request['id'],'ok':True,'wav_base64':wav}\n"
-        " print(json.dumps(response),flush=True)\n"
-    )
+    _ = script.write_text(OUT_OF_ORDER_WORKER)
 
     async def run() -> None:
         worker = Kokoro([sys.executable, str(script), str(FIXTURE)])
@@ -172,66 +182,17 @@ def test_pitch_shift_preserves_duration_and_word_timing(semitones: float) -> Non
     assert len(before) == len(after)
     assert before != after
 
-    def centroid(raw: bytes) -> float:
-        samples = array("h", raw)
-        energy = sum(value * value for value in samples)
-        return (
-            sum(index * value * value for index, value in enumerate(samples)) / energy
-        )
-
     assert abs(centroid(before) - centroid(after)) < len(before) / 2 * 0.1
 
-    def fundamental(raw: bytes) -> float:
-        samples = array("h", raw)[::4]
-        sample_rate = rate / 4
-        width = round(sample_rate * 0.04)
-        hop = round(sample_rate * 0.02)
-        values: list[float] = []
-        for start in range(0, len(samples) - width, hop):
-            frame = samples[start : start + width]
-            mean = sum(frame) / width
-            centered = [value - mean for value in frame]
-            if sum(value * value for value in centered) / width < 300**2:
-                continue
-            scores: dict[int, float] = {}
-            for lag in range(round(sample_rate / 600), round(sample_rate / 60)):
-                left, right = centered[:-lag], centered[lag:]
-                norm = (
-                    math.sqrt(sum(v * v for v in left) * sum(v * v for v in right)) or 1
-                )
-                scores[lag] = (
-                    sum(a * b for a, b in zip(left, right, strict=True)) / norm
-                )
-            peak = max(scores.values())
-            peaks = [
-                lag
-                for lag in range(min(scores) + 1, max(scores))
-                if scores[lag] >= max(0.65, peak * 0.9)
-                and scores[lag] > scores[lag - 1]
-                and scores[lag] >= scores[lag + 1]
-            ]
-            if peaks:
-                values.append(sample_rate / min(peaks))
-        return statistics.median(values)
-
     expected_ratio = 2 ** (semitones / 12)
-    measured_ratio = fundamental(after) / fundamental(before)
+    measured_ratio = fundamental(after, rate) / fundamental(before, rate)
     assert expected_ratio * 0.9 < measured_ratio < expected_ratio * 1.1
 
 
 def test_two_voices_use_one_ordered_clip_at_role_speeds(tmp_path: Path) -> None:
     script = tmp_path / "worker.py"
     requests = tmp_path / "requests.jsonl"
-    _ = script.write_text(
-        "import base64,json,sys\n"
-        "wav=base64.b64encode(open(sys.argv[1],'rb').read()).decode()\n"
-        "print(json.dumps({'ready':True}),flush=True)\n"
-        "for line in sys.stdin:\n"
-        " request=json.loads(line)\n"
-        " with open(sys.argv[2],'a') as log: log.write(line)\n"
-        " response={'id':request['id'],'ok':True,'wav_base64':wav}\n"
-        " print(json.dumps(response),flush=True)\n"
-    )
+    _ = script.write_text(LOGGING_WORKER)
 
     async def run() -> None:
         worker = Kokoro([sys.executable, str(script), str(FIXTURE), str(requests)])
@@ -261,44 +222,51 @@ def test_two_voices_use_one_ordered_clip_at_role_speeds(tmp_path: Path) -> None:
     asyncio.run(run())
 
 
+class PitchProcess:
+    def __init__(self) -> None:
+        super().__init__()
+        self.original = asyncio.create_subprocess_exec
+        self.started = asyncio.Event()
+        self.processes: list[asyncio.subprocess.Process] = []
+
+    async def spawn(
+        self, *args: object, **kwargs: object
+    ) -> asyncio.subprocess.Process:
+        del args, kwargs
+        script = (
+            "import sys\n"
+            "data=sys.stdin.buffer.read()\n"
+            "while True:\n"
+            " sys.stdout.buffer.write(data)\n"
+            " sys.stdout.buffer.flush()\n"
+        )
+        process = await self.original(
+            sys.executable,
+            "-c",
+            script,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        self.processes.append(process)
+        self.started.set()
+        return process
+
+
 def test_cancelled_pitch_processing_terminates_and_drains_its_process(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def run() -> None:
-        original = asyncio.create_subprocess_exec
-        started = asyncio.Event()
-        processes: list[asyncio.subprocess.Process] = []
-
-        async def spawn(*args: object, **kwargs: object) -> asyncio.subprocess.Process:
-            del args, kwargs
-            script = (
-                "import sys\n"
-                "data=sys.stdin.buffer.read()\n"
-                "while True:\n"
-                " sys.stdout.buffer.write(data)\n"
-                " sys.stdout.buffer.flush()\n"
-            )
-            process = await original(
-                sys.executable,
-                "-c",
-                script,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            processes.append(process)
-            started.set()
-            return process
-
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+        process = PitchProcess()
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", process.spawn)
         task = asyncio.create_task(kokoro_module.pitch_audio(FIXTURE.read_bytes(), 12))
-        _ = await started.wait()
+        _ = await process.started.wait()
         _ = task.cancel()
         with pytest.raises(asyncio.CancelledError):
             _ = await asyncio.wait_for(task, 5)
-        assert processes[0].returncode is not None
-        assert processes[0].stdout is not None
-        assert await processes[0].stdout.read() == b""
+        assert process.processes[0].returncode is not None
+        assert process.processes[0].stdout is not None
+        assert await process.processes[0].stdout.read() == b""
 
     asyncio.run(run())
 
@@ -306,16 +274,7 @@ def test_cancelled_pitch_processing_terminates_and_drains_its_process(
 def test_persona_voice_replaces_capybara_voice_only() -> None:
     requests = Path(tempfile.mkdtemp()) / "requests.jsonl"
     script = Path(requests.parent) / "worker.py"
-    _ = script.write_text(
-        "import base64,json,sys\n"
-        "wav=base64.b64encode(open(sys.argv[1],'rb').read()).decode()\n"
-        "print(json.dumps({'ready':True}),flush=True)\n"
-        "for line in sys.stdin:\n"
-        " request=json.loads(line)\n"
-        " with open(sys.argv[2],'a') as log: log.write(line)\n"
-        " response={'id':request['id'],'ok':True,'wav_base64':wav}\n"
-        " print(json.dumps(response),flush=True)\n"
-    )
+    _ = script.write_text(LOGGING_WORKER)
 
     async def run() -> None:
         worker = Kokoro([sys.executable, str(script), str(FIXTURE), str(requests)])

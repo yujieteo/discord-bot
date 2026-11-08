@@ -124,6 +124,17 @@ class Voice:
         assert MAX_LINE > 0, "line limit is positive"
         assert LINE_TOKENS > 0, "token budget is positive"
 
+    async def request_line(
+        self,
+        chat: list[dict[str, str]],
+        clean: Callable[[str], str],
+        tokens: int,
+        temperature: float | None,
+    ) -> str:
+        assert chat, "request has turns"
+        assert chat[0]["role"] == "system", "chat starts with the persona"
+        return clean(await self.ask.request(chat, tokens, temperature))
+
     async def model_line(
         self,
         task: str,
@@ -138,12 +149,7 @@ class Voice:
         assert len(chat) == CHAT_TURNS, "chat has two turns"
         assert DIARY_TOKENS >= LINE_TOKENS, "diary budget is not smaller"
 
-        async def once(turns: list[dict[str, str]]) -> str:
-            assert turns, "request has turns"
-            assert chat[0]["role"] == "system", "chat starts with the persona"
-            return clean(await self.ask.request(turns, tokens, temperature))
-
-        line = await once(chat)
+        line = await self.request_line(chat, clean, tokens, temperature)
         if not line:
             return ""
 
@@ -158,7 +164,7 @@ class Voice:
             ]
             assert line, "retry has a line"
             assert len(again) == RETRY_TURNS, "retry adds two turns"
-            return await once(again) or None
+            return await self.request_line(again, clean, tokens, temperature) or None
 
         return await polish(line, retry)
 

@@ -13,10 +13,16 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def checkout(path: Path) -> Path:
-    for name in FILES | {"blueprint.lock", "rules.conf"}:
+    for name in FILES | {"blueprint.lock", "rules.conf", "pyproject.toml"}:
         target = path / name
         target.parent.mkdir(parents=True, exist_ok=True)
         _ = shutil.copyfile(ROOT / name, target)
+    config = path / "pyproject.toml"
+    text = config.read_text().replace(
+        'include = ["bot.py", "friendbot", "scripts", "speech", "tests"]',
+        'include = ["."]',
+    )
+    _ = config.write_text(text)
     return path
 
 
@@ -172,7 +178,7 @@ def test_aggregate_reports_failure_and_still_runs_tests(
     )
     executable(tmp_path / "tests/test-git-version.sh", "echo version-ran\n")
     stubs = tmp_path / "tools"
-    for name in ("ruff", "pyright", "python", "uvx"):
+    for name in ("ruff", "basedpyright", "python", "uvx"):
         executable(stubs / name, 'printf "%s\\n" "$0 $*"\n')
     monkeypatch.setenv("PATH", f"{stubs}{os.pathsep}{os.environ['PATH']}")
     status, output = command(tmp_path, "bash", "scripts/check.sh")

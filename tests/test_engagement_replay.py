@@ -10,45 +10,47 @@ B_PROMPT = (
 )
 
 
+EXPECTED = [
+    {
+        "case": "engaged_deep",
+        "assignment": "A",
+        "inherited_wording": "A",
+        "prompt": A_PROMPT,
+        "fading": False,
+        "hook": False,
+        "gap": 30,
+    },
+    {
+        "case": "short_reply",
+        "assignment": "B",
+        "inherited_wording": "B",
+        "prompt": B_PROMPT,
+        "fading": True,
+        "hook": True,
+        "gap": 30,
+    },
+    {
+        "case": "long_gap",
+        "assignment": "B",
+        "inherited_wording": "A",
+        "prompt": A_PROMPT,
+        "fading": True,
+        "hook": True,
+        "gap": 601,
+    },
+    {
+        "case": "first_message",
+        "assignment": "A",
+        "inherited_wording": "A",
+        "prompt": A_PROMPT,
+        "fading": False,
+        "hook": False,
+        "gap": 0,
+    },
+    {"case": "previous_hook", "fading": True, "hook": False},
+]
+
+
 def test_replay_pins_the_engagement_requirements() -> None:
-    expected = [
-        {
-            "case": "engaged_deep",
-            "assignment": "A",
-            "inherited_wording": "A",
-            "prompt": A_PROMPT,
-            "fading": False,
-            "hook": False,
-            "gap": 30,
-        },
-        {
-            "case": "short_reply",
-            "assignment": "B",
-            "inherited_wording": "B",
-            "prompt": B_PROMPT,
-            "fading": True,
-            "hook": True,
-            "gap": 30,
-        },
-        {
-            "case": "long_gap",
-            "assignment": "B",
-            "inherited_wording": "A",
-            "prompt": A_PROMPT,
-            "fading": True,
-            "hook": True,
-            "gap": 601,
-        },
-        {
-            "case": "first_message",
-            "assignment": "A",
-            "inherited_wording": "A",
-            "prompt": A_PROMPT,
-            "fading": False,
-            "hook": False,
-            "gap": 0,
-        },
-        {"case": "previous_hook", "fading": True, "hook": False},
-    ]
-    assert replay() == expected
+    assert replay() == EXPECTED
     assert replay() == replay()

@@ -216,8 +216,13 @@ class Aura(commands.Cog):
             return
         async with ctx.typing():
             frames = await self.measure(ctx.guild.id, friend, text)
-        holder: list[discord.Message] = []
+        await self.reveal(ctx, frames)
 
+    async def reveal(
+        self, ctx: commands.Context[commands.Bot], frames: list[str]
+    ) -> None:
+        none = discord.AllowedMentions.none()
+        holder: list[discord.Message] = []
         assert frames, "frames present"
 
         async def post(body: str) -> None:

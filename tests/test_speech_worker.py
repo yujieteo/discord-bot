@@ -37,25 +37,31 @@ async def turn() -> None:
     await future
 
 
+def blocked_worker() -> tuple[
+    Worker, FailingEngine, threading.Event, asyncio.Event, list[bool]
+]:
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def notify() -> None:
+        _ = loop.call_soon_threadsafe(entered.set)
+
+    engine = FailingEngine(notify, release)
+    loads: list[bool] = []
+
+    def load() -> Engine:
+        loads.append(True)
+        return engine
+
+    worker = Worker(load)
+    return worker, engine, release, entered, loads
+
+
 def test_queue_stays_bounded_after_cancellation_and_recovers() -> None:
-    """DIB-4 requires one active synthesis, three waiting, and failure recovery."""
 
     async def exercise() -> None:
-        entered = asyncio.Event()
-        release = threading.Event()
-        loop = asyncio.get_running_loop()
-
-        def notify() -> None:
-            _ = loop.call_soon_threadsafe(entered.set)
-
-        engine = FailingEngine(notify, release)
-        loads: list[bool] = []
-
-        def load() -> Engine:
-            loads.append(True)
-            return engine
-
-        worker = Worker(load)
+        worker, engine, release, entered, loads = blocked_worker()
         _ = await worker.start()
         text = "the hot spring is warm. i have reserved a small corner for you."
         first = asyncio.create_task(worker.synthesize(text))
@@ -90,7 +96,6 @@ def test_queue_stays_bounded_after_cancellation_and_recovers() -> None:
 def test_invalid_input_does_not_enter_inference(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """DIB-4 requires empty speech to produce no clip and errors to preserve callers."""
 
     async def exercise() -> None:
         release = threading.Event()
@@ -124,7 +129,6 @@ def test_invalid_input_does_not_enter_inference(
 def test_protocol_failure_does_not_leak_text(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """DIB-4 requires inference failures not to retain or duplicate speech."""
 
     async def exercise() -> None:
         release = threading.Event()

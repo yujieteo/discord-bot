@@ -1,5 +1,3 @@
-"""DIB-27 round 3: friend facts, fade rule, coin hook and the text-free record."""
-
 import asyncio
 import json
 import random
@@ -207,43 +205,48 @@ def test_plan_respects_previous_hook() -> None:
     asyncio.run(run())
 
 
+def short_reply_context() -> tuple[SimpleNamespace, SimpleNamespace]:
+    sent: list[SimpleNamespace] = []
+
+    async def reply(**_: object) -> SimpleNamespace:
+        sent.append(SimpleNamespace(id=100 + len(sent)))
+        return sent[-1]
+
+    bot_reply = SimpleNamespace(
+        id=50,
+        author=SimpleNamespace(id=8),
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        components=[],
+    )
+    message = SimpleNamespace(
+        id=60,
+        content="lol ok",
+        author=SimpleNamespace(id=7),
+        created_at=datetime(2026, 1, 1, 0, 0, 30, tzinfo=UTC),
+        reference=SimpleNamespace(message_id=50, resolved=bot_reply),
+    )
+    ctx = SimpleNamespace(
+        guild=SimpleNamespace(id=1),
+        author=message.author,
+        message=message,
+        me=SimpleNamespace(id=8),
+        typing=nullcontext,
+        reply=reply,
+    )
+    return ctx, bot_reply
+
+
 def test_ask_records_a_text_free_row_and_hooks_a_short_reply() -> None:
     async def run() -> None:
         store = Store(":memory:")
         ask = FakeAsk(store)
-        sent: list[SimpleNamespace] = []
-
-        async def reply(**_: object) -> SimpleNamespace:
-            sent.append(SimpleNamespace(id=100 + len(sent)))
-            return sent[-1]
-
-        bot_reply = SimpleNamespace(
-            id=50,
-            author=SimpleNamespace(id=8),
-            created_at=datetime(2026, 1, 1, tzinfo=UTC),
-            components=[],
-        )
+        ctx, bot_reply = short_reply_context()
         store.add_ask_turn(
             1,
             7,
             0,
             50,
             Turn(depth=3, words=9, gap=5, wording="B", fading=False, hook=False),
-        )
-        message = SimpleNamespace(
-            id=60,
-            content="lol ok",
-            author=SimpleNamespace(id=7),
-            created_at=datetime(2026, 1, 1, 0, 0, 30, tzinfo=UTC),
-            reference=SimpleNamespace(message_id=50, resolved=bot_reply),
-        )
-        ctx = SimpleNamespace(
-            guild=SimpleNamespace(id=1),
-            author=message.author,
-            message=message,
-            me=SimpleNamespace(id=8),
-            typing=nullcontext,
-            reply=reply,
         )
         callback = cast("Any", Ask.ask.callback)
         chain = [(True, "stew"), (False, "lol ok")]
@@ -266,6 +269,24 @@ def test_ask_records_a_text_free_row_and_hooks_a_short_reply() -> None:
     asyncio.run(run())
 
 
+def save_karen_turn(store: Store) -> None:
+    store.add_ask_turn(
+        1,
+        7,
+        0,
+        50,
+        Turn(
+            depth=2,
+            words=3,
+            gap=10,
+            wording="A",
+            fading=False,
+            hook=False,
+            persona="karen",
+        ),
+    )
+
+
 def test_persona_roll_is_saved_and_inherited() -> None:
     async def run() -> None:
         store = Store(":memory:")
@@ -283,21 +304,7 @@ def test_persona_roll_is_saved_and_inherited() -> None:
             seen.add(turn.persona)
         assert seen == set(PERSONAS)
         parent = SimpleNamespace(id=50, created_at=datetime(2026, 1, 1, tzinfo=UTC))
-        store.add_ask_turn(
-            1,
-            7,
-            0,
-            50,
-            Turn(
-                depth=2,
-                words=3,
-                gap=10,
-                wording="A",
-                fading=False,
-                hook=False,
-                persona="karen",
-            ),
-        )
+        save_karen_turn(store)
         assert store.ask_turn(1, 50) is not None
         with patch("friendbot.ask.parent_of", return_value=parent):
             turn = await ask.plan(cast("Any", ctx), [(False, "hi")])

@@ -51,10 +51,14 @@ if [[ ${1:-} == --function-values && $# -eq 1 ]]; then
   function_values
   exit $?
 fi
-[[ $# -eq 0 ]] || { echo 'usage: scripts/blueprint-check [--function-values]' >&2; exit 2; }
+if [[ ${1:-} == --upstream-rules && $# -eq 1 ]]; then
+  scripts/blueprint-upstream
+  exit $?
+fi
+[[ $# -eq 0 ]] || { echo 'usage: scripts/blueprint-check [--function-values|--upstream-rules]' >&2; exit 2; }
 failed=0
 bin/rules || failed=1
 shell_comments || failed=1
 bin/mdgrade || failed=1
 [[ ${failed} -eq 0 ]] || exit 1
-echo 'Blueprint source rules and Markdown grade passed.'
+echo 'Project Blueprint profile and Markdown grade passed; not the full upstream gate.'

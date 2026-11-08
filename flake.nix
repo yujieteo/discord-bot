@@ -38,7 +38,7 @@
             pkgs.ffmpeg-headless
             pkgs.cmake
             pkgs.ruff
-            pkgs.pyright
+            pkgs.basedpyright
             pkgs.uv
             (lint pkgs)
           ];
