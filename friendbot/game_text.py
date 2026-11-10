@@ -58,3 +58,136 @@ def count_end(ducks: int, *, won: bool) -> str:
     assert text.startswith("🦆"), "count_end starts with its mark"
     assert str(ducks) in text, "count_end shows the count"
     return text
+
+
+CODE_MARKS = ("🟢", "🟡", "⚪")
+CODE_WIN = "🔐 The box opens. Capy shares the snack. A small part of it."
+ODD_PAIRS = (
+    ("🌕", "🌝"),
+    ("🍊", "🍑"),
+    ("🐸", "🐢"),
+    ("🦆", "🐥"),
+    ("🍉", "🍓"),
+    ("😴", "😪"),
+    ("🌲", "🌳"),
+    ("🧦", "🧤"),
+)
+ROW_MARKS = ("1️⃣", "2️⃣", "3️⃣", "4️⃣")
+SUM_THINGS = ("orange", "melon", "towel", "pebble", "spoon", "carrot")
+SUM_GIVERS = ("A duck", "A goose", "The wind", "A kind frog", "A very small boat")
+
+
+def tries_text(tries: int) -> str:
+    text = "1 try" if tries == 1 else f"{tries} tries"
+    assert text.startswith(str(tries)), "tries_text starts with the count"
+    assert text.endswith(("try", "tries")), "tries_text names the tries"
+    return text
+
+
+def code_start(size: int, top: int, tries: int, seconds: int) -> str:
+    text = (
+        f"🔐 Capy locks the snack box with {size} different digits from 1 to {top}. "
+        f"Type a guess like `{''.join(str(n) for n in range(1, size + 1))}`. "
+        f"You have {tries_text(tries)} and "
+        f"{plural(seconds, 'second')} for each.\n"
+        f"-# {CODE_MARKS[0]} right digit, right place. {CODE_MARKS[1]} right digit, "
+        f"wrong place. {CODE_MARKS[2]} not in the code."
+    )
+    assert text.startswith("🔐"), "code_start starts with its mark"
+    assert str(top) in text, "code_start names the top digit"
+    return text
+
+
+def code_hint(exact: int, close: int, size: int, tries: int) -> str:
+    marks = CODE_MARKS[0] * exact + CODE_MARKS[1] * close
+    marks += CODE_MARKS[2] * (size - exact - close)
+    text = f"🔐 {marks} You have {tries_text(tries)} left."
+    assert exact + close <= size, "marks fit the code"
+    assert text.endswith("left."), "code_hint ends with the tries"
+    return text
+
+
+def code_unknown(size: int, top: int) -> str:
+    text = f"🔐 Type {size} different digits from 1 to {top}. This guess was free."
+    assert text.startswith("🔐"), "code_unknown starts with its mark"
+    assert str(size) in text, "code_unknown names the size"
+    return text
+
+
+def code_loss(secret: str) -> str:
+    text = f"🔐 The box stays shut. The code was **{secret}**."
+    assert text.startswith("🔐"), "code_loss starts with its mark"
+    assert secret in text, "code_loss shows the code"
+    return text
+
+
+def odd_start(rows: list[str], seconds: int) -> str:
+    grid = "\n".join(
+        f"{mark} {row}" for mark, row in zip(ROW_MARKS, rows, strict=False)
+    )
+    text = (
+        f"🔎 One is not like the others. Type its row and its place in the row, "
+        f"like `2 4`, in {plural(seconds, 'second')}.\n{grid}"
+    )
+    assert text.startswith("🔎"), "odd_start starts with its mark"
+    assert text.endswith(rows[-1]), "odd_start ends with the last row"
+    return text
+
+
+def odd_end(row: int, place: int, *, won: bool) -> str:
+    where = f"row {row}, place {place}"
+    text = (
+        f"🔎 Correct! It was {where}. Capy saw it too. Capy says so now."
+        if won
+        else f"🔎 Wrong. It was {where}. Capy points with the whole paw."
+    )
+    assert text.startswith("🔎"), "odd_end starts with its mark"
+    assert where in text, "odd_end shows the place"
+    return text
+
+
+def sum_start(
+    numbers: tuple[int, int, int], thing: str, giver: str, seconds: int
+) -> str:
+    have, more, eaten = numbers
+    text = (
+        f"🧮 Capy has {plural(have, thing)}. {giver} brings {more} more. "
+        f"Capy eats {eaten}. How many are left? "
+        f"Type the number in {plural(seconds, 'second')}."
+    )
+    assert text.startswith("🧮"), "sum_start starts with its mark"
+    assert text.endswith(("second.", "seconds.")), "sum_start ends with the time"
+    return text
+
+
+def sum_end(left: int, thing: str, *, won: bool) -> str:
+    text = (
+        f"🧮 Correct! {plural(left, thing)}. Capy eats one more to be sure."
+        if won
+        else f"🧮 Wrong. Capy counts **{plural(left, thing)}**."
+    )
+    assert text.startswith("🧮"), "sum_end starts with its mark"
+    assert str(left) in text, "sum_end shows the count"
+    return text
+
+
+def next_start(shown: list[int], seconds: int) -> str:
+    row = ", ".join(str(n) for n in shown)
+    text = (
+        f"🔢 Capy lines up pebbles: `{row}, ?`. "
+        f"Type the next number in {plural(seconds, 'second')}."
+    )
+    assert text.startswith("🔢"), "next_start starts with its mark"
+    assert row in text, "next_start shows the row"
+    return text
+
+
+def next_end(answer: int, *, won: bool) -> str:
+    text = (
+        f"🔢 Correct! **{answer}**. Capy adds the pebble to the row."
+        if won
+        else f"🔢 Wrong. The next number was **{answer}**."
+    )
+    assert text.startswith("🔢"), "next_end starts with its mark"
+    assert str(answer) in text, "next_end shows the number"
+    return text

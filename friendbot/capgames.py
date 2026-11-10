@@ -268,9 +268,3 @@ MAKERS: tuple[Callable[[random.Random], Game], ...] = (
     HighLow,
     Count,
 )
-
-
-def pick_game(rng: random.Random) -> Game:
-    game = rng.choice(MAKERS)(rng)
-    assert game.timeout > 0, "a game has a time limit"
-    return game

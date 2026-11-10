@@ -17,6 +17,9 @@ FRIENDS = 0xE74C3C
 OTHER = 0x5865F2
 
 
+ART = 0x2A9D8F
+
+
 COLOURS = {
     "Capy": CAPY,
     "Ask": CAPY,
@@ -28,6 +31,8 @@ COLOURS = {
     "Aura": FRIENDS,
     "Awards": FRIENDS,
     "Profiles": FRIENDS,
+    "Art": ART,
+    "Arcade": FRIENDS,
 }
 
 

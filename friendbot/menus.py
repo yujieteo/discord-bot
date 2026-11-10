@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 from friendbot.ui import Action, Field
 
 GIVE = Action(
@@ -48,6 +50,13 @@ QUIP_ANSWER = Action(
     main=True,
 )
 QUIP_GO = Action("⏩ Close answers", "quip go")
+ART = Action("🎨 Paint another", "art", main=True)
+ART_WORDS = Action("✏️ Paint my words", "art", (Field("Words", "warm soup"),))
+SEAL = Action("🔏 My seal", "seal")
+MAZE = Action("🌀 New maze", "maze")
+POND = Action("🪿 New pond", "pond")
+DUCKS = Action("🦆 New race", "ducks")
+PICTURES = (ART, ART_WORDS, SEAL, MAZE, POND, DUCKS)
 DEFEND = Action(
     "🛡️ Defend",
     "defend",
@@ -61,6 +70,30 @@ def roll_again(dice: str) -> Action:
     assert dice, "the roll has dice"
     assert not action.fields, "roll again is one click"
     return action
+
+
+def maze_way(words: str) -> Action:
+    action = Action("🍊 Show the way", f"maze solved {words}", main=True)
+    assert words, "the maze has words"
+    assert not action.fields, "the way is one click"
+    return action
+
+
+def art_styles(styles: Sequence[str], words: str) -> list[Action]:
+    actions = [Action(f"🎨 {style}", f"art {style} {words}") for style in styles]
+    assert len(actions) == len(styles), "one action per style"
+    assert all(not a.fields for a in actions), "a style is one click"
+    return actions
+
+
+def duck_picks(names: Sequence[str]) -> list[Action]:
+    actions = [
+        Action(f"🦆 {lane}. {name}", f"ducks {lane}")
+        for lane, name in enumerate(names, 1)
+    ]
+    assert len(actions) == len(names), "one action per duck"
+    assert all(not a.fields for a in actions), "a pick is one click"
+    return actions
 
 
 def remix_scene(scene_id: int) -> Action:
@@ -99,6 +132,18 @@ def help_for(command: str) -> Action:
     return action
 
 
+SAMPLES = (
+    maze_way("x"),
+    *art_styles(("x",), "x"),
+    *duck_picks(("x",)),
+    *jury(1),
+    remix_scene(1),
+    roll_again("1d6"),
+    sue(1),
+    help_for("x"),
+)
+
+
 def texts() -> list[str]:
     fixed = [
         GIVE,
@@ -121,11 +166,8 @@ def texts() -> list[str]:
         QUIP,
         QUIP_ANSWER,
         QUIP_GO,
-        *jury(1),
-        remix_scene(1),
-        roll_again("1d6"),
-        sue(1),
-        help_for("x"),
+        *PICTURES,
+        *SAMPLES,
     ]
     found: list[str] = []
     for action in fixed:

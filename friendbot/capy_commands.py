@@ -5,7 +5,7 @@ import discord
 from discord.ext import commands
 
 from friendbot import menus, messages, ui
-from friendbot.capgames import Step, pick_game
+from friendbot.capgames import Step
 from friendbot.caprules import (
     MUSEUM_SIZE,
     max_hp,
@@ -20,6 +20,7 @@ from friendbot.capy_types import (
     guild_id,
 )
 from friendbot.continuity import Project, project_text
+from friendbot.minigames import pick_game
 from friendbot.personas import requested_persona
 from friendbot.scenes import (
     SCENE_LIMIT,

@@ -21,7 +21,8 @@ TOPICS: dict[str, tuple[str, ...]] = {
         "remix",
     ),
     "🔮 Fortunes": ("fortune", "tarot", "oracle", "horoscope", "bond"),
-    "🎲 Games": ("quip", "wyr", "splash", "roll", "flip", "choose"),
+    "🎨 Art": ("art", "sky", "seal", "maze"),
+    "🎲 Games": ("quip", "wyr", "ducks", "pond", "splash", "roll", "flip", "choose"),
     "⚖️ Court": ("court", "defend", "jury"),
     "⚔️ Friends": ("aura", "auraboard", "award", "unaward", "profile"),
 }
