@@ -20,6 +20,7 @@ from friendbot.help import Help
 from friendbot.imagegen import Draw
 from friendbot.kokoro import Kokoro
 from friendbot.limits import can_post
+from friendbot.party import Party
 from friendbot.profiles import Profiles
 from friendbot.quips import Quips
 from friendbot.speech import Speech
@@ -88,7 +89,8 @@ class FriendBot(commands.Bot):
         await self.add_cog(Profiles(self.store))
         await self.add_cog(Court(self.store, rng, ask))
         await self.add_cog(Quips(self.store, rng, ask))
-        await self.add_cog(Fortune())
+        await self.add_cog(Party(self.store, rng, ask))
+        await self.add_cog(Fortune(rng, ask))
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
         ask.dream = capy.reply_ask_dream

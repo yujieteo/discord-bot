@@ -1,112 +1,132 @@
-import hashlib
+import random
 from datetime import datetime
 
+import discord
 from discord.ext import commands
 
-from friendbot import menus, ui
-from friendbot.capy_messages import hp_bar
+from friendbot import fortune_text as text
+from friendbot import menus, messages, ui
+from friendbot import tarot as cards
+from friendbot.ask import Ask
+from friendbot.voice import FACTS_ARE_DATA, Voice, first_sentences
 
-MAX_LUCK = 10
-MAX_NUMBER = 99
-MAX_NAME = 80
 ISO_DAY = 10
-DRAWS = 5
-DRAW_BYTES = 4
-FOOTER = "-# One fortune per day. Capy reads the hot spring again tomorrow."
-
-OMENS = (
-    "A warm puddle waits for you.",
-    "A duck will look at you for too long.",
-    "Someone will agree with you by accident.",
-    "A small snack will change your plans.",
-    "Your chair will feel correct today.",
-    "A message will arrive late and be worth it.",
-    "You will find the good spoon.",
-    "A door will open the right way on the first try.",
-    "The clouds are on your side, more or less.",
-    "A nap will solve one problem and start no new ones.",
-    "Today a pigeon respects you.",
-    "Your socks will match in spirit.",
-    "A melon somewhere thinks of you.",
-    "The kettle will boil faster when you look away.",
-    "You will remember why you walked into the room.",
-    "A friend will laugh at the right moment.",
-)
-OBJECTS = (
-    "a slightly warm rock",
-    "the second orange",
-    "a towel with opinions",
-    "a spoon that remembers you",
-    "one sock",
-    "a very round pebble",
-    "a hat that is too small",
-    "the last slice of melon",
-    "a leaf shaped like a bigger leaf",
-    "a bucket",
-    "a calm duck",
-    "a blanket from the dryer",
-    "a carrot from next Tuesday",
-    "a puddle you can trust",
-    "the good chair",
-    "a teapot with a secret",
-)
-ADVICE = (
-    "sit down first. decide later.",
-    "eat the snack now. the future has its own snacks.",
-    "do one thing slowly and call it a plan.",
-    "say thank you to a door.",
-    "drink water. capy checks.",
-    "stay near the warm part of the room.",
-    "do not argue with a goose today.",
-    "send the message. then nap.",
-    "trust the towel.",
-    "if it floats, let it float.",
-    "close one tab. only one. be brave.",
-    "stand in the sun for one minute like a professional.",
-    "carry an orange. nobody will ask questions.",
-    "let the small thing be small.",
-    "go to bed before the internet ends.",
-    "tell a friend they did a good job at something tiny.",
+READING_SENTENCES = 2
+READING_PROMPT = (
+    "A friend named {name} asks the tarot cards{question}. "
+    "The cards are: {cards} "
+    f"{FACTS_ARE_DATA} "
+    "Read the three cards together as one playful answer for this friend. "
+    "Use the meanings of the cards. Promise nothing about health, money, "
+    "love or the law. Reply with at most 2 short sentences."
 )
 
 
-def fortune_draws(user: int, day: str) -> list[int]:
-    digest = hashlib.sha256(f"{user}:{day}".encode("ascii")).digest()
-    draws = [
-        int.from_bytes(digest[n : n + DRAW_BYTES], "big")
-        for n in range(0, DRAWS * DRAW_BYTES, DRAW_BYTES)
+def today() -> str:
+    day = datetime.now().astimezone().date().isoformat()
+    assert len(day) == ISO_DAY, "day is an ISO date"
+    return day
+
+
+def clean_reading(raw: str) -> str:
+    reading = first_sentences(raw, READING_SENTENCES)
+    assert READING_SENTENCES >= 1, "a reading has a sentence"
+    return "" if "@" in reading or "<" in reading else reading
+
+
+def reading_task(name: str, question: str, draws: list[cards.Draw]) -> str:
+    asked = f' this question: "{question}"' if question else " for a reading"
+    task = READING_PROMPT.format(
+        name=cards.clean_question(name), question=asked, cards=cards.facts(draws)
+    )
+    assert task.startswith("A friend named"), "prompt keeps its start"
+    return task
+
+
+def sign_menu() -> ui.Card:
+    picks = [
+        ui.Action(f"{mark} {name.title()}", f"horoscope {name}")
+        for name, mark in text.SIGNS
     ]
-    assert len(draws) == DRAWS, "one draw per fortune part"
-    assert all(d >= 0 for d in draws), "draws are not negative"
-    return draws
-
-
-def fortune_text(name: str, user: int, day: str) -> str:
-    omen, luck_draw, item, number, advice = fortune_draws(user, day)
-    luck = luck_draw % MAX_LUCK + 1
-    lines = [
-        f"## 🔮 Fortune of {name[:MAX_NAME]}",
-        OMENS[omen % len(OMENS)],
-        f"🍀 **Luck:** {hp_bar(luck, MAX_LUCK)} {luck}/{MAX_LUCK}",
-        f"🎁 **Lucky object:** {OBJECTS[item % len(OBJECTS)]}",
-        f"🔢 **Lucky number:** {number % MAX_NUMBER + 1}",
-        f"🦫 **Capy says:** {ADVICE[advice % len(ADVICE)]}",
-        FOOTER,
-    ]
-    text = "\n".join(lines)
-    assert text.startswith("## 🔮 "), "fortune starts with its heading"
-    assert text.endswith(FOOTER), "fortune ends with the footer"
-    return text
+    assert len(picks) == len(text.SIGNS), "one pick per sign"
+    return ui.Card(
+        [text.HOROSCOPE_USAGE], ui.CAPY, picks=[picks], pick="Pick your sign"
+    )
 
 
 class Fortune(commands.Cog):
-    def __init__(self) -> None:
+    def __init__(self, rng: random.Random, ask: Ask) -> None:
         super().__init__()
+        self.rng = rng
+        self.voice = Voice(ask, rng)
 
     @commands.command(help="Read your capy fortune for today. It changes each day.")
     async def fortune(self, ctx: commands.Context[commands.Bot]) -> None:
-        day = datetime.now().astimezone().date().isoformat()
-        text = fortune_text(ctx.author.display_name, ctx.author.id, day)
-        assert len(day) == ISO_DAY, "day is an ISO date"
-        assert text, "fortune has text"
-        await ui.show(ctx, ui.card(text, ui.CAPY, actions=[menus.FORTUNE]), reply=False)
+        body = text.fortune_text(ctx.author.display_name, ctx.author.id, today())
+        assert body, "fortune has text"
+        await ui.show(ctx, ui.card(body, ui.CAPY, actions=[menus.FORTUNE]), reply=False)
+
+    @commands.command(
+        help="Draw three tarot cards for past, present and future: "
+        "?tarot <question>. The question is optional. Capy reads the cards."
+    )
+    async def tarot(
+        self, ctx: commands.Context[commands.Bot], *, question: str = ""
+    ) -> None:
+        question = cards.clean_question(question)
+        draws = cards.spread(self.rng)
+        name = ctx.author.display_name
+        async with ctx.typing():
+            task = reading_task(name, question, draws)
+            reading = await self.voice.line(task, cards.READINGS, clean=clean_reading)
+        body = cards.tarot_text(name, question, draws, reading)
+        assert len(draws) == len(cards.SPREAD), "one card per place"
+        await ui.show(ctx, ui.card(body, ui.CAPY, actions=[menus.TAROT]), reply=False)
+
+    @commands.command(
+        aliases=["8ball"],
+        help="Ask the orange of capy a yes or no question: ?oracle <question>.",
+    )
+    async def oracle(
+        self, ctx: commands.Context[commands.Bot], *, question: str = ""
+    ) -> None:
+        question = cards.clean_question(question)
+        if not question:
+            usage = ui.card(text.ORACLE_USAGE, ui.CAPY, actions=[menus.ORACLE])
+            await ui.show(ctx, usage)
+            return
+        answer = self.rng.choice(text.ORACLE)
+        body = text.oracle_text(ctx.author.display_name, question, answer)
+        assert answer in body, "the oracle answers"
+        await ui.show(ctx, ui.card(body, ui.CAPY, actions=[menus.ORACLE]), reply=False)
+
+    @commands.command(
+        help="Read the stars for a sign today: ?horoscope leo. "
+        "With no sign, capy shows a menu."
+    )
+    async def horoscope(
+        self, ctx: commands.Context[commands.Bot], sign: str = ""
+    ) -> None:
+        found = text.find_sign(sign)
+        if found is None:
+            await ui.show(ctx, sign_menu(), reply=False)
+            return
+        body = text.horoscope_text(found, today())
+        assert body.startswith("## "), "horoscope starts with its heading"
+        view = ui.card(body, ui.CAPY, actions=[menus.HOROSCOPE])
+        await ui.show(ctx, view, reply=False)
+
+    @commands.command(
+        help="Measure the bond between you and a friend today: ?bond @friend."
+    )
+    @commands.guild_only()
+    async def bond(
+        self, ctx: commands.Context[commands.Bot], friend: discord.Member
+    ) -> None:
+        if friend.bot or friend.id == ctx.author.id:
+            await ui.show(ctx, ui.card(messages.PICK_OTHER, ui.CAPY))
+            return
+        names = (ctx.author.display_name, friend.display_name)
+        body = text.bond_text(names, (ctx.author.id, friend.id), today())
+        assert body.startswith("## 🤝"), "bond starts with its heading"
+        await ui.show(ctx, ui.card(body, ui.CAPY), reply=False)

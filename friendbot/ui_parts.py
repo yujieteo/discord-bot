@@ -24,6 +24,7 @@ COLOURS = {
     "Court": COURT,
     "Fortune": CAPY,
     "Quips": FRIENDS,
+    "Party": FRIENDS,
     "Aura": FRIENDS,
     "Awards": FRIENDS,
     "Profiles": FRIENDS,

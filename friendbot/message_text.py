@@ -284,7 +284,7 @@ ABOUT_HEAD = (
 )
 
 
-BOT_DESCRIPTION = "Capyslop. Gifts, games, quips and free comedy court."
+BOT_DESCRIPTION = "Capyslop. Gifts, games, fortunes, quips and free comedy court."
 
 
 DRAW_USAGE = "🖍️ Tell capy what to draw: `?draw a capybara on a motorbike`."

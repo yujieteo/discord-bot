@@ -24,6 +24,22 @@ AURA = Action(
 )
 AURABOARD = Action("👑 Aura board", "auraboard")
 FORTUNE = Action("🔮 My fortune", "fortune")
+TAROT = Action(
+    "🃏 Draw tarot cards",
+    "tarot",
+    (Field("Question", "will the duck forgive me", long=True),),
+)
+ORACLE = Action(
+    "🍊 Ask the orange",
+    "oracle",
+    (Field("Yes or no question", "will it rain soup", long=True),),
+)
+HOROSCOPE = Action("✨ Another sign", "horoscope")
+WYR = Action("🤔 New question", "wyr")
+WYR_VOTES = (Action("🅰️ A", "wyr a"), Action("🅱️ B", "wyr b"))
+SPLASH_READY = Action("💦 I am ready", "splash ready", main=True)
+SPLASH_HIT = Action("💦 SPLASH", "splash hit", main=True)
+FLIP = Action("🪙 Flip again", "flip")
 QUIP = Action("🎭 New quip round", "quip")
 QUIP_ANSWER = Action(
     "✍️ Answer in secret",
@@ -31,12 +47,20 @@ QUIP_ANSWER = Action(
     (Field("Your answer", "something funny", long=True),),
     main=True,
 )
+QUIP_GO = Action("⏩ Close answers", "quip go")
 DEFEND = Action(
     "🛡️ Defend",
     "defend",
     (Field("Defence", "one sentence", long=True),),
     main=True,
 )
+
+
+def roll_again(dice: str) -> Action:
+    action = Action("🎲 Roll again", f"roll {dice}")
+    assert dice, "the roll has dice"
+    assert not action.fields, "roll again is one click"
+    return action
 
 
 def remix_scene(scene_id: int) -> Action:
@@ -86,10 +110,20 @@ def texts() -> list[str]:
         AURA,
         AURABOARD,
         FORTUNE,
+        TAROT,
+        ORACLE,
+        HOROSCOPE,
+        WYR,
+        *WYR_VOTES,
+        SPLASH_READY,
+        SPLASH_HIT,
+        FLIP,
         QUIP,
         QUIP_ANSWER,
+        QUIP_GO,
         *jury(1),
         remix_scene(1),
+        roll_again("1d6"),
         sue(1),
         help_for("x"),
     ]
