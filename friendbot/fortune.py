@@ -117,6 +117,14 @@ class Fortune(commands.Cog):
         await ui.show(ctx, view, reply=False)
 
     @commands.command(
+        help="Read the weather at the hot spring today. It changes each day."
+    )
+    async def weather(self, ctx: commands.Context[commands.Bot]) -> None:
+        body = text.weather_text(today())
+        assert body.startswith("## 🌦️"), "weather starts with its heading"
+        await ui.show(ctx, ui.card(body, ui.CAPY), reply=False)
+
+    @commands.command(
         help="Measure the bond between you and a friend today: ?bond @friend."
     )
     @commands.guild_only()

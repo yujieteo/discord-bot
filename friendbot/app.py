@@ -27,6 +27,7 @@ from friendbot.profiles import Profiles
 from friendbot.quips import Quips
 from friendbot.speech import Speech
 from friendbot.storage import Store
+from friendbot.tabletop import Tabletop
 
 if TYPE_CHECKING:
     from discord.guild import GuildChannel
@@ -95,6 +96,7 @@ class FriendBot(commands.Bot):
         await self.add_cog(Fortune(rng, ask))
         await self.add_cog(Art(rng))
         await self.add_cog(Arcade(self.store, rng))
+        await self.add_cog(Tabletop(self.store, rng))
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
         ask.dream = capy.reply_ask_dream

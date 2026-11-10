@@ -56,7 +56,17 @@ SEAL = Action("🔏 My seal", "seal")
 MAZE = Action("🌀 New maze", "maze")
 POND = Action("🪿 New pond", "pond")
 DUCKS = Action("🦆 New race", "ducks")
-PICTURES = (ART, ART_WORDS, SEAL, MAZE, POND, DUCKS)
+CAPYSONA = Action("🦫 My capy", "capysona")
+FLAG = Action("🏳️ New flag", "flag")
+FLAG_WORDS = Action("✏️ Flag of my words", "flag", (Field("Words", "warm soup"),))
+PALETTE = Action("🎨 New colours", "palette")
+FLOWERS = Action("💐 Flowers for me", "flowers")
+SPIN = Action("🎰 Spin again", "spin")
+SCRATCH = Action("🎟️ New card", "scratch")
+POP = Action("🫧 New sheet", "pop")
+NIBBLE = Action("🍉 New word", "nibble")
+PICTURES = (ART, ART_WORDS, SEAL, MAZE, POND, DUCKS, CAPYSONA, FLAG, FLAG_WORDS)
+TOYS = (PALETTE, FLOWERS, SPIN, SCRATCH, POP, NIBBLE)
 DEFEND = Action(
     "🛡️ Defend",
     "defend",
@@ -93,6 +103,13 @@ def duck_picks(names: Sequence[str]) -> list[Action]:
     ]
     assert len(actions) == len(names), "one action per duck"
     assert all(not a.fields for a in actions), "a pick is one click"
+    return actions
+
+
+def four_moves(columns: int) -> list[Action]:
+    actions = [Action(f"{n}", f"four {n}") for n in range(1, columns + 1)]
+    assert len(actions) == columns, "one action per column"
+    assert all(not a.fields for a in actions), "a move is one click"
     return actions
 
 
@@ -136,6 +153,7 @@ SAMPLES = (
     maze_way("x"),
     *art_styles(("x",), "x"),
     *duck_picks(("x",)),
+    *four_moves(1),
     *jury(1),
     remix_scene(1),
     roll_again("1d6"),
@@ -167,6 +185,7 @@ def texts() -> list[str]:
         QUIP_ANSWER,
         QUIP_GO,
         *PICTURES,
+        *TOYS,
         *SAMPLES,
     ]
     found: list[str] = []

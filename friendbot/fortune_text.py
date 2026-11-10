@@ -153,6 +153,32 @@ BONDS = (
     "a shy bond. sit in the same puddle for a while.",
     "a thin bond today. capy suggests a watermelon.",
 )
+WEATHER_FOOTER = "-# The forecast is for the hot spring only. Capy takes no questions."
+MIN_WATER = 38
+WATER_RANGE = 5
+SKIES = (
+    "steam, then more steam",
+    "sun, with one cloud shaped like a bun",
+    "a light drizzle of warm soup",
+    "clear, with ducks passing at noon",
+    "fog. capy cannot find the orange. the orange is on capy.",
+    "a breeze that smells of bread",
+    "golden light, good for naps",
+    "rain, the soft kind",
+    "one snowflake, lost",
+    "thunder far away. it says sorry.",
+    "a rainbow that ends in the snack bowl",
+    "grey, but in a cosy way",
+)
+WINDS = (
+    "from the duck side",
+    "none. the towel hangs still.",
+    "gentle, from the kitchen",
+    "sideways, briefly",
+    "from the east puddle",
+    "a goose flew past. that was the wind.",
+    "warm, and a little nosy",
+)
 TOGETHER = (
     "find the good spoon",
     "name a pigeon",
@@ -247,3 +273,21 @@ def bond_text(names: tuple[str, str], users: tuple[int, int], day: str) -> str:
     assert 0 <= score <= MAX_BOND, "the bond is a percentage"
     assert low <= high, "the pair has one order"
     return "\n".join(lines)
+
+
+def weather_text(day: str) -> str:
+    sky, water, wind, soup, nap = draws("weather", day)
+    rest = nap % MAX_LUCK + 1
+    lines = [
+        f"## 🌦️ Hot spring weather, {day}",
+        f"☁️ **Sky:** {SKIES[sky % len(SKIES)]}",
+        f"🌡️ **Water:** {MIN_WATER + water % WATER_RANGE} °C",
+        f"💨 **Wind:** {WINDS[wind % len(WINDS)]}",
+        f"🍲 **Chance of soup:** {soup % (MAX_BOND + 1)}%",
+        f"😴 **Nap index:** {hp_bar(rest, MAX_LUCK)} {rest}/{MAX_LUCK}",
+        WEATHER_FOOTER,
+    ]
+    text = "\n".join(lines)
+    assert text.startswith("## 🌦️ "), "weather starts with its heading"
+    assert text.endswith(WEATHER_FOOTER), "weather ends with the footer"
+    return text

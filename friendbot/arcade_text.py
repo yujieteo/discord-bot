@@ -13,6 +13,13 @@ POND_FOOTER = (
     "-# Tap a tile to step on it. A number counts the geese next to it. "
     f"{WATER} is safe water. Wake no goose."
 )
+REELS = ("🍊", "🍉", "🦆", "🪿", "🫧", "🧦")
+HIDDEN = "❔"
+BUBBLE = "🫧"
+SCRATCH_SYMBOLS = ("🍊", "🍊", "🍉", "🍉", "🦆", "🪿", "🧦")
+SCRATCH_FOOTER = "-# Scratch all nine tiles first. Then look at the result."
+POP_FOOTER = "-# One bubble hides a duck. Pop with care."
+SPIN_NONE = "Nothing lines up. The machine thanks you for the exercise."
 DUCKS_BUSY = "🦆 A duck race is already on in this channel."
 DUCKS_NONE = "🦆 No duck race takes picks here. Start one with `?ducks`."
 DUCKS_PICKED = "🦆 You picked a duck already. A duck remembers."
@@ -110,4 +117,57 @@ def ducks_news(duck: str, fans: Sequence[str]) -> str:
     text = f"the duck {duck} won a duck race. {who} cheered for it."
     assert duck in text, "ducks_news names the duck"
     assert text.endswith("."), "ducks_news ends with a full stop"
+    return text
+
+
+def spin_frame(shown: Sequence[str], end: str = "") -> str:
+    lines = ["## 🎰 The hot spring machine", f"# {' '.join(shown)}"]
+    if end:
+        lines.append(end)
+    text = "\n".join(lines)
+    assert text.startswith("## 🎰"), "spin_frame starts with its heading"
+    assert len(shown) > 0, "the machine has reels"
+    return text
+
+
+def spin_end(name: str, reels: Sequence[str]) -> str:
+    top = max(reels, key=reels.count)
+    same = reels.count(top)
+    if same == len(reels):
+        text = f"🎉 Three {top} for {name}! Jackpot. The prize is a slow nod from capy."
+    elif same > 1:
+        text = f"Two {top} for {name}. So close. Capy felt that in the bad knee."
+    else:
+        text = SPIN_NONE
+    assert text, "spin_end has text"
+    assert same >= 1, "a reel matches itself"
+    return text
+
+
+def spin_news(name: str, reel: str) -> str:
+    text = f"{name} hit the jackpot of three {reel} on the hot spring machine."
+    assert name in text, "spin_news names the friend"
+    assert text.endswith("."), "spin_news ends with a full stop"
+    return text
+
+
+def scratch_text(rows: Sequence[str], lines: int) -> str:
+    if lines == 0:
+        verdict = "no line. capy keeps the card as a coaster."
+    elif lines == 1:
+        verdict = "one line! capy claps once, slowly."
+    else:
+        verdict = f"{lines} lines! capy checks the card for magnets."
+    text = "\n".join(
+        ["## 🎟️ Scratch card", *rows, f"Result: ||{verdict}||", SCRATCH_FOOTER]
+    )
+    assert text.startswith("## 🎟️"), "scratch_text starts with its heading"
+    assert lines >= 0, "the line count is not negative"
+    return text
+
+
+def pop_text(rows: Sequence[str]) -> str:
+    text = "\n".join(["## 🫧 Bubble wrap", *rows, POP_FOOTER])
+    assert text.startswith("## 🫧"), "pop_text starts with its heading"
+    assert text.endswith(POP_FOOTER), "pop_text ends with the footer"
     return text

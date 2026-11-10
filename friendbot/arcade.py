@@ -22,6 +22,10 @@ DUCK_STEPS = (0, 1, 1, 2, 2, 3)
 DUCK_SECONDS = 20
 DUCK_FRAME_SECONDS = 1.3
 MAX_FRAMES = 40
+SPIN_REELS = 3
+SPIN_SECONDS = 0.9
+SCRATCH_SIDE = 3
+POP_SIDE = 7
 Cell = tuple[int, int]
 
 
@@ -92,6 +96,34 @@ def run_ducks(rng: random.Random) -> tuple[list[list[int]], int]:
     return frames, winner
 
 
+def scratch_rows(rng: random.Random) -> tuple[list[str], int]:
+    grid = [
+        [rng.choice(text.SCRATCH_SYMBOLS) for _ in range(SCRATCH_SIDE)]
+        for _ in range(SCRATCH_SIDE)
+    ]
+    span = range(SCRATCH_SIDE)
+    runs = [*grid, *([row[n] for row in grid] for n in span)]
+    runs.append([grid[n][n] for n in span])
+    runs.append([grid[n][SCRATCH_SIDE - 1 - n] for n in span])
+    lines = sum(len(set(run)) == 1 for run in runs)
+    rows = ["".join(f"||{tile}||" for tile in row) for row in grid]
+    assert len(runs) == 2 * SCRATCH_SIDE + 2, "rows, columns and diagonals"
+    return rows, lines
+
+
+def pop_rows(rng: random.Random) -> list[str]:
+    duck = (rng.randrange(POP_SIDE), rng.randrange(POP_SIDE))
+    rows = [
+        "".join(
+            f"||{text.DUCK if (row, col) == duck else text.BUBBLE}||"
+            for col in range(POP_SIDE)
+        )
+        for row in range(POP_SIDE)
+    ]
+    assert sum(row.count(text.DUCK) for row in rows) == 1, "one duck hides"
+    return rows
+
+
 @dataclass
 class DuckRace:
     names: list[str]
@@ -124,6 +156,50 @@ class Arcade(commands.Cog):
     ) -> None:
         assert body, "message has text"
         await ui.show(ctx, ui.card(body, ui.FRIENDS, actions=actions), reply=False)
+
+    async def play(
+        self, ctx: commands.Context[commands.Bot], pages: list[str], delay: float
+    ) -> None:
+        assert pages, "at least one frame is needed"
+        message = await ctx.send(view=ui.card(pages[0], ui.FRIENDS))
+        for page in pages[1:]:
+            await self.sleep(delay)
+            with contextlib.suppress(discord.HTTPException):
+                _ = await message.edit(
+                    view=ui.card(page, ui.FRIENDS), allowed_mentions=ui.NONE
+                )
+
+    @commands.command(help="Spin the hot spring machine. No coins, no stakes.")
+    async def spin(self, ctx: commands.Context[commands.Bot]) -> None:
+        reels = [self.rng.choice(text.REELS) for _ in range(SPIN_REELS)]
+        name = name_of(ctx.author)
+        pages = [
+            text.spin_frame(reels[:n] + [text.HIDDEN] * (SPIN_REELS - n))
+            for n in range(SPIN_REELS)
+        ]
+        assert len(pages) == SPIN_REELS, "one frame per hidden reel"
+        await self.play(ctx, pages, SPIN_SECONDS)
+        await self.sleep(SPIN_SECONDS)
+        end = text.spin_frame(reels, text.spin_end(name, reels))
+        await self.say(ctx, end, (menus.SPIN,))
+        if ctx.guild is not None and len(set(reels)) == 1:
+            news = text.spin_news(name, reels[0])
+            self.store.add_news(ctx.guild.id, int(time.time()), news)
+
+    @commands.command(
+        help="Get a scratch card of nine hidden tiles. Three of a kind in a "
+        "line wins the respect of capy."
+    )
+    async def scratch(self, ctx: commands.Context[commands.Bot]) -> None:
+        rows, lines = scratch_rows(self.rng)
+        assert len(rows) == SCRATCH_SIDE, "one row per side"
+        await self.say(ctx, text.scratch_text(rows, lines), (menus.SCRATCH,))
+
+    @commands.command(help="Get a sheet of bubble wrap. One bubble hides a duck.")
+    async def pop(self, ctx: commands.Context[commands.Bot]) -> None:
+        rows = pop_rows(self.rng)
+        assert len(rows) == POP_SIDE, "one row per side"
+        await self.say(ctx, text.pop_text(rows), (menus.POP,))
 
     @commands.command(
         help="Open a goose pond: tap the hidden tiles and wake no goose. "
@@ -184,13 +260,7 @@ class Arcade(commands.Cog):
         await close(opening)
         frames, winner = run_ducks(self.rng)
         pages = [text.ducks_frame(race.names, places, DUCK_TRACK) for places in frames]
-        message = await ctx.send(view=ui.card(pages[0], ui.FRIENDS))
-        for page in pages[1:]:
-            await self.sleep(DUCK_FRAME_SECONDS)
-            with contextlib.suppress(discord.HTTPException):
-                _ = await message.edit(
-                    view=ui.card(page, ui.FRIENDS), allowed_mentions=ui.NONE
-                )
+        await self.play(ctx, pages, DUCK_FRAME_SECONDS)
         fans = race.fans_of(winner)
         duck = race.names[winner]
         line = self.rng.choice(text.DUCK_LINES)

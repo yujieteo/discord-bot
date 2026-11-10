@@ -20,6 +20,10 @@ ART_FOOTER = "-# The same words always paint the same picture: `?art {style} {wo
 SEAL_FOOTER = "-# One seal per friend. It never changes."
 SKY_FOOTER = "-# One sky per night, the same for all. The moon phase is the real one."
 MAZE_FOOTER = "-# The same words always build the same maze: `?maze {words}`."
+CAPYSONA_FOOTER = "-# One capy per friend. It never changes."
+FLAG_FOOTER = "-# The same words always raise the same flag: `?flag {words}`."
+FLOWERS_FOOTER = "-# Capy picks new flowers each day."
+PALETTE_FOOTER = "-# The same words always mix the same colours: `?palette {words}`."
 ART_BUSY = "🖼️ Capy has too many pictures to paint. Try again in a moment."
 
 ADJECTIVES = (
@@ -92,6 +96,14 @@ MAZE_LINES = (
     "capy built the walls, then forgot the way.",
     "a duck solved it once. the duck will not say how.",
     "capy walks slowly. every wall gets a look.",
+)
+FLOWER_LINES = (
+    "the tall one is from the duck.",
+    "capy did not eat any. capy thought about it.",
+    "one of them is lettuce. capy stands by the choice.",
+    "they smell of warm water and good plans.",
+    "capy carried them the whole way. it was four steps.",
+    "keep them near a window. windows like that.",
 )
 SHOOTING = "🌠 A shooting star. Capy made a wish. It was a melon."
 MOONS = (
@@ -206,4 +218,62 @@ def maze_text(words: str, steps: int, *, solved: bool) -> str:
     text = "\n".join(lines)
     assert text.startswith("## 🌀 "), "maze starts with its heading"
     assert steps > 0, "the way has steps"
+    return text
+
+
+def capysona_text(name: str, traits: dict[str, str]) -> str:
+    lines = [
+        f"## 🦫 The capy of {clean_name(name)}",
+        f"📛 **Name:** {traits['name']}",
+        f"🎩 **Wears:** {traits['hat']} · **Mood:** {traits['mood']}",
+        f"🧣 **Also has:** {traits['extra']}",
+        f"🍉 **Favourite snack:** {traits['snack']}",
+        f"✨ **Skill:** {traits['skill']}",
+        CAPYSONA_FOOTER,
+    ]
+    text = "\n".join(lines)
+    assert text.startswith("## 🦫 "), "capysona starts with its heading"
+    assert text.endswith(CAPYSONA_FOOTER), "capysona ends with the footer"
+    return text
+
+
+def flag_text(words: str, nation: str, facts: tuple[str, str, str]) -> str:
+    motto, animal, dish = facts
+    lines = [
+        f"## 🏳️ Flag of {nation}",
+        f"📜 **Motto:** {motto}",
+        f"🦆 **National animal:** {animal}",
+        f"🍲 **National dish:** {dish}",
+        FLAG_FOOTER.format(words=words),
+    ]
+    text = "\n".join(lines)
+    assert text.startswith("## 🏳️ "), "flag starts with its heading"
+    assert nation in text, "flag names the nation"
+    return text
+
+
+def flowers_text(name: str, giver: str, count: int, key: str) -> str:
+    who, sender = clean_name(name), clean_name(giver)
+    source = "" if who == sender else f", from {sender}"
+    line = line_for(f"flowers:{key}", FLOWER_LINES)
+    lines = [
+        f"## 💐 Flowers for {who}",
+        f"🦫 capy picked {count} flowers for {who}{source}. {line}",
+        FLOWERS_FOOTER,
+    ]
+    text = "\n".join(lines)
+    assert text.startswith("## 💐 "), "flowers start with their heading"
+    assert count > 0, "the bunch has flowers"
+    return text
+
+
+def palette_text(words: str, codes: str) -> str:
+    rows: list[str] = []
+    for code in codes.split():
+        dice = Dice(f"colour:{code}")
+        rows.append(f"`#{code}` {dice.pick(ADJECTIVES)} {dice.pick(NOUNS)}")
+    lines = [f"## 🎨 Colours of {words}", *rows, PALETTE_FOOTER.format(words=words)]
+    text = "\n".join(lines)
+    assert text.startswith("## 🎨 "), "palette starts with its heading"
+    assert len(rows) == len(codes.split()), "one row per colour"
     return text

@@ -33,6 +33,7 @@ COLOURS = {
     "Profiles": FRIENDS,
     "Art": ART,
     "Arcade": FRIENDS,
+    "Tabletop": FRIENDS,
 }
 
 

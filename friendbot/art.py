@@ -11,7 +11,10 @@ from discord.ext import commands
 
 from friendbot import art_text as text
 from friendbot import menus, ui
+from friendbot.art_faces import EXTRAS, HATS, MOODS, paint_persona, persona
+from friendbot.art_flags import flag_facts, paint_flag
 from friendbot.art_gallery import STYLES, paint_art, split_style, style_for
+from friendbot.art_gifts import paint_flowers, paint_swatches
 from friendbot.art_marks import paint_maze, paint_seal
 from friendbot.art_sky import paint_sky, sky_facts
 
@@ -158,5 +161,90 @@ class Art(commands.Cog):
             lambda: paint_maze(title, solved=solved),
             lambda steps: text.maze_text(title, int(steps), solved=solved),
             actions,
+        )
+        await self.post(ctx, frame)
+
+    @commands.command(
+        aliases=["capyme", "portrait"],
+        help="Meet your own capybara, or the capybara of a friend: "
+        "?capysona @friend. Each friend has one capy. It never changes.",
+    )
+    async def capysona(
+        self, ctx: commands.Context[commands.Bot], friend: discord.User | None = None
+    ) -> None:
+        who = friend or ctx.author
+        key = str(who.id)
+        capy = persona(key)
+        traits = {
+            "name": capy.name,
+            "hat": HATS[capy.hat],
+            "mood": MOODS[capy.mood],
+            "extra": EXTRAS[capy.extra],
+            "snack": capy.snack,
+            "skill": capy.skill,
+        }
+        name = who.display_name
+        assert key.isdigit(), "a friend has a numeric id"
+        frame = Frame(
+            f"capysona:{key}",
+            lambda: paint_persona(key),
+            lambda _: text.capysona_text(name, traits),
+            [menus.CAPYSONA, menus.SEAL],
+        )
+        await self.post(ctx, frame)
+
+    @commands.command(
+        help="Raise the flag of a small nation made from words: ?flag warm soup. "
+        "The same words always raise the same flag. With no words, capy picks."
+    )
+    async def flag(
+        self, ctx: commands.Context[commands.Bot], *, words: str = ""
+    ) -> None:
+        title = text.clean_words(words) or text.title(self.rng)
+        facts = flag_facts(title)
+        assert facts.nation, "the nation has a name"
+        frame = Frame(
+            f"flag:{title}",
+            lambda: paint_flag(title),
+            lambda _: text.flag_text(
+                title, facts.nation, (facts.motto, facts.animal, facts.dish)
+            ),
+            [menus.FLAG, menus.FLAG_WORDS],
+        )
+        await self.post(ctx, frame)
+
+    @commands.command(
+        help="Let capy pick flowers for a friend: ?flowers @friend. "
+        "With no friend, the flowers are for you. Capy picks new ones each day."
+    )
+    async def flowers(
+        self, ctx: commands.Context[commands.Bot], friend: discord.User | None = None
+    ) -> None:
+        who = friend or ctx.author
+        key = f"{who.id}:{datetime.now().astimezone().date().isoformat()}"
+        name, giver = who.display_name, ctx.author.display_name
+        assert key, "the flowers have a day"
+        frame = Frame(
+            f"flowers:{key}",
+            lambda: paint_flowers(key),
+            lambda count: text.flowers_text(name, giver, int(count), key),
+            [menus.FLOWERS],
+        )
+        await self.post(ctx, frame)
+
+    @commands.command(
+        help="Mix five colours from words: ?palette warm soup. The card lists "
+        "the colour codes. The same words always mix the same colours."
+    )
+    async def palette(
+        self, ctx: commands.Context[commands.Bot], *, words: str = ""
+    ) -> None:
+        title = text.clean_words(words) or text.title(self.rng)
+        assert title, "the colours have a title"
+        frame = Frame(
+            f"palette:{title}",
+            lambda: paint_swatches(title),
+            lambda codes: text.palette_text(title, codes),
+            [menus.PALETTE],
         )
         await self.post(ctx, frame)

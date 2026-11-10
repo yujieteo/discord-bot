@@ -2,7 +2,7 @@ import random
 import re
 from collections.abc import Callable
 
-from friendbot import capgames, game_text
+from friendbot import capgames, game_text, messages
 from friendbot.capgames import Game, Step
 
 CODE_SECONDS = 40.0
@@ -17,6 +17,12 @@ NEXT_SECONDS = 25.0
 NEXT_SHOWN = 4
 NEXT_KINDS = 4
 MAX_DIGITS = 9
+DIG_SECONDS = 30.0
+DIG_SIDE = 4
+DIG_TRIES = 4
+DIG_PLACE = re.compile(r"([a-d])\s*([1-4])")
+FRUITS_SECONDS = 30.0
+MIRROR_SECONDS = 20.0
 NUMBERS = re.compile(r"-?\d+")
 
 
@@ -158,12 +164,84 @@ class Next:
         return Step(game_text.next_end(self.hidden, won=won), done=True, won=won)
 
 
+class Dig:
+    timeout = DIG_SECONDS
+
+    def __init__(self, rng: random.Random) -> None:
+        super().__init__()
+        self.spot = (rng.randrange(DIG_SIDE), rng.randrange(DIG_SIDE))
+        self.digs = DIG_TRIES
+        assert 0 <= self.spot[0] < DIG_SIDE, "the orange is in the field"
+
+    def start(self) -> str:
+        assert self.digs == DIG_TRIES, "a new field has all its digs"
+        return game_text.dig_start(DIG_SIDE, DIG_TRIES, int(self.timeout))
+
+    def answer(self, text: str) -> Step:
+        found = DIG_PLACE.search(text.strip().lower())
+        if found is None:
+            return Step(game_text.dig_unknown(DIG_SIDE), done=False)
+        col, row = ord(found.group(1)) - ord("a"), int(found.group(2)) - 1
+        away = abs(col - self.spot[0]) + abs(row - self.spot[1])
+        self.digs -= 1
+        assert 0 <= self.digs < DIG_TRIES, "a dig uses one try"
+        if away == 0:
+            return Step(game_text.DIG_WIN, done=True, won=True)
+        if self.digs == 0:
+            place = f"{chr(ord('a') + self.spot[0])}{self.spot[1] + 1}"
+            return Step(game_text.dig_loss(place), done=True)
+        return Step(game_text.dig_hint(away, self.digs), done=False)
+
+
+class Fruits:
+    timeout = FRUITS_SECONDS
+
+    def __init__(self, rng: random.Random) -> None:
+        super().__init__()
+        self.first, self.second = rng.randint(2, 9), rng.randint(2, 9)
+        self.pair = rng.sample(game_text.FRUITS, 2)
+        assert self.pair[0] != self.pair[1], "the fruits differ"
+
+    def start(self) -> str:
+        assert self.timeout == FRUITS_SECONDS, "fruits uses its own timeout"
+        sums = (2 * self.first, self.first + self.second)
+        return game_text.fruits_start(self.pair, sums, int(self.timeout))
+
+    def answer(self, text: str) -> Step:
+        won = first_number(text) == self.second
+        assert self.second > 0, "a fruit weighs something"
+        end = game_text.fruits_end(self.pair[1], self.second, won=won)
+        return Step(end, done=True, won=won)
+
+
+class Mirror:
+    timeout = MIRROR_SECONDS
+
+    def __init__(self, rng: random.Random) -> None:
+        super().__init__()
+        self.word = rng.choice(messages.SCRAMBLE_WORDS)
+        assert self.word == self.word.lower(), "mirror words are lower case"
+
+    def start(self) -> str:
+        assert self.timeout == MIRROR_SECONDS, "mirror uses its own timeout"
+        return game_text.mirror_start(self.word, int(self.timeout))
+
+    def answer(self, text: str) -> Step:
+        back = self.word[::-1]
+        won = text.strip().lower().strip("!.") == back
+        assert len(back) == len(self.word), "the mirror keeps the letters"
+        return Step(game_text.mirror_end(back, won=won), done=True, won=won)
+
+
 MAKERS: tuple[Callable[[random.Random], Game], ...] = (
     *capgames.MAKERS,
     Code,
     Odd,
     Sum,
     Next,
+    Dig,
+    Fruits,
+    Mirror,
 )
 
 

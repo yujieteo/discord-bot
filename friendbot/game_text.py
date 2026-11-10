@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 from friendbot.message_text import plural
 
 CUPS_WIN = "🥤 The orange! Capy claps very slowly."
@@ -190,4 +192,88 @@ def next_end(answer: int, *, won: bool) -> str:
     )
     assert text.startswith("🔢"), "next_end starts with its mark"
     assert str(answer) in text, "next_end shows the number"
+    return text
+
+
+FRUITS = ("🍊", "🍉", "🍋", "🍇", "🍓", "🍑")
+DIG_WIN = "⛏️ The orange! A little sandy. Capy does not mind."
+
+
+def dig_start(side: int, tries: int, seconds: int) -> str:
+    last = chr(ord("a") + side - 1)
+    text = (
+        f"⛏️ Capy buried the orange in a field of {side} by {side}. Columns are "
+        f"`a` to `{last}`, rows are `1` to `{side}`. Type a place like `b3`. "
+        f"You have {plural(tries, 'dig')} and {plural(seconds, 'second')} for each."
+    )
+    assert text.startswith("⛏️"), "dig_start starts with its mark"
+    assert str(side) in text, "dig_start names the size"
+    return text
+
+
+def dig_hint(away: int, digs: int) -> str:
+    text = (
+        f"⛏️ Only sand. The orange is {plural(away, 'step')} away. "
+        f"You have {plural(digs, 'dig')} left."
+    )
+    assert text.startswith("⛏️"), "dig_hint starts with its mark"
+    assert text.endswith("left."), "dig_hint ends with the digs"
+    return text
+
+
+def dig_unknown(side: int) -> str:
+    text = f"⛏️ Type a place like `b3`, inside the {side} by {side} field."
+    assert text.startswith("⛏️"), "dig_unknown starts with its mark"
+    assert str(side) in text, "dig_unknown names the size"
+    return text
+
+
+def dig_loss(place: str) -> str:
+    text = f"⛏️ No more digs. The orange was at **{place}**. Capy digs it up alone."
+    assert text.startswith("⛏️"), "dig_loss starts with its mark"
+    assert place in text, "dig_loss shows the place"
+    return text
+
+
+def fruits_start(pair: Sequence[str], sums: tuple[int, int], seconds: int) -> str:
+    first, second = pair
+    text = (
+        f"⚖️ Capy weighs fruit.\n{first} + {first} = {sums[0]}\n"
+        f"{first} + {second} = {sums[1]}\n{second} = ?\n"
+        f"Type the number in {plural(seconds, 'second')}."
+    )
+    assert text.startswith("⚖️"), "fruits_start starts with its mark"
+    assert text.endswith(("second.", "seconds.")), "fruits_start ends with the time"
+    return text
+
+
+def fruits_end(fruit: str, weight: int, *, won: bool) -> str:
+    text = (
+        f"⚖️ Correct! {fruit} = **{weight}**. Capy eats the proof."
+        if won
+        else f"⚖️ Wrong. {fruit} = **{weight}**. Capy weighs it again to be kind."
+    )
+    assert text.startswith("⚖️"), "fruits_end starts with its mark"
+    assert str(weight) in text, "fruits_end shows the weight"
+    return text
+
+
+def mirror_start(word: str, seconds: int) -> str:
+    text = (
+        f"🪞 Capy looks into the water. Type `{word}` backwards "
+        f"in {plural(seconds, 'second')}."
+    )
+    assert text.startswith("🪞"), "mirror_start starts with its mark"
+    assert word in text, "mirror_start shows the word"
+    return text
+
+
+def mirror_end(back: str, *, won: bool) -> str:
+    text = (
+        f"🪞 Correct! **{back}**. The water agrees."
+        if won
+        else f"🪞 Wrong. The water says **{back}**."
+    )
+    assert text.startswith("🪞"), "mirror_end starts with its mark"
+    assert back in text, "mirror_end shows the word"
     return text
