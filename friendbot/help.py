@@ -19,10 +19,11 @@ TOPICS: dict[str, tuple[str, ...]] = {
         "wants",
         "museum",
         "remix",
-        "fortune",
     ),
+    "🔮 Fortunes": ("fortune", "tarot", "oracle", "horoscope", "bond"),
+    "🎲 Games": ("quip", "wyr", "splash", "roll", "flip", "choose"),
     "⚖️ Court": ("court", "defend", "jury"),
-    "⚔️ Friends": ("quip", "aura", "auraboard", "award", "unaward", "profile"),
+    "⚔️ Friends": ("aura", "auraboard", "award", "unaward", "profile"),
 }
 OTHER = "💬 Other"
 OVERVIEW = "📖 All commands"

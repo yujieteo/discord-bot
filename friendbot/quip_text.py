@@ -12,12 +12,36 @@ QUIP_ANSWERED = "🎭 You answered already. One answer each."
 QUIP_FULL = "🎭 This round is full. Vote when the answers appear."
 QUIP_OWN = "🎭 You cannot vote for your own answer. Capy saw that."
 QUIP_VOTED = "🎭 You voted already. One vote each."
-QUIP_FEW = "🎭 Too few answers. Capy needs two. The round is over."
+QUIP_EMPTY = "🎭 No one answered. Capy keeps the prompt for later."
+QUIP_NO_GO = "🎭 Answer first. Then you can close the answers."
 QUIP_USAGE = (
     "🎭 `?quip` starts a round. Answer with the button or `?quip answer <text>`. "
-    "Vote with the menu or `?quip vote <number>`."
+    "Vote with the menu or `?quip vote <number>`. "
+    "`?quip go` closes the answers early."
 )
-QUIP_COIN = "No one voted. Capy closes both eyes and points."
+CAPY_NAME = "capy"
+JUDGE_SOLO = "One friend played, so capy played too. Judge capy saw no names."
+JUDGE_SILENT = "No one voted. Judge capy decides."
+JUDGE_TIE = "The vote is a tie. Judge capy decides."
+
+JUDGE_LINES = (
+    "capy read them all twice. this one made the orange wobble.",
+    "this one. capy will not explain. the hot spring agrees.",
+    "capy laughed once, inside, quietly. it was for this one.",
+    "the ducks voted in secret. capy signs the paper.",
+    "capy weighed them on the good spoon. this one was heavier.",
+)
+
+RIVAL_ANSWERS = (
+    "a duck with a clipboard",
+    "seventeen oranges in a long coat",
+    "the same thing as last tuesday",
+    "soup, but with a plan",
+    "a goose with a law degree",
+    "nothing. capy checked twice.",
+    "one very calm towel",
+    "the second orange knows",
+)
 
 QUIP_LINES = (
     "capy reads the winner twice. capy needs to sit down.",
@@ -84,8 +108,10 @@ def quip_open(prompt: str, seconds: int) -> str:
 
 def quip_joined(name: str, count: int) -> str:
     text = f"✍️ {name} is in. {plural(count, 'answer')} so far."
+    if count == 1:
+        text += " Alone? Close the answers and capy plays against you."
     assert text.startswith("✍️"), "quip_joined starts with its mark"
-    assert text.endswith("so far."), "quip_joined ends with the count"
+    assert str(count) in text, "quip_joined gives the count"
     return text
 
 
@@ -105,17 +131,26 @@ def quip_voted(name: str, count: int) -> str:
     return text
 
 
-def quip_row(rank: int, answer: str, name: str, votes: int, *, won: bool) -> str:
+def quip_row(rank: int, answer: str, name: str, votes: int | None, *, won: bool) -> str:
     medal = MEDALS[rank] if rank < len(MEDALS) else OTHER_MEDAL
     shown = f"**{answer}**" if won else answer
-    text = f"{medal} {shown} by {name}: {plural(votes, 'vote')}"
+    text = f"{medal} {shown} by {name}"
+    if votes is not None:
+        text += f": {plural(votes, 'vote')}"
     assert text.startswith(medal), "row starts with its medal"
     assert name in text, "row names the author"
     return text
 
 
+def quip_line(line: str, why: str) -> str:
+    text = f"⚖️ {why}\n⚖️ **Judge capy:** {line}" if why else f"🦫 {line}"
+    assert text.endswith(line), "the line of capy comes last"
+    assert bool(why) == text.startswith("⚖️"), "only a judged round has the judge"
+    return text
+
+
 def quip_results(prompt: str, rows: Sequence[str], line: str, board: str) -> str:
-    lines = [f"## 🏆 Quip results\n**{prompt}**", *rows, f"🦫 {line}"]
+    lines = [f"## 🏆 Quip results\n**{prompt}**", *rows, line]
     if board:
         lines.append(f"🏅 **Wins:** {board}")
     assert lines[0].startswith("## 🏆 Quip results"), "results start with the heading"
