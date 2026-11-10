@@ -1,3 +1,4 @@
+from friendbot.caprules import MUSEUM_SIZE
 from friendbot.continuity import (
     CALLBACK_HISTORY,
     MEMORY_LIMIT,
@@ -9,14 +10,12 @@ from friendbot.continuity import (
 from friendbot.storage_database import Database
 from friendbot.storage_models import AuraTitle
 
-MEMORY_MUSEUM_SIZE = 10
-
 
 def memory_gift_parameters(guild: int, user: int, now: int) -> tuple[int, ...]:
     return (
         MEMORY_TEXT_LIMIT,
         guild,
-        MEMORY_MUSEUM_SIZE,
+        MUSEUM_SIZE,
         guild,
         user,
         max(0, now - MEMORY_MAX_AGE),
@@ -62,7 +61,7 @@ class MemoryStorage(Database):
         rows = self.db.execute(
             "SELECT g.id, substr(g.text, 1, ?), g.at, g.score,"
             " (g.id IN (SELECT id FROM capy_log WHERE guild_id = ?"
-            " AND kind = 'gift' AND score IS NOT NULL"
+            " AND kind = 'gift' AND score IS NOT NULL AND at IS NOT NULL"
             " ORDER BY score DESC, hp DESC, id LIMIT ?)"
             " OR EXISTS (SELECT 1 FROM capy_scenes s WHERE s.guild_id = g.guild_id"
             " AND (s.first_gift = g.id OR s.second_gift = g.id))"

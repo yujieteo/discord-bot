@@ -2,14 +2,12 @@ import sqlite3
 import time
 from pathlib import Path
 
-from friendbot.caprules import (
-    level as level_of_xp,
-)
-from friendbot.caprules import (
-    max_hp,
-)
+from friendbot.caprules import DAY
 from friendbot.retirement import cleanup, require_retired
-from friendbot.storage_schema import NEW_COLUMNS, RESILIENT, SCHEMA
+from friendbot.storage_schema import NEW_COLUMNS, SCHEMA
+
+ASK_TURN_DAYS = 30
+NEWS_DAYS = 7
 
 
 class Database:
@@ -33,30 +31,18 @@ class Database:
                         self.db.execute(
                             f"ALTER TABLE {table} ADD COLUMN {column}"
                         ).close()
-            self.clear_old_sleeps()
+            self.prune(int(time.time()))
         assert not self.db.in_transaction, "init leaves no open transaction"
 
-    def clear_old_sleeps(self) -> None:
-        done = self.db.execute(
-            "SELECT 1 FROM capy_rules WHERE name = ?", (RESILIENT,)
-        ).fetchone()
-        assert done is None or done[0] == 1, "rule lookup selects a one"
-        if done is not None:
-            return
-        rows = self.db.execute(
-            "SELECT guild_id, xp FROM capy WHERE fainted IS NOT NULL"
-        )
-        now = int(time.time())
-        for guild, xp in rows.fetchall():
-            self.db.execute(
-                "UPDATE capy SET hp = ?, since = ?, fainted = NULL WHERE guild_id = ?",
-                (max_hp(level_of_xp(int(xp))), now, guild),
-            ).close()
+    def prune(self, now: int) -> None:
+        assert ASK_TURN_DAYS >= NEWS_DAYS, "chat turns outlive the daily news"
         self.db.execute(
-            "INSERT INTO capy_rules (name) VALUES (?)", (RESILIENT,)
+            "DELETE FROM ask_turns WHERE at < ?", (now - ASK_TURN_DAYS * DAY,)
+        ).close()
+        self.db.execute(
+            "DELETE FROM capy_news WHERE at < ?", (now - NEWS_DAYS * DAY,)
         ).close()
         assert now >= 0, "clock is not before the epoch"
-        assert self.db.total_changes > 0, "the rule row was written"
 
     def cleanup_retirement(self) -> None:
         assert self.path is None or self.path.is_absolute(), "path is resolved"

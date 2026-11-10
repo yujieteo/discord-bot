@@ -82,20 +82,16 @@ class ImageWorker:
         self.process: asyncio.subprocess.Process | None = None
         self.lock = asyncio.Lock()
         self.session: aiohttp.ClientSession | None = None
-        assert STEPS >= 1, "at least one step"
-        assert SIZE > 0, "image size is positive"
 
     def client(self) -> aiohttp.ClientSession:
         if self.session is None:
             timeout = aiohttp.ClientTimeout(total=DRAW_TIMEOUT)
             self.session = aiohttp.ClientSession(timeout=timeout)
-        assert DRAW_TIMEOUT > 0, "draw timeout is positive"
         assert self.session.timeout.total == DRAW_TIMEOUT, "session timeout is set"
         return self.session
 
     async def ready(self) -> bool:
         assert sd_url(), "worker url is set"
-        assert POLL_SECONDS > 0, "poll interval is positive"
         try:
             async with self.client().get(f"{sd_url()}/") as resp:
                 return resp.status == HTTP_OK
@@ -128,8 +124,6 @@ class ImageWorker:
 
     async def paint(self, prompt: str) -> bytes:
         await self.start()
-        assert SIZE % 8 == 0, "size fits the model grid"
-        assert GUIDANCE > 0, "guidance is positive"
         payload: dict[str, Any] = {
             "prompt": prompt,
             "negative_prompt": NEGATIVE,

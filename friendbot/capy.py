@@ -16,7 +16,7 @@ from friendbot.ask import (
     continuation,
 )
 from friendbot.caprules import (
-    MAX_SCORE,
+    MUSEUM_SIZE,
     chat_due,
     faint_rolled,
     gift_hp,
@@ -25,51 +25,20 @@ from friendbot.capy_commands import CapyCommands
 from friendbot.capy_dreams import CapyDreams
 from friendbot.capy_gifts import CapyGifts
 from friendbot.capy_judgement import (
-    FOOD_PATTERN,
-    GIFT_PROMPT,
-    REACTION_PATTERN,
-    SCORE_PATTERN,
-    WISH_PATTERN,
     build_gift_messages,
     fallback_reaction,
     neutral_judgement,
     parse_gift,
-    pick_wish,
 )
 from friendbot.capy_replies import CapyReplies
 from friendbot.capy_scenes import CapyScenes
-from friendbot.capy_text import (
-    asleep_text,
-    dream_frames,
-    dream_parts,
-    friend_lines,
-    gift_text,
-    minutes_left,
-    snapshot,
-    status_prompt,
-    summary,
-    xp_text,
-)
 from friendbot.capy_types import (
     BEG_MINUTES,
-    DREAM_FRAME_SECONDS,
-    DREAM_MUSEUM,
     GIFT_TOKENS,
-    HUNGRY_HP,
-    MAX_GAME_ANSWERS,
-    MAX_GIFT,
-    MUSEUM_SIZE,
-    RECENT_EVENTS,
-    TOP_FEEDERS,
-    TOP_KILLERS,
     GiftJudgement,
-    GiftResult,
-    Snapshot,
-    gift_actions,
-    guild_id,
 )
 from friendbot.engagement import is_closing
-from friendbot.frames import Sleep, play_frames
+from friendbot.frames import Sleep
 from friendbot.limits import can_post
 from friendbot.storage import Store
 from friendbot.voice import Voice
@@ -78,47 +47,6 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
 log = logging.getLogger(__name__)
-
-__all__ = [
-    "BEG_MINUTES",
-    "DREAM_FRAME_SECONDS",
-    "DREAM_MUSEUM",
-    "FOOD_PATTERN",
-    "GIFT_PROMPT",
-    "GIFT_TOKENS",
-    "HUNGRY_HP",
-    "MAX_GAME_ANSWERS",
-    "MAX_GIFT",
-    "MUSEUM_SIZE",
-    "REACTION_PATTERN",
-    "RECENT_EVENTS",
-    "SCORE_PATTERN",
-    "TOP_FEEDERS",
-    "TOP_KILLERS",
-    "WISH_PATTERN",
-    "Capy",
-    "GiftJudgement",
-    "GiftResult",
-    "Snapshot",
-    "asleep_text",
-    "build_gift_messages",
-    "dream_frames",
-    "dream_parts",
-    "fallback_reaction",
-    "friend_lines",
-    "gift_actions",
-    "gift_text",
-    "guild_id",
-    "minutes_left",
-    "neutral_judgement",
-    "parse_gift",
-    "pick_wish",
-    "play_frames",
-    "snapshot",
-    "status_prompt",
-    "summary",
-    "xp_text",
-]
 
 
 class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, commands.Cog):
@@ -132,8 +60,6 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
     ) -> None:
         super().__init__()
         self.bot = bot
-        assert MAX_GAME_ANSWERS > 0, "a game needs answers"
-        assert TOP_FEEDERS > 0, "feeder list must be positive"
         self.store = store
         self.rng = rng
         self.ask = ask
@@ -149,41 +75,30 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
 
     @override
     async def cog_load(self) -> None:
-        assert BEG_MINUTES > 0, "beg interval must be positive"
-        assert DREAM_MUSEUM > 0, "dream picks must be positive"
         _ = self.capy_loop.start()
 
     @override
     async def cog_unload(self) -> None:
-        assert BEG_MINUTES > 0, "beg interval must be positive"
-        assert TOP_KILLERS > 0, "killer list must be positive"
         self.capy_loop.cancel()
 
     @tasks.loop(minutes=BEG_MINUTES)
     async def capy_loop(self) -> None:
-        assert BEG_MINUTES > 0, "beg interval must be positive"
-        assert MUSEUM_SIZE > 0, "museum size must be positive"
         self.store.cleanup_retirement()
         now = int(time.time())
         await self.send_begs(now)
-        await self.send_dreams(now)
         await self.send_diaries(now, datetime.fromtimestamp(now).astimezone())
 
     @capy_loop.before_loop
     async def before_capy_loop(self) -> None:
-        assert BEG_MINUTES > 0, "beg interval must be positive"
-        assert RECENT_EVENTS > 0, "recent window must be positive"
         await self.bot.wait_until_ready()
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
-        assert MAX_GIFT > 0, "gift limit must be positive"
-        assert BEG_MINUTES > 0, "beg interval must be positive"
         guild = message.guild
         text = message.content.strip()
         if guild is None or message.author.bot or not text or text.startswith("?"):
             return
-        if is_closing(text):
+        if is_closing(text) or (guild.id, message.author.id) in self.players:
             return
         if not can_post(message.channel):
             return
@@ -208,8 +123,6 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
             log.exception("Capy chat reply failed")
 
     async def judge(self, gift: str, wish: str) -> GiftJudgement:
-        assert GIFT_TOKENS > 0, "gift token budget must be positive"
-        assert MAX_SCORE > 0, "max score must be positive"
         chat = build_gift_messages(gift, wish)
         async with self.ask.lock:
             for _ in range(2):
@@ -259,7 +172,7 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
     async def play(self, ctx: commands.Context[commands.Bot]) -> None:
         await self.play_game(ctx)
 
-    @commands.command(help="Show the 10 funniest gifts in the capy museum.")
+    @commands.command(help=f"Show the {MUSEUM_SIZE} funniest gifts in the capy museum.")
     @commands.guild_only()
     async def museum(self, ctx: commands.Context[commands.Bot]) -> None:
         await self.show_museum(ctx)

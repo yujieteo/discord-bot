@@ -91,20 +91,26 @@ def speech_parts(text: str, names: dict[str, str]) -> tuple[Part, ...]:
     return tuple(parts)
 
 
-def names_in(ctx: commands.Context[commands.Bot]) -> dict[str, str]:
+def names_in(ctx: commands.Context[commands.Bot], text: str) -> dict[str, str]:
     names = {str(user.id): user.display_name for user in ctx.message.mentions}
-    if ctx.guild is not None:
-        names.update({str(role.id): role.name for role in ctx.guild.roles})
-        names.update({str(channel.id): channel.name for channel in ctx.guild.channels})
-        names.update({str(user.id): user.display_name for user in ctx.guild.members})
+    guild = ctx.guild
+    for key in set(re.findall(r"<(?:@!?|@&|#)(\d+)>", text)) - set(names):
+        found = None
+        if guild is not None:
+            number = int(key)
+            found = (
+                guild.get_member(number)
+                or guild.get_role(number)
+                or guild.get_channel(number)
+            )
+        if found is not None:
+            names[key] = getattr(found, "display_name", found.name)
     assert all(key.isdecimal() for key in names), "keys are ids"
     assert all(len(key) <= MAX_USER_ID_DIGITS for key in names), "ids are short"
     return names
 
 
 def permitted(ctx: commands.Context[commands.Bot]) -> bool:
-    assert MAX_PENDING > 0, "pending limit is positive"
-    assert HISTORY > 0, "history size is positive"
     if not can_post(ctx.channel):
         return False
     if ctx.guild is None:
@@ -198,7 +204,7 @@ class Speech:
             return
         self.seen.append(message.id)
         assert len(self.tasks) <= MAX_PENDING, "pending tasks are bounded"
-        spoken = speech_parts(text, names_in(ctx))
+        spoken = speech_parts(text, names_in(ctx, text))
         if not spoken:
             return
         assert all(part.text for part in spoken), "every part has text"
@@ -217,8 +223,6 @@ class Speech:
         task.add_done_callback(self.tasks.discard)
 
     async def notice(self, ctx: commands.Context[commands.Bot], text: str) -> None:
-        assert MAX_PENDING >= 1, "pending limit is positive"
-        assert HISTORY >= 1, "history size is positive"
         if not can_post(ctx.channel):
             return
         try:

@@ -102,8 +102,6 @@ def fortune_text(name: str, user: int, day: str) -> str:
 class Fortune(commands.Cog):
     def __init__(self) -> None:
         super().__init__()
-        assert len(OMENS) >= 1, "omens exist"
-        assert len(ADVICE) >= 1, "advice exists"
 
     @commands.command(help="Read your capy fortune for today. It changes each day.")
     async def fortune(self, ctx: commands.Context[commands.Bot]) -> None:

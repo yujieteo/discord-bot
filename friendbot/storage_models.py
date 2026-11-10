@@ -11,13 +11,6 @@ class Award:
 
 
 @dataclass(frozen=True)
-class Friend:
-    gifts: list[str]
-    faints: int
-    favourite: str | None
-
-
-@dataclass(frozen=True)
 class CapyState:
     hp: int
     wish: str

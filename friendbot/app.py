@@ -1,3 +1,4 @@
+import logging
 import os
 import secrets
 import sys
@@ -27,19 +28,17 @@ from friendbot.storage import Store
 if TYPE_CHECKING:
     from discord.guild import GuildChannel
 
+log = logging.getLogger(__name__)
 DEFAULT_DB = "~/.local/share/discord-bot/bot.db"
 
 
 def db_path() -> Path:
     result = Path(os.environ.get("DISCORD_BOT_DB", DEFAULT_DB)).expanduser()
-    assert DEFAULT_DB.startswith("~/"), "default db is under home"
     assert str(result), "db path is set"
     return result
 
 
 def error_reply(error: commands.CommandError) -> str | None:
-    assert messages.BAD_ARGUMENT, "bad argument message is set"
-    assert messages.GUILD_ONLY, "guild only message is set"
     if isinstance(error, commands.CommandNotFound):
         return None
     if isinstance(error, commands.NotOwner):
@@ -55,7 +54,7 @@ def error_reply(error: commands.CommandError) -> str | None:
         return messages.BAD_ARGUMENT
     if isinstance(error, commands.UserInputError):
         return messages.UNREADABLE
-    raise error
+    return messages.COMMAND_FAILED
 
 
 class FriendBot(commands.Bot):
@@ -98,7 +97,6 @@ class FriendBot(commands.Bot):
         assert capy.pictures == draw.quiet, "capy draws quietly"
         await self.add_cog(capy)
         await self.add_cog(About(self, capy.summary_for))
-        _ = await self.tree.sync()
 
     @override
     def get_channel(
@@ -136,6 +134,8 @@ class FriendBot(commands.Bot):
         self, ctx: commands.Context[Any], error: commands.CommandError
     ) -> None:
         reply = error_reply(error)
+        if reply == messages.COMMAND_FAILED:
+            log.error("Command failed", exc_info=error)
         command = ctx.command
         assert reply is None or len(reply) > 0, "reply has text"
         assert command is None or command.qualified_name, "command has a name"

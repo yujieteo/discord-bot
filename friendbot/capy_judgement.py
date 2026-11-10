@@ -44,7 +44,6 @@ REACTION_PATTERN = re.compile(
 
 
 def parse_gift(text: str) -> GiftJudgement | None:
-    assert MAX_SCORE > 0, "max score must be positive"
     assert NEUTRAL_SCORE <= MAX_SCORE, "neutral score must be valid"
     text = THINK_PATTERN.sub("", text)
     score = SCORE_PATTERN.search(text)
@@ -73,7 +72,6 @@ def neutral_judgement(reaction: str) -> GiftJudgement:
 
 def fallback_reaction(gift: str, rng: random.Random) -> str:
     plain = re.sub(r"[^a-z0-9' -]", "", gift.lower()).strip()
-    assert len(messages.JUDGE_ASLEEP) > 0, "asleep lines must exist"
     line = rng.choice(messages.JUDGE_ASLEEP).format(gift=f'"{plain or "it"}"')
     assert len(plain) <= len(gift), "cleaning never grows the gift"
     return line
@@ -90,7 +88,6 @@ def build_gift_messages(gift: str, wish: str) -> list[dict[str, str]]:
 
 
 def pick_wish(rng: random.Random, current: str) -> str:
-    assert len(messages.WISHES) > 1, "a new wish needs a choice"
     wish = rng.choice([w for w in messages.WISHES if w != current])
     assert wish != current, "the new wish must differ"
     return wish

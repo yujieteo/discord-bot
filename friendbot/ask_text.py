@@ -9,6 +9,7 @@ import aiohttp
 
 from friendbot.ask_errors import LlmError
 from friendbot.engagement import HOOK, WORDINGS
+from friendbot.message_text import DISCORD_LIMIT
 from friendbot.personas import DEFAULT_PERSONA, persona_of
 
 DEFAULT_LLM_URL = "http://127.0.0.1:8080"
@@ -18,9 +19,6 @@ MAX_TOKENS = 120
 
 
 MAX_CHAIN = 6
-
-
-DISCORD_LIMIT = 2000
 
 
 TIMEOUT_SECONDS = 120
@@ -43,7 +41,6 @@ DISCORD_STYLE = (
     "`code`, > quotes and - lists. Never use tables, images, horizontal rules, "
     "HTML or footnotes."
 )
-
 
 
 COSY = (
@@ -155,7 +152,6 @@ WORD = re.compile(r"\w+")
 def llm_url() -> str:
     url = os.environ.get("LLM_URL", DEFAULT_LLM_URL).rstrip("/")
     assert not url.endswith("/"), "no trailing slash"
-    assert len(DEFAULT_LLM_URL) > 0, "default url set"
     return url
 
 
@@ -201,7 +197,6 @@ def build_messages(
     hook: bool = False,
     persona: str = DEFAULT_PERSONA,
 ) -> list[dict[str, str]]:
-    assert MAX_CHAIN > 0, "chain limit positive"
     chosen = persona_of(persona)
     parts = [persona_text(chosen.style, chosen.note) if chosen.style else PERSONA]
     if wording:
@@ -247,7 +242,14 @@ async def request_reply(
                 raise LlmError(msg)
             data: Any = await resp.json()
         content = str(data["choices"][0]["message"]["content"]).strip()
-    except (aiohttp.ClientError, TimeoutError, KeyError, IndexError, TypeError) as e:
+    except (
+        aiohttp.ClientError,
+        TimeoutError,
+        KeyError,
+        IndexError,
+        TypeError,
+        ValueError,
+    ) as e:
         msg = f"LLM request failed: {e!r}"
         raise LlmError(msg) from e
     if not content:

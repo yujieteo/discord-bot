@@ -1,6 +1,13 @@
 DISCORD_LIMIT = 2000
 
 
+def plural(count: int, word: str) -> str:
+    text = f"{count} {word}" if count == 1 else f"{count} {word}s"
+    assert text.startswith(str(count)), "plural starts with the count"
+    assert word in text, "plural keeps the word"
+    return text
+
+
 PICK_OTHER = "Pick another friend. Do not pick yourself or a bot."
 
 
@@ -69,16 +76,13 @@ BAD_ARGUMENT = "Check the command. Mention a friend like @Alex or give a number.
 UNREADABLE = "I could not read that command."
 
 
+COMMAND_FAILED = "That command failed. Try again later."
+
+
 NONE_YET = "none yet"
 
 
 CAPY_GIFT_USAGE = "🎁 Use `?givecapy <gift>`. Example: `?givecapy a big watermelon`."
-
-
-COMBO_INVITE = "🤝 Another friend can build the combo within 2 minutes."
-
-
-SCENE_INVITE = "🎨 A friend can add a gift within 24 hours to make a scene."
 
 
 CAPY_PLAY_BUSY = "🎲 You already play with capy. Finish that game first."
@@ -90,9 +94,6 @@ JUDGE_ASLEEP = (
     "capy puts {gift} on its head next to the orange. the orange does not mind.",
     "capy says nothing. capy holds {gift} like a small and important hat.",
 )
-
-
-FETCH_START = "🦴 Capy throws a stick! Type `fetch` in 8 seconds."
 
 
 FETCH_WIN = "🦴 You bring the stick back. Capy is proud. Splish!"
@@ -126,11 +127,6 @@ SCRAMBLE_WORDS = (
     "slipper",
     "puddle",
     "orange",
-)
-
-
-RPS_START = (
-    "✊ Rock, paper, scissors! Type `rock`, `paper` or `scissors` in 15 seconds."
 )
 
 
@@ -185,13 +181,6 @@ DIARY_LINES = (
     ),
     "dear diary. friends gave capy things today. capy put most of them on its head.",
     "dear diary. today was a day. capy was in it. capy took a nap about it.",
-)
-
-
-CHAT_LINES = (
-    "*sinks lower into the hot spring.* capy heard that.",
-    "capy heard that. the orange remains on duty.",
-    "capy will think about this in the bath. for a long time. maybe forever.",
 )
 
 
@@ -287,12 +276,6 @@ COMBO_SHOUTS = (
     "SPLASH ATTACK!!",
     "MEGA CAPYBARA FLOOD OF DOOM!!!",
 )
-
-
-BREAKS = {
-    "wrong": "wrong number",
-    "repeat": "2 counts in a row from the same friend",
-}
 
 
 ABOUT_HEAD = (

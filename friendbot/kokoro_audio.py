@@ -9,8 +9,6 @@ from friendbot.speech import MAX_WAVEFORM
 
 PCM_BYTES = 2
 
-
-PCM16_BYTES = 2
 MAX_TEMPO = 2.0
 
 
@@ -46,7 +44,6 @@ def pcm(wav: bytes) -> tuple[int, bytes]:
         if audio.getnchannels() != 1 or audio.getsampwidth() != PCM_BYTES:
             msg = "Kokoro must return mono PCM16 WAV"
             raise ValueError(msg)
-        assert PCM_BYTES == PCM16_BYTES, "samples are 16 bit"
         rate = audio.getframerate()
         assert rate >= 0, "rate is not negative"
         return rate, audio.readframes(audio.getnframes())

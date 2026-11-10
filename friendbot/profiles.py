@@ -48,6 +48,7 @@ class Profiles(commands.Cog):
         assert self.qualified_name == "Profiles", "cog has its name"
 
     @commands.command(help="Show the stats of a friend, with the capy kills.")
+    @commands.guild_only()
     async def profile(
         self,
         ctx: commands.Context[commands.Bot],

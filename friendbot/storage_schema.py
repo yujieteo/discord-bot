@@ -59,18 +59,11 @@ CREATE TABLE IF NOT EXISTS capy_combo (
     last_gift INTEGER NOT NULL,
     user_id INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS capy_rules (
-    name TEXT PRIMARY KEY
-);
 CREATE TABLE IF NOT EXISTS capy_faints (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     guild_id INTEGER NOT NULL,
     user_id INTEGER,
-    fainted INTEGER NOT NULL,
-    channel_id INTEGER,
-    sue_at INTEGER,
-    told INTEGER NOT NULL DEFAULT 0,
-    sued INTEGER NOT NULL DEFAULT 0
+    fainted INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS capy_news (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -143,7 +136,6 @@ CREATE INDEX IF NOT EXISTS capy_memory_gifts
 CREATE INDEX IF NOT EXISTS capy_memory_aura
     ON aura_titles (guild_id, user_id, id);
 """
-RESILIENT = "resilient_pet"
 NEW_COLUMNS = {
     "capy": {
         "xp": f"xp INTEGER NOT NULL DEFAULT {START_XP}",

@@ -115,8 +115,6 @@ class Voice:
         super().__init__()
         self.ask = ask
         self.rng = rng
-        assert MAX_LINE > 0, "line limit is positive"
-        assert LINE_TOKENS > 0, "token budget is positive"
 
     async def request_line(
         self,
@@ -155,7 +153,6 @@ class Voice:
         temperature: float | None = None,
     ) -> str:
         assert LINE_TOKENS <= DIARY_TOKENS, "token budgets are ordered"
-        assert MAX_LINE > 0, "line limit is positive"
         try:
             async with self.ask.lock:
                 text = await self.model_line(task, clean, tokens, temperature)
@@ -223,7 +220,6 @@ class Voice:
     async def diary(self, news: Sequence[str], fallbacks: Sequence[str]) -> str:
         task = DIARY_PROMPT.format(news=news_text(news))
         assert task.startswith("Write your diary"), "prompt keeps its start"
-        assert DIARY_TOKENS > 0, "diary budget is positive"
 
         def clean(text: str) -> str:
             result = first_sentences(text, 3)
@@ -236,13 +232,11 @@ class Voice:
     async def chat(self, name: str, text: str, fallbacks: Sequence[str]) -> str:
         task = CHAT_PROMPT.format(name=name, text=text[:MAX_CHAT])
         assert task.startswith("A friend named"), "prompt keeps its start"
-        assert MAX_CHAT > 0, "chat limit is positive"
         return await self.line(task, fallbacks)
 
     async def dream(self, facts: Sequence[str], fallbacks: Sequence[str]) -> str:
         task = DREAM_PROMPT.format(facts=news_text(facts))
         assert task.startswith("You fainted"), "prompt keeps its start"
-        assert DREAM_TEMPERATURE > 0, "temperature is positive"
 
         def clean(text: str) -> str:
             result = first_sentences(text, 3)

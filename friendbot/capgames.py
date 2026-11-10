@@ -37,13 +37,11 @@ class Fetch:
     timeout = FETCH_SECONDS
 
     def start(self) -> str:
-        assert FETCH_SECONDS > 0, "fetch timeout must be positive"
         assert self.timeout == FETCH_SECONDS, "fetch uses its own timeout"
-        return messages.FETCH_START
+        return messages.fetch_start(int(self.timeout))
 
     def answer(self, text: str) -> Step:
         assert self.timeout > 0, "fetch timeout must be positive"
-        assert FETCH_SECONDS > 0, "fetch timeout must be positive"
         won = text.strip().lower().strip("!.") == "fetch"
         step = Step(
             messages.FETCH_WIN if won else messages.FETCH_LOSS, done=True, won=won
@@ -58,19 +56,17 @@ class Riddle:
     def __init__(self, question: str, answers: tuple[str, ...]) -> None:
         super().__init__()
         assert len(answers) >= 1, "a riddle needs an answer"
-        assert RIDDLE_SECONDS > 0, "riddle timeout must be positive"
         self.question = question
         self.answers = answers
 
     def start(self) -> str:
         assert len(self.answers) >= 1, "a riddle needs an answer"
         assert self.timeout == RIDDLE_SECONDS, "riddle uses its own timeout"
-        return messages.riddle_start(self.question)
+        return messages.riddle_start(self.question, int(self.timeout))
 
     def answer(self, text: str) -> Step:
         assert len(self.answers) >= 1, "a riddle needs an answer"
         words = re.findall(r"[a-z]+", text.lower())
-        assert RIDDLE_SECONDS > 0, "riddle timeout must be positive"
         won = any(a in words for a in self.answers)
         if won:
             return Step(messages.RIDDLE_WIN, done=True, won=True)
@@ -85,12 +81,10 @@ class Guess:
     def __init__(self, secret: int) -> None:
         super().__init__()
         assert 1 <= secret <= GUESS_HIGH, "secret must be in range"
-        assert GUESS_TRIES > 0, "guess tries must be positive"
         self.secret = secret
         self.tries = GUESS_TRIES
 
     def start(self) -> str:
-        assert GUESS_HIGH > 1, "guess range must hold several numbers"
         assert self.timeout == GUESS_SECONDS, "guess uses its own timeout"
         return messages.guess_start(GUESS_HIGH, GUESS_TRIES)
 
@@ -102,7 +96,6 @@ class Guess:
             number = int(text.strip())
         except ValueError:
             number = None
-        assert GUESS_SECONDS > 0, "guess timeout must be positive"
         if number == self.secret:
             return Step(messages.GUESS_WIN, done=True, won=True)
         if self.tries == 0:
@@ -133,18 +126,16 @@ class Scramble:
     def __init__(self, word: str, rng: random.Random) -> None:
         super().__init__()
         assert word == word.lower(), "scramble words are lower case"
-        assert SCRAMBLE_SECONDS > 0, "scramble timeout must be positive"
         self.word = word
         self.mixed = jumble(word, rng)
 
     def start(self) -> str:
         assert self.mixed != self.word, "the jumble hides the word"
         assert self.timeout == SCRAMBLE_SECONDS, "scramble uses its own timeout"
-        return messages.scramble_start(self.mixed)
+        return messages.scramble_start(self.mixed, int(self.timeout))
 
     def answer(self, text: str) -> Step:
         assert self.word, "a scramble needs a word"
-        assert SCRAMBLE_SECONDS > 0, "scramble timeout must be positive"
         won = text.strip().lower().strip("!.") == self.word
         if won:
             return Step(messages.SCRAMBLE_WIN, done=True, won=True)
@@ -159,16 +150,14 @@ class Rps:
     def __init__(self, rng: random.Random) -> None:
         super().__init__()
         assert len(RPS_BEATS) == len(RPS_PICKS), "every pick beats one pick"
-        assert RPS_SECONDS > 0, "rps timeout must be positive"
         self.rng = rng
 
     def start(self) -> str:
         assert set(RPS_BEATS) == set(RPS_PICKS), "beats covers the picks"
         assert self.timeout == RPS_SECONDS, "rps uses its own timeout"
-        return messages.RPS_START
+        return messages.rps_start(int(self.timeout))
 
     def answer(self, text: str) -> Step:
-        assert RPS_SECONDS > 0, "rps timeout must be positive"
         pick = text.strip().lower().strip("!.")
         if pick not in RPS_PICKS:
             return Step(messages.RPS_UNKNOWN, done=True)
@@ -182,8 +171,6 @@ class Rps:
 
 
 def pick_game(rng: random.Random) -> Game:
-    assert GUESS_HIGH >= 1, "guess range must be positive"
-    assert len(messages.RIDDLES) >= 1, "riddles must exist"
     kind = GAMES[rng.randrange(len(GAMES))]
     if kind == "fetch":
         return Fetch()

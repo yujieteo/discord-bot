@@ -4,18 +4,17 @@ from discord.ext import commands
 
 from friendbot import menus, ui
 from friendbot.scenes import (
+    MAX_GIFT_TEXT,
     Scene,
     SceneGift,
 )
 from friendbot.storage import CapyEvent
 
-MAX_GIFT = 100
+MAX_GIFT = MAX_GIFT_TEXT
 GIFT_TOKENS = 200
 TOP_FEEDERS = 5
 TOP_KILLERS = 5
-MUSEUM_SIZE = 10
 RECENT_EVENTS = 3
-HUNGRY_HP = 40
 BEG_MINUTES = 5
 DREAM_FRAME_SECONDS = 1.0
 MAX_GAME_ANSWERS = 10
@@ -66,8 +65,6 @@ def gift_actions(result: GiftResult) -> list[ui.Action]:
 
 
 def guild_id(ctx: commands.Context[commands.Bot]) -> int:
-    assert MAX_GIFT > 0, "gift limit must be positive"
-    assert GIFT_TOKENS > 0, "gift token budget must be positive"
     if ctx.guild is None:
         raise commands.NoPrivateMessage
     return ctx.guild.id

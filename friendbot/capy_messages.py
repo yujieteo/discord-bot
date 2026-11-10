@@ -1,6 +1,8 @@
 from typing import TypedDict, Unpack
 
-from friendbot.message_text import DISCORD_LIMIT, NONE_YET
+from friendbot.message_text import DISCORD_LIMIT, NONE_YET, plural
+
+CHAT_MARK = "🦫 "
 
 
 def hp_bar(hp: int, max_hp: int, width: int = 10) -> str:
@@ -71,13 +73,14 @@ def xp_max(xp: int) -> str:
     return text
 
 
-def capy_faint(name: str, kills: int) -> str:
+def capy_faint(name: str, kills: int, seconds: int) -> str:
     text = (
         f"💀 capy faints. the gift from {name} took the last hp."
-        f" capy kills of {name}: {kills}. capy wakes up after 60 seconds."
+        f" capy kills of {name}: {kills}."
+        f" capy wakes up after {plural(seconds, 'second')}."
     )
     assert text.startswith("💀 capy faints"), "capy_faint post-condition 1"
-    assert text.endswith("60 seconds."), "capy_faint post-condition 2"
+    assert text.endswith(("second.", "seconds.")), "capy_faint post-condition 2"
     return text
 
 
@@ -90,7 +93,8 @@ def last_words(line: str) -> str:
 
 def dream_reply(minutes: int, text: str) -> str:
     text = (
-        f"💤 capy sleeps and dreams. capy wakes up in {minutes} minutes.\n💭 *{text}*"
+        f"💤 capy sleeps and dreams. capy wakes up in {plural(minutes, 'minute')}."
+        f"\n💭 *{text}*"
     )
     assert text.startswith("💤"), "dream_reply post-condition 1"
     assert "💭" in text, "dream_reply post-condition 2"
@@ -105,16 +109,16 @@ def diary_entry(day: str, text: str) -> str:
 
 
 def chat_reply(text: str) -> str:
-    text = f"🦫 {text}"
-    assert text.startswith("🦫 "), "chat_reply post-condition 1"
+    text = f"{CHAT_MARK}{text}"
+    assert text.startswith(CHAT_MARK), "chat_reply post-condition 1"
     assert text.endswith(text[3:]), "chat_reply keeps the text"
     return text
 
 
 def capy_asleep(minutes: int) -> str:
-    text = f"💤 Capy fainted and sleeps. Capy wakes up in {minutes} minutes."
+    text = f"💤 Capy fainted and sleeps. Capy wakes up in {plural(minutes, 'minute')}."
     assert text.startswith("💤"), "capy_asleep post-condition 1"
-    assert text.endswith("minutes."), "capy_asleep post-condition 2"
+    assert text.endswith(("minute.", "minutes.")), "capy_asleep post-condition 2"
     return text
 
 
@@ -125,10 +129,27 @@ def play_result(text: str, gift: int, hp: int, max_hp: int) -> str:
     return text
 
 
-def riddle_start(question: str) -> str:
-    text = f"🧩 Riddle: {question} You have 30 seconds."
+def fetch_start(seconds: int) -> str:
+    text = f"🦴 Capy throws a stick! Type `fetch` in {plural(seconds, 'second')}."
+    assert text.startswith("🦴"), "fetch_start post-condition 1"
+    assert text.endswith(("second.", "seconds.")), "fetch_start post-condition 2"
+    return text
+
+
+def rps_start(seconds: int) -> str:
+    text = (
+        "✊ Rock, paper, scissors! Type `rock`, `paper` or `scissors`"
+        f" in {plural(seconds, 'second')}."
+    )
+    assert text.startswith("✊"), "rps_start post-condition 1"
+    assert text.endswith(("second.", "seconds.")), "rps_start post-condition 2"
+    return text
+
+
+def riddle_start(question: str, seconds: int) -> str:
+    text = f"🧩 Riddle: {question} You have {plural(seconds, 'second')}."
     assert text.startswith("🧩"), "riddle_start post-condition 1"
-    assert text.endswith("30 seconds."), "riddle_start post-condition 2"
+    assert text.endswith(("second.", "seconds.")), "riddle_start post-condition 2"
     return text
 
 
@@ -139,10 +160,12 @@ def riddle_loss(answer: str) -> str:
     return text
 
 
-def scramble_start(jumble: str) -> str:
-    text = f"🔤 Unscramble this word: **{jumble}**. You have 30 seconds."
+def scramble_start(jumble: str, seconds: int) -> str:
+    text = (
+        f"🔤 Unscramble this word: **{jumble}**. You have {plural(seconds, 'second')}."
+    )
     assert text.startswith("🔤"), "scramble_start post-condition 1"
-    assert text.endswith("30 seconds."), "scramble_start post-condition 2"
+    assert text.endswith(("second.", "seconds.")), "scramble_start post-condition 2"
     return text
 
 
@@ -273,7 +296,7 @@ def capy_board(**board: Unpack[CapyBoard]) -> str:
     lines.extend(top or [f"- {NONE_YET}"])
     lines.append("💀 **Top killers:**")
     lines.extend(killers or [f"- {NONE_YET}"])
-    text = "\n".join(lines)[:2000]
+    text = "\n".join(lines)[:DISCORD_LIMIT]
     assert len(text) <= DISCORD_LIMIT, "board fits one message"
     assert text.startswith("## 🦫 "), "board starts with its heading"
     return text

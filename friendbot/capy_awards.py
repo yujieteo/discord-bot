@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 from friendbot import messages
 from friendbot.caprules import (
     COMBO_MULTIPLIERS,
+    FAINT_SECONDS,
     Combo,
     gift_xp,
     level,
@@ -66,7 +67,7 @@ def finish_gift(
     user = award.event.user_id
     if award.fainted:
         kills = capy.store.capy_kills_for(user, guild)
-        lines.append(messages.capy_faint(f"<@{user}>", kills))
+        lines.append(messages.capy_faint(f"<@{user}>", kills, FAINT_SECONDS))
     elif scene is not None:
         lines.append(scene_text(scene))
     events: list[ProjectEvent] = ["gift"]

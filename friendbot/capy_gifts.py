@@ -5,8 +5,6 @@ from discord.ext import commands
 
 from friendbot import ui
 from friendbot.caprules import (
-    COMBO_MULTIPLIERS,
-    MAX_SCORE,
     combo_hp,
     gift_xp,
     next_combo,
@@ -17,8 +15,6 @@ from friendbot.capy_delivery import GiftRequest, prepare_gift, valid_gift
 from friendbot.capy_text import asleep_text
 from friendbot.capy_types import (
     DREAM_FRAME_SECONDS,
-    GIFT_TOKENS,
-    MAX_GIFT,
     GiftJudgement,
     GiftResult,
     gift_actions,
@@ -41,8 +37,6 @@ class CapyGifts:
         *,
         new_wish: str | None = None,
     ) -> GiftResult:
-        assert MAX_SCORE > 0, "max score must be positive"
-        assert len(COMBO_MULTIPLIERS) > 0, "multipliers must exist"
         now = int(time.time())
         state = self.store.capy_state(guild, now)
         asleep = asleep_text(state, now)
@@ -88,8 +82,6 @@ class CapyGifts:
         source: Scene | None = None,
     ) -> None:
         gift = " ".join(gift.split())
-        assert MAX_GIFT > 0, "gift limit must be positive"
-        assert GIFT_TOKENS > 0, "gift token budget must be positive"
         if not await valid_gift(ctx, gift):
             return
         guild = guild_id(ctx)
@@ -102,10 +94,10 @@ class CapyGifts:
             result, frames = await prepare_gift(self, ctx, request)
         self.store.capy_set_channel(guild, ctx.channel.id)
         await self.post_gift(ctx, guild, result, frames)
-        if result.applied and self.pictures is not None:
-            await self.pictures(ctx, gift)
         if result.fainted:
             await self.dream_if_due(guild, int(time.time()))
+        if result.applied and self.pictures is not None:
+            await self.pictures(ctx, gift)
 
     async def post_gift(
         self: CapyContext,
@@ -131,7 +123,6 @@ class CapyGifts:
         *,
         gift: str = "",
     ) -> None:
-        assert MAX_GIFT > 0, "gift limit must be positive"
         scene = self.store.capy_scene(guild_id(ctx), max(0, scene_id))
         if scene is None:
             await ui.show(ctx, ui.card("That scene is not in this museum.", ui.CAPY))

@@ -112,7 +112,6 @@ def blocked(text: str) -> bool:
     plain = text.lower().translate(LEET)
     joined = SPELLED.sub(squash, plain)
     assert len(joined) <= len(plain), "joining never grows the text"
-    assert len(BLOCKED_WORDS) > 0, "block list is not empty"
     return any(BLOCKED.search(candidate) for candidate in (plain, joined))
 
 

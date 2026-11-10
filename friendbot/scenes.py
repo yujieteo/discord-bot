@@ -42,7 +42,6 @@ def scene_context(scene: Scene) -> str:
 
 
 def can_pair(first: SceneGift | None, second: SceneGift) -> bool:
-    assert SCENE_WINDOW > 0, "scene window is positive"
     if first is None or first.user == second.user:
         return False
     elapsed = second.at - first.at

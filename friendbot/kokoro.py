@@ -15,7 +15,6 @@ from friendbot.kokoro_audio import pitch_filters, pitch_options
 from friendbot.personas import Voice
 from friendbot.speech import MAX_WAVEFORM, Clip, Part
 
-PCM16_BYTES = kokoro_audio.PCM16_BYTES
 PCM_BYTES = kokoro_audio.PCM_BYTES
 combine = kokoro_audio.combine
 pcm = kokoro_audio.pcm
@@ -86,7 +85,6 @@ async def pitch_audio(
         msg = "Capybara pitch must be between -12 and 24 semitones"
         raise ValueError(msg)
     assert MIN_PITCH <= semitones <= MAX_PITCH, "pitch is in range"
-    assert PCM_BYTES > 0, "sample width is positive"
     if not semitones:
         return wav
     rate, raw = await asyncio.to_thread(pcm, wav)
@@ -125,7 +123,6 @@ class Kokoro:
         assert self.serial == 0, "serial starts at zero"
 
     async def start(self) -> None:
-        assert ENCODE_TIMEOUT > 0, "encode timeout is positive"
         assert self.serial >= 0, "serial is not negative"
         async with self.lock:
             if self.reader is not None and self.reader.done():
@@ -151,7 +148,6 @@ class Kokoro:
 
     async def read(self) -> None:
         assert self.serial >= 0, "serial is not negative"
-        assert MAX_RESPONSE > 0, "response limit is positive"
         process = self.process
         if process is None or process.stdout is None:
             return

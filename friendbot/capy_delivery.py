@@ -58,8 +58,8 @@ async def prepare_gift(
     gift, name, source = request.text, request.name, request.source
     guild = guild_id(ctx)
     result = await judge_gift(capy, ctx, request)
-    frames = result.frames
     result = capy.record_remix(guild, source, result)
+    frames = result.frames
     if result.applied and source is not None:
         frames[-1] += f"\nInspired by museum scene #{source.id}."
     if result.applied:

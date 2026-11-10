@@ -16,36 +16,36 @@ from friendbot.messages import WISHES
 from friendbot.storage_database import Database
 from friendbot.storage_models import CapyEvent, CapyState
 
-RECENT_GIFTS = 3
-
 
 class CapyStorage(Database):
     def capy_state(self, guild: int, now: int) -> CapyState:
-        with self.db:
-            self.db.execute(
-                "INSERT OR IGNORE INTO capy (guild_id, hp, since, wish, xp)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (guild, START_HP, now, WISHES[0], START_XP),
-            ).close()
-            row = self.db.execute(
-                "SELECT hp, since, wish, xp, fainted FROM capy WHERE guild_id = ?",
-                (guild,),
-            ).fetchone()
-            assert row is not None, "the capy row was just inserted"
-            hp, since, fainted = int(row[0]), int(row[1]), row[4]
-            number = level_of_xp(int(row[3]))
-            assert number >= 1, "levels start at one"
-            if fainted is not None:
-                wake = int(fainted) + FAINT_SECONDS
-                if now < wake:
-                    return CapyState(0, str(row[2]), int(row[3]), wake)
-                hp, since, fainted = max_hp(number), wake, None
-            hp, since = decay(hp, since, now, number)
-            assert fainted is None, "a woken capy is not fainted"
-            self.db.execute(
-                "UPDATE capy SET hp = ?, since = ?, fainted = ? WHERE guild_id = ?",
-                (hp, since, fainted, guild),
-            ).close()
+        query = "SELECT hp, since, wish, xp, fainted FROM capy WHERE guild_id = ?"
+        row = self.db.execute(query, (guild,)).fetchone()
+        if row is None:
+            with self.db:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO capy (guild_id, hp, since, wish, xp)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (guild, START_HP, now, WISHES[0], START_XP),
+                ).close()
+            row = self.db.execute(query, (guild,)).fetchone()
+        assert row is not None, "the capy row exists"
+        hp, since, fainted = int(row[0]), int(row[1]), row[4]
+        number = level_of_xp(int(row[3]))
+        assert number >= 1, "levels start at one"
+        if fainted is not None:
+            wake = int(fainted) + FAINT_SECONDS
+            if now < wake:
+                return CapyState(0, str(row[2]), int(row[3]), wake)
+            hp, since = max_hp(number), wake
+        hp, since = decay(hp, since, now, number)
+        if (hp, since, fainted) != (int(row[0]), int(row[1]), None):
+            with self.db:
+                self.db.execute(
+                    "UPDATE capy SET hp = ?, since = ?, fainted = NULL"
+                    " WHERE guild_id = ?",
+                    (hp, since, guild),
+                ).close()
         return CapyState(hp, str(row[2]), int(row[3]), None)
 
     def capy_event(

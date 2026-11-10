@@ -20,6 +20,7 @@ OTHER = 0x5865F2
 COLOURS = {
     "Capy": CAPY,
     "Ask": CAPY,
+    "Draw": CAPY,
     "Court": COURT,
     "Fortune": CAPY,
     "Quips": FRIENDS,
@@ -102,7 +103,6 @@ def chunks[T](items: Sequence[T], size: int = PAGE_ITEMS) -> list[list[T]]:
 
 
 def text_of(message: discord.Message) -> str:
-    assert PAGE_TEXT > 0, "page limit positive"
     if message.content:
         return message.content
     stack: list[Any] = list(message.components)

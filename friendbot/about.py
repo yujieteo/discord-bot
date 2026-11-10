@@ -12,6 +12,8 @@ from discord.ext import commands
 
 from friendbot import messages, ui
 from friendbot.ask import llm_url
+from friendbot.caprules import DAY, HOUR
+from friendbot.message_text import plural
 
 START = time.monotonic()
 log = logging.getLogger(__name__)
@@ -19,30 +21,18 @@ OWNER = "capyblud"
 UNKNOWN = "unknown"
 MODEL_TIMEOUT = 3
 MIB = 1024 * 1024
-HOUR = 3600
-DAY = 24 * HOUR
 MIN_PERCENT_LENGTH = 2
 BASE_ABOUT_ROWS = 12
 
 
 def git_version() -> str:
     version = os.environ.get("CAPYSLOP_VERSION", "").strip()
-    assert UNKNOWN, "unknown label set"
-    assert len(version) >= 0, "version measured"
     return version or UNKNOWN
 
 
 def uptime_seconds() -> float:
     elapsed = time.monotonic() - START
-    assert START >= 0, "start non-negative"
     return elapsed
-
-
-def plural(count: int, word: str) -> str:
-    assert word, "word present"
-    text = f"{count} {word}" if count == 1 else f"{count} {word}s"
-    assert text.startswith(str(count)), "text starts with the count"
-    return text
 
 
 def uptime_text(seconds: float) -> str:
@@ -61,7 +51,6 @@ def cpu_usage() -> str:
 
 
 def memory_usage() -> str:
-    assert MIB == 1024 * 1024, "mebibyte size"
     mem = psutil.virtual_memory()
     text = f"{mem.used // MIB}/{mem.total // MIB} MiB ({mem.percent:.1f}%)"
     assert "MiB" in text, "unit named"
@@ -77,15 +66,11 @@ def python_version() -> str:
 
 def os_name() -> str:
     name = platform.freedesktop_os_release()["PRETTY_NAME"]
-    assert len(UNKNOWN) > 0, "unknown label set"
-    assert MIB > 0, "mebibyte positive"
     return name
 
 
 def kernel() -> str:
     text = platform.platform()
-    assert len(UNKNOWN) > 0, "unknown label set"
-    assert MIB > 0, "mebibyte positive"
     return text
 
 
@@ -98,7 +83,6 @@ def model_id(data: dict[str, list[dict[str, str]]]) -> str:
 
 
 async def model_name(url: str) -> str:
-    assert MODEL_TIMEOUT > 0, "timeout positive"
     assert not url.endswith("/v1/models"), "url is a base url"
     timeout = aiohttp.ClientTimeout(total=MODEL_TIMEOUT)
     async with (
@@ -113,7 +97,6 @@ async def model_name(url: str) -> str:
 
 def safe(read: Callable[[], object]) -> str:
     assert callable(read), "reader is callable"
-    assert UNKNOWN, "unknown label set"
     try:
         return str(read())
     except Exception:
@@ -122,8 +105,6 @@ def safe(read: Callable[[], object]) -> str:
 
 
 async def safe_model(url: str) -> str:
-    assert MODEL_TIMEOUT > 0, "timeout positive"
-    assert UNKNOWN, "unknown label set"
     try:
         return await model_name(url)
     except Exception:
@@ -142,7 +123,6 @@ def invite_url(app_id: int | None) -> str:
 async def about_message(
     bot: commands.Bot, version: str, url: str, capy: str | None = None
 ) -> str:
-    assert OWNER, "owner set"
     rows = [
         ("Owner", OWNER),
         ("Version", version),

@@ -9,10 +9,6 @@ from friendbot import menus, ui
 from friendbot.capy_context import CapyContext
 from friendbot.capy_text import snapshot, summary
 from friendbot.capy_types import (
-    GIFT_TOKENS,
-    HUNGRY_HP,
-    MAX_GIFT,
-    RECENT_EVENTS,
     Snapshot,
 )
 from friendbot.frames import play_frames
@@ -28,7 +24,6 @@ class CapyReplies:
         text: str,
         actions: Sequence[ui.Action] = (),
     ) -> None:
-        assert MAX_GIFT > 0, "gift limit must be positive"
         assert len(actions) <= len(menus.texts()), "actions come from the menus"
         channel = None if channel_id is None else self.bot.get_channel(channel_id)
         if not isinstance(channel, discord.abc.Messageable):
@@ -66,18 +61,12 @@ class CapyReplies:
         return reply.holder[0]
 
     def snapshot_for(self: CapyContext, guild: int) -> Snapshot:
-        assert RECENT_EVENTS > 0, "recent window must be positive"
-        assert MAX_GIFT > 0, "gift limit must be positive"
         return snapshot(self.store, guild, int(time.time()))
 
     def summary_for(self: CapyContext, guild: int) -> str:
-        assert MAX_GIFT > 0, "gift limit must be positive"
-        assert GIFT_TOKENS > 0, "gift token budget must be positive"
         return summary(self.snapshot_for(guild))
 
     def status_for(self: CapyContext, guild: int, user: int) -> str:
-        assert MAX_GIFT > 0, "gift limit must be positive"
-        assert HUNGRY_HP > 0, "hungry hp must be positive"
         del user
         snap = self.snapshot_for(guild)
         return (

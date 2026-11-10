@@ -7,7 +7,7 @@ from discord.ext import commands
 from friendbot import menus, messages, ui
 from friendbot.capgames import Step, pick_game
 from friendbot.caprules import (
-    MAX_SCORE,
+    MUSEUM_SIZE,
     max_hp,
     play_hp,
 )
@@ -15,8 +15,6 @@ from friendbot.capy_context import CapyContext
 from friendbot.capy_text import gift_text, minutes_left, snapshot, xp_text
 from friendbot.capy_types import (
     MAX_GAME_ANSWERS,
-    MAX_GIFT,
-    MUSEUM_SIZE,
     TOP_FEEDERS,
     TOP_KILLERS,
     guild_id,
@@ -76,7 +74,6 @@ class CapyCommands:
         *,
         capy: str = "grandpa",
     ) -> None:
-        assert MAX_GIFT > 0, "gift limit is positive"
         if ctx.guild is None:
             await ui.show(ctx, ui.card("Capy projects stay in their server.", ui.CAPY))
             return
@@ -104,8 +101,6 @@ class CapyCommands:
         await ui.show(ctx, ui.card(text, ui.CAPY))
 
     async def play_game(self: CapyContext, ctx: commands.Context[commands.Bot]) -> None:
-        assert MAX_GAME_ANSWERS > 0, "a game needs answers"
-        assert MAX_GIFT > 0, "gift limit must be positive"
         guild = guild_id(ctx)
         if await self.reply_dream(ctx):
             return
@@ -129,14 +124,10 @@ class CapyCommands:
         await ui.show(ctx, ui.card(text, ui.CAPY, actions=[menus.PLAY]), reply=False)
 
     async def run_game(self: CapyContext, ctx: commands.Context[commands.Bot]) -> Step:
-        assert MAX_GAME_ANSWERS > 0, "a game needs answers"
-        assert MAX_GIFT > 0, "gift limit must be positive"
         game = pick_game(self.rng)
         _ = await ctx.send(view=ui.card(game.start(), ui.CAPY))
 
         def check(message: discord.Message) -> bool:
-            assert MAX_GAME_ANSWERS > 0, "a game needs answers"
-            assert MAX_GIFT > 0, "gift limit must be positive"
             return (
                 message.author.id == ctx.author.id
                 and message.channel.id == ctx.channel.id
@@ -158,8 +149,6 @@ class CapyCommands:
     async def show_museum(
         self: CapyContext, ctx: commands.Context[commands.Bot]
     ) -> None:
-        assert MUSEUM_SIZE > 0, "museum size must be positive"
-        assert MAX_GIFT > 0, "gift limit must be positive"
         items = [
             messages.museum_item(
                 rank,
@@ -174,7 +163,7 @@ class CapyCommands:
         ]
         scenes = self.store.capy_scenes(guild_id(ctx), MUSEUM_SIZE)
         scene_lines = [self.museum_scene(guild_id(ctx), scene) for scene in scenes]
-        pages = [messages.museum_board(items)]
+        pages = [messages.museum_board(items, MUSEUM_SIZE)]
         pages += [
             messages.scene_board(group)
             for group in ui.chunks(scene_lines, SCENE_LIMIT)
@@ -191,15 +180,11 @@ class CapyCommands:
     async def show_wants(
         self: CapyContext, ctx: commands.Context[commands.Bot]
     ) -> None:
-        assert MAX_GIFT > 0, "gift limit must be positive"
-        assert MAX_SCORE > 0, "max score must be positive"
         guild = guild_id(ctx)
         text = messages.capy_wants(self.snapshot_for(guild).wish)
         await ui.show(ctx, ui.card(text, ui.CAPY, actions=[menus.GIVE]), reply=False)
 
     async def show_capy(self: CapyContext, ctx: commands.Context[commands.Bot]) -> None:
-        assert TOP_FEEDERS > 0, "feeder list must be positive"
-        assert TOP_KILLERS > 0, "killer list must be positive"
         guild = guild_id(ctx)
         now = int(time.time())
         snap = snapshot(self.store, guild, now)

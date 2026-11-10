@@ -10,11 +10,11 @@ MAX_AWARD_NAME = 100
 class Awards(commands.Cog):
     def __init__(self, store: Store) -> None:
         super().__init__()
-        assert MAX_AWARD_NAME > 0, "award name limit must be positive"
         assert hasattr(store, "add_award"), "store must support awards"
         self.store = store
 
     @commands.command(help="Give a friend an award.")
+    @commands.guild_only()
     async def award(
         self,
         ctx: commands.Context[commands.Bot],
@@ -22,7 +22,6 @@ class Awards(commands.Cog):
         *,
         name: str = "",
     ) -> None:
-        assert MAX_AWARD_NAME > 0, "award name limit must be positive"
         assert friend.id != 0, "friend id must be set"
         name = name.strip()
         if not name or len(name) > MAX_AWARD_NAME:
@@ -40,6 +39,7 @@ class Awards(commands.Cog):
             )
 
     @commands.command(help="Remove an award.")
+    @commands.guild_only()
     async def unaward(
         self,
         ctx: commands.Context[commands.Bot],
@@ -47,7 +47,6 @@ class Awards(commands.Cog):
         *,
         name: str = "",
     ) -> None:
-        assert MAX_AWARD_NAME > 0, "award name limit must be positive"
         assert friend.id != 0, "friend id must be set"
         is_owner = await ctx.bot.is_owner(ctx.author)
         removed = self.store.remove_award(

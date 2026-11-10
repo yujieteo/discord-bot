@@ -7,6 +7,7 @@ from friendbot.message_text import (
     MUSEUM_EMPTY,
     NONE_YET,
     TITLE_WORDS,
+    plural,
 )
 
 
@@ -32,9 +33,9 @@ def case_open(name: str) -> str:
     return text
 
 
-def court_open(defendant: str, accuser: str, claim: str) -> str:
+def court_open(defendant: str, accuser: str, claim: str, minutes: int) -> str:
     text = (
-        f"## ⚖️ Court is open\n{defendant}, answer in 10 minutes."
+        f"## ⚖️ Court is open\n{defendant}, answer in {plural(minutes, 'minute')}."
         f"\n**Claim by {accuser}:** {claim}"
         "\nFriends, you are the jury. Vote with the buttons."
         "\n*capy puts on a tiny wig.* this court is free. the sentence is fictional."
@@ -127,7 +128,7 @@ def profile_text(
         lines.extend(awards)
     else:
         lines.append("🏅 **Awards:** none")
-    text = "\n".join(lines)[:2000]
+    text = "\n".join(lines)[:DISCORD_LIMIT]
     assert len(text) <= DISCORD_LIMIT, "profile fits one message"
     assert text.startswith("## 👤 "), "profile starts with its heading"
     return text
@@ -173,7 +174,7 @@ def aura_item(holder: str, title: str, score: int, description: str) -> str:
 def aura_board(items: list[str]) -> str:
     lines = ["## 👑 Aura titles", *(items or [f"- {NONE_YET}"])]
     lines.append("-# Use `?aura <friend> <what they did>`.")
-    text = "\n".join(lines)[:2000]
+    text = "\n".join(lines)[:DISCORD_LIMIT]
     assert len(text) <= DISCORD_LIMIT, "board fits one message"
     assert text.startswith("## 👑 Aura titles"), "board starts with its heading"
     return text
@@ -186,9 +187,12 @@ def museum_item(rank: int, gift: str, giver: str, score: int, day: str) -> str:
     return text
 
 
-def museum_board(items: list[str]) -> str:
-    lines = ["## 🏛️ Capy museum: the 10 funniest gifts", *(items or [MUSEUM_EMPTY])]
-    text = "\n".join(lines)[:2000]
+def museum_board(items: list[str], size: int) -> str:
+    lines = [
+        f"## 🏛️ Capy museum: the {size} funniest gifts",
+        *(items or [MUSEUM_EMPTY]),
+    ]
+    text = "\n".join(lines)[:DISCORD_LIMIT]
     assert len(text) <= DISCORD_LIMIT, "board fits one message"
     assert text.startswith("## 🏛️ Capy museum"), "board starts with its heading"
     return text

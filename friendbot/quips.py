@@ -132,8 +132,6 @@ class Quips(commands.Cog):
     async def quip(
         self, ctx: commands.Context[commands.Bot], action: str = "", *, words: str = ""
     ) -> None:
-        assert ANSWER_SECONDS > 0, "answer time positive"
-        assert VOTE_SECONDS > 0, "vote time positive"
         action = action.casefold()
         if action == "answer":
             await self.take_answer(ctx, words)
@@ -146,12 +144,10 @@ class Quips(commands.Cog):
 
     async def say(self, ctx: commands.Context[commands.Bot], body: str) -> None:
         assert body, "message has text"
-        assert len(self.rounds) >= 0, "rounds counted"
         _ = await ctx.send(view=ui.card(body, ui.FRIENDS))
 
     async def start(self, ctx: commands.Context[commands.Bot]) -> None:
         channel = ctx.channel.id
-        assert len(text.QUIP_PROMPTS) >= 1, "prompts exist"
         if channel in self.rounds:
             await self.say(ctx, text.QUIP_BUSY)
             return
@@ -265,6 +261,5 @@ class Quips(commands.Cog):
 
 async def close(view: ui.Card) -> None:
     assert view.pages, "view has pages"
-    assert ui.TIMEOUT > 0, "timeout positive"
     view.stop()
     await view.on_timeout()

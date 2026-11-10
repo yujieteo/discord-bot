@@ -120,7 +120,6 @@ def cut_explanation(text: str) -> str:
 
 
 def is_one_sentence(text: str) -> bool:
-    assert MAX_DEFENCE > 0, "defence limit positive"
     text = text.strip()
     found = 0 < len(text) <= MAX_DEFENCE and len(split_sentences(text)) == 1
     assert not found or text, "accepted text not empty"
@@ -128,7 +127,6 @@ def is_one_sentence(text: str) -> bool:
 
 
 def parse_judgement(text: str) -> Judgement | None:
-    assert MAX_SENTENCES > 0, "sentence limit positive"
     text = THINK_PATTERN.sub("", text)
     verdict = VERDICT_PATTERN.search(text)
     explanation = EXPLANATION_PATTERN.search(text)
@@ -144,7 +142,6 @@ def parse_judgement(text: str) -> Judgement | None:
 
 def fallback_judgement() -> Judgement:
     assert VERDICTS[1] != DEATH, "fallback is not the death penalty"
-    assert messages.FALLBACK_TEXT, "fallback text set"
     return Judgement(VERDICTS[1], messages.FALLBACK_TEXT)
 
 
@@ -183,7 +180,6 @@ class Court(commands.Cog):
     async def judge(
         self, claim: str, defence: str, votes: tuple[int, int] = (0, 0)
     ) -> Judgement | None:
-        assert JUDGE_TOKENS > 0, "judge tokens positive"
         chat = build_judge_messages(claim, defence, votes)
         assert len(chat) == JUDGE_MESSAGE_COUNT, "chat built"
         async with self.ask.lock:
@@ -207,8 +203,6 @@ class Court(commands.Cog):
         *,
         claim: str = "",
     ) -> None:
-        assert DEFENCE_SECONDS > 0, "defence time positive"
-        assert MAX_CLAIM > 0, "claim limit positive"
         claim = claim.strip()
         if defendant.bot or defendant.id == ctx.author.id:
             _ = await ctx.send(view=ui.card(messages.COURT_OTHER, ui.COURT))
@@ -237,7 +231,10 @@ class Court(commands.Cog):
         case: Case,
     ) -> None:
         text = messages.court_open(
-            defendant.display_name, ctx.author.display_name, claim
+            defendant.display_name,
+            ctx.author.display_name,
+            claim,
+            DEFENCE_SECONDS // 60,
         )
         votes = menus.jury(defendant.id)
         opening = ui.card(text, ui.COURT, actions=[menus.DEFEND, *votes])
@@ -286,9 +283,7 @@ class Court(commands.Cog):
     async def defend(
         self, ctx: commands.Context[commands.Bot], *, defence: str = ""
     ) -> None:
-        assert MAX_DEFENCE > 0, "defence limit positive"
         case = self.cases.get(ctx.author.id)
-        assert len(self.cases) >= 0, "cases counted"
         if case is None or case.defence.done():
             _ = await ctx.send(view=ui.card(messages.NO_DEFENDER_CASE, ui.COURT))
             return
@@ -311,7 +306,6 @@ class Court(commands.Cog):
         *,
         vote: str = "",
     ) -> None:
-        assert JURY_SECONDS > 0, "jury time positive"
         case = self.cases.get(defendant.id)
         choice = parse_vote(vote)
         here = getattr(None if case is None else case.channel, "id", None)

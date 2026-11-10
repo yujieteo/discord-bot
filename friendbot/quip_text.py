@@ -1,5 +1,7 @@
 from collections.abc import Sequence
 
+from friendbot.message_text import plural
+
 MEDALS = ("🥇", "🥈", "🥉")
 OTHER_MEDAL = "▫️"
 
@@ -68,13 +70,6 @@ QUIP_PROMPTS = (
     "What the last brain cell does at 3 a.m.:",
     "A bad thing to whisper to a watermelon:",
 )
-
-
-def plural(count: int, word: str) -> str:
-    text = f"{count} {word}" if count == 1 else f"{count} {word}s"
-    assert text.startswith(str(count)), "plural starts with the count"
-    assert word in text, "plural keeps the word"
-    return text
 
 
 def quip_open(prompt: str, seconds: int) -> str:

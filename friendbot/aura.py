@@ -96,7 +96,6 @@ def clean_title(text: str) -> str:
 
 
 def fallback_title(rng: random.Random, text: str = "") -> str:
-    assert len(messages.TITLE_WORDS) > 0, "title words present"
     safe = " ".join(re.sub(r"[^\w\s'-]", " ", text.replace("_", " ")).split())[
         :MAX_TITLE_CONTEXT
     ]
@@ -161,14 +160,12 @@ class Aura(commands.Cog):
             return ""
 
     async def rate(self, name: str, text: str) -> int:
-        assert RATE_TOKENS > 0, "rate tokens positive"
         reply = await self.plain(RATE_PROMPT.format(name=name, text=text), RATE_TOKENS)
         rating = parse_rating(reply) or BASE_AURA
         assert MIN_AURA <= rating <= MAX_AURA, "rating in range"
         return rating
 
     async def title(self, name: str, text: str) -> str:
-        assert TITLE_TOKENS > 0, "title tokens positive"
         task = TITLE_PROMPT.format(name=name, text=text)
         made = clean_title(await self.plain(task, TITLE_TOKENS)) or fallback_title(
             self.rng, text
@@ -233,25 +230,22 @@ class Aura(commands.Cog):
 
         async def edit(body: str) -> None:
             assert len(holder) == 1, "post came first"
-            assert REVEAL_SECONDS > 0, "reveal delay positive"
-            _ = await holder[0].edit(
-                view=ui.card(
-                    body,
-                    ui.FRIENDS,
-                    actions=[menus.AURA, menus.AURABOARD] if body == frames[-1] else (),
-                ),
-                allowed_mentions=none,
+            view = ui.card(
+                body,
+                ui.FRIENDS,
+                actions=[menus.AURA, menus.AURABOARD] if body == frames[-1] else (),
             )
+            view.message = holder[0]
+            _ = await holder[0].edit(view=view, allowed_mentions=none)
 
         try:
             await play_frames(frames, post, edit, self.sleep, REVEAL_SECONDS)
         except discord.HTTPException:
             log.exception("Aura reveal update failed")
 
-    @commands.command(help="Show the 5 newest aura titles in this server.")
+    @commands.command(help=f"Show the {BOARD_SIZE} newest aura titles in this server.")
     @commands.guild_only()
     async def auraboard(self, ctx: commands.Context[commands.Bot]) -> None:
-        assert BOARD_SIZE > 0, "board size positive"
         if ctx.guild is None:
             return
         items = [
@@ -259,7 +253,5 @@ class Aura(commands.Cog):
             for t in self.store.aura_board(ctx.guild.id, BOARD_SIZE)
         ]
         assert len(items) <= BOARD_SIZE, "board within size"
-        _ = await ctx.send(
-            view=ui.card(messages.aura_board(items), ui.FRIENDS, actions=[menus.AURA]),
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        view = ui.card(messages.aura_board(items), ui.FRIENDS, actions=[menus.AURA])
+        await ui.show(ctx, view, reply=False)

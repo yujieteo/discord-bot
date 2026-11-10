@@ -13,6 +13,10 @@ chmod 600 ~/.config/discord-bot/token
 ./run.sh
 ```
 
+The bot also needs a local model server with the OpenAI chat API, such as llama.cpp.
+It calls `http://127.0.0.1:8080` by default. Set `LLM_URL` to change that.
+Voice replies and pictures need one more setup step each: see [docs/kokoro-worker.md](docs/kokoro-worker.md) and [docs/image-worker.md](docs/image-worker.md).
+
 ## Versions
 
 `flake.lock` pins nixpkgs, and with it Python and the Python packages. Run `nix flake update` to move the pin.

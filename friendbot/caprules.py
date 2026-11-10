@@ -13,6 +13,7 @@ DECAY_STEPS = 6
 GIFT_MIN = -300
 GIFT_MAX = 50
 MAX_SCORE = 10
+MUSEUM_SIZE = 10
 NEUTRAL_SCORE = 5
 FOOD_BONUS = 5
 DEEP_CHANCE = 0.12
@@ -45,6 +46,7 @@ MOOD_HP = (20, 60, 120, 200, 260)
 RECENT_GOOD = 30
 RECENT_BAD = -5
 HOUR = 60 * 60
+DAY = 24 * HOUR
 FAINT_SECONDS = 60
 FAINT_GUARD_SECONDS = 6 * HOUR
 FAINT_CHANCE = 0.01
@@ -52,7 +54,6 @@ LOSS_SHARE = 10
 HUNGER_FLOOR_SHARE = 5
 BEG_SHARE = 5
 MAX_BEG_STEP = 3
-DREAM_SECONDS = 20 * 60
 
 
 def clamp(value: int, low: int, high: int) -> int:
@@ -84,28 +85,24 @@ def max_hp(number: int) -> int:
 
 
 def scale(value: int, number: int) -> int:
-    assert BASE_MAX_HP > 0, "base max hp must be positive"
     scaled = round(value * max_hp(number) / BASE_MAX_HP)
     assert (scaled >= 0) == (value >= 0), "scaling keeps the sign"
     return scaled
 
 
 def decay_hp(number: int) -> int:
-    assert DECAY_STEPS > 0, "decay steps must be positive"
     loss = -(-max_hp(number) // DECAY_STEPS)
     assert 0 < loss <= max_hp(number), "decay loss is a share of max hp"
     return loss
 
 
 def hunger_floor(number: int) -> int:
-    assert HUNGER_FLOOR_SHARE > 0, "floor share must be positive"
     floor = -(-max_hp(number) // HUNGER_FLOOR_SHARE)
     assert 0 < floor <= max_hp(number), "floor is a share of max hp"
     return floor
 
 
 def loss_cap(number: int) -> int:
-    assert LOSS_SHARE > 0, "loss share must be positive"
     cap = max_hp(number) // LOSS_SHARE
     assert 0 < cap <= max_hp(number), "cap is a share of max hp"
     return cap
@@ -120,14 +117,12 @@ def decay(hp: int, since: int, now: int, number: int) -> tuple[int, int]:
 
 
 def faint_allowed(last: int | None, now: int) -> bool:
-    assert FAINT_GUARD_SECONDS > 0, "faint guard must be positive"
     allowed = last is None or now - last >= FAINT_GUARD_SECONDS
     assert last is not None or allowed, "a first faint is always allowed"
     return allowed
 
 
 def faint_rolled(change: int, roll: float) -> bool:
-    assert 0 <= FAINT_CHANCE <= 1, "faint chance must be a probability"
     rolled = change < 0 and roll < FAINT_CHANCE
     assert change < 0 or not rolled, "only losses can faint"
     return rolled
@@ -175,7 +170,6 @@ def next_level_xp(number: int) -> int | None:
 
 
 def gift_xp(score: int) -> int:
-    assert MAX_SCORE > 0, "max score must be positive"
     xp = clamp(score, 0, MAX_SCORE)
     assert 0 <= xp <= MAX_SCORE, "xp must be a valid score"
     return xp
@@ -187,7 +181,6 @@ def level_name(number: int) -> str:
         for bit in range(number.bit_length())
         if number >> bit & 1
     ]
-    assert len(ADJECTIVES) > 0, "adjectives must exist"
     name = " ".join([*reversed(words), "Capy"])
     assert name.endswith("Capy"), "every level name ends in Capy"
     return name
@@ -213,14 +206,12 @@ class Beg:
 
 
 def hungry(hp: int, top: int) -> bool:
-    assert BEG_SHARE > 0, "beg share must be positive"
     hunger = hp * BEG_SHARE < top
     assert top > 0 or not hunger or hp < 0, "hunger needs a positive top"
     return hunger
 
 
 def next_beg(hp: int, top: int, beg: Beg, now: int) -> Beg | None:
-    assert MAX_BEG_STEP > 0, "beg steps must be positive"
     assert beg.step >= 0, "beg step must not be negative"
     if not hungry(hp, top):
         return None
@@ -253,14 +244,12 @@ def next_combo(combo: Combo, user: int, now: int) -> Combo:
         and now - combo.last <= COMBO_SECONDS
         and user != combo.user
     )
-    assert COMBO_SECONDS > 0, "combo window must be positive"
     step = min(combo.step + 1, len(COMBO_MULTIPLIERS) - 1) if chained else 0
     assert 0 <= step < len(COMBO_MULTIPLIERS), "combo step must be in range"
     return Combo(step, now, user)
 
 
 def combo_hp(change: int, step: int) -> int:
-    assert len(COMBO_MULTIPLIERS) > 0, "multipliers must exist"
     boosted = round(change * COMBO_MULTIPLIERS[step]) if change > 0 else change
     assert change <= 0 or boosted >= change, "combos never shrink a gain"
     return boosted
@@ -285,14 +274,6 @@ def diary_slot(local: datetime, rng: random.Random) -> int | None:
 
 
 def chat_due(last: int | None, now: int, roll: float) -> bool:
-    assert 0 <= CHAT_CHANCE <= 1, "chat chance must be a probability"
     due = roll < CHAT_CHANCE and (last is None or now - last >= CHAT_GAP)
     assert roll < CHAT_CHANCE or not due, "chat needs a passing roll"
-    return due
-
-
-def dream_due(last: tuple[int, int] | None, wake: int, now: int) -> bool:
-    assert DREAM_SECONDS > 0, "dream gap must be positive"
-    due = last is None or last[0] != wake or now - last[1] >= DREAM_SECONDS
-    assert last is not None or due, "a first dream is always due"
     return due

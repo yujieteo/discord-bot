@@ -110,7 +110,7 @@ class SceneStorage(Database):
         rows = self.db.execute(
             "SELECT user_id, text, score, hp, at FROM capy_log"
             " WHERE guild_id = ? AND kind = 'gift' AND score IS NOT NULL"
-            " ORDER BY score DESC, hp DESC, id LIMIT ?",
+            " AND at IS NOT NULL ORDER BY score DESC, hp DESC, id LIMIT ?",
             (guild, limit),
         ).fetchall()
         gifts = [

@@ -247,8 +247,6 @@ def persona_choices() -> str:
 
 def leading_persona(text: str) -> tuple[str, str] | None:
     match = DIRECT.fullmatch(text) or SELECT.fullmatch(text) or SPEAKER.fullmatch(text)
-    assert ALIASES, "names identify the cast"
-    assert MAX_REQUEST > 0, "request limit is positive"
     if match is None:
         return None
     body = match.groupdict().get("text") or match.groupdict().get("task") or ""
@@ -257,8 +255,6 @@ def leading_persona(text: str) -> tuple[str, str] | None:
 
 def trailing_persona(text: str, *, drawing: bool = False) -> tuple[str, str] | None:
     match = TRAILING.fullmatch(text)
-    assert ALIASES, "names identify the cast"
-    assert MAX_REQUEST > 0, "request limit is positive"
     if match is None:
         return None
     body = match["text"].strip()
@@ -268,7 +264,6 @@ def trailing_persona(text: str, *, drawing: bool = False) -> tuple[str, str] | N
 
 
 def selection(text: str, *, drawing: bool = False) -> tuple[str, str] | None:
-    assert MAX_REQUEST > 0, "request limit is positive"
     if len(text) > MAX_REQUEST:
         return None
     plain = text.strip()

@@ -13,6 +13,7 @@ import discord
 from discord.ext import commands
 
 from friendbot import image_prompts, image_worker, messages, ui
+from friendbot.ask_text import WAIT_EMOJI
 from friendbot.personas import (
     DEFAULT_PERSONA,
     drawing_text,
@@ -26,38 +27,18 @@ if TYPE_CHECKING:
     from friendbot.engagement import Turn
 
 
-BLOCKED = image_prompts.BLOCKED
-BLOCKED_WORDS = image_prompts.BLOCKED_WORDS
-LEET = image_prompts.LEET
-MAX_PROMPT = image_prompts.MAX_PROMPT
-SELF_PORTRAIT = image_prompts.SELF_PORTRAIT
 SKILL = image_prompts.SKILL
-SPELLED = image_prompts.SPELLED
-STYLE = image_prompts.STYLE
 blocked = image_prompts.blocked
 request_for = image_prompts.request_for
-squash = image_prompts.squash
 
-DRAW_TIMEOUT = image_worker.DRAW_TIMEOUT
-GUIDANCE = image_worker.GUIDANCE
-HTTP_OK = image_worker.HTTP_OK
-MODELS = image_worker.MODELS
-NEGATIVE = image_worker.NEGATIVE
-POLL_SECONDS = image_worker.POLL_SECONDS
-ROOT = image_worker.ROOT
-SIZE = image_worker.SIZE
-START_TIMEOUT = image_worker.START_TIMEOUT
-STEPS = image_worker.STEPS
 ImageError = image_worker.ImageError
 Painter = image_worker.Painter
 default_command = image_worker.default_command
-sd_url = image_worker.sd_url
 
 
 log = logging.getLogger(__name__)
 MAX_QUEUE = 4
 FILENAME = "capy-drawing.png"
-WAIT_EMOJI = "\N{HOURGLASS WITH FLOWING SAND}"
 
 
 class BusyError(Exception):
@@ -92,13 +73,11 @@ class Draw(commands.Cog):
             Callable[[commands.Context[commands.Bot], discord.Message, Turn], None]
             | None
         ) = None
-        assert MAX_QUEUE > 0, "queue limit is positive"
         assert self.queued == 0, "queue starts empty"
 
     @override
     async def cog_unload(self) -> None:
         assert self.queued >= 0, "queue count is not negative"
-        assert MAX_QUEUE >= 1, "queue limit is positive"
         await self.painter.close()
 
     async def picture(self, text: str, persona: str | None = None) -> bytes:
@@ -133,7 +112,6 @@ class Draw(commands.Cog):
         persona: str | None = None,
     ) -> discord.Message | None:
         assert 0 <= self.queued <= MAX_QUEUE, "queue count is in range"
-        assert FILENAME.endswith(".png"), "drawing is a png"
         if blocked(text):
             return (
                 await self.notice(ctx, self.rng.choice(messages.DRAW_BLOCKED), persona)
@@ -180,7 +158,6 @@ class Draw(commands.Cog):
         text: str,
         persona: str | None = None,
     ) -> discord.Message | None:
-        assert MAX_QUEUE > 0, "queue limit is positive"
         assert self.queued >= 0, "queue count is not negative"
         return await self.post(ctx, text, loud=True, persona=persona)
 
@@ -188,7 +165,6 @@ class Draw(commands.Cog):
     async def draw(
         self, ctx: commands.Context[commands.Bot], *, text: str = ""
     ) -> None:
-        assert MAX_QUEUE >= 1, "queue limit is positive"
         assert self.queued >= 0, "queue count is not negative"
         if not text.strip():
             await ui.show(ctx, ui.card(messages.DRAW_USAGE, ui.CAPY))
@@ -214,6 +190,5 @@ class Draw(commands.Cog):
         text: str,
         persona: str | None = None,
     ) -> None:
-        assert MAX_QUEUE > 0, "queue limit is positive"
         assert self.queued >= 0, "queue count is not negative"
         _ = await self.post(ctx, text, loud=False, persona=persona)

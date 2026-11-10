@@ -10,12 +10,15 @@ from friendbot.ui import Card, colour_of, show
 TOPICS: dict[str, tuple[str, ...]] = {
     "🦫 Capy": (
         "capy",
+        "ask",
         "capys",
+        "draw",
         "capyproject",
         "givecapy",
         "play",
         "wants",
         "museum",
+        "remix",
         "fortune",
     ),
     "⚖️ Court": ("court", "defend", "jury"),
@@ -98,8 +101,6 @@ def detail(command: commands.Command[Any, ..., Any]) -> str:
 
 class Help(commands.HelpCommand):
     def __init__(self) -> None:
-        assert OVERVIEW, "overview title is set"
-        assert OTHER, "other title is set"
         super().__init__(command_attrs={"help": "Show the commands, or one command."})
 
     @override
@@ -114,7 +115,6 @@ class Help(commands.HelpCommand):
         assert len(found) <= sum(len(cs) for cs in mapping.values()), (
             "found is a subset"
         )
-        assert FOOTER.startswith("-#"), "footer is small text"
         await show(ctx, help_card(found, ctx.bot.description), reply=False)
 
     @override

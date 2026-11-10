@@ -23,8 +23,6 @@ class AskClient(commands.Cog):
 
     @override
     async def cog_unload(self) -> None:
-        assert TIMEOUT_SECONDS > 0, "timeout positive"
-        assert MAX_TOKENS > 0, "tokens positive"
         if self.speech is not None:
             await self.speech.close()
         if self.session:
@@ -34,7 +32,6 @@ class AskClient(commands.Cog):
         if self.session is None:
             timeout = aiohttp.ClientTimeout(total=TIMEOUT_SECONDS)
             self.session = aiohttp.ClientSession(timeout=timeout)
-        assert TIMEOUT_SECONDS > 0, "timeout positive"
         assert self.url, "url set"
         return self.session
 

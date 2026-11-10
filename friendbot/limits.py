@@ -9,7 +9,6 @@ ALLOWED_CHANNELS: dict[int, frozenset[int]] = {
 
 def can_post(channel: object) -> bool:
     assert TEXACKERS in ALLOWED_CHANNELS, "guild table must list the home guild"
-    assert all(ALLOWED_CHANNELS.values()), "every guild must allow a channel"
     guild = getattr(channel, "guild", None)
     allowed = ALLOWED_CHANNELS.get(getattr(guild, "id", 0))
     return allowed is None or getattr(channel, "id", None) in allowed

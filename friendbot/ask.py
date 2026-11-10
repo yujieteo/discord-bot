@@ -3,7 +3,7 @@ import random
 import secrets
 import time
 from dataclasses import replace
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING
 
 import discord
 from discord.ext import commands
@@ -43,35 +43,20 @@ parent_of = ask_history.parent_of
 walk_chain = ask_history.walk_chain
 
 CAPY_ETHOS = ask_text.CAPY_ETHOS
-CODE_SPAN = ask_text.CODE_SPAN
 CONTEXT_PARTS = ask_text.CONTEXT_PARTS
-CONTEXT_PREFIX = ask_text.CONTEXT_PREFIX
-COSY = ask_text.COSY
 COSY_FUNNY = ask_text.COSY_FUNNY
 DEADPAN = ask_text.DEADPAN
-DEFAULT_LLM_URL = ask_text.DEFAULT_LLM_URL
 DISCORD_LIMIT = ask_text.DISCORD_LIMIT
 DISCORD_STYLE = ask_text.DISCORD_STYLE
-DREAM_REQUESTS = ask_text.DREAM_REQUESTS
-FUNNY = ask_text.FUNNY
-GRUMPY = ask_text.GRUMPY
 LABEL_MARK = ask_text.LABEL_MARK
 MAX_CHAIN = ask_text.MAX_CHAIN
-MAX_TOKENS = ask_text.MAX_TOKENS
 PERSONA = ask_text.PERSONA
 RECENT_TURNS = ask_text.RECENT_TURNS
-TIMEOUT_SECONDS = ask_text.TIMEOUT_SECONDS
 WAIT_EMOJI = ask_text.WAIT_EMOJI
-WORD = ask_text.WORD
 build_messages = ask_text.build_messages
 chill = ask_text.chill
 cut_reply = ask_text.cut_reply
-keep_case = ask_text.keep_case
 llm_url = ask_text.llm_url
-persona_text = ask_text.persona_text
-request_reply = ask_text.request_reply
-strip_command = ask_text.strip_command
-strip_label = ask_text.strip_label
 wants_dream = ask_text.wants_dream
 
 
@@ -103,22 +88,8 @@ class Ask(AskClient):
         ) = None
         assert not self.session, "no session yet"
 
-    @override
-    async def request(
-        self,
-        chat: list[dict[str, str]],
-        max_tokens: int = MAX_TOKENS,
-        temperature: float | None = None,
-    ) -> str:
-        assert max_tokens > 0, "max tokens positive"
-        assert len(self.url) > 0, "url present"
-        return await request_reply(
-            self.client(), self.url, chat, max_tokens, temperature
-        )
-
     @commands.command(help="Meet the five fictional capybaras and choose who answers.")
     async def capys(self, ctx: commands.Context[commands.Bot]) -> None:
-        assert RECENT_TURNS > 0, "recent turn cache is bounded"
         text = persona_choices()
         assert text, "cast has a description"
         actions = [
@@ -134,8 +105,6 @@ class Ask(AskClient):
         "Reply to keep the same capy, or address another by name to switch."
     )
     async def ask(self, ctx: commands.Context[commands.Bot], *, text: str = "") -> None:
-        assert MAX_CHAIN > 0, "chain limit positive"
-        assert len(WAIT_EMOJI) > 0, "wait emoji set"
         if not text.strip():
             _ = await self.reply_with_speech(ctx, EMPTY_REPLY)
             return
@@ -198,7 +167,6 @@ class Ask(AskClient):
         assert card.pages, "card has pages"
         message = await ctx.reply(view=card, allowed_mentions=ui.NONE)
         await self.speak(ctx, text, message, persona)
-        assert len(text) >= 0, "text measured"
         return message
 
     async def speak(
@@ -208,17 +176,13 @@ class Ask(AskClient):
         message: discord.Message,
         persona: str = DEFAULT_PERSONA,
     ) -> None:
-        assert DISCORD_LIMIT > 0, "limit positive"
-        assert MAX_TOKENS > 0, "tokens positive"
         if self.speech is not None:
             await self.speech.submit(ctx, text, message, persona_of(persona).voice)
 
     def status_text(self, ctx: commands.Context[commands.Bot]) -> str:
-        assert MAX_CHAIN > 0, "chain limit positive"
         if self.status is None or ctx.guild is None:
             return ""
         found = self.status(ctx.guild.id, ctx.author.id)
-        assert MAX_CHAIN > 0, "chain limit still positive"
         return found
 
     def previous_turn(
@@ -236,7 +200,6 @@ class Ask(AskClient):
     async def plan(
         self, ctx: commands.Context[commands.Bot], chain: list[tuple[bool, str]]
     ) -> Turn | None:
-        assert MAX_CHAIN > 0, "chain limit positive"
         assert len(chain) <= MAX_CHAIN, "chain bounded"
         parent = await parent_of(ctx.message)
         before = self.previous_turn(ctx, parent)
@@ -293,7 +256,6 @@ class Ask(AskClient):
     async def answer(
         self, ctx: commands.Context[commands.Bot]
     ) -> tuple[str, Turn | None]:
-        assert TIMEOUT_SECONDS > 0, "timeout positive"
         async with ctx.typing():
             chain = await walk_chain(ctx.message, ctx.me)
             assert len(chain) <= MAX_CHAIN, "chain bounded"

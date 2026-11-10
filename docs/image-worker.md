@@ -36,7 +36,8 @@ The plan said 512x512 would take 5 to 15 s. The test showed that was wrong:
 ## Rules
 
 - Prompt: the friend's words as typed, cut at 200 characters.
-  The bot adds the fixed style `crayon drawing` and a fixed negative prompt.
+  The bot adds the drawing style of the capybara that draws, and a fixed negative prompt.
+  Gift and dream pictures have no artist and use the style `crayon drawing`.
 - Word filter: sexual, nudity and gore words get a fixed funny refusal. They never reach the model.
   The filter changes case, simple leetspeak and spaced-out letters, then matches whole words.
   It is a word list, not a content checker. The model has no content checker.

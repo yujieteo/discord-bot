@@ -3,7 +3,12 @@ import json
 import discord
 
 from friendbot import ui
-from friendbot.ask_text import DISCORD_LIMIT, MAX_CHAIN, strip_command, strip_label
+from friendbot.ask_text import LABEL_MARK, MAX_CHAIN, strip_command, strip_label
+from friendbot.capy_messages import CHAT_MARK
+from friendbot.personas import PERSONAS
+
+MAX_FETCHED = 64
+FETCHED: dict[int, discord.Message | None] = {}
 
 
 def chain_text(current: discord.Message, author_id: int, *, is_bot: bool) -> str:
@@ -21,7 +26,6 @@ def chain_text(current: discord.Message, author_id: int, *, is_bot: bool) -> str
 async def walk_chain(
     message: discord.Message, bot_user: discord.abc.User
 ) -> list[tuple[bool, str]]:
-    assert MAX_CHAIN > 0, "chain limit positive"
     turns: list[tuple[bool, str]] = []
     current = message
     while len(turns) < MAX_CHAIN:
@@ -51,28 +55,42 @@ async def walk_chain(
 
 
 async def parent_of(message: discord.Message) -> discord.Message | None:
-    assert DISCORD_LIMIT > 0, "limit positive"
     ref = message.reference
-    assert MAX_CHAIN > 0, "chain limit positive"
     if ref is None or ref.message_id is None:
         return None
     if isinstance(ref.resolved, discord.Message):
         return ref.resolved if ref.resolved.channel.id == message.channel.id else None
+    if message.id in FETCHED:
+        return FETCHED[message.id]
     try:
-        return await message.channel.fetch_message(ref.message_id)
+        parent = await message.channel.fetch_message(ref.message_id)
     except discord.HTTPException:
-        return None
+        parent = None
+    FETCHED[message.id] = parent
+    if len(FETCHED) > MAX_FETCHED:
+        del FETCHED[next(iter(FETCHED))]
+    assert len(FETCHED) <= MAX_FETCHED, "fetched parents stay bounded"
+    return parent
+
+
+def is_chat_reply(text: str) -> bool:
+    head = text.partition("\n")[0]
+    labelled = head.startswith(LABEL_MARK) and head[len(LABEL_MARK) :].startswith(
+        tuple(persona.label for persona in PERSONAS.values())
+    )
+    found = labelled or head.startswith(CHAT_MARK)
+    assert not found or bool(head), "a chat reply has a first line"
+    return found
 
 
 async def continuation(
     message: discord.Message, user: discord.ClientUser | None
 ) -> bool:
-    assert DISCORD_LIMIT > 0, "limit positive"
     if user is None or message.author.bot or not message.content.strip():
         return False
     parent = await parent_of(message)
     if parent is None:
         return False
-    found = parent.author.id == user.id and bool(ui.text_of(parent))
+    found = parent.author.id == user.id and is_chat_reply(ui.text_of(parent))
     assert found in {True, False}, "boolean verdict"
     return found

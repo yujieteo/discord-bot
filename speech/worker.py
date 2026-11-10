@@ -216,8 +216,6 @@ def parse_request(line: str) -> tuple[str | int, str, str, float]:
 
 async def respond(worker: Worker, line: str) -> None:
     request_id: str | int | None = None
-    assert MAX_TEXT > 0, "text limit is positive"
-    assert MAX_PENDING >= 1, "pending limit is positive"
     assert MAX_SPEED > MIN_SPEED, "speed range is not empty"
     try:
         request_id, text, voice, speed = parse_request(line)

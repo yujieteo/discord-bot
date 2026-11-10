@@ -6,29 +6,22 @@ from discord.ext import commands
 from friendbot import menus, messages
 from friendbot.caprules import (
     FAINT_SECONDS,
+    MUSEUM_SIZE,
     diary_slot,
-    dream_due,
     max_hp,
     next_beg,
 )
 from friendbot.capy_context import CapyContext
 from friendbot.capy_text import dream_frames, minutes_left
 from friendbot.capy_types import (
-    BEG_MINUTES,
     DREAM_FRAME_SECONDS,
     DREAM_MUSEUM,
-    HUNGRY_HP,
-    MAX_GAME_ANSWERS,
-    MAX_GIFT,
-    MUSEUM_SIZE,
 )
 from friendbot.storage import Dream
 
 
 class CapyDreams:
     async def send_begs(self: CapyContext, now: int) -> None:
-        assert HUNGRY_HP > 0, "hungry hp must be positive"
-        assert BEG_MINUTES > 0, "beg interval must be positive"
         for guild, channel_id, beg in self.store.capy_begs():
             state = self.store.capy_state(guild, now)
             top = max_hp(state.level)
@@ -40,7 +33,6 @@ class CapyDreams:
             await self.post(channel_id, text, [menus.GIVE])
 
     async def send_diaries(self: CapyContext, now: int, local: datetime) -> None:
-        assert MUSEUM_SIZE > 0, "museum size must be positive"
         today = local.date().isoformat()
         midnight = int(
             local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
@@ -59,20 +51,12 @@ class CapyDreams:
                 await self.post(channel_id, messages.diary_entry(today, entry))
             self.store.capy_set_diary(guild, today, None)
 
-    async def send_dreams(self: CapyContext, now: int) -> None:
-        assert DREAM_MUSEUM > 0, "dream picks must be positive"
-        assert FAINT_SECONDS > 0, "faint time must be positive"
-        for guild, _, _ in self.store.capy_begs():
-            await self.dream_if_due(guild, now)
-
     async def dream_if_due(self: CapyContext, guild: int, now: int) -> None:
-        assert FAINT_SECONDS > 0, "faint time must be positive"
-        assert MUSEUM_SIZE > 0, "museum size must be positive"
         wake = self.store.capy_state(guild, now).wake
         if wake is None:
             return
         last = self.store.capy_dream(guild)
-        if not dream_due(None if last is None else (last.wake, last.at), wake, now):
+        if last is not None and last.wake == wake:
             return
         text = await self.voice.dream(
             self.dream_facts(guild, wake, now), messages.DREAM_LINES
@@ -100,7 +84,6 @@ class CapyDreams:
         guild = self.bot.get_guild(guild_id)
         member = None if guild is None else guild.get_member(user)
         name = None if member is None else member.display_name
-        assert MAX_GIFT > 0, "gift limit must be positive"
         assert member is not None or name is None, "no member means no name"
         return name
 
@@ -122,9 +105,7 @@ class CapyDreams:
     async def reply_ask_dream(
         self: CapyContext, ctx: commands.Context[commands.Bot]
     ) -> bool:
-        assert DREAM_FRAME_SECONDS > 0, "dream frame delay must be positive"
         spoke = await self.reply_dream(ctx, speak=True)
-        assert MAX_GAME_ANSWERS > 0, "a game needs answers"
         return spoke
 
     async def reply_dream(
@@ -134,8 +115,6 @@ class CapyDreams:
         speak: bool = False,
         draw: bool = False,
     ) -> bool:
-        assert DREAM_FRAME_SECONDS > 0, "dream frame delay must be positive"
-        assert MAX_GIFT > 0, "gift limit must be positive"
         reply = None if ctx.guild is None else self.dream_reply(ctx.guild.id)
         if reply is None:
             return False

@@ -10,7 +10,6 @@ from friendbot.limits import can_post
 
 BUTTON = ui_parts.BUTTON
 CAPY = ui_parts.CAPY
-COLOURS = ui_parts.COLOURS
 COURT = ui_parts.COURT
 FRIENDS = ui_parts.FRIENDS
 LABEL = ui_parts.LABEL
@@ -18,8 +17,6 @@ MIN_PAGED_COUNT = ui_parts.MIN_PAGED_COUNT
 NONE = ui_parts.NONE
 OPTION = ui_parts.OPTION
 OTHER = ui_parts.OTHER
-PAGE_ITEMS = ui_parts.PAGE_ITEMS
-PAGE_TEXT = ui_parts.PAGE_TEXT
 PRIMARY = ui_parts.PRIMARY
 ROW = ui_parts.ROW
 SECONDARY = ui_parts.SECONDARY
@@ -34,8 +31,6 @@ text_of = ui_parts.text_of
 
 
 async def run(interaction: discord.Interaction, command: str) -> None:
-    assert TIMEOUT > 0, "timeout positive"
-    assert ROW > 0, "row positive"
     source = interaction.message
     bot = interaction.client
     if not can_post(interaction.channel) or source is None:
@@ -74,13 +69,10 @@ class Form(discord.ui.Modal):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         words = " ".join(" ".join(t.value.split()) for t in self.inputs)
         assert "\n" not in words, "words on one line"
-        assert OPTION > 0, "option positive"
         await run(interaction, f"{self.command} {words}")
 
 
 async def start(interaction: discord.Interaction, action: Action) -> None:
-    assert LABEL > 0, "label positive"
-    assert len(action.fields) >= 0, "fields counted"
     if not can_post(interaction.channel):
         return
     if action.fields:
@@ -100,8 +92,6 @@ class ActionButton(discord.ui.Button["Card"]):
 
     @override
     async def callback(self, interaction: discord.Interaction) -> None:
-        assert BUTTON > 0, "button positive"
-        assert len(self.action.command) >= 0, "command measured"
         await start(interaction, self.action)
 
 
@@ -135,8 +125,6 @@ class PickMenu(discord.ui.Select["Card"]):
 
     @override
     async def callback(self, interaction: discord.Interaction) -> None:
-        assert OPTION > 0, "option positive"
-        assert len(self.choices) >= 0, "choices counted"
         await start(interaction, self.choices[int(self.values[0])])
 
 
@@ -152,8 +140,6 @@ class TopicMenu(discord.ui.Select["Card"]):
 
     @override
     async def callback(self, interaction: discord.Interaction) -> None:
-        assert OPTION > 0, "option positive"
-        assert len(self.options) >= 0, "options counted"
         if self.view is not None:
             await self.view.turn(interaction, int(self.values[0]))
 
@@ -202,7 +188,6 @@ class Card(discord.ui.LayoutView):
     def text(self) -> str:
         shown = self.pages[self.page]
         assert 0 <= self.page < len(self.pages), "page in range"
-        assert len(shown) >= 0, "text measured"
         return shown
 
     def footer(self) -> str:
@@ -267,7 +252,6 @@ class Card(discord.ui.LayoutView):
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         allowed = can_post(interaction.channel)
         assert bool(allowed) is allowed, "boolean verdict"
-        assert TIMEOUT > 0, "timeout positive"
         return allowed
 
     async def turn(self, interaction: discord.Interaction, page: int) -> None:
@@ -281,7 +265,6 @@ class Card(discord.ui.LayoutView):
 
     @override
     async def on_timeout(self) -> None:
-        assert TIMEOUT > 0, "timeout positive"
         self.closed = True
         assert self.closed, "closed set"
         self.build()

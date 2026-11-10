@@ -1,6 +1,6 @@
 # Shared desktop CPU speech worker
 
-This is the shared speech worker from part 1 of DIB-4's approved Kokoro plan.
+This is the shared speech worker for the bot's voice replies.
 Setup changes no model settings, login data, services, dotfiles or vid files.
 
 ## Install once and share the files
@@ -14,7 +14,7 @@ nix develop .#speech -c ./speech/run.sh
 
 The separate speech shell has Python 3.12, uv, curl and coreutils.
 It also has the C++ runtime that ONNX wheels need on NixOS.
-The bot's current Python setup and default check shell stay the same.
+The bot's own Python setup stays the same.
 `speech/uv.lock` pins the packages for the CPU-only runtime.
 This setup picks no GPU package or inference provider.
 
