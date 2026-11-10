@@ -68,6 +68,27 @@ class AwardStorage(Database):
         assert bool(counts) == bool(rows), "verdicts exist when rows exist"
         return counts
 
+    def add_quip_win(self, guild: int, user: int) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO quip_wins (guild_id, user_id, n) VALUES (?, ?, 1)"
+                " ON CONFLICT (guild_id, user_id) DO UPDATE SET n = n + 1",
+                (guild, user),
+            ).close()
+        assert not self.db.in_transaction, "write is committed"
+        assert self.db.total_changes > 0, "write left a change count"
+
+    def quip_top(self, guild: int, limit: int) -> list[tuple[int, int]]:
+        rows = self.db.execute(
+            "SELECT user_id, n FROM quip_wins WHERE guild_id = ?"
+            " ORDER BY n DESC, user_id LIMIT ?",
+            (guild, limit),
+        ).fetchall()
+        top = [(int(r[0]), int(r[1])) for r in rows]
+        assert len(top) <= max(limit, 0), "top stays within the limit"
+        assert all(n > 0 for _, n in top), "every listed friend has a win"
+        return top
+
     def add_ask_turn(
         self, guild: int, user: int, now: int, message_id: int, turn: Turn
     ) -> None:

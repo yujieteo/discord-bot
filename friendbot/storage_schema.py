@@ -132,6 +132,12 @@ CREATE TABLE IF NOT EXISTS capy_projects (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (guild_id, user_id, persona)
 );
+CREATE TABLE IF NOT EXISTS quip_wins (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    n INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id)
+);
 CREATE INDEX IF NOT EXISTS capy_memory_gifts
     ON capy_log (guild_id, user_id, kind, id);
 CREATE INDEX IF NOT EXISTS capy_memory_aura

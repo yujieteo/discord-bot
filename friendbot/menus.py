@@ -23,6 +23,14 @@ AURA = Action(
     ),
 )
 AURABOARD = Action("👑 Aura board", "auraboard")
+FORTUNE = Action("🔮 My fortune", "fortune")
+QUIP = Action("🎭 New quip round", "quip")
+QUIP_ANSWER = Action(
+    "✍️ Answer in secret",
+    "quip answer",
+    (Field("Your answer", "something funny", long=True),),
+    main=True,
+)
 DEFEND = Action(
     "🛡️ Defend",
     "defend",
@@ -50,6 +58,16 @@ def sue(user: int) -> Action:
     return action
 
 
+def jury(user: int) -> list[Action]:
+    actions = [
+        Action("🔨 Guilty", f"jury <@{user}> guilty"),
+        Action("🕊️ Not guilty", f"jury <@{user}> not guilty"),
+    ]
+    assert len({a.command for a in actions}) == len(actions), "votes differ"
+    assert all(a.label and not a.fields for a in actions), "votes are one click"
+    return actions
+
+
 def help_for(command: str) -> Action:
     action = Action("❔ Help", f"help {command}")
     assert not action.fields, "help has no fields"
@@ -67,6 +85,10 @@ def texts() -> list[str]:
         DEFEND,
         AURA,
         AURABOARD,
+        FORTUNE,
+        QUIP,
+        QUIP_ANSWER,
+        *jury(1),
         remix_scene(1),
         sue(1),
         help_for("x"),

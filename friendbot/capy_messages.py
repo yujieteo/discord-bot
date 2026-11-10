@@ -139,6 +139,41 @@ def riddle_loss(answer: str) -> str:
     return text
 
 
+def scramble_start(jumble: str) -> str:
+    text = f"🔤 Unscramble this word: **{jumble}**. You have 30 seconds."
+    assert text.startswith("🔤"), "scramble_start post-condition 1"
+    assert text.endswith("30 seconds."), "scramble_start post-condition 2"
+    return text
+
+
+def scramble_loss(word: str) -> str:
+    text = f"🔤 Wrong. The word is **{word}**."
+    assert text.startswith("🔤"), "scramble_loss post-condition 1"
+    assert text.endswith("."), "scramble_loss post-condition 2"
+    return text
+
+
+def rps_draw(pick: str) -> str:
+    text = f"✊ Capy also picks {pick}. A draw. Pick again."
+    assert text.startswith("✊"), "rps_draw post-condition 1"
+    assert text.endswith("again."), "rps_draw post-condition 2"
+    return text
+
+
+def rps_win(pick: str) -> str:
+    text = f"✊ Capy picks {pick}. You win. Capy asks for a rematch."
+    assert text.startswith("✊"), "rps_win post-condition 1"
+    assert text.endswith("rematch."), "rps_win post-condition 2"
+    return text
+
+
+def rps_loss(pick: str) -> str:
+    text = f"✊ Capy picks {pick}. Capy wins and stays very calm about it."
+    assert text.startswith("✊"), "rps_loss post-condition 1"
+    assert text.endswith("it."), "rps_loss post-condition 2"
+    return text
+
+
 def guess_start(high: int, tries: int) -> str:
     text = f"🔢 Capy thinks of a number from 1 to {high}. You have {tries} tries."
     assert text.startswith("🔢"), "guess_start post-condition 1"

@@ -36,10 +36,35 @@ def court_open(defendant: str, accuser: str, claim: str) -> str:
     text = (
         f"## ⚖️ Court is open\n{defendant}, answer in 10 minutes."
         f"\n**Claim by {accuser}:** {claim}"
+        "\nFriends, you are the jury. Vote with the buttons."
         "\n*capy puts on a tiny wig.* this court is free. the sentence is fictional."
     )
     assert text.startswith("## ⚖️ Court is open"), "court_open post-condition 1"
     assert text.endswith("fictional."), "court_open post-condition 2"
+    return text
+
+
+def defence_text(name: str, defence: str, seconds: int) -> str:
+    text = (
+        f"🛡️ **Defence of {name}:** {defence}"
+        f"\nJury, vote now. Capy rules in {seconds} seconds."
+    )
+    assert text.startswith("🛡️"), "defence_text post-condition 1"
+    assert text.endswith("seconds."), "defence_text post-condition 2"
+    return text
+
+
+def jury_line(guilty: int, free: int) -> str:
+    text = f"🧑‍⚖️ **Jury:** {guilty} guilty, {free} not guilty."
+    assert text.startswith("🧑‍⚖️"), "jury_line post-condition 1"
+    assert text.endswith("not guilty."), "jury_line post-condition 2"
+    return text
+
+
+def jury_vote(name: str, *, guilty: bool, line: str) -> str:
+    text = f"🔨 {name} votes **{'GUILTY' if guilty else 'NOT GUILTY'}**.\n{line}"
+    assert text.startswith("🔨"), "jury_vote post-condition 1"
+    assert text.endswith(line), "jury_vote post-condition 2"
     return text
 
 
