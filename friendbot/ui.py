@@ -8,6 +8,7 @@ from discord.ext import commands
 from friendbot import ui_parts
 from friendbot.limits import can_post
 
+ART = ui_parts.ART
 BUTTON = ui_parts.BUTTON
 CAPY = ui_parts.CAPY
 COURT = ui_parts.COURT
@@ -320,10 +321,17 @@ def frames(
     return built
 
 
-async def show(ctx: commands.Context[Any], view: Card, *, reply: bool = True) -> None:
+async def show(
+    ctx: commands.Context[Any],
+    view: Card,
+    *,
+    reply: bool = True,
+    file: discord.File | None = None,
+) -> None:
     assert view.pages, "view has pages"
     assert 0 <= view.page < len(view.pages), "page in range"
-    if reply:
-        view.message = await ctx.reply(view=view, allowed_mentions=NONE)
+    post = ctx.reply if reply else ctx.send
+    if file is None:
+        view.message = await post(view=view, allowed_mentions=NONE)
     else:
-        view.message = await ctx.send(view=view, allowed_mentions=NONE)
+        view.message = await post(view=view, file=file, allowed_mentions=NONE)
