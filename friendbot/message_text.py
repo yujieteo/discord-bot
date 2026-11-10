@@ -13,6 +13,21 @@ NO_DEFENDER_CASE = "⚖️ You have no case that waits for a defence."
 NO_DEFENCE = "The defendant gave no defence."
 
 
+NO_JURY_CASE = "⚖️ This friend has no open case in this channel."
+
+
+JURY_USAGE = "⚖️ Vote with `?jury @friend guilty` or `?jury @friend not guilty`."
+
+
+JURY_PARTY = "⚖️ The accuser and the defendant cannot sit on the jury."
+
+
+JURY_VOTED = "⚖️ You voted already. The jury does not flip."
+
+
+JURY_OVERRULED = "Capy overrules the jury."
+
+
 ASLEEP_JUDGE = "💤 The judge is asleep. The court dismisses the case."
 
 
@@ -93,6 +108,33 @@ GUESS_WIN = "🔢 Correct! Capy cheers. Splish!"
 
 
 TOO_SLOW = "⏰ Too slow. Capy falls asleep."
+
+
+SCRAMBLE_WIN = "🔤 Correct! Capy claps very slowly."
+
+
+SCRAMBLE_WORDS = (
+    "capybara",
+    "watermelon",
+    "pumpkin",
+    "lettuce",
+    "blanket",
+    "hammock",
+    "teapot",
+    "cucumber",
+    "pancake",
+    "slipper",
+    "puddle",
+    "orange",
+)
+
+
+RPS_START = (
+    "✊ Rock, paper, scissors! Type `rock`, `paper` or `scissors` in 15 seconds."
+)
+
+
+RPS_UNKNOWN = "✊ That is not rock, paper or scissors. Capy wins by default."
 
 
 RIDDLES = (
@@ -259,7 +301,7 @@ ABOUT_HEAD = (
 )
 
 
-BOT_DESCRIPTION = "Capyslop. Gifts, games and free comedy court."
+BOT_DESCRIPTION = "Capyslop. Gifts, games, quips and free comedy court."
 
 
 DRAW_USAGE = "🖍️ Tell capy what to draw: `?draw a capybara on a motorbike`."

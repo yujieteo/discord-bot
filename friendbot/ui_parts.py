@@ -21,6 +21,8 @@ COLOURS = {
     "Capy": CAPY,
     "Ask": CAPY,
     "Court": COURT,
+    "Fortune": CAPY,
+    "Quips": FRIENDS,
     "Aura": FRIENDS,
     "Awards": FRIENDS,
     "Profiles": FRIENDS,

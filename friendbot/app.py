@@ -14,11 +14,13 @@ from friendbot.aura import Aura
 from friendbot.awards import Awards
 from friendbot.capy import Capy
 from friendbot.court import Court
+from friendbot.fortune import Fortune
 from friendbot.help import Help
 from friendbot.imagegen import Draw
 from friendbot.kokoro import Kokoro
 from friendbot.limits import can_post
 from friendbot.profiles import Profiles
+from friendbot.quips import Quips
 from friendbot.speech import Speech
 from friendbot.storage import Store
 
@@ -86,6 +88,8 @@ class FriendBot(commands.Bot):
         await self.add_cog(Aura(self.store, rng, ask))
         await self.add_cog(Profiles(self.store))
         await self.add_cog(Court(self.store, rng, ask))
+        await self.add_cog(Quips(self.store, rng, ask))
+        await self.add_cog(Fortune())
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
         ask.dream = capy.reply_ask_dream

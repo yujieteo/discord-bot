@@ -12,3 +12,13 @@ def verdict_news(name: str, verdict: str, claim: str) -> str:
     assert text.startswith("The court"), "verdict news starts with the court"
     assert text.endswith('".'), "verdict news ends with the quoted claim"
     return text
+
+
+def quip_news(name: str, prompt: str, answer: str) -> str:
+    text = (
+        f'{name} won the quip game. The prompt was "{prompt}". '
+        f'The answer was "{answer}".'
+    )
+    assert text.startswith(name), "quip news starts with the winner"
+    assert text.endswith('".'), "quip news ends with the quoted answer"
+    return text
