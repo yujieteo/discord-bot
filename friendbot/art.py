@@ -90,7 +90,7 @@ class Art(commands.Cog):
     async def art(
         self, ctx: commands.Context[commands.Bot], *, words: str = ""
     ) -> None:
-        chosen, rest = split_style(text.clean_words(words))
+        chosen, rest = split_style(words)
         rest = rest or text.title(self.rng)
         style = chosen or style_for(rest)
         others = [name for name in STYLES if name != style]
@@ -150,10 +150,9 @@ class Art(commands.Cog):
     async def maze(
         self, ctx: commands.Context[commands.Bot], *, words: str = ""
     ) -> None:
-        cleaned = text.clean_words(words)
-        head, _, rest = cleaned.partition(" ")
-        solved = head == text.SOLVED
-        title = (rest.strip() if solved else cleaned) or text.title(self.rng)
+        prefix, title = text.split_words(words, (text.SOLVED,))
+        solved = prefix is not None
+        title = title or text.title(self.rng)
         actions = [menus.MAZE] if solved else [menus.maze_way(title), menus.MAZE]
         assert title, "the maze has a title"
         frame = Frame(
