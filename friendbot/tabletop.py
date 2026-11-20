@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import random
 import time
@@ -223,23 +224,33 @@ class Tabletop(commands.Cog):
         card = await ctx.send(view=self.word_card(word))
         winner = ""
 
-        def check(message: discord.Message) -> bool:
-            here = message.channel.id == ctx.channel.id and not message.author.bot
-            return here and is_guess(message.content, len(word.secret))
+        guesses: asyncio.Queue[discord.Message] = asyncio.Queue(maxsize=MAX_GUESSES)
 
-        for _ in range(MAX_GUESSES):
-            try:
-                guess = await ctx.bot.wait_for(
-                    "message", check=check, timeout=NIBBLE_SECONDS
-                )
-            except TimeoutError:
-                break
-            word.take(guess.content.strip().lower())
-            with contextlib.suppress(discord.HTTPException):
-                _ = await card.edit(view=self.word_card(word), allowed_mentions=ui.NONE)
-            if word.done:
-                winner = name_of(guess.author)
-                break
+        async def collect(message: discord.Message) -> None:
+            here = message.guild == ctx.guild and message.channel.id == ctx.channel.id
+            if (
+                here
+                and not message.author.bot
+                and is_guess(message.content, len(word.secret))
+            ):
+                with contextlib.suppress(asyncio.QueueFull):
+                    guesses.put_nowait(message)
+
+        ctx.bot.add_listener(collect, "on_message")
+        try:
+            for _ in range(MAX_GUESSES):
+                try:
+                    guess = await asyncio.wait_for(guesses.get(), timeout=NIBBLE_SECONDS)
+                except TimeoutError:
+                    break
+                word.take(guess.content.strip().lower())
+                with contextlib.suppress(discord.HTTPException):
+                    _ = await card.edit(view=self.word_card(word), allowed_mentions=ui.NONE)
+                if word.done:
+                    winner = name_of(guess.author)
+                    break
+        finally:
+            ctx.bot.remove_listener(collect, "on_message")
         solved = set(word.secret) <= word.found
         end = (
             text.nibble_win(winner, word.secret, word.left)
