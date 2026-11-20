@@ -131,8 +131,9 @@ def splash_early(loser: str, winner: str) -> str:
     return text
 
 
-def splash_win(winner: str, loser: str, seconds: float) -> str:
-    text = f"🏆 **{winner} splashes first** in {seconds:.2f} s. {loser} is still dry."
+def splash_win(winner: str, loser: str, seconds: float | None) -> str:
+    elapsed = "" if seconds is None else f" in {seconds:.2f} s"
+    text = f"🏆 **{winner} splashes first**{elapsed}. {loser} is still dry."
     assert text.startswith("🏆"), "splash_win starts with its mark"
     assert text.endswith("dry."), "splash_win ends with the loser"
     return text

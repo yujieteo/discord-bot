@@ -58,6 +58,7 @@ class Race:
     names: dict[int, str]
     ready: asyncio.Future[bool]
     hit: asyncio.Future[int]
+    hit_at: float | None = None
 
     def other(self, user: int) -> int:
         assert user in self.players, "only a racer has a rival"
@@ -238,6 +239,7 @@ class Party(commands.Cog):
             if user == race.players[1] and not race.ready.done():
                 race.ready.set_result(True)
         elif race.ready.done() and not race.hit.done():
+            race.hit_at = time.monotonic()
             race.hit.set_result(user)
 
     async def first_hit(self, race: Race, seconds: float) -> int | None:
@@ -272,14 +274,16 @@ class Party(commands.Cog):
         assert not race.hit.done(), "no hit before the signal"
         now = ui.card(text.SPLASH_NOW, ui.FRIENDS, actions=[menus.SPLASH_HIT])
         await ui.show(ctx, now, reply=False)
-        start = time.monotonic()
+        # Discord can show the signal before the send returns. Keep that winner,
+        # but do not claim an elapsed time when the local start is not known.
+        start = None if race.hit.done() else time.monotonic()
         winner = await self.first_hit(race, HIT_SECONDS)
-        seconds = time.monotonic() - start
         await close(now)
         if winner is None:
             await self.say(ctx, text.SPLASH_SLEEP)
             return
         loser = race.other(winner)
+        seconds = race.hit_at - start if race.hit_at is not None and start is not None else None
         body = text.splash_win(race.names[winner], race.names[loser], seconds)
         await self.end_race(ctx, race, winner, body)
 
