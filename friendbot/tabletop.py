@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import random
 import time
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 
 import discord
@@ -96,6 +97,24 @@ def is_guess(raw: str, size: int) -> bool:
     letters = word.isascii() and word.isalpha()
     assert size > 0, "the word has letters"
     return letters and len(word) in {1, size}
+
+
+def guess_listener(
+    ctx: commands.Context[commands.Bot],
+    word: Word,
+    guesses: asyncio.Queue[discord.Message],
+) -> Callable[[discord.Message], Coroutine[None, None, None]]:
+    async def collect(message: discord.Message) -> None:
+        here = message.guild == ctx.guild and message.channel.id == ctx.channel.id
+        if (
+            here
+            and not message.author.bot
+            and is_guess(message.content, len(word.secret))
+        ):
+            with contextlib.suppress(asyncio.QueueFull):
+                guesses.put_nowait(message)
+
+    return collect
 
 
 class Tabletop(commands.Cog):
@@ -223,29 +242,22 @@ class Tabletop(commands.Cog):
         word = Word(self.rng.choice(pool))
         card = await ctx.send(view=self.word_card(word))
         winner = ""
-
         guesses: asyncio.Queue[discord.Message] = asyncio.Queue(maxsize=MAX_GUESSES)
-
-        async def collect(message: discord.Message) -> None:
-            here = message.guild == ctx.guild and message.channel.id == ctx.channel.id
-            if (
-                here
-                and not message.author.bot
-                and is_guess(message.content, len(word.secret))
-            ):
-                with contextlib.suppress(asyncio.QueueFull):
-                    guesses.put_nowait(message)
-
+        collect = guess_listener(ctx, word, guesses)
         ctx.bot.add_listener(collect, "on_message")
         try:
             for _ in range(MAX_GUESSES):
                 try:
-                    guess = await asyncio.wait_for(guesses.get(), timeout=NIBBLE_SECONDS)
+                    guess = await asyncio.wait_for(
+                        guesses.get(), timeout=NIBBLE_SECONDS
+                    )
                 except TimeoutError:
                     break
                 word.take(guess.content.strip().lower())
                 with contextlib.suppress(discord.HTTPException):
-                    _ = await card.edit(view=self.word_card(word), allowed_mentions=ui.NONE)
+                    _ = await card.edit(
+                        view=self.word_card(word), allowed_mentions=ui.NONE
+                    )
                 if word.done:
                     winner = name_of(guess.author)
                     break
