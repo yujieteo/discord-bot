@@ -274,8 +274,6 @@ class Party(commands.Cog):
         assert not race.hit.done(), "no hit before the signal"
         now = ui.card(text.SPLASH_NOW, ui.FRIENDS, actions=[menus.SPLASH_HIT])
         await ui.show(ctx, now, reply=False)
-        # Discord can show the signal before the send returns. Keep that winner,
-        # but do not claim an elapsed time when the local start is not known.
         start = None if race.hit.done() else time.monotonic()
         winner = await self.first_hit(race, HIT_SECONDS)
         await close(now)
@@ -283,7 +281,11 @@ class Party(commands.Cog):
             await self.say(ctx, text.SPLASH_SLEEP)
             return
         loser = race.other(winner)
-        seconds = race.hit_at - start if race.hit_at is not None and start is not None else None
+        seconds = (
+            race.hit_at - start
+            if race.hit_at is not None and start is not None
+            else None
+        )
         body = text.splash_win(race.names[winner], race.names[loser], seconds)
         await self.end_race(ctx, race, winner, body)
 
