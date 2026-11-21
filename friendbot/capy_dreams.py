@@ -105,8 +105,7 @@ class CapyDreams:
     async def reply_ask_dream(
         self: CapyContext, ctx: commands.Context[commands.Bot]
     ) -> bool:
-        spoke = await self.reply_dream(ctx, speak=True)
-        return spoke
+        return await self.reply_dream(ctx, speak=True)
 
     async def reply_dream(
         self: CapyContext,

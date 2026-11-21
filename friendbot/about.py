@@ -31,8 +31,7 @@ def git_version() -> str:
 
 
 def uptime_seconds() -> float:
-    elapsed = time.monotonic() - START
-    return elapsed
+    return time.monotonic() - START
 
 
 def uptime_text(seconds: float) -> str:
@@ -65,13 +64,11 @@ def python_version() -> str:
 
 
 def os_name() -> str:
-    name = platform.freedesktop_os_release()["PRETTY_NAME"]
-    return name
+    return platform.freedesktop_os_release()["PRETTY_NAME"]
 
 
 def kernel() -> str:
-    text = platform.platform()
-    return text
+    return platform.platform()
 
 
 def model_id(data: dict[str, list[dict[str, str]]]) -> str:
