@@ -219,6 +219,21 @@ def build_messages(
     return messages
 
 
+def reply_payload(
+    messages: list[dict[str, str]],
+    max_tokens: int,
+    temperature: float | None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "stream": False,
+    }
+    if temperature is not None:
+        payload["temperature"] = temperature
+    return payload
+
+
 async def request_reply(
     session: aiohttp.ClientSession,
     url: str,
@@ -228,13 +243,7 @@ async def request_reply(
 ) -> str:
     assert max_tokens > 0, "max tokens positive"
     assert len(url) > 0, "url present"
-    payload: dict[str, Any] = {
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "stream": False,
-    }
-    if temperature is not None:
-        payload["temperature"] = temperature
+    payload = reply_payload(messages, max_tokens, temperature)
     try:
         async with session.post(f"{url}/v1/chat/completions", json=payload) as resp:
             if resp.status != HTTPStatus.OK:
