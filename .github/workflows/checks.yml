@@ -1,0 +1,121 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# The job only reads the code, so the token gets read access and nothing more.
+permissions:
+  contents: read
+
+# A new push to a pull request makes the older run useless, so that run is cancelled.
+# Runs on main are never cancelled, so every commit on main gets a full result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The repository keeps no lint settings or check scripts since commit 5c07192.
+  # The code still follows the rules that were in the commit before it, so the job reads them from there.
+  # The job writes them into its own workspace only and never commits them.
+  RULES_COMMIT: f42d8598155528be8300c1294c15d0ecb27bbf3e
+
+jobs:
+  checks:
+    # The runner is a self-hosted machine on the owner's NixOS desktop.
+    # It has nix, git, bash and coreutils, so every other tool comes from the repository's flake.
+    runs-on: [self-hosted, desktop]
+    # The first run downloads the dev shell and the tools, which can take some minutes.
+    timeout-minutes: 30
+    steps:
+      - name: Check out the code
+        # actions/checkout v7.0.1, pinned by its commit so that the tag cannot move under us.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # The full history is needed to read the lint settings from the old commit.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare the workspace
+        run: |
+          # Each job runs as a new system user with no home folder, so the job makes one in its temporary folder.
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/rules"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+          # Python writes its byte code to the temporary folder, so the checkout stays clean.
+          echo "PYTHONPYCACHEPREFIX=$RUNNER_TEMP/pycache" >> "$GITHUB_ENV"
+          git show "$RULES_COMMIT:pyproject.toml" > pyproject.toml
+          git show "$RULES_COMMIT:scripts/no_comments.py" > "$RUNNER_TEMP/rules/no_comments.py"
+          git show "$RULES_COMMIT:scripts/blueprint_python.py" > "$RUNNER_TEMP/rules/function_sizes.py"
+          git ls-files '*.py' > "$RUNNER_TEMP/python-files"
+          HOME="$RUNNER_TEMP/home" nix develop --command python --version
+
+      # Each check runs even when an earlier check fails, so one run shows every problem.
+      - name: Byte-compile the Python files
+        if: ${{ !cancelled() }}
+        run: |
+          mapfile -t files < "$RUNNER_TEMP/python-files"
+          nix develop --command python -m compileall -q "${files[@]}"
+
+      - name: Lint with ruff
+        if: ${{ !cancelled() }}
+        run: |
+          mapfile -t files < "$RUNNER_TEMP/python-files"
+          nix shell --inputs-from . nixpkgs#ruff --command ruff check --no-cache "${files[@]}"
+
+      - name: Check the formatting with ruff
+        if: ${{ !cancelled() }}
+        run: |
+          mapfile -t files < "$RUNNER_TEMP/python-files"
+          nix shell --inputs-from . nixpkgs#ruff --command ruff format --check --no-cache "${files[@]}"
+
+      - name: Check the types with basedpyright
+        if: ${{ !cancelled() }}
+        run: |
+          mapfile -t files < "$RUNNER_TEMP/python-files"
+          # basedpyright must use the dev shell's Python, because that Python has discord.py and psutil.
+          python_path="$(nix develop --command bash -c 'command -v python')"
+          nix shell --inputs-from . nixpkgs#basedpyright --command basedpyright --pythonpath "$python_path" "${files[@]}"
+
+      - name: Check that the code has no comments
+        if: ${{ !cancelled() }}
+        run: |
+          mapfile -t files < "$RUNNER_TEMP/python-files"
+          nix develop --command python -I "$RUNNER_TEMP/rules/no_comments.py" "${files[@]}"
+
+      - name: Check that each function has at most 35 lines
+        if: ${{ !cancelled() }}
+        run: |
+          mapfile -t files < "$RUNNER_TEMP/python-files"
+          nix develop --command python -I "$RUNNER_TEMP/rules/function_sizes.py" "${files[@]}"
+
+      - name: Check that each file has at most 350 lines
+        if: ${{ !cancelled() }}
+        run: |
+          mapfile -t files < "$RUNNER_TEMP/python-files"
+          failed=0
+          for file in "${files[@]}"; do
+            lines="$(wc -l < "$file")"
+            if (( lines > 350 )); then
+              echo "$file has $lines lines, limit 350"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      # The repository has no tests since commit 5c07192, so there is no test step.
+
+      - name: Build the bot against a scratch database
+        if: ${{ !cancelled() }}
+        env:
+          # The bot must never touch the live database, so it gets a new file in the temporary folder.
+          DISCORD_BOT_DB: ${{ runner.temp }}/preflight/bot.db
+        run: |
+          # build_bot makes the bot and its database but does not log in, so it needs no token and no network.
+          mkdir -p "$RUNNER_TEMP/preflight"
+          nix develop --command python -c 'from friendbot.app import build_bot; build_bot()'
