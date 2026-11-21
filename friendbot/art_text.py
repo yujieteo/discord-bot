@@ -1,5 +1,5 @@
 import random
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from friendbot.canvas import Dice
 
@@ -118,12 +118,19 @@ MOONS = (
 )
 
 
-def clean_words(raw: str) -> str:
+def split_words(raw: str, prefixes: Collection[str]) -> tuple[str | None, str]:
     kept = "".join(c for c in raw.casefold() if c.isalnum() or c in PLAIN)
-    words = " ".join(kept.split())[:MAX_WORDS].strip()
+    words = " ".join(kept.split())
+    head, _, rest = words.partition(" ")
+    prefix = head if head in prefixes else None
+    words = (rest if prefix is not None else words)[:MAX_WORDS].strip()
     assert len(words) <= MAX_WORDS, "words stay short"
     assert "@" not in words, "words cannot mention"
-    return words
+    return prefix, words
+
+
+def clean_words(raw: str) -> str:
+    return split_words(raw, ())[1]
 
 
 def clean_name(raw: str) -> str:

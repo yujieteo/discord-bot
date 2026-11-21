@@ -3,6 +3,7 @@ from collections.abc import Callable
 from friendbot.art_palettes import Palette, pick_palette
 from friendbot.art_scenes import flow, hills, orbit, sprout
 from friendbot.art_styles import bloom, quilt, ripples, stacks, weave
+from friendbot.art_text import split_words
 from friendbot.canvas import Canvas, Dice
 
 SIZE = 800
@@ -22,11 +23,7 @@ STYLES: dict[str, Style] = {
 
 
 def split_style(words: str) -> tuple[str | None, str]:
-    head, _, rest = words.partition(" ")
-    if head in STYLES:
-        return head, rest.strip()
-    assert head not in STYLES, "the first word is not a style"
-    return None, words
+    return split_words(words, STYLES)
 
 
 def style_for(words: str) -> str:
