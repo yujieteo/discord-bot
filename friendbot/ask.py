@@ -182,8 +182,7 @@ class Ask(AskClient):
     def status_text(self, ctx: commands.Context[commands.Bot]) -> str:
         if self.status is None or ctx.guild is None:
             return ""
-        found = self.status(ctx.guild.id, ctx.author.id)
-        return found
+        return self.status(ctx.guild.id, ctx.author.id)
 
     def previous_turn(
         self, ctx: commands.Context[commands.Bot], parent: discord.Message | None
