@@ -175,3 +175,15 @@ class SplashTimingTest(unittest.IsolatedAsyncioTestCase):
         assert room.game.signals == 0
         lose = "💦 Ada jumps too early and slips. **Ben wins.**"
         assert room.game.ended == [(2, lose)]
+
+    async def test_hit_after_no_show_is_ignored(self) -> None:
+        room = new_room()
+        loop = asyncio.get_running_loop()
+        room.race.ready = loop.create_future()
+        assert room.race.phase is party.SplashPhase.READYING
+        with patch.object(party, "READY_SECONDS", 0.001):
+            await room.game.run_race(room.ctx, room.race)
+        assert room.race.phase is party.SplashPhase.NO_SHOW
+        await room.game.take_splash(room.ctx, "hit")
+        assert not room.race.hit.done()
+        assert room.game.ended == []

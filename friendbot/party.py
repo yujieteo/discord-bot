@@ -12,9 +12,10 @@ from friendbot import menus, messages, ui
 from friendbot import party_text as text
 from friendbot.ask import Ask
 from friendbot.frames import Sleep
+from friendbot.phases import SplashPhase, splash_phase
 from friendbot.quip_judge import clean_answer
-from friendbot.quips import close
 from friendbot.storage import Store
+from friendbot.ui import close
 from friendbot.voice import FACTS_ARE_DATA, Voice
 
 log = logging.getLogger(__name__)
@@ -59,6 +60,10 @@ class Race:
     ready: asyncio.Future[bool]
     hit: asyncio.Future[int]
     hit_at: float | None = None
+
+    @property
+    def phase(self) -> SplashPhase:
+        return splash_phase(self.ready, self.hit)
 
     def other(self, user: int) -> int:
         assert user in self.players, "only a racer has a rival"
@@ -236,9 +241,9 @@ class Party(commands.Cog):
         if race is None or user not in race.players:
             await self.say(ctx, text.SPLASH_NONE)
         elif word == "ready":
-            if user == race.players[1] and not race.ready.done():
+            if user == race.players[1] and race.phase is SplashPhase.READYING:
                 race.ready.set_result(True)
-        elif race.ready.done() and not race.hit.done():
+        elif race.phase is SplashPhase.RACING:
             race.hit_at = time.monotonic()
             race.hit.set_result(user)
 
