@@ -12,7 +12,9 @@ from friendbot import menus, messages, ui
 from friendbot.ask import CAPY_ETHOS, COSY_FUNNY, DISCORD_STYLE, Ask, LlmError, chill
 from friendbot.frames import Sleep
 from friendbot.news import verdict_news
+from friendbot.phases import CasePhase, case_phase
 from friendbot.storage import Store
+from friendbot.ui import close
 
 log = logging.getLogger(__name__)
 
@@ -74,6 +76,10 @@ class Case:
     accuser: int
     votes: dict[int, bool] = field(default_factory=dict)
     closed: bool = False
+
+    @property
+    def phase(self) -> CasePhase:
+        return case_phase(self.defence, closed=self.closed)
 
     def tally(self) -> tuple[int, int]:
         guilty = sum(self.votes.values())
@@ -230,23 +236,7 @@ class Court(commands.Cog):
         claim: str,
         case: Case,
     ) -> None:
-        text = messages.court_open(
-            defendant.display_name,
-            ctx.author.display_name,
-            claim,
-            DEFENCE_SECONDS // 60,
-        )
-        votes = menus.jury(defendant.id)
-        opening = ui.card(text, ui.COURT, actions=[menus.DEFEND, *votes])
-        await ui.show(ctx, opening, reply=False)
-        try:
-            defence = await asyncio.wait_for(case.defence, DEFENCE_SECONDS)
-        except TimeoutError:
-            defence = messages.NO_DEFENCE
-        else:
-            heard = messages.defence_text(defendant.display_name, defence, JURY_SECONDS)
-            await ui.show(ctx, ui.card(heard, ui.COURT, actions=votes), reply=False)
-            await self.sleep(JURY_SECONDS)
+        defence = await self.hear(ctx, defendant, claim, case)
         case.closed = True
         async with ctx.typing():
             judgement = await self.judge(claim, defence, case.tally())
@@ -257,6 +247,35 @@ class Court(commands.Cog):
         _ = await ctx.send(view=ui.card(ruling, ui.COURT))
         news = verdict_news(defendant.display_name, judgement.verdict, claim)
         self.store.add_news(defendant.guild.id, int(time.time()), news)
+
+    async def hear(
+        self,
+        ctx: commands.Context[commands.Bot],
+        defendant: discord.Member,
+        claim: str,
+        case: Case,
+    ) -> str:
+        assert case.phase is CasePhase.DEFENCE, "a new case waits for a defence"
+        name = defendant.display_name
+        text = messages.court_open(
+            name, ctx.author.display_name, claim, DEFENCE_SECONDS // 60
+        )
+        votes = menus.jury(defendant.id)
+        opening = ui.card(text, ui.COURT, actions=[menus.DEFEND, *votes])
+        opening.timeout = DEFENCE_SECONDS
+        await ui.show(ctx, opening, reply=False)
+        try:
+            defence = await asyncio.wait_for(case.defence, DEFENCE_SECONDS)
+        except TimeoutError:
+            return messages.NO_DEFENCE
+        finally:
+            await close(opening)
+        heard = messages.defence_text(name, defence, JURY_SECONDS)
+        jury = ui.card(heard, ui.COURT, actions=votes)
+        await ui.show(ctx, jury, reply=False)
+        await self.sleep(JURY_SECONDS)
+        await close(jury)
+        return defence
 
     def announce(
         self,
@@ -284,7 +303,7 @@ class Court(commands.Cog):
         self, ctx: commands.Context[commands.Bot], *, defence: str = ""
     ) -> None:
         case = self.cases.get(ctx.author.id)
-        if case is None or case.defence.done():
+        if case is None or case.phase is not CasePhase.DEFENCE:
             _ = await ctx.send(view=ui.card(messages.NO_DEFENDER_CASE, ui.COURT))
             return
         if not is_one_sentence(defence):
@@ -311,7 +330,7 @@ class Court(commands.Cog):
         here = getattr(None if case is None else case.channel, "id", None)
         voter = ctx.author.id
         problem = ""
-        if case is None or case.closed or here != ctx.channel.id:
+        if case is None or case.phase is CasePhase.CLOSED or here != ctx.channel.id:
             problem = messages.NO_JURY_CASE
         elif choice is None:
             problem = messages.JURY_USAGE

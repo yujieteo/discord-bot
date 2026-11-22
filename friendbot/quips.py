@@ -11,8 +11,10 @@ from friendbot import quip_text as text
 from friendbot.ask import Ask
 from friendbot.frames import Sleep
 from friendbot.news import quip_news
+from friendbot.phases import QuipPhase
 from friendbot.quip_judge import MAX_ANSWER, Judge, clean_answer
 from friendbot.storage import Store
+from friendbot.ui import close
 from friendbot.voice import FACTS_ARE_DATA, Voice
 
 log = logging.getLogger(__name__)
@@ -22,9 +24,6 @@ VOTE_SECONDS = 45
 MAX_ANSWERS = 10
 BOARD_SIZE = 5
 CAPY = 0
-ANSWERS = "answers"
-VOTES = "votes"
-DONE = "done"
 LINE_PROMPT = (
     'Friends played a party game. The prompt was "{prompt}". '
     'The winning answer was "{answer}". '
@@ -40,7 +39,7 @@ class Round:
     names: dict[int, str] = field(default_factory=dict)
     order: list[int] = field(default_factory=list)
     votes: dict[int, int] = field(default_factory=dict)
-    phase: str = ANSWERS
+    phase: QuipPhase = QuipPhase.ANSWERS
     hurry: asyncio.Event = field(default_factory=asyncio.Event)
 
 
@@ -173,7 +172,7 @@ class Quips(commands.Cog):
         try:
             await self.play(ctx, game)
         finally:
-            game.phase = DONE
+            game.phase = QuipPhase.DONE
             del self.rounds[channel]
 
     async def wait(self, game: Round, seconds: float) -> None:
@@ -187,7 +186,7 @@ class Quips(commands.Cog):
             _ = early.cancel()
 
     async def play(self, ctx: commands.Context[commands.Bot], game: Round) -> None:
-        assert game.phase == ANSWERS, "round is open"
+        assert game.phase == QuipPhase.ANSWERS, "round is open"
         opening = ui.card(
             text.quip_open(game.prompt, ANSWER_SECONDS),
             ui.FRIENDS,
@@ -195,17 +194,17 @@ class Quips(commands.Cog):
         )
         await ui.show(ctx, opening, reply=False)
         await self.wait(game, ANSWER_SECONDS)
-        game.phase = VOTES if len(game.answers) > 1 else DONE
+        game.phase = QuipPhase.VOTES if len(game.answers) > 1 else QuipPhase.DONE
         await close(opening)
         if not game.answers:
             await self.say(ctx, text.QUIP_EMPTY, (menus.QUIP,))
             return
-        if game.phase == DONE:
+        if game.phase == QuipPhase.DONE:
             async with ctx.typing():
                 await self.add_rival(game)
         game.order = list(game.answers)
         self.rng.shuffle(game.order)
-        if game.phase == VOTES:
+        if game.phase == QuipPhase.VOTES:
             await self.vote(ctx, game)
         await self.finish(ctx, game)
 
@@ -221,12 +220,12 @@ class Quips(commands.Cog):
         assert rival.casefold() not in taken, "capy gives its own answer"
 
     async def vote(self, ctx: commands.Context[commands.Bot], game: Round) -> None:
-        assert game.phase == VOTES, "the ballot is open"
+        assert game.phase == QuipPhase.VOTES, "the ballot is open"
         assert not game.votes, "no vote before the ballot"
         votes = ballot(game)
         await ui.show(ctx, votes, reply=False)
         await self.sleep(VOTE_SECONDS)
-        game.phase = DONE
+        game.phase = QuipPhase.DONE
         await close(votes)
 
     async def decide(self, game: Round, tied: list[int]) -> tuple[int, str]:
@@ -246,7 +245,7 @@ class Quips(commands.Cog):
         self.store.add_news(guild, int(time.time()), news)
 
     async def finish(self, ctx: commands.Context[commands.Bot], game: Round) -> None:
-        assert game.phase == DONE, "votes are closed"
+        assert game.phase == QuipPhase.DONE, "votes are closed"
         ranked = ranking(game)
         tied = leaders(ranked)
         if ctx.guild is None:
@@ -270,7 +269,7 @@ class Quips(commands.Cog):
         user = ctx.author.id
         assert len(answer) <= MAX_ANSWER, "answer stays short"
         problem = ""
-        if game is None or game.phase != ANSWERS:
+        if game is None or game.phase != QuipPhase.ANSWERS:
             problem = text.QUIP_NONE
         elif not answer:
             problem = text.QUIP_USAGE
@@ -289,7 +288,7 @@ class Quips(commands.Cog):
 
     async def take_go(self, ctx: commands.Context[commands.Bot]) -> None:
         game = self.rounds.get(ctx.channel.id)
-        if game is None or game.phase != ANSWERS:
+        if game is None or game.phase != QuipPhase.ANSWERS:
             await self.say(ctx, text.QUIP_NONE)
             return
         if ctx.author.id not in game.answers:
@@ -302,7 +301,7 @@ class Quips(commands.Cog):
         game = self.rounds.get(ctx.channel.id)
         voter = ctx.author.id
         assert voter > 0, "member ids are positive"
-        if game is None or game.phase != VOTES or not game.order:
+        if game is None or game.phase != QuipPhase.VOTES or not game.order:
             await self.say(ctx, text.QUIP_NO_VOTE)
             return
         choice = parse_choice(raw, len(game.order))
@@ -320,9 +319,3 @@ class Quips(commands.Cog):
         name = clean_answer(ctx.author.display_name) or "a friend"
         assert game.votes[voter] != voter, "no vote for the own answer"
         await self.say(ctx, text.quip_voted(name, len(game.votes)))
-
-
-async def close(view: ui.Card) -> None:
-    assert view.pages, "view has pages"
-    view.stop()
-    await view.on_timeout()

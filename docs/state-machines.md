@@ -1,0 +1,80 @@
+# State machines
+
+Many parts of the bot move through fixed steps, such as "take answers, then take votes, then show the result".
+Most of these steps are not written down as a type. This page lists every one, so you can find where each step is kept and what may change it.
+
+The code has no comments, so this page and the tests are the place for these notes.
+If you add a step or change how one is kept, update this page in the same change.
+
+## Rules for game rounds
+
+A game round with only two steps, open and closed, may keep them in a flag such as `open`.
+A game round with more steps keeps them in one of two ways:
+
+- The round object holds a `phase` field of an enum type from `friendbot/phases.py`.
+- The round object has a read-only `phase` property that reads the fields the round already has. Use this when the steps are already kept in futures or flags, so that no second copy can go out of step.
+
+Every command that changes a round checks `phase` first and does nothing, or replies with the usual "no round" text, when the round is in a different step.
+
+Each card that has buttons for one step must be closed when that step ends. Call `ui.close(card)`.
+A card's buttons stop after `ui.TIMEOUT` (300 seconds) without a click. If a step can last longer, set `card.timeout` to the length of the step before you show the card.
+
+## Games in a channel
+
+These live in memory and are lost when the bot restarts.
+
+| Machine | Where | Steps | How the step is kept |
+| --- | --- | --- | --- |
+| Quip round | `quips.py`, `Round` | answers → votes → done. A round with one answer or none goes from answers to done. | `Round.phase`, a `QuipPhase` |
+| Court case | `court.py`, `Case` | defence → jury → closed. A case with no defence goes from defence to closed. | `Case.phase` reads the `defence` future and `closed` |
+| Splash race | `party.py`, `Race` | readying → racing → finished. A friend who never gets ready makes it a no show. | `Race.phase` reads the `ready` and `hit` futures |
+| Would you rather | `party.py`, `Poll` | open → closed | `Poll.open` |
+| Duck race | `arcade.py`, `DuckRace` | open → closed | `DuckRace.open` |
+| Four in a row | `tabletop.py`, `Board` | turn 0 ↔ turn 1, then won or drawn | `Board.turn`. A board that is won or drawn is removed from `Tabletop.boards`. |
+| Nibble | `tabletop.py`, `Word` | guessing → solved, or out of slices, or timed out | The channel is in `Tabletop.words`. `Word.done` reads the found letters and the misses. |
+| Capy play | `capgames.py`, `minigames.py`, `capy_commands.py` | started → answered (won or lost) or too slow | The player is in `Capy.players`. Each answer returns a `Step` with `done` and `won`. |
+
+Notes:
+
+- **Court case.** The jury may vote in the defence step and the jury step. Only the defendant may defend, and only in the defence step. The case is kept by defendant, not by channel.
+- **Splash race.** A hit in the racing step is a false start if it comes before the SPLASH card, and a win after it. `Party.run_race` decides which, by which wait gets the hit. A hit that comes while the SPLASH card is still being sent counts as a win with no time.
+- **Four in a row.** A board blocks a new game in its channel for `IDLE_SECONDS` (600) after the last move. Its buttons last as long. After that, a new `?four` replaces it. `Board.view` is the one card that has live buttons.
+
+## Cards
+
+`ui.Card` in `ui.py` is open until `on_timeout` runs, from its timer or from `ui.close`. Then `closed` is true and the card has no buttons.
+`Card.message` is `None` until the card is posted.
+
+Some replies animate by editing one message: capy replies in `capy_replies.py` and aura reveals in `aura.py`.
+The first frame is posted once and kept in a `holder` list. Each later frame edits that message.
+
+## Capy, kept in the database
+
+These are kept in SQLite, so they survive a restart. Most of the rules are pure functions in `caprules.py`.
+
+| Machine | Where | Steps | How the step is kept |
+| --- | --- | --- | --- |
+| Awake or fainted | `storage_capy.py`, `capy_state` | awake → fainted → awake after `FAINT_SECONDS` | `capy.fainted` is `NULL` or the faint time. The wake-up is applied when the state is next read. |
+| Begging | `caprules.next_beg`, `capy_beg` table | not begging → begging, then repeat begs with a longer wait each time, up to `MAX_BEG_STEP` | `last_beg` and `step`. A gift that ends the hunger, or a faint, resets them. |
+| Gift combo | `caprules.next_combo` | each quick gift from a different friend raises the step, up to the last multiplier | `Combo(step, last, user)` |
+| Daily diary | `capy_dreams.send_diaries`, `capy_diary` table | planned for a time today → written | `post_at` is a time. It is `NULL` when today's entry is written, or when the plan was made too late in the day. |
+| Dream | `capy_dreams.dream_if_due`, `capy_dream` table | one dream per faint | the stored `wake` time matches the current faint |
+| Capy project | `storage_projects.py`, `continuity.Project` | active → completed or stopped. Restart makes it active again. | `status`, a `ProjectStatus`. The finish, stop and progress updates check `status = 'active'`. Start and restart write `active` directly. |
+| Chat cooldown | `capy.py`, `Capy.chats` | free to chat → waiting for `CHAT_GAP` | the last chat time for each server, in memory |
+| Memory callback cooldown | `continuity.py`, near `CALLBACK_COOLDOWN` | free to recall a memory → waiting for `CALLBACK_COOLDOWN` | the time of the last callback for each friend, in the database |
+
+## Conversations
+
+`Ask.recent` in `ask.py` maps a sent reply to the capybara that wrote it.
+A friend who replies to that message talks to the same capybara. The map keeps the newest `RECENT_TURNS` replies in memory, and each turn is also saved to the database.
+
+## Workers
+
+| Machine | Where | Steps | How the step is kept |
+| --- | --- | --- | --- |
+| Voice worker | `kokoro.py`, `Kokoro` | stopped → starting → ready. If the reader stops, the next `start` stops the worker and starts it again. | `process`, `reader` and `ready` |
+| Image worker | `image_worker.py`, `ImageWorker` | stopped → starting → ready. If the process exits, the next `start` starts it again. | `process` and its `returncode` |
+| Speech engine | `speech/worker.py`, `Worker` | not loaded → loaded → closed. It is busy when `MAX_PENDING` requests wait. | `_engine`, `_closed` and `_pending` |
+| Speech queue | `speech.py`, `Speech` | queued → posted, one at a time | `tasks` and the lock |
+
+The model queue in `ask.py` and `imagegen.py` uses a lock. A request that has to wait gets a reaction until its turn starts.

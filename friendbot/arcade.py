@@ -11,8 +11,8 @@ from friendbot import arcade_text as text
 from friendbot import menus, ui
 from friendbot.frames import Sleep
 from friendbot.party import name_of
-from friendbot.quips import close
 from friendbot.storage import Store
+from friendbot.ui import close
 
 POND_SIDE = 7
 POND_GEESE = 8

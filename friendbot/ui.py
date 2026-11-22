@@ -335,3 +335,9 @@ async def show(
         view.message = await post(view=view, allowed_mentions=NONE)
     else:
         view.message = await post(view=view, file=file, allowed_mentions=NONE)
+
+
+async def close(view: Card) -> None:
+    assert view.pages, "view has pages"
+    view.stop()
+    await view.on_timeout()

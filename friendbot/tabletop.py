@@ -11,8 +11,8 @@ from discord.ext import commands
 from friendbot import menus, messages, ui
 from friendbot import tabletop_text as text
 from friendbot.party import name_of
-from friendbot.quips import close
 from friendbot.storage import Store
+from friendbot.ui import close
 
 COLUMNS = 7
 ROWS = 6
@@ -170,13 +170,18 @@ class Tabletop(commands.Cog):
         *,
         over: bool = False,
     ) -> None:
-        if board.view is not None:
-            await close(board.view)
         page = text.four_text(board.names, text.four_board(board.cells, ROWS), end)
         actions = [] if over else menus.four_moves(COLUMNS)
-        board.view = ui.card(page, ui.FRIENDS, actions=actions)
-        assert board.view.pages, "the board has a page"
-        await ui.show(ctx, board.view, reply=False)
+        view = ui.card(page, ui.FRIENDS, actions=actions)
+        if actions:
+            view.timeout = IDLE_SECONDS
+        old, board.view = board.view, view
+        if old is not None:
+            await close(old)
+        if board.view is not view:
+            return
+        assert view.pages, "the board has a page"
+        await ui.show(ctx, view, reply=False)
 
     async def move(self, ctx: commands.Context[commands.Bot], col: int) -> None:
         board = self.boards.get(ctx.channel.id)
