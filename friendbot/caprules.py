@@ -1,6 +1,5 @@
 import random
 from dataclasses import dataclass
-from datetime import datetime
 
 START_HP = 100
 MIN_HP = 1
@@ -25,10 +24,6 @@ SMALL_LOSS = 30
 GAIN_LOW = 22
 WIN_HP = 10
 LOSS_HP = -3
-DIARY_START_HOUR = 10
-DIARY_END_HOUR = 22
-CHAT_CHANCE = 0.37
-CHAT_GAP = 15 * 60
 ADJECTIVES = (
     "Chill",
     "Fluffy",
@@ -52,8 +47,6 @@ FAINT_GUARD_SECONDS = 6 * HOUR
 FAINT_CHANCE = 0.01
 LOSS_SHARE = 10
 HUNGER_FLOOR_SHARE = 5
-BEG_SHARE = 5
-MAX_BEG_STEP = 3
 
 
 def clamp(value: int, low: int, high: int) -> int:
@@ -199,31 +192,6 @@ def mood(hp: int, recent: list[int], number: int) -> str:
     return chosen
 
 
-@dataclass(frozen=True)
-class Beg:
-    last: int | None
-    step: int
-
-
-def hungry(hp: int, top: int) -> bool:
-    hunger = hp * BEG_SHARE < top
-    assert top > 0 or not hunger or hp < 0, "hunger needs a positive top"
-    return hunger
-
-
-def next_beg(hp: int, top: int, beg: Beg, now: int) -> Beg | None:
-    assert beg.step >= 0, "beg step must not be negative"
-    if not hungry(hp, top):
-        return None
-    if beg.last is None:
-        return Beg(now, 0)
-    if now - beg.last < HOUR << beg.step:
-        return None
-    following = Beg(now, min(beg.step + 1, MAX_BEG_STEP))
-    assert following.step >= 1, "a repeat beg raises the step"
-    return following
-
-
 COMBO_SECONDS = 2 * 60
 COMBO_MULTIPLIERS = (1.0, 1.5, 2.0, 3.0)
 
@@ -253,27 +221,3 @@ def combo_hp(change: int, step: int) -> int:
     boosted = round(change * COMBO_MULTIPLIERS[step]) if change > 0 else change
     assert change <= 0 or boosted >= change, "combos never shrink a gain"
     return boosted
-
-
-def at_hour(local: datetime, hour: int) -> int:
-    assert hour >= 0, "hour must not be negative"
-    stamp = int(local.replace(hour=hour, minute=0, second=0, microsecond=0).timestamp())
-    assert stamp >= 0 or hour >= 0, "stamp must be computed"
-    return stamp
-
-
-def diary_slot(local: datetime, rng: random.Random) -> int | None:
-    low = max(at_hour(local, DIARY_START_HOUR), int(local.timestamp()))
-    high = at_hour(local, DIARY_END_HOUR)
-    assert DIARY_START_HOUR < DIARY_END_HOUR, "diary window must be ordered"
-    if low >= high:
-        return None
-    slot = rng.randint(low, high)
-    assert low <= slot <= high, "slot lies in the window"
-    return slot
-
-
-def chat_due(last: int | None, now: int, roll: float) -> bool:
-    due = roll < CHAT_CHANCE and (last is None or now - last >= CHAT_GAP)
-    assert roll < CHAT_CHANCE or not due, "chat needs a passing roll"
-    return due

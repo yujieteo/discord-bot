@@ -55,9 +55,7 @@ These are kept in SQLite, so they survive a restart. Most of the rules are pure 
 | Machine | Where | Steps | How the step is kept |
 | --- | --- | --- | --- |
 | Awake or fainted | `storage_capy.py`, `capy_state` | awake → fainted → awake after `FAINT_SECONDS` | `capy.fainted` is `NULL` or the faint time. The wake-up is applied when the state is next read. |
-| Begging | `caprules.next_beg`, `capy_beg` table | not begging → begging, then repeat begs with a longer wait each time, up to `MAX_BEG_STEP` | `last_beg` and `step`. A gift that ends the hunger, or a faint, resets them. |
 | Gift combo | `caprules.next_combo` | each quick gift from a different friend raises the step, up to the last multiplier | `Combo(step, last, user)` |
-| Daily diary | `capy_dreams.send_diaries`, `capy_diary` table | planned for a time today → written | `post_at` is a time. It is `NULL` when today's entry is written, or when the plan was made too late in the day. |
 | Dream | `capy_dreams.dream_if_due`, `capy_dream` table | one dream per faint | the stored `wake` time matches the current faint |
 | Capy project | `storage_projects.py`, `continuity.Project` | active → completed or stopped. Restart makes it active again. | `status`, a `ProjectStatus`. The finish, stop and progress updates check `status = 'active'`. Start and restart write `active` directly. |
 | Chat cooldown | `capy.py`, `Capy.chats` | free to chat → waiting for `CHAT_GAP` | the last chat time for each server, in memory |

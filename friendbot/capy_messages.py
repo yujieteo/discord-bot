@@ -101,13 +101,6 @@ def dream_reply(minutes: int, text: str) -> str:
     return text
 
 
-def diary_entry(day: str, text: str) -> str:
-    text = f"📔 **Capy diary, {day}**\n{text}"
-    assert text.startswith("📔"), "diary_entry post-condition 1"
-    assert "\n" in text, "diary_entry post-condition 2"
-    return text
-
-
 def chat_reply(text: str) -> str:
     text = f"{CHAT_MARK}{text}"
     assert text.startswith(CHAT_MARK), "chat_reply post-condition 1"
@@ -222,13 +215,6 @@ def guess_loss(secret: int) -> str:
     text = f"🔢 No more tries. The number is **{secret}**."
     assert text.startswith("🔢"), "guess_loss post-condition 1"
     assert text.endswith("."), "guess_loss post-condition 2"
-    return text
-
-
-def beg(line: str, hp: int, max_hp: int) -> str:
-    text = f"🥺 {line}\n❤️ {hp_bar(hp, max_hp)} {hp}/{max_hp} HP"
-    assert text.startswith("🥺"), "beg post-condition 1"
-    assert text.endswith("HP"), "beg post-condition 2"
     return text
 
 

@@ -1,23 +1,13 @@
 import asyncio
 import logging
 import random
-import time
-from datetime import datetime
 from typing import TYPE_CHECKING, override
 
-import discord
 from discord.ext import commands, tasks
 
-from friendbot import messages, ui
-from friendbot.ask import (
-    Ask,
-    LlmError,
-    chill,
-    continuation,
-)
+from friendbot.ask import Ask, LlmError, chill
 from friendbot.caprules import (
     MUSEUM_SIZE,
-    chat_due,
     faint_rolled,
     gift_hp,
 )
@@ -33,13 +23,11 @@ from friendbot.capy_judgement import (
 from friendbot.capy_replies import CapyReplies
 from friendbot.capy_scenes import CapyScenes
 from friendbot.capy_types import (
-    BEG_MINUTES,
+    CAPY_LOOP_MINUTES,
     GIFT_TOKENS,
     GiftJudgement,
 )
-from friendbot.engagement import is_closing
 from friendbot.frames import Sleep
-from friendbot.limits import can_post
 from friendbot.storage import Store
 from friendbot.voice import Voice
 
@@ -66,12 +54,10 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
         self.sleep = sleep
         self.voice = Voice(ask, rng)
         self.players: set[tuple[int, int]] = set()
-        self.chats: dict[int, int] = {}
         self.pictures: (
             Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
         ) = None
         assert not self.players, "no player starts in a game"
-        assert not self.chats, "no chat starts recorded"
 
     @override
     async def cog_load(self) -> None:
@@ -81,46 +67,13 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
     async def cog_unload(self) -> None:
         self.capy_loop.cancel()
 
-    @tasks.loop(minutes=BEG_MINUTES)
+    @tasks.loop(minutes=CAPY_LOOP_MINUTES)
     async def capy_loop(self) -> None:
         self.store.cleanup_retirement()
-        now = int(time.time())
-        await self.send_begs(now)
-        await self.send_diaries(now, datetime.fromtimestamp(now).astimezone())
 
     @capy_loop.before_loop
     async def before_capy_loop(self) -> None:
         await self.bot.wait_until_ready()
-
-    @commands.Cog.listener()
-    async def on_message(self, message: discord.Message) -> None:
-        guild = message.guild
-        text = message.content.strip()
-        if guild is None or message.author.bot or not text or text.startswith("?"):
-            return
-        if is_closing(text) or (guild.id, message.author.id) in self.players:
-            return
-        if not can_post(message.channel):
-            return
-        if await continuation(message, self.bot.user):
-            return
-        now = int(time.time())
-        roll = self.rng.random()
-        if self.ask.lock.locked() or not chat_due(self.chats.get(guild.id), now, roll):
-            return
-        self.chats[guild.id] = now
-        name = message.author.display_name
-        line = await self.voice.chat(name, text, ())
-        if not line:
-            return
-        try:
-            _ = await message.reply(
-                view=ui.card(messages.chat_reply(line), ui.CAPY),
-                allowed_mentions=discord.AllowedMentions.none(),
-                mention_author=False,
-            )
-        except discord.HTTPException:
-            log.exception("Capy chat reply failed")
 
     async def judge(self, gift: str, wish: str) -> GiftJudgement:
         chat = build_gift_messages(gift, wish)
@@ -192,7 +145,7 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
     @commands.command(
         help=(
             "Give capy a gift for HP and XP. Quick gifts from different friends"
-            " build a combo. Capy begs here when hungry."
+            " build a combo."
         )
     )
     @commands.guild_only()

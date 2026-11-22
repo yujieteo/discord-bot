@@ -1,6 +1,5 @@
 from friendbot import capy_messages, message_text, social_messages
 
-beg = capy_messages.beg
 capy_asleep = capy_messages.capy_asleep
 capy_board = capy_messages.capy_board
 capy_faint = capy_messages.capy_faint
@@ -8,7 +7,6 @@ capy_line = capy_messages.capy_line
 capy_wants = capy_messages.capy_wants
 chat_reply = capy_messages.chat_reply
 combo_line = capy_messages.combo_line
-diary_entry = capy_messages.diary_entry
 dream_reply = capy_messages.dream_reply
 feeder_item = capy_messages.feeder_item
 fetch_start = capy_messages.fetch_start
@@ -42,14 +40,12 @@ AURA_USAGE = message_text.AURA_USAGE
 AWARD_MISSING = message_text.AWARD_MISSING
 AWARD_REMOVED = message_text.AWARD_REMOVED
 BAD_ARGUMENT = message_text.BAD_ARGUMENT
-BEGS = message_text.BEGS
 BOT_DESCRIPTION = message_text.BOT_DESCRIPTION
 CAPY_GIFT_USAGE = message_text.CAPY_GIFT_USAGE
 CAPY_PLAY_BUSY = message_text.CAPY_PLAY_BUSY
 COMBO_SHOUTS = message_text.COMBO_SHOUTS
 COMMAND_FAILED = message_text.COMMAND_FAILED
 COURT_OTHER = message_text.COURT_OTHER
-DIARY_LINES = message_text.DIARY_LINES
 DISCORD_LIMIT = message_text.DISCORD_LIMIT
 DRAW_BLOCKED = message_text.DRAW_BLOCKED
 DRAW_BUSY = message_text.DRAW_BUSY

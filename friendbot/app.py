@@ -12,7 +12,7 @@ from friendbot import menus, messages, ui
 from friendbot.about import About
 from friendbot.arcade import Arcade
 from friendbot.art import Art
-from friendbot.ask import Ask, continuation
+from friendbot.ask import Ask
 from friendbot.aura import Aura
 from friendbot.awards import Awards
 from friendbot.capy import Capy
@@ -122,13 +122,6 @@ class FriendBot(commands.Bot):
             return
         assert can_post(message.channel), "channel is allowed"
         assert self.description == messages.BOT_DESCRIPTION, "description is set"
-        if not message.content.startswith("?") and await continuation(
-            message, self.user
-        ):
-            ctx = await self.get_context(message)
-            ctx.command = self.get_command("ask")
-            await self.invoke(ctx)
-            return
         await super().process_commands(message)
 
     async def on_ready(self) -> None:

@@ -174,16 +174,6 @@ LAST_WORDS = (
 )
 
 
-DIARY_LINES = (
-    (
-        "dear diary. many things happened today."
-        " capy sat in the hot spring for all of them."
-    ),
-    "dear diary. friends gave capy things today. capy put most of them on its head.",
-    "dear diary. today was a day. capy was in it. capy took a nap about it.",
-)
-
-
 DREAM_START = "…"
 
 
@@ -242,16 +232,6 @@ TITLE_WORDS = (
 
 
 MUSEUM_EMPTY = "The museum has no gifts yet."
-
-
-BEGS = (
-    "capy is hungry. capy now looks at the grass in a new way.",
-    "*checks the menu.* the menu is one leaf.",
-    "capy has appointed the orange head chef. the orange has no comment.",
-    "capy looks at the empty bowl. the bowl looks back. neither of them has food.",
-    "capy floats past the kitchen. the kitchen is a rock.",
-    ("capy has set the table. the table is one leaf. the leaf has a reservation."),
-)
 
 
 EXECUTIONS = (

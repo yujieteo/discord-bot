@@ -67,7 +67,7 @@ class GameBot:
     ) -> None:
         fake = FakeMessage(Place(channel), guild, Author(bot, name), content)
         for listener in tuple(self.listeners):
-            await listener(cast("discord.Message", fake))
+            await listener(cast("discord.Message", cast("object", fake)))
 
 
 @dataclass
@@ -94,12 +94,12 @@ class FakeContext:
 
 class Game(tabletop.Tabletop):
     def __init__(self) -> None:
-        super().__init__(cast("Store", None), random.Random(0))
+        super().__init__(cast("Store", cast("object", None)), random.Random(0))
         self.said: list[tuple[str, tuple[ui.Action, ...]]] = []
 
     @override
     def word_card(self, word: tabletop.Word) -> ui.Card:
-        return cast("ui.Card", word.shown)
+        return cast("ui.Card", cast("object", word.shown))
 
     @override
     async def say(
@@ -128,7 +128,9 @@ class NibbleTests(unittest.IsolatedAsyncioTestCase):
         fake = FakeContext(FakeCard(edit))
         bot, game = fake.bot, Game()
         with patch.object(tabletop, "NIBBLE_SECONDS", 0.1):
-            running = asyncio.create_task(game.run_word(cast("Ctx", fake)))
+            running = asyncio.create_task(
+                game.run_word(cast("Ctx", cast("object", fake)))
+            )
             _ = await asyncio.wait_for(bot.listening.wait(), 1)
             await bot.message("p")
             _ = await asyncio.wait_for(editing.wait(), 1)
@@ -150,7 +152,7 @@ class NibbleTests(unittest.IsolatedAsyncioTestCase):
         fake = FakeContext(FakeCard())
         game = Game()
         with patch.object(tabletop, "NIBBLE_SECONDS", 0.01):
-            await asyncio.wait_for(game.run_word(cast("Ctx", fake)), 1)
+            await asyncio.wait_for(game.run_word(cast("Ctx", cast("object", fake))), 1)
         assert fake.bot.listeners == []
         assert fake.card.views == []
         loss = text.nibble_loss("pear", slow=True)
@@ -159,7 +161,7 @@ class NibbleTests(unittest.IsolatedAsyncioTestCase):
     async def test_listener_is_removed_on_task_cancellation(self) -> None:
         fake = FakeContext(FakeCard())
         game = Game()
-        running = asyncio.create_task(game.run_word(cast("Ctx", fake)))
+        running = asyncio.create_task(game.run_word(cast("Ctx", cast("object", fake))))
         _ = await asyncio.wait_for(fake.bot.listening.wait(), 1)
         _ = running.cancel()
         _ = await asyncio.gather(running, return_exceptions=True)
