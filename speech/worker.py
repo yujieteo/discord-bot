@@ -54,8 +54,10 @@ class Runtime(Protocol):
 
 
 def load_engine(assets: Path, threads: int) -> Engine:
-    runtime = cast("Runtime", importlib.import_module("onnxruntime"))
-    kokoro = cast("KokoroModule", importlib.import_module("kokoro_onnx"))
+    runtime = cast("Runtime", cast("object", importlib.import_module("onnxruntime")))
+    kokoro = cast(
+        "KokoroModule", cast("object", importlib.import_module("kokoro_onnx"))
+    )
     assert threads >= 1, "at least one thread"
     assert assets.name or assets.parts, "assets path is set"
     options = runtime.SessionOptions()

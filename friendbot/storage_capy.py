@@ -6,7 +6,6 @@ from friendbot.caprules import (
     clamp,
     decay,
     faint_allowed,
-    hungry,
     max_hp,
 )
 from friendbot.caprules import (
@@ -70,11 +69,6 @@ class CapyStorage(Database):
             ).close()
             if faint:
                 self.log_capy_faint(guild, event.user_id, now)
-            if faint or not hungry(hp, top):
-                self.db.execute(
-                    "UPDATE capy_beg SET last_beg = NULL, step = 0 WHERE guild_id = ?",
-                    (guild,),
-                ).close()
         return hp
 
     def log_capy_event(self, guild: int, event: CapyEvent, now: int) -> None:

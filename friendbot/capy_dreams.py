@@ -3,13 +3,10 @@ from datetime import datetime
 
 from discord.ext import commands
 
-from friendbot import menus, messages
+from friendbot import messages
 from friendbot.caprules import (
     FAINT_SECONDS,
     MUSEUM_SIZE,
-    diary_slot,
-    max_hp,
-    next_beg,
 )
 from friendbot.capy_context import CapyContext
 from friendbot.capy_text import dream_frames, minutes_left
@@ -21,36 +18,6 @@ from friendbot.storage import Dream
 
 
 class CapyDreams:
-    async def send_begs(self: CapyContext, now: int) -> None:
-        for guild, channel_id, beg in self.store.capy_begs():
-            state = self.store.capy_state(guild, now)
-            top = max_hp(state.level)
-            due = None if state.wake else next_beg(state.hp, top, beg, now)
-            if due is None:
-                continue
-            self.store.capy_set_beg(guild, due)
-            text = messages.beg(self.rng.choice(messages.BEGS), state.hp, top)
-            await self.post(channel_id, text, [menus.GIVE])
-
-    async def send_diaries(self: CapyContext, now: int, local: datetime) -> None:
-        today = local.date().isoformat()
-        midnight = int(
-            local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-        )
-        assert midnight <= int(local.timestamp()), "midnight is not in the future"
-        for guild, channel_id, _ in self.store.capy_begs():
-            plan = self.store.capy_diary(guild)
-            if plan is None or plan[0] != today:
-                plan = (today, diary_slot(local, self.rng))
-                self.store.capy_set_diary(guild, *plan)
-            if plan[1] is None or now < plan[1]:
-                continue
-            news = self.store.capy_news(guild, midnight, now)
-            if news:
-                entry = await self.voice.diary(news, messages.DIARY_LINES)
-                await self.post(channel_id, messages.diary_entry(today, entry))
-            self.store.capy_set_diary(guild, today, None)
-
     async def dream_if_due(self: CapyContext, guild: int, now: int) -> None:
         wake = self.store.capy_state(guild, now).wake
         if wake is None:

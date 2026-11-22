@@ -65,13 +65,16 @@ class Screen:
 
 
 def as_ctx(fake: FakeContext) -> Ctx:
-    return cast("Ctx", fake)
+    return cast("Ctx", cast("object", fake))
 
 
 class Judge(court.Court):
     def __init__(self) -> None:
         super().__init__(
-            cast("Store", None), random.Random(0), cast("Ask", None), self.no_wait
+            cast("Store", cast("object", None)),
+            random.Random(0),
+            cast("Ask", cast("object", None)),
+            self.no_wait,
         )
 
     async def no_wait(self, _seconds: float) -> None:
@@ -87,7 +90,7 @@ class Judge(court.Court):
 
 def new_case() -> court.Case:
     loop = asyncio.get_running_loop()
-    channel = cast("discord.abc.Messageable", Place(1))
+    channel = cast("discord.abc.Messageable", cast("object", Place(1)))
     return court.Case(channel, loop.create_future(), 7)
 
 
@@ -104,7 +107,7 @@ class CourtCardTests(unittest.IsolatedAsyncioTestCase):
 
     async def hear(self, case: court.Case, defence: str = "") -> FakeContext:
         fake = FakeContext(Person(7, "Ada"))
-        defendant = cast("discord.Member", Person(8, "Ben"))
+        defendant = cast("discord.Member", cast("object", Person(8, "Ben")))
         task = asyncio.create_task(
             Judge().resolve_case(as_ctx(fake), defendant, "ate the cake", case)
         )
@@ -145,7 +148,7 @@ class FourCardTests(unittest.IsolatedAsyncioTestCase):
         _ = self.enterContext(patch.object(tabletop, "close", self.screen.close))
 
     def new_game(self) -> tuple[tabletop.Tabletop, tabletop.Board]:
-        game = tabletop.Tabletop(cast("Store", None), random.Random(0))
+        game = tabletop.Tabletop(cast("Store", cast("object", None)), random.Random(0))
         board = tabletop.Board((1, 2), ("Ada", "Ben"))
         game.boards[1] = board
         return game, board

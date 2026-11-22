@@ -92,7 +92,6 @@ class CapyGifts:
         request = GiftRequest(gift, wish, name, source)
         async with ctx.typing():
             result, frames = await prepare_gift(self, ctx, request)
-        self.store.capy_set_channel(guild, ctx.channel.id)
         await self.post_gift(ctx, guild, result, frames)
         if result.fainted:
             await self.dream_if_due(guild, int(time.time()))

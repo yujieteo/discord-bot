@@ -56,7 +56,11 @@ async def quiet_close(_view: ui.Card) -> None:
 
 class Game(party.Party):
     def __init__(self) -> None:
-        super().__init__(cast("Store", None), random.Random(0), cast("Ask", None))
+        super().__init__(
+            cast("Store", cast("object", None)),
+            random.Random(0),
+            cast("Ask", cast("object", None)),
+        )
         self.said: list[str] = []
         self.ended: list[tuple[int, str]] = []
         self.signals = 0
@@ -98,7 +102,7 @@ class Room:
 
     @property
     def ctx(self) -> Ctx:
-        return cast("Ctx", self.fake)
+        return cast("Ctx", cast("object", self.fake))
 
 
 def new_room() -> Room:

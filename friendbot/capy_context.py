@@ -1,6 +1,5 @@
 import random
 from collections.abc import Awaitable, Callable, Sequence
-from datetime import datetime
 from typing import Protocol
 
 import discord
@@ -30,7 +29,6 @@ class CapyContext(Protocol):
     sleep: Sleep
     voice: Voice
     players: set[tuple[int, int]]
-    chats: dict[int, int]
     pictures: Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
 
     def advance_projects(
@@ -111,10 +109,6 @@ class CapyContext(Protocol):
     ) -> discord.Message | None: ...
 
     async def run_game(self, ctx: commands.Context[commands.Bot]) -> Step: ...
-
-    async def send_begs(self, now: int) -> None: ...
-
-    async def send_diaries(self, now: int, local: datetime) -> None: ...
 
     def snapshot_for(self, guild: int) -> Snapshot: ...
 

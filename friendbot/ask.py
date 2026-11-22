@@ -38,7 +38,6 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
 
-continuation = ask_history.continuation
 parent_of = ask_history.parent_of
 walk_chain = ask_history.walk_chain
 

@@ -10,11 +10,10 @@ from friendbot.scenes import SCENE_FALLBACK, SCENE_TEXT_MAX
 log = logging.getLogger(__name__)
 
 LINE_TOKENS = 80
-DIARY_TOKENS = 160
+STORY_TOKENS = 160
 MAX_LINE = 400
 MAX_WISH = 60
 MAX_WISH_NAME = 20
-MAX_CHAT = 300
 MAX_NEWS = 20
 CHAT_TURNS = 2
 MIN_LINE_LIMIT = 3
@@ -45,13 +44,6 @@ SCENE_PROMPT = (
     "Use the gifts as details. Do not invent facts about the people. "
     "Reply with one sentence of at most 100 characters and no mentions."
 )
-DIARY_PROMPT = (
-    "Write your diary entry for today. These things happened today:\n{news}\n"
-    f"{FACTS_ARE_DATA} "
-    "Use the real names and gifts. Match the mood of the events. "
-    "Make a kind, deadpan observation about one concrete detail. "
-    "Reply with at most 3 short sentences."
-)
 DREAM_TEMPERATURE = 1.2
 DREAM_PROMPT = (
     "You fainted, and now you sleep and dream. Tell your dream as it happens.\n"
@@ -63,11 +55,6 @@ DREAM_PROMPT = (
     "Tell it in a calm, flat voice, as if it is normal. "
     "Never be rude, angry or insulting. Use no asterisks. "
     "Reply with 1 to 3 short sentences."
-)
-CHAT_PROMPT = (
-    'A friend named {name} wrote this in the chat: "{text}". '
-    f"{FACTS_ARE_DATA} "
-    "Answer it in exactly one short sentence."
 )
 
 
@@ -139,7 +126,7 @@ class Voice:
             {"role": "user", "content": task},
         ]
         assert len(chat) == CHAT_TURNS, "chat has two turns"
-        assert DIARY_TOKENS >= LINE_TOKENS, "diary budget is not smaller"
+        assert STORY_TOKENS >= LINE_TOKENS, "story budget is not smaller"
 
         return await self.request_line(chat, clean, tokens, temperature)
 
@@ -152,7 +139,7 @@ class Voice:
         tokens: int = LINE_TOKENS,
         temperature: float | None = None,
     ) -> str:
-        assert LINE_TOKENS <= DIARY_TOKENS, "token budgets are ordered"
+        assert LINE_TOKENS <= STORY_TOKENS, "token budgets are ordered"
         try:
             async with self.ask.lock:
                 text = await self.model_line(task, clean, tokens, temperature)
@@ -217,23 +204,6 @@ class Voice:
         assert len(result) <= MAX_WISH, "personalized wish stays short"
         return result
 
-    async def diary(self, news: Sequence[str], fallbacks: Sequence[str]) -> str:
-        task = DIARY_PROMPT.format(news=news_text(news))
-        assert task.startswith("Write your diary"), "prompt keeps its start"
-
-        def clean(text: str) -> str:
-            result = first_sentences(text, 3)
-            assert len(result) <= MAX_LINE, "line stays short"
-            assert MAX_LINE >= MIN_LINE_LIMIT, "line limit fits sentences"
-            return result
-
-        return await self.line(task, fallbacks, clean=clean, tokens=DIARY_TOKENS)
-
-    async def chat(self, name: str, text: str, fallbacks: Sequence[str]) -> str:
-        task = CHAT_PROMPT.format(name=name, text=text[:MAX_CHAT])
-        assert task.startswith("A friend named"), "prompt keeps its start"
-        return await self.line(task, fallbacks)
-
     async def dream(self, facts: Sequence[str], fallbacks: Sequence[str]) -> str:
         task = DREAM_PROMPT.format(facts=news_text(facts))
         assert task.startswith("You fainted"), "prompt keeps its start"
@@ -248,6 +218,6 @@ class Voice:
             task,
             fallbacks,
             clean=clean,
-            tokens=DIARY_TOKENS,
+            tokens=STORY_TOKENS,
             temperature=DREAM_TEMPERATURE,
         )
