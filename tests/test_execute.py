@@ -16,17 +16,13 @@ from friendbot.execute_text import (
     VERDICTS,
     frame_texts,
 )
+from tests.fakes import Person
 
 if TYPE_CHECKING:
     import discord
 
 type Ctx = commands.Context[commands.Bot]
 type Handler = Callable[..., Awaitable[None]]
-
-
-@dataclass
-class Person:
-    display_name: str
 
 
 @dataclass

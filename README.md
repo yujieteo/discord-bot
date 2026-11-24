@@ -17,6 +17,25 @@ The bot also needs a local model server with the OpenAI chat API, such as llama.
 It calls `http://127.0.0.1:8080` by default. Set `LLM_URL` to change that.
 Voice replies and pictures need one more setup step each: see [docs/kokoro-worker.md](docs/kokoro-worker.md) and [docs/image-worker.md](docs/image-worker.md).
 
+## Develop
+
+Run all tests:
+
+```sh
+nix develop --command python -m unittest discover -s tests -t .
+```
+
+Run one test file, class or test by its dotted name, such as `tests.test_phases.SplashPhaseTests`:
+
+```sh
+nix develop --command python -m unittest tests.test_phases.SplashPhaseTests
+```
+
+`build_bot()` opens the live database at `~/.local/share/discord-bot/bot.db` unless `DISCORD_BOT_DB` names another file.
+Set `DISCORD_BOT_DB` to a scratch file before a test or script calls `build_bot()`.
+
+If you change the steps of a game, update [docs/state-machines.md](docs/state-machines.md) in the same change.
+
 ## Versions
 
 `flake.lock` pins nixpkgs, and with it Python and the Python packages. Run `nix flake update` to move the pin.

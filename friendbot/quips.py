@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from discord.ext import commands
 
-from friendbot import menus, ui
+from friendbot import menus, say, ui
 from friendbot import quip_text as text
 from friendbot.ask import Ask
 from friendbot.frames import Sleep
@@ -158,8 +158,7 @@ class Quips(commands.Cog):
         body: str,
         actions: tuple[ui.Action, ...] = (),
     ) -> None:
-        assert body, "message has text"
-        await ui.show(ctx, ui.card(body, ui.FRIENDS, actions=actions), reply=False)
+        await say.say(ctx, body, actions)
 
     async def start(self, ctx: commands.Context[commands.Bot]) -> None:
         channel = ctx.channel.id

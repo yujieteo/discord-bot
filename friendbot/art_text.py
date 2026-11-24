@@ -12,10 +12,6 @@ EIGHTH = 0.125
 FULL_LIT = 100
 SOLVED = "solved"
 
-ART_USAGE = (
-    "🖼️ `?art` paints a picture. `?art warm soup` paints your words. "
-    "Put a style first to choose it: `?art {style} warm soup`."
-)
 ART_FOOTER = "-# The same words always paint the same picture: `?art {style} {words}`."
 SEAL_FOOTER = "-# One seal per friend. It never changes."
 SKY_FOOTER = "-# One sky per night, the same for all. The moon phase is the real one."

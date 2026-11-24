@@ -8,7 +8,7 @@ import discord
 from discord.ext import commands
 
 from friendbot import arcade_text as text
-from friendbot import menus, ui
+from friendbot import menus, say, ui
 from friendbot.frames import Sleep
 from friendbot.party import name_of
 from friendbot.storage import Store
@@ -154,8 +154,7 @@ class Arcade(commands.Cog):
         body: str,
         actions: tuple[ui.Action, ...] = (),
     ) -> None:
-        assert body, "message has text"
-        await ui.show(ctx, ui.card(body, ui.FRIENDS, actions=actions), reply=False)
+        await say.say(ctx, body, actions)
 
     async def play(
         self, ctx: commands.Context[commands.Bot], pages: list[str], delay: float

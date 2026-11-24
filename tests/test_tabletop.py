@@ -11,6 +11,7 @@ from discord.ext import commands
 
 from friendbot import tabletop, ui
 from friendbot import tabletop_text as text
+from tests.fakes import Place, nothing
 
 if TYPE_CHECKING:
     from friendbot.storage import Store
@@ -26,20 +27,11 @@ class Author:
 
 
 @dataclass
-class Place:
-    id: int
-
-
-@dataclass
 class FakeMessage:
     channel: Place
     guild: int
     author: Author
     content: str
-
-
-async def nothing() -> None:
-    await asyncio.sleep(0)
 
 
 @dataclass
