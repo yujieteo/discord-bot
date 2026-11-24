@@ -17,6 +17,7 @@ from friendbot.aura import Aura
 from friendbot.awards import Awards
 from friendbot.capy import Capy
 from friendbot.court import Court
+from friendbot.execute import Execute
 from friendbot.fortune import Fortune
 from friendbot.help import Help
 from friendbot.imagegen import Draw
@@ -94,6 +95,7 @@ class FriendBot(commands.Bot):
         await self.add_cog(Court(self.store, rng, ask))
         await self.add_cog(Quips(self.store, rng, ask))
         await self.add_cog(Review(rng, ask))
+        await self.add_cog(Execute(rng))
         await self.add_cog(Party(self.store, rng, ask))
         await self.add_cog(Fortune(rng, ask))
         await self.add_cog(Art(rng))
