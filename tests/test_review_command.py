@@ -12,6 +12,7 @@ from discord.ext import commands
 from friendbot import review, ui
 from friendbot.ask import LlmError
 from friendbot.review_text import FALLBACK_GRADES, GRADES, USAGE
+from tests.fakes import Person
 
 if TYPE_CHECKING:
     from friendbot.ask import Ask
@@ -25,11 +26,6 @@ GOOD_REPLY = (
     "BETTER: ok but which bot would win a staring contest with a capybara\n"
     "BETTER_WHY: it keeps the bit alive."
 )
-
-
-@dataclass
-class Person:
-    display_name: str
 
 
 @dataclass

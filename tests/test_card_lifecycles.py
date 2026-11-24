@@ -9,6 +9,7 @@ from unittest.mock import patch
 from discord.ext import commands
 
 from friendbot import court, tabletop, ui
+from tests.fakes import Place
 
 if TYPE_CHECKING:
     import discord
@@ -23,11 +24,6 @@ type Ctx = commands.Context[commands.Bot]
 class Person:
     id: int
     display_name: str = "Friend"
-
-
-@dataclass
-class Place:
-    id: int
 
 
 @dataclass

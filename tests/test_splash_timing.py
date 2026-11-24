@@ -8,6 +8,7 @@ from unittest.mock import patch
 from discord.ext import commands
 
 from friendbot import party, ui
+from tests.fakes import nothing
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -40,10 +41,6 @@ class Clock:
 
     def monotonic(self) -> float:
         return self.now
-
-
-async def nothing() -> None:
-    await asyncio.sleep(0)
 
 
 async def quiet_show(*_args: object, **_kwargs: object) -> None:
