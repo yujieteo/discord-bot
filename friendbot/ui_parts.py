@@ -29,6 +29,7 @@ COLOURS = {
     "Quips": FRIENDS,
     "Party": FRIENDS,
     "Aura": FRIENDS,
+    "Review": FRIENDS,
     "Awards": FRIENDS,
     "Profiles": FRIENDS,
     "Art": ART,

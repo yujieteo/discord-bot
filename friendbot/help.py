@@ -47,7 +47,7 @@ TOPICS: dict[str, tuple[str, ...]] = {
         "choose",
     ),
     "⚖️ Court": ("court", "defend", "jury"),
-    "⚔️ Friends": ("aura", "auraboard", "award", "unaward", "profile"),
+    "⚔️ Friends": ("aura", "auraboard", "review", "award", "unaward", "profile"),
 }
 OTHER = "💬 Other"
 OVERVIEW = "📖 All commands"
