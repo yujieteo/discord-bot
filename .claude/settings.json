@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(~/.config/discord-bot/**)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Bash(./run.sh)",
+      "Bash(./run.sh *)",
+      "Bash(bash run.sh)",
+      "Bash(bash run.sh *)",
+      "Bash(python bot.py)",
+      "Bash(python bot.py *)",
+      "Bash(python3 bot.py)",
+      "Bash(python3 bot.py *)",
+      "Bash(ssh desktop)",
+      "Bash(ssh desktop *)",
+      "Bash(systemctl)",
+      "Bash(systemctl *)",
+      "Bash(sudo systemctl *)"
+    ]
+  }
+}
