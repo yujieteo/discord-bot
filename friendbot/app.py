@@ -25,6 +25,7 @@ from friendbot.limits import can_post
 from friendbot.party import Party
 from friendbot.profiles import Profiles
 from friendbot.quips import Quips
+from friendbot.review import Review
 from friendbot.speech import Speech
 from friendbot.storage import Store
 from friendbot.tabletop import Tabletop
@@ -92,6 +93,7 @@ class FriendBot(commands.Bot):
         await self.add_cog(Profiles(self.store))
         await self.add_cog(Court(self.store, rng, ask))
         await self.add_cog(Quips(self.store, rng, ask))
+        await self.add_cog(Review(rng, ask))
         await self.add_cog(Party(self.store, rng, ask))
         await self.add_cog(Fortune(rng, ask))
         await self.add_cog(Art(rng))
