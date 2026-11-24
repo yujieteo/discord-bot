@@ -19,6 +19,7 @@ TOPICS: dict[str, tuple[str, ...]] = {
         "wants",
         "museum",
         "remix",
+        "execute",
     ),
     "🔮 Fortunes": ("fortune", "tarot", "oracle", "horoscope", "weather", "bond"),
     "🎨 Art": (
