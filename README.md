@@ -43,3 +43,6 @@ If you change the steps of a game, update [docs/state-machines.md](docs/state-ma
 Tags named `vYYYY.MM.DD` mark the state of `main` on that date. They do not show the live version.
 
 The bot reports its version as the short commit hash and date, not as a tag.
+`?about` uses `CAPYSLOP_VERSION` when it is set. `run.sh` sets it.
+When it is not set, the bot asks git for the last commit of the checkout that holds its code.
+If git is missing or fails, the version is "unknown".

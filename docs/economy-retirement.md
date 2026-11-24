@@ -21,12 +21,14 @@ The change drops the live tables below. There is no payout, settlement or refund
 - predict_markets, predict_positions, predict_evidence
 - records, rivalries
 
-All other tables stay. These include the history of pets, gifts, faints, kills and grudges.
+All other tables stay. These include the history of pets, gifts, faints and kills.
 They also include awards, aura titles, verdicts and old diary/news.
 No Discord posts are deleted.
 The bot stops asking friends to sue a gift giver.
-The new pet rules stop new grudges and posts that blame friends when capy wakes.
-Old grudge rows stay but are not used.
+The bot no longer posts messages that blame friends when capy wakes.
+Commit 71a894a removed the grudge table and the code that used it.
+The bot no longer creates that table. An old live database may still have a `capy_grudge` table.
+The bot does not read or write it.
 
 ## Steps after approval
 
@@ -94,7 +96,7 @@ Do not overwrite those changes without telling the owner.
 
 Only the new, checked backup expires. It expires seven days after the successful deploy time.
 It cannot expire before that time is set. This holds even if the data change was much earlier.
-Cleanup runs on startup and in the five-minute pet loop.
+Cleanup runs on startup and in a loop that runs every five minutes. That loop does only this cleanup.
 If the bot is offline at expiry, cleanup runs at the next startup.
 It makes no new Discord posts. It makes no network requests or model calls.
 

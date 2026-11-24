@@ -65,8 +65,6 @@ SPIN = Action("🎰 Spin again", "spin")
 SCRATCH = Action("🎟️ New card", "scratch")
 POP = Action("🫧 New sheet", "pop")
 NIBBLE = Action("🍉 New word", "nibble")
-PICTURES = (ART, ART_WORDS, SEAL, MAZE, POND, DUCKS, CAPYSONA, FLAG, FLAG_WORDS)
-TOYS = (PALETTE, FLOWERS, SPIN, SCRATCH, POP, NIBBLE)
 DEFEND = Action(
     "🛡️ Defend",
     "defend",
@@ -147,51 +145,3 @@ def help_for(command: str) -> Action:
     assert not action.fields, "help has no fields"
     assert bool(action.label), "help needs a label"
     return action
-
-
-SAMPLES = (
-    maze_way("x"),
-    *art_styles(("x",), "x"),
-    *duck_picks(("x",)),
-    *four_moves(1),
-    *jury(1),
-    remix_scene(1),
-    roll_again("1d6"),
-    sue(1),
-    help_for("x"),
-)
-
-
-def texts() -> list[str]:
-    fixed = [
-        GIVE,
-        PLAY,
-        WANTS,
-        MUSEUM,
-        REMIX,
-        DEFEND,
-        AURA,
-        AURABOARD,
-        FORTUNE,
-        TAROT,
-        ORACLE,
-        HOROSCOPE,
-        WYR,
-        *WYR_VOTES,
-        SPLASH_READY,
-        SPLASH_HIT,
-        FLIP,
-        QUIP,
-        QUIP_ANSWER,
-        QUIP_GO,
-        *PICTURES,
-        *TOYS,
-        *SAMPLES,
-    ]
-    found: list[str] = []
-    for action in fixed:
-        found.append(action.label)
-        found.extend(f"{f.label}: {f.hint}" for f in action.fields)
-    assert len(found) >= len(fixed), "every action contributes a label"
-    assert all(found), "every text must be non-empty"
-    return found

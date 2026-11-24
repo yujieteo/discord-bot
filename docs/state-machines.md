@@ -58,13 +58,14 @@ These are kept in SQLite, so they survive a restart. Most of the rules are pure 
 | Gift combo | `caprules.next_combo` | each quick gift from a different friend raises the step, up to the last multiplier | `Combo(step, last, user)` |
 | Dream | `capy_dreams.dream_if_due`, `capy_dream` table | one dream per faint | the stored `wake` time matches the current faint |
 | Capy project | `storage_projects.py`, `continuity.Project` | active → completed or stopped. Restart makes it active again. | `status`, a `ProjectStatus`. The finish, stop and progress updates check `status = 'active'`. Start and restart write `active` directly. |
-| Chat cooldown | `capy.py`, `Capy.chats` | free to chat → waiting for `CHAT_GAP` | the last chat time for each server, in memory |
 | Memory callback cooldown | `continuity.py`, near `CALLBACK_COOLDOWN` | free to recall a memory → waiting for `CALLBACK_COOLDOWN` | the time of the last callback for each friend, in the database |
 
 ## Conversations
 
 `Ask.recent` in `ask.py` maps a sent reply to the capybara that wrote it.
-A friend who replies to that message talks to the same capybara. The map keeps the newest `RECENT_TURNS` replies in memory, and each turn is also saved to the database.
+A friend who uses `?ask` in a reply to that message talks to the same capybara.
+A plain reply without `?ask` gets no answer.
+The map keeps the newest `RECENT_TURNS` replies in memory, and each turn is also saved to the database.
 
 ## Workers
 

@@ -1,9 +1,13 @@
+import asyncio
+import contextlib
 import logging
 import os
 import platform
+import shutil
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import override
 
 import aiohttp
 import discord
@@ -20,14 +24,50 @@ log = logging.getLogger(__name__)
 OWNER = "capyblud"
 UNKNOWN = "unknown"
 MODEL_TIMEOUT = 3
+GIT_TIMEOUT = 3
+REPO = Path(__file__).resolve().parent.parent
 MIB = 1024 * 1024
 MIN_PERCENT_LENGTH = 2
 BASE_ABOUT_ROWS = 12
 
 
-def git_version() -> str:
+async def repo_version(repo: Path) -> str:
+    git = shutil.which("git")
+    if git is None:
+        return UNKNOWN
+    try:
+        process = await asyncio.create_subprocess_exec(
+            git,
+            "-C",
+            str(repo),
+            "log",
+            "-1",
+            "--format=%h (%cs)",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except OSError:
+        log.exception("Could not start git to read the version")
+        return UNKNOWN
+    try:
+        out, err = await asyncio.wait_for(process.communicate(), GIT_TIMEOUT)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+        _ = await process.wait()
+        log.warning("git took longer than %s s to read the version", GIT_TIMEOUT)
+        return UNKNOWN
+    if process.returncode != 0:
+        reason = err.decode(errors="replace").strip()
+        log.warning("git could not read the version of %s: %s", repo, reason)
+        return UNKNOWN
+    return out.decode(errors="replace").strip() or UNKNOWN
+
+
+async def git_version(repo: Path = REPO) -> str:
     version = os.environ.get("CAPYSLOP_VERSION", "").strip()
-    return version or UNKNOWN
+    return version or await repo_version(repo)
 
 
 def uptime_seconds() -> float:
@@ -151,10 +191,14 @@ class About(commands.Cog):
         self.bot = bot
         self.capy = capy
         self.url = url or llm_url()
-        self.version = git_version()
+        self.version = UNKNOWN
         _ = safe(cpu_usage)
-        assert self.version, "version set"
         assert self.url, "url set"
+
+    @override
+    async def cog_load(self) -> None:
+        self.version = await git_version()
+        assert self.version, "version set"
 
     @commands.command(help="Show bot facts and an invite link.")
     async def about(self, ctx: commands.Context[commands.Bot]) -> None:

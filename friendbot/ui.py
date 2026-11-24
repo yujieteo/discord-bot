@@ -199,7 +199,7 @@ class Card(discord.ui.LayoutView):
         assert line.startswith("-# "), "footer is small text"
         return line
 
-    def rows(self) -> list[discord.ui.ActionRow["Card"]]:
+    def rows(self) -> list[discord.ui.ActionRow[Card]]:
         assert 0 <= self.page < len(self.pages), "page in range"
         if self.closed:
             return []

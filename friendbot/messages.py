@@ -5,7 +5,6 @@ capy_board = capy_messages.capy_board
 capy_faint = capy_messages.capy_faint
 capy_line = capy_messages.capy_line
 capy_wants = capy_messages.capy_wants
-chat_reply = capy_messages.chat_reply
 combo_line = capy_messages.combo_line
 dream_reply = capy_messages.dream_reply
 feeder_item = capy_messages.feeder_item

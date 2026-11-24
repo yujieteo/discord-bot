@@ -47,12 +47,6 @@ CREATE TABLE IF NOT EXISTS capy_kills (
     n INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (guild_id, user_id)
 );
-CREATE TABLE IF NOT EXISTS capy_beg (
-    guild_id INTEGER PRIMARY KEY,
-    channel_id INTEGER NOT NULL,
-    last_beg INTEGER,
-    step INTEGER NOT NULL DEFAULT 0
-);
 CREATE TABLE IF NOT EXISTS capy_combo (
     guild_id INTEGER PRIMARY KEY,
     step INTEGER NOT NULL,
@@ -70,11 +64,6 @@ CREATE TABLE IF NOT EXISTS capy_news (
     guild_id INTEGER NOT NULL,
     at INTEGER NOT NULL,
     text TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS capy_diary (
-    guild_id INTEGER PRIMARY KEY,
-    day TEXT NOT NULL,
-    post_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS capy_dream (
     guild_id INTEGER PRIMARY KEY,
