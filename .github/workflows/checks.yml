@@ -108,7 +108,14 @@ jobs:
           done
           exit "$failed"
 
-      # The repository has no tests since commit 5c07192, so there is no test step.
+      - name: Run the unit tests
+        if: ${{ !cancelled() }}
+        env:
+          # A test that builds the bot must never touch the live database, so the tests get a new file in the temporary folder.
+          DISCORD_BOT_DB: ${{ runner.temp }}/tests/bot.db
+        run: |
+          mkdir -p "$RUNNER_TEMP/tests"
+          nix develop --command python -m unittest discover -s tests -t .
 
       - name: Build the bot against a scratch database
         if: ${{ !cancelled() }}
