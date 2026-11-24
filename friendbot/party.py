@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 import discord
 from discord.ext import commands
 
-from friendbot import menus, messages, ui
+from friendbot import menus, messages, say, ui
 from friendbot import party_text as text
 from friendbot.ask import Ask
 from friendbot.frames import Sleep
@@ -132,8 +132,7 @@ class Party(commands.Cog):
         body: str,
         actions: tuple[ui.Action, ...] = (),
     ) -> None:
-        assert body, "message has text"
-        await ui.show(ctx, ui.card(body, ui.FRIENDS, actions=actions), reply=False)
+        await say.say(ctx, body, actions)
 
     @commands.command(
         help='Ask the channel "would you rather": ?wyr. Friends pick a side with '
