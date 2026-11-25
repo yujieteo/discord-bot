@@ -5,7 +5,7 @@ from collections.abc import Sequence
 import discord
 from discord.ext import commands
 
-from friendbot import menus, ui
+from friendbot import ui
 from friendbot.capy_context import CapyContext
 from friendbot.capy_text import snapshot, summary
 from friendbot.capy_types import (
@@ -18,23 +18,6 @@ log = logging.getLogger("friendbot.capy")
 
 
 class CapyReplies:
-    async def post(
-        self: CapyContext,
-        channel_id: int | None,
-        text: str,
-        actions: Sequence[ui.Action] = (),
-    ) -> None:
-        assert len(actions) <= len(menus.texts()), "actions come from the menus"
-        channel = None if channel_id is None else self.bot.get_channel(channel_id)
-        if not isinstance(channel, discord.abc.Messageable):
-            log.warning("No capy channel %s", channel_id)
-            return
-        view = ui.card(text, ui.CAPY, actions=actions)
-        try:
-            view.message = await channel.send(view=view)
-        except discord.HTTPException:
-            log.exception("Capy post failed in channel %s", channel_id)
-
     async def reply_frames(
         self: CapyContext,
         ctx: commands.Context[commands.Bot],

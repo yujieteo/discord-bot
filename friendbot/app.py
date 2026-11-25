@@ -113,7 +113,7 @@ class FriendBot(commands.Bot):
     @override
     def get_channel(
         self, channel_id: int, /
-    ) -> "GuildChannel | discord.Thread | discord.abc.PrivateChannel | None":
+    ) -> GuildChannel | discord.Thread | discord.abc.PrivateChannel | None:
         channel = super().get_channel(channel_id)
         result = channel if can_post(channel) else None
         assert result is None or result is channel, "channel is unchanged"

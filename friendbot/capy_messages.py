@@ -2,8 +2,6 @@ from typing import TypedDict, Unpack
 
 from friendbot.message_text import DISCORD_LIMIT, NONE_YET, plural
 
-CHAT_MARK = "🦫 "
-
 
 def hp_bar(hp: int, max_hp: int, width: int = 10) -> str:
     assert max_hp > 0, "hp_bar needs a positive max"
@@ -98,13 +96,6 @@ def dream_reply(minutes: int, text: str) -> str:
     )
     assert text.startswith("💤"), "dream_reply post-condition 1"
     assert "💭" in text, "dream_reply post-condition 2"
-    return text
-
-
-def chat_reply(text: str) -> str:
-    text = f"{CHAT_MARK}{text}"
-    assert text.startswith(CHAT_MARK), "chat_reply post-condition 1"
-    assert text.endswith(text[3:]), "chat_reply keeps the text"
     return text
 
 

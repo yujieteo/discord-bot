@@ -168,11 +168,32 @@ It cleans speech text, checks access, handles errors and keeps audio in memory.
 It never makes speech on the bot's event loop.
 A live post with separate consent is needed to check how it looks and sounds in Discord.
 
-A lasting service setup belongs in dotfiles `machines/desktop.nix`.
-Declare this separate runtime and launcher, shared file access and FFmpeg there.
-Do not rely on an interactive PATH or the bot's Python.
-This project does not edit that flake, enable a service or rebuild the desktop.
-The captain can rebuild after a separate review of the deploy change.
+### Settings the bot reads
+
+The bot starts the worker and reads these environment variables in `friendbot/kokoro.py`:
+
+| Variable | Default | What it sets |
+| --- | --- | --- |
+| `KOKORO_COMMAND` | `nix develop <repo>#speech -c <repo>/speech/run.sh` | The command that starts the worker. `<repo>` is the checkout that holds the bot's code. |
+| `KOKORO_VOICE` | `am_onyx` | The voice for the capybara's own words. |
+| `KOKORO_NARRATOR_VOICE` | `af_heart` | The voice for narrator parts. |
+| `KOKORO_PITCH_SEMITONES` | `-2` | The pitch change in semitones for the capybara's words. Narrator parts keep their pitch. |
+| `KOKORO_SPEED` | `0.8` | The speed of the capybara's words. |
+| `KOKORO_NARRATOR_SPEED` | `1` | The speed of narrator parts. |
+| `KOKORO_FFMPEG` | `ffmpeg` | The FFmpeg program that changes the pitch and makes the Opus clips. |
+
+When a persona speaks, its own voice, pitch and speed from `personas.py` replace `KOKORO_VOICE`, `KOKORO_PITCH_SEMITONES` and `KOKORO_SPEED`.
+The worker scripts read `KOKORO_ASSETS`, as the install steps above say.
+
+### The desktop service
+
+The desktop runs the bot as `discord-bot.service`.
+The dotfiles repository declares it in `machines/desktop.nix`.
+The service sets `KOKORO_ASSETS`, `KOKORO_COMMAND` and `KOKORO_FFMPEG`.
+Its `KOKORO_COMMAND` starts this worker from the speech shell of the bot's checkout, so the worker does not use the bot's Python.
+Its `KOKORO_FFMPEG` points to an FFmpeg from nixpkgs, so the service does not depend on an interactive PATH.
+The other settings use their defaults.
+Change the service in the dotfiles repository, not in this project.
 
 ## Sources
 
