@@ -11,7 +11,7 @@ from discord.ext import commands
 
 from friendbot import review, ui
 from friendbot.ask import LlmError
-from friendbot.review_text import FALLBACK_GRADES, GRADES, USAGE
+from friendbot.review_text import BAD_GRADES, GOOD_GRADES, GRADES, USAGE
 from tests.fakes import Person
 
 if TYPE_CHECKING:
@@ -21,7 +21,6 @@ type Ctx = commands.Context[commands.Bot]
 type Handler = Callable[[review.Review, Ctx], Awaitable[None]]
 
 GOOD_REPLY = (
-    "GRADE: Blunder\n"
     "WHY: this move left the orange undefended.\n"
     "BETTER: ok but which bot would win a staring contest with a capybara\n"
     "BETTER_WHY: it keeps the bit alive."
@@ -92,17 +91,25 @@ class ReviewCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_good_reply_shows_the_review(self) -> None:
         body = await run([GOOD_REPLY], Post("enough slop", Person("Pip")))
-        assert body.startswith(GRADES["blunder"])
+        assert any(body.startswith(label) for label in GRADES.values())
         assert "> enough slop" in body
         assert "staring contest with a capybara" in body
 
     async def test_bad_reply_twice_shows_a_fallback(self) -> None:
         body = await run(["no format", "still none"], Post("hi", Person("Pip")))
-        assert any(body.startswith(GRADES[grade]) for grade in FALLBACK_GRADES)
+        assert any(body.startswith(GRADES[grade]) for grade in GRADES)
 
     async def test_model_error_shows_a_fallback(self) -> None:
         body = await run([LlmError("down")], Post("hi", Person("Pip")))
-        assert any(body.startswith(GRADES[grade]) for grade in FALLBACK_GRADES)
+        assert any(body.startswith(GRADES[grade]) for grade in GRADES)
+
+    def test_good_and_bad_grades_come_equally_often(self) -> None:
+        cog = review.Review(random.Random(1), cast("Ask", cast("object", None)))
+        picks = [cog.pick_grade() for _ in range(4000)]
+        good = sum(grade in GOOD_GRADES for grade in picks)
+        assert 1800 < good < 2200
+        assert all(grade in GOOD_GRADES or grade in BAD_GRADES for grade in picks)
+        assert set(picks) == set(GRADES)
 
 
 if __name__ == "__main__":
