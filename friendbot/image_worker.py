@@ -95,7 +95,7 @@ class ImageWorker:
         try:
             async with self.client().get(f"{sd_url()}/") as resp:
                 return resp.status == HTTP_OK
-        except aiohttp.ClientError, TimeoutError:
+        except (aiohttp.ClientError, TimeoutError):
             return False
 
     async def start(self) -> None:
