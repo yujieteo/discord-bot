@@ -199,11 +199,11 @@ class Card(discord.ui.LayoutView):
         assert line.startswith("-# "), "footer is small text"
         return line
 
-    def rows(self) -> list[discord.ui.ActionRow[Card]]:
+    def rows(self) -> list[discord.ui.ActionRow["Card"]]:
         assert 0 <= self.page < len(self.pages), "page in range"
         if self.closed:
             return []
-        rows: list[discord.ui.ActionRow[Card]] = []
+        rows: list[discord.ui.ActionRow["Card"]] = []
         if len(self.topics) > 1:
             rows.append(discord.ui.ActionRow(TopicMenu(self.topics, self.page)))
         choices = self.picks[self.page] if self.page < len(self.picks) else []
