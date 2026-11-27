@@ -22,7 +22,6 @@ MAX_BETTER = 200
 REVIEW_TOKENS = 320
 REVIEW_TRIES = 2
 FIELD = r"^[^\w\n]*{}[^\w\n]*:[*_ \t]*(.+)$"
-GRADE_PATTERN = re.compile(FIELD.format("GRADE"), re.IGNORECASE | re.MULTILINE)
 WHY_PATTERN = re.compile(FIELD.format("WHY"), re.IGNORECASE | re.MULTILINE)
 BETTER_PATTERN = re.compile(FIELD.format("BETTER"), re.IGNORECASE | re.MULTILINE)
 BETTER_WHY_PATTERN = re.compile(
@@ -38,47 +37,47 @@ def short(raw: str, limit: int) -> str:
     return result
 
 
-def parse_grade(raw: str) -> str | None:
-    words = re.sub(r"[^a-z\s]", " ", raw.casefold()).split()
-    grade = words[0] if words else ""
-    return grade if grade in text.GRADES else None
-
-
 def clean_better(raw: str) -> str:
     better = short(raw.strip().strip("\"'*_`"), MAX_BETTER)
     assert len(better) <= MAX_BETTER, "suggestion stays short"
     return better
 
 
-def parse_verdict(reply: str) -> Verdict | None:
+def parse_verdict(reply: str, grade: str) -> Verdict | None:
+    assert grade in text.GRADES, "grade is known"
     reply = THINK_PATTERN.sub("", reply)
-    found = [
-        p.search(reply)
-        for p in (GRADE_PATTERN, WHY_PATTERN, BETTER_PATTERN, BETTER_WHY_PATTERN)
-    ]
+    found = [p.search(reply) for p in (WHY_PATTERN, BETTER_PATTERN, BETTER_WHY_PATTERN)]
     if any(match is None for match in found):
         return None
-    grade, why, better, better_why = (m.group(1) for m in found if m is not None)
+    why, better, better_why = (m.group(1) for m in found if m is not None)
     verdict = Verdict(
-        parse_grade(grade) or "",
+        grade,
         first_sentences(why, 2),
         clean_better(better),
         first_sentences(better_why),
     )
-    if not all((verdict.grade, verdict.why, verdict.better, verdict.better_why)):
+    if not all((verdict.why, verdict.better, verdict.better_why)):
         return None
-    assert verdict.grade in text.GRADES, "grade is known"
     return verdict
 
 
-def build_chat(context: list[str], name: str, message: str) -> list[dict[str, str]]:
+def grade_name(grade: str) -> str:
+    name = text.GRADES[grade].split("**")[1]
+    assert name, "grade has a name"
+    return name
+
+
+def build_chat(
+    context: list[str], name: str, message: str, grade: str, angle: str
+) -> list[dict[str, str]]:
     lines = ["EARLIER CONVERSATION (oldest first):", *context] if context else []
     lines += [
         "MESSAGE TO REVIEW:",
         json.dumps({"from": name, "text": message}, ensure_ascii=False),
     ]
+    order = text.GRADE_ORDER.format(grade=grade_name(grade), angle=angle)
     chat = [
-        {"role": "system", "content": text.REVIEW_PROMPT},
+        {"role": "system", "content": f"{text.REVIEW_PROMPT}\n{order}"},
         {"role": "user", "content": "\n".join(lines)},
     ]
     assert chat[-1]["content"].endswith("}"), "message comes last"
@@ -107,16 +106,21 @@ class Review(commands.Cog):
         self.ask = ask
         assert self.ask is ask, "ask stored"
 
-    def fallback(self) -> Verdict:
-        grade = self.rng.choice(text.FALLBACK_GRADES)
+    def pick_grade(self) -> str:
+        side = self.rng.choice((text.GOOD_GRADES, text.BAD_GRADES))
+        grade = self.rng.choice(side)
+        assert grade in text.GRADES, "grade is known"
+        return grade
+
+    def fallback(self, grade: str) -> Verdict:
         return Verdict(
             grade,
-            self.rng.choice(text.FALLBACK_WHY),
+            self.rng.choice(text.FALLBACK_WHY[grade]),
             self.rng.choice(text.FALLBACK_BETTER),
             self.rng.choice(text.FALLBACK_BETTER_WHY),
         )
 
-    async def judge(self, chat: list[dict[str, str]]) -> Verdict:
+    async def judge(self, chat: list[dict[str, str]], grade: str) -> Verdict:
         async with self.ask.lock:
             for _ in range(REVIEW_TRIES):
                 try:
@@ -124,15 +128,17 @@ class Review(commands.Cog):
                 except LlmError:
                     log.exception("Review request failed")
                     break
-                verdict = parse_verdict(reply)
+                verdict = parse_verdict(reply, grade)
                 if verdict:
                     return verdict
-        return self.fallback()
+        return self.fallback(grade)
 
     async def verdict_text(self, target: discord.Message, message: str) -> str:
         name = target.author.display_name
-        chat = build_chat(await earlier(target), name, message)
-        found = await self.judge(chat)
+        grade = self.pick_grade()
+        angle = self.rng.choice(text.ANGLES)
+        chat = build_chat(await earlier(target), name, message, grade, angle)
+        found = await self.judge(chat, grade)
         shown = Verdict(
             found.grade, chill(found.why), found.better, chill(found.better_why)
         )

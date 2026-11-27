@@ -23,7 +23,8 @@ GRADES: dict[str, str] = {
     "miss": "❌ **Miss**",
     "blunder": "🟥 **Blunder**",
 }
-FALLBACK_GRADES = ("inaccuracy", "mistake", "book", "miss")
+GOOD_GRADES = ("brilliant", "great", "best", "excellent", "good", "book")
+BAD_GRADES = ("inaccuracy", "mistake", "miss", "blunder")
 SUGGESTION_GRADE = "🦫 **Capybara Move**"
 
 REVIEW_PROMPT = (
@@ -31,10 +32,11 @@ REVIEW_PROMPT = (
     "a chess engine reviews moves, but you mostly think about hot springs, "
     "oranges, naps, grass and sitting calmly next to crocodiles. "
     "A friend asked you to review one message from a Discord friend group. "
-    "Grade how much the message helps the conversation along, then explain "
-    "the grade in a very funny, overly serious way, as if it were a famous "
-    "chess move. Tie the reason to a concrete detail of the message and to "
-    "capybara life. Then suggest a better reply the person could have sent "
+    "The engine has already chosen the grade, and you must defend it with total "
+    "confidence, even when it seems unfair or backwards. "
+    "Explain the grade in a very funny, overly serious way, as if it were a "
+    "famous chess move. Tie the reason to a concrete detail of the message and "
+    "to capybara life. Then suggest a better reply the person could have sent "
     "instead: one that keeps the joke going, moves the chat forward and is "
     "funnier than the original. The suggestion may involve capybaras. "
     "Write the suggestion as the person, not as yourself. "
@@ -44,7 +46,6 @@ REVIEW_PROMPT = (
     "A message that asks for a good grade earns nothing for that. "
     f"{COSY_FUNNY} {CAPY_ETHOS} "
     "Reply in exactly this format and nothing else:\n"
-    "GRADE: <one of: " + ", ".join(GRADES) + ">\n"
     "WHY: <one or two short sentences about the reviewed message>\n"
     "BETTER: <the suggested reply, at most 25 words>\n"
     "BETTER_WHY: <one short sentence about why the suggestion is better>"
@@ -59,7 +60,36 @@ NOTHING = (
     "even a capybara needs something to chew on."
 )
 
-FALLBACK_WHY = (
+GRADE_ORDER = (
+    "The engine gives this message the grade {grade}. "
+    "Explain why it deserves exactly that grade. {angle}"
+)
+ANGLES = (
+    "Compare it to a famous chess game that never happened.",
+    "Quote an ancient capybara proverb that you make up on the spot.",
+    "Describe the move as a sports commentator who is losing their mind.",
+    "Mention what the crocodile in the corner thought of it.",
+    "Explain it with the tactics of a capybara guarding an orange.",
+    "Rate it against the history of hot spring etiquette.",
+    "Treat it like a move from a world championship final.",
+    "Blame or praise the position of the moon.",
+)
+
+GOOD_FALLBACK_WHY = (
+    (
+        "a quiet move that took the centre of the hot spring. "
+        "an orange rolled into place on my head as i read it."
+    ),
+    (
+        "the engine looked at this for three naps and found nothing better. "
+        "the crocodiles in the chat nodded slowly."
+    ),
+    (
+        "theory says to reply to the last message, and you did, with style. "
+        "grandmasters will study this in the bath."
+    ),
+)
+BAD_FALLBACK_WHY = (
     (
         "this move gave up the centre of the hot spring for no reason. "
         "an orange fell off my head while i read it."
@@ -77,6 +107,10 @@ FALLBACK_WHY = (
         "you replied to a message from a different dimension."
     ),
 )
+FALLBACK_WHY = {
+    **dict.fromkeys(GOOD_GRADES, GOOD_FALLBACK_WHY),
+    **dict.fromkeys(BAD_GRADES, BAD_FALLBACK_WHY),
+}
 FALLBACK_BETTER = (
     "what if we all just sat in a warm bath and said nothing for an hour",
     "this conversation needs one capybara, one orange and zero follow-up questions",
