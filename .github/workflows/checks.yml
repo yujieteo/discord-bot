@@ -24,7 +24,7 @@ env:
   # The repository keeps no lint settings or rule scripts since commit 5c07192.
   # The code still follows the rules that were in the commit before it, so the job reads them from there.
   # The job writes them into its own workspace only and never commits them.
-  # scripts/lint_target.py then moves those settings to the Python that flake.lock pins.
+  # scripts/lint_target.py then moves those settings to Python 3.13, the Python that the desktop service runs.
   RULES_COMMIT: f42d8598155528be8300c1294c15d0ecb27bbf3e
 
 jobs:
@@ -55,9 +55,10 @@ jobs:
           git show "$RULES_COMMIT:scripts/blueprint_python.py" > "$RUNNER_TEMP/rules/function_sizes.py"
           git ls-files '*.py' > "$RUNNER_TEMP/python-files"
           HOME="$RUNNER_TEMP/home" nix develop --command python --version
-          # The old settings name Python 3.12, but flake.lock pins Python 3.14, so the job moves the lint targets to 3.14.
+          # The old settings name Python 3.12, but the desktop service runs Python 3.13, so the job moves the lint targets to 3.13.
+          # The tests run on the Python 3.14 that flake.lock pins, so only the lint targets catch code that Python 3.13 cannot run.
           # The speech worker runs on Python 3.12 from the speech shell, so speech/ keeps a 3.12 target.
-          # Python 3.14 reads annotations lazily, so ruff asks to move imports used only in annotations under TYPE_CHECKING.
+          # Ruff asks to move imports used only in annotations under TYPE_CHECKING.
           # discord.py reads command annotations while the bot runs, so the job turns those three rules off.
           HOME="$RUNNER_TEMP/home" nix develop --command python -I scripts/lint_target.py pyproject.toml
 

@@ -2,8 +2,8 @@ import sys
 from pathlib import Path
 
 SWAPS = (
-    ('target-version = "py312"', 'target-version = "py314"'),
-    ('pythonVersion = "3.12"', 'pythonVersion = "3.14"'),
+    ('target-version = "py312"', 'target-version = "py313"'),
+    ('pythonVersion = "3.12"', 'pythonVersion = "3.13"'),
     ('  "S101",', '  "S101",\n  "TC001",\n  "TC002",\n  "TC003",'),
 )
 SPEECH = """
