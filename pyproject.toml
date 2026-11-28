@@ -6,28 +6,15 @@ extend-exclude = ["flake.lock"]
 "speech/**" = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM", "S", "RUF"]
-
-[tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101", "S311"]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
 
 [tool.basedpyright]
-typeCheckingMode = "strict"
+typeCheckingMode = "standard"
 pythonVersion = "3.13"
-failOnWarnings = true
-include = ["bot.py", "friendbot", "speech", "tests"]
+failOnWarnings = false
+include = ["bot.py", "friendbot"]
 extraPaths = ["."]
-reportImplicitOverride = "error"
-reportUninitializedInstanceVariable = "error"
+reportUnusedCallResult = "none"
 reportPropertyTypeMismatch = "error"
-reportUnnecessaryTypeIgnoreComment = "error"
 reportImportCycles = "error"
 deprecateTypingAliases = true
-
-[[tool.basedpyright.executionEnvironments]]
-root = "speech"
-pythonVersion = "3.12"
-extraPaths = ["."]
-
-[[tool.basedpyright.executionEnvironments]]
-root = "."

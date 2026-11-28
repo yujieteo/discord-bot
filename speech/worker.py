@@ -12,52 +12,12 @@ import wave
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Any
 
 
-class Samples(Protocol):
-    def __len__(self) -> int: ...
-    def clip(self, minimum: float, maximum: float) -> "Samples": ...
-    def __mul__(self, value: int) -> "Samples": ...
-    def astype(self, dtype: str) -> "Samples": ...
-    def tobytes(self) -> bytes: ...
-
-
-class Engine(Protocol):
-    def create(
-        self, text: str, voice: str, speed: float, lang: str
-    ) -> tuple[Samples, int]: ...
-
-
-class KokoroFactory(Protocol):
-    def from_session(self, session: object, voices_path: str) -> Engine: ...
-
-
-class KokoroModule(Protocol):
-    Kokoro: KokoroFactory
-
-
-class SessionOptions(Protocol):
-    intra_op_num_threads: int
-    inter_op_num_threads: int
-
-
-class SessionFactory(Protocol):
-    def __call__(
-        self, path: str, sess_options: SessionOptions, providers: list[str]
-    ) -> object: ...
-
-
-class Runtime(Protocol):
-    SessionOptions: Callable[[], SessionOptions]
-    InferenceSession: SessionFactory
-
-
-def load_engine(assets: Path, threads: int) -> Engine:
-    runtime = cast("Runtime", cast("object", importlib.import_module("onnxruntime")))
-    kokoro = cast(
-        "KokoroModule", cast("object", importlib.import_module("kokoro_onnx"))
-    )
+def load_engine(assets: Path, threads: int) -> Any:
+    runtime = importlib.import_module("onnxruntime")
+    kokoro = importlib.import_module("kokoro_onnx")
     options = runtime.SessionOptions()
     options.intra_op_num_threads = threads
     options.inter_op_num_threads = 1
@@ -82,10 +42,10 @@ class BusyError(Exception):
 
 
 class Worker:
-    def __init__(self, loader: Callable[[], Engine]) -> None:
+    def __init__(self, loader: Callable[[], Any]) -> None:
         self._loader = loader
         self._executor = ThreadPoolExecutor(max_workers=1)
-        self._engine: Engine | None = None
+        self._engine: Any = None
         self._pending = 0
         self._closed = False
 
@@ -168,16 +128,15 @@ def emit(message: dict[str, object]) -> None:
 
 
 def parse_request(line: str) -> tuple[str | int, str, str, float]:
-    raw: object = json.loads(line)
+    raw: Any = json.loads(line)
     if not isinstance(raw, dict):
         raise TypeError
-    request = cast("dict[str, object]", raw)
-    candidate = request.get("id")
+    candidate = raw.get("id")
     if not isinstance(candidate, (str, int)) or isinstance(candidate, bool):
         raise TypeError
-    text = request.get("text")
-    voice = request.get("voice", "af_heart")
-    speed = request.get("speed", 1)
+    text = raw.get("text")
+    voice = raw.get("voice", "af_heart")
+    speed = raw.get("speed", 1)
     if (
         not isinstance(text, str)
         or not isinstance(voice, str)

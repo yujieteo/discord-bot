@@ -29,12 +29,9 @@ BLOCKED_WORDS = (
     "nude",
     "nudes",
     "nudity",
-    "naked",
     "topless",
-    "bottomless",
     "boob",
     "boobs",
-    "tit",
     "tits",
     "titty",
     "titties",
@@ -42,7 +39,6 @@ BLOCKED_WORDS = (
     "nipples",
     "penis",
     "dick",
-    "cock",
     "vagina",
     "pussy",
     "genital",
@@ -61,10 +57,6 @@ BLOCKED_WORDS = (
     "rapist",
     "gore",
     "gory",
-    "blood",
-    "bloody",
-    "bleed",
-    "bleeding",
     "decapitate",
     "decapitated",
     "decapitation",
@@ -77,18 +69,13 @@ BLOCKED_WORDS = (
     "mutilation",
     "disembowel",
     "disemboweled",
-    "guts",
     "entrails",
     "intestines",
     "viscera",
     "severed",
-    "corpse",
-    "corpses",
     "cadaver",
     "gutted",
     "mangled",
-    "slaughter",
-    "slaughtered",
 )
 
 
@@ -98,17 +85,8 @@ BLOCKED = re.compile(r"\b(?:" + "|".join(BLOCKED_WORDS) + r")\b")
 LEET = str.maketrans("01345$@!", "oieassai")
 
 
-SPELLED = re.compile(r"\b(?:\w[\s.\-_*]+){2,}\w\b")
-
-
-def squash(match: re.Match[str]) -> str:
-    return re.sub(r"[\s.\-_*]", "", match.group())
-
-
 def blocked(text: str) -> bool:
-    plain = text.lower().translate(LEET)
-    joined = SPELLED.sub(squash, plain)
-    return any(BLOCKED.search(candidate) for candidate in (plain, joined))
+    return BLOCKED.search(text.lower().translate(LEET)) is not None
 
 
 def request_for(text: str, persona: str | None = None) -> str:

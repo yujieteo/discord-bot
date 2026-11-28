@@ -1,9 +1,9 @@
 import asyncio
 import logging
 import random
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING
 
-from discord.ext import commands, tasks
+from discord.ext import commands
 
 from friendbot.ask import Ask, LlmError, chill
 from friendbot.caprules import (
@@ -23,7 +23,6 @@ from friendbot.capy_judgement import (
 from friendbot.capy_replies import CapyReplies
 from friendbot.capy_scenes import CapyScenes
 from friendbot.capy_types import (
-    CAPY_LOOP_MINUTES,
     GIFT_TOKENS,
     GiftJudgement,
 )
@@ -57,22 +56,6 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
         self.pictures: (
             Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
         ) = None
-
-    @override
-    async def cog_load(self) -> None:
-        self.capy_loop.start()
-
-    @override
-    async def cog_unload(self) -> None:
-        self.capy_loop.cancel()
-
-    @tasks.loop(minutes=CAPY_LOOP_MINUTES)
-    async def capy_loop(self) -> None:
-        self.store.cleanup_retirement()
-
-    @capy_loop.before_loop
-    async def before_capy_loop(self) -> None:
-        await self.bot.wait_until_ready()
 
     async def judge(self, gift: str, wish: str) -> GiftJudgement:
         chat = build_gift_messages(gift, wish)
