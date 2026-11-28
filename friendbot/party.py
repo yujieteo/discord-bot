@@ -1,5 +1,4 @@
 import asyncio
-import logging
 import random
 import re
 import time
@@ -17,8 +16,6 @@ from friendbot.quip_judge import clean_answer
 from friendbot.storage import Store
 from friendbot.ui import close
 from friendbot.voice import FACTS_ARE_DATA, Voice
-
-log = logging.getLogger(__name__)
 
 WYR_SECONDS = 30
 SIDES = {"a": 0, "b": 1}
@@ -48,9 +45,7 @@ class Poll:
     open: bool = True
 
     def side(self, pick: int) -> list[str]:
-        found = [self.names[user] for user, vote in self.votes.items() if vote == pick]
-        assert len(found) <= len(self.votes), "a side has at most all picks"
-        return found
+        return [self.names[user] for user, vote in self.votes.items() if vote == pick]
 
 
 @dataclass
@@ -66,14 +61,11 @@ class Race:
         return splash_phase(self.ready, self.hit)
 
     def other(self, user: int) -> int:
-        assert user in self.players, "only a racer has a rival"
         return self.players[1] if user == self.players[0] else self.players[0]
 
 
 def name_of(user: discord.abc.User) -> str:
-    name = clean_answer(user.display_name) or "a friend"
-    assert name, "a friend has a name"
-    return name
+    return clean_answer(user.display_name) or "a friend"
 
 
 def parse_options(words: str) -> tuple[str, str] | None:
@@ -82,7 +74,6 @@ def parse_options(words: str) -> tuple[str, str] | None:
         return None
     if parts[0].casefold() == parts[1].casefold():
         return None
-    assert parts[0] != parts[1], "the two options differ"
     return parts[0], parts[1]
 
 
@@ -96,16 +87,12 @@ def parse_dice(raw: str) -> tuple[int, int] | None:
     count, sides = int(found.group(1) or 1), int(found.group(2))
     if not (1 <= count <= MAX_DICE and 1 < sides <= MAX_SIDES):
         return None
-    assert count >= 1, "a roll has dice"
     return count, sides
 
 
 def parse_choices(raw: str) -> list[str]:
     cleaned = [clean_answer(part) for part in SPLIT.split(raw)]
-    found = list(dict.fromkeys(c for c in cleaned if c))[:MAX_CHOICES]
-    assert len(found) <= MAX_CHOICES, "the list of choices stays short"
-    assert all(found), "every choice has text"
-    return found
+    return list(dict.fromkeys(c for c in cleaned if c))[:MAX_CHOICES]
 
 
 class Party(commands.Cog):
@@ -123,8 +110,6 @@ class Party(commands.Cog):
         self.sleep = sleep
         self.polls: dict[int, Poll] = {}
         self.races: dict[int, Race] = {}
-        assert not self.polls, "no question starts open"
-        assert not self.races, "no race starts open"
 
     async def say(
         self,
@@ -162,7 +147,6 @@ class Party(commands.Cog):
             del self.polls[channel]
 
     async def run_poll(self, ctx: commands.Context[commands.Bot], poll: Poll) -> None:
-        assert poll.open, "the question is open"
         page = text.wyr_open(poll.options, WYR_SECONDS)
         opening = ui.card(page, ui.FRIENDS, actions=menus.WYR_VOTES)
         await ui.show(ctx, opening, reply=False)
@@ -186,7 +170,6 @@ class Party(commands.Cog):
     async def take_side(self, ctx: commands.Context[commands.Bot], side: int) -> None:
         poll = self.polls.get(ctx.channel.id)
         user = ctx.author.id
-        assert side in SIDES.values(), "the side is on the card"
         if poll is None or not poll.open:
             await self.say(ctx, text.WYR_NONE)
             return
@@ -236,7 +219,6 @@ class Party(commands.Cog):
     async def take_splash(self, ctx: commands.Context[commands.Bot], word: str) -> None:
         race = self.races.get(ctx.channel.id)
         user = ctx.author.id
-        assert word in {"ready", "hit"}, "a racer gets ready or hits"
         if race is None or user not in race.players:
             await self.say(ctx, text.SPLASH_NONE)
         elif word == "ready":
@@ -247,7 +229,6 @@ class Party(commands.Cog):
             race.hit.set_result(user)
 
     async def first_hit(self, race: Race, seconds: float) -> int | None:
-        assert seconds > 0, "the wait has a length"
         try:
             return await asyncio.wait_for(asyncio.shield(race.hit), seconds)
         except TimeoutError:
@@ -259,7 +240,7 @@ class Party(commands.Cog):
         opening = ui.card(page, ui.FRIENDS, actions=[menus.SPLASH_READY])
         await ui.show(ctx, opening, reply=False)
         try:
-            _ = await asyncio.wait_for(race.ready, READY_SECONDS)
+            await asyncio.wait_for(race.ready, READY_SECONDS)
         except TimeoutError:
             await self.say(ctx, text.splash_no_show(race.names[second]))
             return
@@ -275,7 +256,6 @@ class Party(commands.Cog):
         await self.end_race(ctx, race, winner, body)
 
     async def signal(self, ctx: commands.Context[commands.Bot], race: Race) -> None:
-        assert not race.hit.done(), "no hit before the signal"
         now = ui.card(text.SPLASH_NOW, ui.FRIENDS, actions=[menus.SPLASH_HIT])
         await ui.show(ctx, now, reply=False)
         start = None if race.hit.done() else time.monotonic()
@@ -296,7 +276,6 @@ class Party(commands.Cog):
     async def end_race(
         self, ctx: commands.Context[commands.Bot], race: Race, winner: int, body: str
     ) -> None:
-        assert winner in race.players, "a racer wins"
         await self.say(ctx, body)
         if ctx.guild is None:
             return
@@ -312,7 +291,6 @@ class Party(commands.Cog):
         count, sides = parsed
         rolls = [self.rng.randint(1, sides) for _ in range(count)]
         name = f"{count}d{sides}"
-        assert all(1 <= n <= sides for n in rolls), "every die shows a side"
         body = text.roll_text(name_of(ctx.author), name, rolls, sides)
         await self.say(ctx, body, (menus.roll_again(name),))
 
@@ -321,7 +299,6 @@ class Party(commands.Cog):
         edge = self.rng.random() < EDGE_ODDS
         side = self.rng.choice(text.FLIP_SIDES)
         body = text.FLIP_EDGE if edge else text.flip_text(name_of(ctx.author), side)
-        assert body.startswith("🪙"), "the flip starts with its mark"
         await self.say(ctx, body, (menus.FLIP,))
 
     @commands.command(
@@ -336,5 +313,4 @@ class Party(commands.Cog):
             await self.say(ctx, text.CHOOSE_USAGE)
             return
         pick = self.rng.choice(found)
-        assert pick in found, "capy picks from the list"
         await self.say(ctx, text.choose_text(pick, self.rng.choice(text.CHOOSE_LINES)))

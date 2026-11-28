@@ -44,7 +44,6 @@ REACTION_PATTERN = re.compile(
 
 
 def parse_gift(text: str) -> GiftJudgement | None:
-    assert NEUTRAL_SCORE <= MAX_SCORE, "neutral score must be valid"
     text = THINK_PATTERN.sub("", text)
     score = SCORE_PATTERN.search(text)
     food = FOOD_PATTERN.search(text)
@@ -64,30 +63,20 @@ def parse_gift(text: str) -> GiftJudgement | None:
 
 
 def neutral_judgement(reaction: str) -> GiftJudgement:
-    judgement = GiftJudgement(NEUTRAL_SCORE, food=False, wish=False, reaction=reaction)
-    assert 0 <= judgement.score <= MAX_SCORE, "neutral score must be valid"
-    assert not judgement.wish, "a neutral judgement grants no wish"
-    return judgement
+    return GiftJudgement(NEUTRAL_SCORE, food=False, wish=False, reaction=reaction)
 
 
 def fallback_reaction(gift: str, rng: random.Random) -> str:
     plain = re.sub(r"[^a-z0-9' -]", "", gift.lower()).strip()
-    line = rng.choice(messages.JUDGE_ASLEEP).format(gift=f'"{plain or "it"}"')
-    assert len(plain) <= len(gift), "cleaning never grows the gift"
-    return line
+    return rng.choice(messages.JUDGE_ASLEEP).format(gift=f'"{plain or "it"}"')
 
 
 def build_gift_messages(gift: str, wish: str) -> list[dict[str, str]]:
-    chat = [
+    return [
         {"role": "system", "content": GIFT_PROMPT},
         {"role": "user", "content": f"YOUR WISH: {wish}\nGIFT: {gift}"},
     ]
-    assert len(chat) == len(("system", "user")), "one system and one user turn"
-    assert chat[0]["role"] == "system", "the prompt comes first"
-    return chat
 
 
 def pick_wish(rng: random.Random, current: str) -> str:
-    wish = rng.choice([w for w in messages.WISHES if w != current])
-    assert wish != current, "the new wish must differ"
-    return wish
+    return rng.choice([w for w in messages.WISHES if w != current])

@@ -16,7 +16,6 @@ from friendbot.storage import CapyEvent, CapyState, Store
 def snapshot(store: Store, guild: int, now: int) -> Snapshot:
     state = store.capy_state(guild, now)
     recent = [e.hp for e in store.capy_recent(guild, RECENT_EVENTS)]
-    assert len(recent) <= RECENT_EVENTS, "recent events are capped"
     number = state.level
     return Snapshot(
         hp=state.hp,
@@ -33,33 +32,24 @@ def snapshot(store: Store, guild: int, now: int) -> Snapshot:
 
 
 def minutes_left(wake: int, now: int) -> int:
-    minutes = max(1, -(-(wake - now) // 60))
-    assert minutes >= 1, "at least one minute is shown"
-    assert wake - now <= minutes * 60, "minutes cover the wait"
-    return minutes
+    return max(1, -(-(wake - now) // 60))
 
 
 def summary(snap: Snapshot) -> str:
-    line = messages.capy_line(snap.name, snap.level, snap.hp, snap.max_hp, snap.mood)
-    assert bool(line), "summary must not be empty"
-    return line
+    return messages.capy_line(snap.name, snap.level, snap.hp, snap.max_hp, snap.mood)
 
 
 def xp_text(xp: int, number: int) -> str:
     need = next_level_xp(number)
     if need is None:
         return messages.xp_max(xp)
-    text = messages.xp_line(xp, need - xp, number + 1)
-    assert bool(text), "xp text must not be empty"
-    return text
+    return messages.xp_line(xp, need - xp, number + 1)
 
 
 def asleep_text(state: CapyState, now: int) -> str | None:
     if state.wake is None:
         return None
-    text = messages.capy_asleep(minutes_left(state.wake, now))
-    assert bool(text), "asleep text must not be empty"
-    return text
+    return messages.capy_asleep(minutes_left(state.wake, now))
 
 
 def dream_parts(text: str) -> list[str]:
@@ -81,13 +71,10 @@ def dream_frames(minutes: int, text: str) -> list[str]:
         if count < len(parts):
             shown += messages.DREAM_MORE
         frames.append(messages.dream_reply(minutes, shown))
-    assert len(frames) == len(parts) + 1, "one frame per part plus the start"
     return frames
 
 
 def gift_text(event: CapyEvent | None) -> str:
     if event is None:
         return messages.NONE_YET
-    text = messages.gift_item(f"<@{event.user_id}>", event.text, event.hp)
-    assert bool(text), "gift text must not be empty"
-    return text
+    return messages.gift_item(f"<@{event.user_id}>", event.text, event.hp)

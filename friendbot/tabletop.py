@@ -35,13 +35,11 @@ class Board:
 
     def at(self, col: int, row: int) -> int | None:
         inside = 0 <= col < COLUMNS and 0 <= row < len(self.cells[col])
-        assert col < COLUMNS + LINE, "the look stays near the board"
         return self.cells[col][row] if inside else None
 
     def wins(self, col: int) -> bool:
         row = len(self.cells[col]) - 1
         mark = self.cells[col][row]
-        assert row >= 0, "the column has a piece"
         for dx, dy in WAYS:
             run = 1
             for way in (1, -1):
@@ -53,9 +51,7 @@ class Board:
         return False
 
     def full(self) -> bool:
-        result = all(len(col) == ROWS for col in self.cells)
-        assert all(len(col) <= ROWS for col in self.cells), "columns fit the board"
-        return result
+        return all(len(col) == ROWS for col in self.cells)
 
 
 @dataclass
@@ -66,24 +62,18 @@ class Word:
 
     @property
     def shown(self) -> str:
-        shown = " ".join(c if c in self.found else "_" for c in self.secret)
-        assert len(shown) == 2 * len(self.secret) - 1, "one mark per letter"
-        return shown
+        return " ".join(c if c in self.found else "_" for c in self.secret)
 
     @property
     def left(self) -> int:
-        left = SLICES - len(self.missed)
-        assert left >= 0, "slices are not negative"
-        return left
+        return SLICES - len(self.missed)
 
     @property
     def done(self) -> bool:
         solved = set(self.secret) <= self.found
-        assert self.left >= 0, "slices are not negative"
         return solved or self.left == 0
 
     def take(self, guess: str) -> None:
-        assert guess, "a guess has letters"
         if guess == self.secret:
             self.found |= set(self.secret)
         elif len(guess) == 1 and guess in self.secret:
@@ -95,7 +85,6 @@ class Word:
 def is_guess(raw: str, size: int) -> bool:
     word = raw.strip().lower()
     letters = word.isascii() and word.isalpha()
-    assert size > 0, "the word has letters"
     return letters and len(word) in {1, size}
 
 
@@ -124,7 +113,6 @@ class Tabletop(commands.Cog):
         self.rng = rng
         self.boards: dict[int, Board] = {}
         self.words: set[int] = set()
-        assert not self.boards, "no board starts open"
 
     async def say(
         self,
@@ -179,7 +167,6 @@ class Tabletop(commands.Cog):
             await close(old)
         if board.view is not view:
             return
-        assert view.pages, "the board has a page"
         await ui.show(ctx, view, reply=False)
 
     async def move(self, ctx: commands.Context[commands.Bot], col: int) -> None:
@@ -204,7 +191,6 @@ class Tabletop(commands.Cog):
         self, ctx: commands.Context[commands.Bot], board: Board, col: int
     ) -> None:
         mover = board.turn
-        assert board.cells[col], "the move is on the board"
         if board.wins(col):
             del self.boards[ctx.channel.id]
             end = text.four_win(text.MARKS[mover], board.names[mover])
@@ -238,7 +224,6 @@ class Tabletop(commands.Cog):
 
     def word_card(self, word: Word) -> ui.Card:
         page = text.nibble_text(word.shown, word.left, len(word.missed), word.missed)
-        assert page, "the word has a page"
         return ui.card(page, ui.FRIENDS)
 
     async def run_word(self, ctx: commands.Context[commands.Bot]) -> None:
@@ -259,9 +244,7 @@ class Tabletop(commands.Cog):
                     break
                 word.take(guess.content.strip().lower())
                 with contextlib.suppress(discord.HTTPException):
-                    _ = await card.edit(
-                        view=self.word_card(word), allowed_mentions=ui.NONE
-                    )
+                    await card.edit(view=self.word_card(word), allowed_mentions=ui.NONE)
                 if word.done:
                     winner = name_of(guess.author)
                     break

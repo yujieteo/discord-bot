@@ -102,16 +102,12 @@ SPELLED = re.compile(r"\b(?:\w[\s.\-_*]+){2,}\w\b")
 
 
 def squash(match: re.Match[str]) -> str:
-    result = re.sub(r"[\s.\-_*]", "", match.group())
-    assert " " not in result, "squash keeps no spaces"
-    assert len(result) <= len(match.group()), "squash never grows"
-    return result
+    return re.sub(r"[\s.\-_*]", "", match.group())
 
 
 def blocked(text: str) -> bool:
     plain = text.lower().translate(LEET)
     joined = SPELLED.sub(squash, plain)
-    assert len(joined) <= len(plain), "joining never grows the text"
     return any(BLOCKED.search(candidate) for candidate in (plain, joined))
 
 
@@ -122,9 +118,4 @@ def request_for(text: str, persona: str | None = None) -> str:
     subject = " ".join(text.split())[:MAX_PROMPT]
     if chosen is not None and SELF_PORTRAIT.search(subject):
         subject = f"{appearance}, {subject}"
-    result = f"{subject}, {style}"
-    assert len(result) <= MAX_PROMPT + len(style) + len(appearance) + 4, (
-        "subject, character description and style are bounded"
-    )
-    assert result.endswith(style), "request ends with the style"
-    return result
+    return f"{subject}, {style}"

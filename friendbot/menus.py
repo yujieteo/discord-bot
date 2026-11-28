@@ -74,74 +74,47 @@ DEFEND = Action(
 
 
 def roll_again(dice: str) -> Action:
-    action = Action("🎲 Roll again", f"roll {dice}")
-    assert dice, "the roll has dice"
-    assert not action.fields, "roll again is one click"
-    return action
+    return Action("🎲 Roll again", f"roll {dice}")
 
 
 def maze_way(words: str) -> Action:
-    action = Action("🍊 Show the way", f"maze solved {words}", main=True)
-    assert words, "the maze has words"
-    assert not action.fields, "the way is one click"
-    return action
+    return Action("🍊 Show the way", f"maze solved {words}", main=True)
 
 
 def art_styles(styles: Sequence[str], words: str) -> list[Action]:
-    actions = [Action(f"🎨 {style}", f"art {style} {words}") for style in styles]
-    assert len(actions) == len(styles), "one action per style"
-    assert all(not a.fields for a in actions), "a style is one click"
-    return actions
+    return [Action(f"🎨 {style}", f"art {style} {words}") for style in styles]
 
 
 def duck_picks(names: Sequence[str]) -> list[Action]:
-    actions = [
+    return [
         Action(f"🦆 {lane}. {name}", f"ducks {lane}")
         for lane, name in enumerate(names, 1)
     ]
-    assert len(actions) == len(names), "one action per duck"
-    assert all(not a.fields for a in actions), "a pick is one click"
-    return actions
 
 
 def four_moves(columns: int) -> list[Action]:
-    actions = [Action(f"{n}", f"four {n}") for n in range(1, columns + 1)]
-    assert len(actions) == columns, "one action per column"
-    assert all(not a.fields for a in actions), "a move is one click"
-    return actions
+    return [Action(f"{n}", f"four {n}") for n in range(1, columns + 1)]
 
 
 def remix_scene(scene_id: int) -> Action:
-    action = Action(
+    return Action(
         "🎨 Remix this scene",
         f"remix {scene_id}",
         (Field("New gift", "a tiny spoon", long=True),),
     )
-    assert scene_id > 0, "scene has an id"
-    assert len(action.fields) == 1, "the scene number is already selected"
-    return action
 
 
 def sue(user: int) -> Action:
     claim = Field("Claim", "what they did", long=True)
-    action = Action("⚖️ Sue", f"court <@{user}>", (claim,))
-    assert len(action.fields) == 1, "sue has exactly one field"
-    assert bool(action.label), "sue needs a label"
-    return action
+    return Action("⚖️ Sue", f"court <@{user}>", (claim,))
 
 
 def jury(user: int) -> list[Action]:
-    actions = [
+    return [
         Action("🔨 Guilty", f"jury <@{user}> guilty"),
         Action("🕊️ Not guilty", f"jury <@{user}> not guilty"),
     ]
-    assert len({a.command for a in actions}) == len(actions), "votes differ"
-    assert all(a.label and not a.fields for a in actions), "votes are one click"
-    return actions
 
 
 def help_for(command: str) -> Action:
-    action = Action("❔ Help", f"help {command}")
-    assert not action.fields, "help has no fields"
-    assert bool(action.label), "help needs a label"
-    return action
+    return Action("❔ Help", f"help {command}")

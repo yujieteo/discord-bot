@@ -39,7 +39,7 @@ async def run(interaction: discord.Interaction, command: str) -> None:
     if not isinstance(bot, commands.Bot):
         return
     if not interaction.response.is_done():
-        _ = await interaction.response.defer()
+        await interaction.response.defer()
     message = copy.copy(source)
     message.author = interaction.user
     message.content = f"?{command}".strip()
@@ -49,7 +49,6 @@ async def run(interaction: discord.Interaction, command: str) -> None:
 
 class Form(discord.ui.Modal):
     def __init__(self, action: Action) -> None:
-        assert LABEL <= BUTTON, "label fits button"
         super().__init__(title=action.label[:LABEL], timeout=TIMEOUT)
         self.command = action.command
         self.inputs: list[discord.ui.TextInput[Form]] = [
@@ -63,13 +62,11 @@ class Form(discord.ui.Modal):
             for f in action.fields
         ]
         for text in self.inputs:
-            _ = self.add_item(text)
-        assert len(self.inputs) == len(action.fields), "one input per field"
+            self.add_item(text)
 
     @override
     async def on_submit(self, interaction: discord.Interaction) -> None:
         words = " ".join(" ".join(t.value.split()) for t in self.inputs)
-        assert "\n" not in words, "words on one line"
         await run(interaction, f"{self.command} {words}")
 
 
@@ -77,7 +74,7 @@ async def start(interaction: discord.Interaction, action: Action) -> None:
     if not can_post(interaction.channel):
         return
     if action.fields:
-        _ = await interaction.response.send_modal(Form(action))
+        await interaction.response.send_modal(Form(action))
     else:
         await run(interaction, action.command)
 
@@ -88,8 +85,6 @@ class ActionButton(discord.ui.Button["Card"]):
             label=action.label[:BUTTON], style=PRIMARY if action.main else SECONDARY
         )
         self.action = action
-        assert len(self.label or "") <= BUTTON, "label within limit"
-        assert self.action is action, "action stored"
 
     @override
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -102,13 +97,9 @@ class PageButton(discord.ui.Button["Card"]):
             label="◀" if step < 0 else "▶", style=SECONDARY, disabled=disabled
         )
         self.step = step
-        assert self.step == step, "step stored"
-        assert self.label in {"◀", "▶"}, "arrow label"
 
     @override
     async def callback(self, interaction: discord.Interaction) -> None:
-        assert self.step != 0, "step moves"
-        assert abs(self.step) == 1, "step is one page"
         if self.view is not None:
             await self.view.turn(interaction, self.view.page + self.step)
 
@@ -121,8 +112,6 @@ class PickMenu(discord.ui.Select["Card"]):
         ]
         super().__init__(placeholder=placeholder[:OPTION], options=options)
         self.choices = list(choices)
-        assert len(options) == len(self.choices), "option per choice"
-        assert len(placeholder[:OPTION]) <= OPTION, "placeholder within limit"
 
     @override
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -135,8 +124,6 @@ class TopicMenu(discord.ui.Select["Card"]):
             discord.SelectOption(label=t[:OPTION], value=str(n), default=n == page)
             for n, t in enumerate(topics)
         ]
-        assert len(options) == len(topics), "option per topic"
-        assert page >= 0, "page non-negative"
         super().__init__(placeholder="Jump to a topic", options=options)
 
     @override
@@ -167,7 +154,6 @@ class Card(discord.ui.LayoutView):
         topics = options.get("topics", ())
         colours = options.get("colours", ())
         image = options.get("image", "")
-        assert colour >= 0, "colour non-negative"
         live = bool(actions or len(pages) > 1 or any(picks))
         super().__init__(timeout=TIMEOUT if live else None)
         self.pages = list(pages) or [""]
@@ -181,26 +167,18 @@ class Card(discord.ui.LayoutView):
         self.page = 0
         self.closed = False
         self.message: discord.Message | None = None
-        assert self.pages, "at least one page"
-        assert self.page == 0, "starts on first page"
         self.build()
 
     @property
     def text(self) -> str:
-        shown = self.pages[self.page]
-        assert 0 <= self.page < len(self.pages), "page in range"
-        return shown
+        return self.pages[self.page]
 
     def footer(self) -> str:
-        assert 0 <= self.page < len(self.pages), "page in range"
         if len(self.pages) < MIN_PAGED_COUNT:
             return ""
-        line = f"-# Page {self.page + 1} of {len(self.pages)}"
-        assert line.startswith("-# "), "footer is small text"
-        return line
+        return f"-# Page {self.page + 1} of {len(self.pages)}"
 
     def rows(self) -> list[discord.ui.ActionRow["Card"]]:
-        assert 0 <= self.page < len(self.pages), "page in range"
         if self.closed:
             return []
         rows: list[discord.ui.ActionRow[Card]] = []
@@ -219,14 +197,10 @@ class Card(discord.ui.LayoutView):
             discord.ui.ActionRow(*buttons[n : n + ROW])
             for n in range(0, len(buttons), ROW)
         )
-        assert len(rows) <= len(self.topics) + len(self.picks) + len(buttons), (
-            "rows bounded"
-        )
         return rows
 
     def build(self) -> None:
-        assert 0 <= self.page < len(self.pages), "page in range"
-        _ = self.clear_items()
+        self.clear_items()
         colour = self.colour
         if self.page < len(self.colours):
             colour = self.colours[self.page]
@@ -245,35 +219,28 @@ class Card(discord.ui.LayoutView):
         if controls:
             parts.append(discord.ui.Separator(visible=False))
             parts.extend(controls)
-        assert parts, "container has content"
-        assert colour >= 0, "colour non-negative"
-        _ = self.add_item(discord.ui.Container(*parts, accent_colour=colour))
+        self.add_item(discord.ui.Container(*parts, accent_colour=colour))
 
     @override
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
-        allowed = can_post(interaction.channel)
-        assert bool(allowed) is allowed, "boolean verdict"
-        return allowed
+        return can_post(interaction.channel)
 
     async def turn(self, interaction: discord.Interaction, page: int) -> None:
         if not can_post(interaction.channel):
             return
         self.page = max(0, min(page, len(self.pages) - 1))
-        assert 0 <= self.page < len(self.pages), "page clamped"
-        assert self.pages, "pages present"
         self.build()
-        _ = await interaction.response.edit_message(view=self, allowed_mentions=NONE)
+        await interaction.response.edit_message(view=self, allowed_mentions=NONE)
 
     @override
     async def on_timeout(self) -> None:
         self.closed = True
-        assert self.closed, "closed set"
         self.build()
         message = self.message
         if message is None or not can_post(message.channel):
             return
         try:
-            _ = await message.edit(view=self, allowed_mentions=NONE)
+            await message.edit(view=self, allowed_mentions=NONE)
         except discord.HTTPException:
             return
 
@@ -281,10 +248,7 @@ class Card(discord.ui.LayoutView):
 def card(
     text: str, colour: int, *, actions: Sequence[Action] = (), image: str = ""
 ) -> Card:
-    assert colour >= 0, "colour non-negative"
-    made = Card(split_text(text), colour, actions=actions, image=image)
-    assert made.pages, "card has pages"
-    return made
+    return Card(split_text(text), colour, actions=actions, image=image)
 
 
 def paged(
@@ -296,7 +260,6 @@ def paged(
     actions = options.get("actions", ())
     choices = options.get("choices", ())
     pick = options.get("pick", "Pick one")
-    assert colour >= 0, "colour non-negative"
     groups = chunks(choices) if choices else []
     pages: list[str] = []
     picks: list[list[Action]] = []
@@ -304,7 +267,6 @@ def paged(
         parts = split_text(render(chunk))
         pages += parts
         picks += [groups[n] if n < len(groups) else []] * len(parts)
-    assert len(picks) == len(pages), "pick row per page"
     return Card(pages, colour, actions=actions, picks=picks, pick=pick)
 
 
@@ -312,13 +274,10 @@ def frames(
     texts: Sequence[str], colour: int, actions: Sequence[Action] = ()
 ) -> list[Card]:
     last = len(texts) - 1
-    assert colour >= 0, "colour non-negative"
-    built = [
+    return [
         card(t, colour, actions=actions if n == last else ())
         for n, t in enumerate(texts)
     ]
-    assert len(built) == len(texts), "card per text"
-    return built
 
 
 async def show(
@@ -328,8 +287,6 @@ async def show(
     reply: bool = True,
     file: discord.File | None = None,
 ) -> None:
-    assert view.pages, "view has pages"
-    assert 0 <= view.page < len(view.pages), "page in range"
     post = ctx.reply if reply else ctx.send
     if file is None:
         view.message = await post(view=view, allowed_mentions=NONE)
@@ -338,6 +295,5 @@ async def show(
 
 
 async def close(view: Card) -> None:
-    assert view.pages, "view has pages"
     view.stop()
     await view.on_timeout()

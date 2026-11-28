@@ -9,8 +9,6 @@ from friendbot.speech import MAX_WAVEFORM
 
 PCM_BYTES = 2
 
-MAX_TEMPO = 2.0
-
 
 def waveform(wav: bytes) -> tuple[float, bytes]:
     with wave.open(io.BytesIO(wav), "rb") as audio:
@@ -32,10 +30,7 @@ def waveform(wav: bytes) -> tuple[float, bytes]:
         ]
         levels.append(math.sqrt(sum(value * value for value in part) / len(part)))
     peak = max(levels) or 1
-    assert count == len(levels), "one level per slice"
-    assert peak > 0, "peak is positive"
     scaled = bytes(round(value * 255 / peak) for value in levels)
-    assert len(scaled) <= MAX_WAVEFORM, "waveform fits"
     return len(samples) / rate, scaled
 
 
@@ -45,7 +40,6 @@ def pcm(wav: bytes) -> tuple[int, bytes]:
             msg = "Kokoro must return mono PCM16 WAV"
             raise ValueError(msg)
         rate = audio.getframerate()
-        assert rate >= 0, "rate is not negative"
         return rate, audio.readframes(audio.getnframes())
 
 
@@ -65,10 +59,7 @@ def combine(wavs: Sequence[bytes]) -> bytes:
         audio.setsampwidth(PCM_BYTES)
         audio.setframerate(rate)
         audio.writeframes(b"".join(frames))
-    assert len(frames) == len(wavs), "one frame block per wav"
-    result = output.getvalue()
-    assert result.startswith(b"RIFF"), "output is a wav"
-    return result
+    return output.getvalue()
 
 
 def pitch_filters(rate: int, frames: int, semitones: float) -> list[str]:
@@ -79,8 +70,6 @@ def pitch_filters(rate: int, frames: int, semitones: float) -> list[str]:
     while tempo < minimum_tempo:
         filters.append("atempo=0.5")
         tempo /= minimum_tempo
-    assert tempo >= minimum_tempo, "tempo is at least the minimum"
-    assert tempo <= MAX_TEMPO, "tempo stays within one octave"
     filters.extend(
         [
             f"atempo={tempo:.12f}",

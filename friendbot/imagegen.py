@@ -73,32 +73,25 @@ class Draw(commands.Cog):
             Callable[[commands.Context[commands.Bot], discord.Message, Turn], None]
             | None
         ) = None
-        assert self.queued == 0, "queue starts empty"
 
     @override
     async def cog_unload(self) -> None:
-        assert self.queued >= 0, "queue count is not negative"
         await self.painter.close()
 
     async def picture(self, text: str, persona: str | None = None) -> bytes:
-        assert self.queued >= 0, "queue count is not negative"
         if self.queued >= MAX_QUEUE:
             raise BusyError
         self.queued += 1
-        assert self.queued <= MAX_QUEUE, "queue stays within its limit"
         try:
             async with self.lock:
                 return await self.painter.paint(request_for(text, persona))
         finally:
             self.queued -= 1
-            assert self.queued >= 0, "queue count is not negative"
 
     async def notice(
         self, ctx: commands.Context[commands.Bot], text: str, persona: str | None
     ) -> discord.Message:
         label = "" if persona is None else f"-# {persona_of(persona).label} · drawing\n"
-        assert text, "a drawing notice explains the result"
-        assert persona is None or persona_of(persona).label, "artist is identified"
         return await ctx.reply(
             view=ui.card(label + text, ui.CAPY), allowed_mentions=ui.NONE
         )
@@ -111,7 +104,6 @@ class Draw(commands.Cog):
         loud: bool,
         persona: str | None = None,
     ) -> discord.Message | None:
-        assert 0 <= self.queued <= MAX_QUEUE, "queue count is in range"
         if blocked(text):
             return (
                 await self.notice(ctx, self.rng.choice(messages.DRAW_BLOCKED), persona)
@@ -158,14 +150,12 @@ class Draw(commands.Cog):
         text: str,
         persona: str | None = None,
     ) -> discord.Message | None:
-        assert self.queued >= 0, "queue count is not negative"
         return await self.post(ctx, text, loud=True, persona=persona)
 
     @commands.command(help="Ask a named capybara to draw in their own style.")
     async def draw(
         self, ctx: commands.Context[commands.Bot], *, text: str = ""
     ) -> None:
-        assert self.queued >= 0, "queue count is not negative"
         if not text.strip():
             await ui.show(ctx, ui.card(messages.DRAW_USAGE, ui.CAPY))
             return
@@ -190,5 +180,4 @@ class Draw(commands.Cog):
         text: str,
         persona: str | None = None,
     ) -> None:
-        assert self.queued >= 0, "queue count is not negative"
-        _ = await self.post(ctx, text, loud=False, persona=persona)
+        await self.post(ctx, text, loud=False, persona=persona)

@@ -23,7 +23,6 @@ log = logging.getLogger(__name__)
 MAX_PENDING = 4
 HISTORY = 1024
 MAX_WAVEFORM = 256
-MAX_USER_ID_DIGITS = 20
 VOICE_MESSAGE_FLAG = 8192
 
 
@@ -50,10 +49,7 @@ class Worker(Protocol):
 def speech_source(text: str) -> str:
     text = re.sub(r"(`+)[\s\S]*?(?:\1|$)", " ", text)
     text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    result = re.sub(r"<?https?://[^\s>]+>?", " ", text)
-    assert len(result) <= len(text), "source never grows"
-    assert result.count("\n") <= text.count("\n"), "no newlines are added"
-    return result
+    return re.sub(r"<?https?://[^\s>]+>?", " ", text)
 
 
 def speech_text(text: str, names: dict[str, str]) -> str:
@@ -64,10 +60,7 @@ def speech_text(text: str, names: dict[str, str]) -> str:
     text = re.sub(r"(?m)^\s*(?:#{1,6}|>|-#|[-+])\s*", "", text)
     text = re.sub(r"[*_~|]", "", text)
     text = " ".join(text.split())
-    result = text if any(char.isalnum() for char in text) else ""
-    assert not result or result == " ".join(result.split()), "spaces are single"
-    assert not result or any(char.isalnum() for char in result), "text is spoken"
-    return result
+    return text if any(char.isalnum() for char in text) else ""
 
 
 def speech_parts(text: str, names: dict[str, str]) -> tuple[Part, ...]:
@@ -86,8 +79,6 @@ def speech_parts(text: str, names: dict[str, str]) -> tuple[Part, ...]:
             previous = parts.pop()
             spoken = f"{previous.text} {spoken}"
         parts.append(Part(narrator, spoken))
-    assert len(parts) <= len(pieces), "parts come from pieces"
-    assert all(part.text for part in parts), "every part has text"
     return tuple(parts)
 
 
@@ -105,8 +96,6 @@ def names_in(ctx: commands.Context[commands.Bot], text: str) -> dict[str, str]:
             )
         if found is not None:
             names[key] = getattr(found, "display_name", found.name)
-    assert all(key.isdecimal() for key in names), "keys are ids"
-    assert all(len(key) <= MAX_USER_ID_DIGITS for key in names), "ids are short"
     return names
 
 
@@ -153,15 +142,11 @@ def voice_payload(clip: Clip, nonce: int) -> dict[str, object]:
             }
         ],
     }
-    assert payload["flags"] == VOICE_MESSAGE_FLAG, "payload is a voice message"
-    assert len(clip.waveform) <= MAX_WAVEFORM, "waveform fits"
     return payload
 
 
 async def upload(ctx: commands.Context[commands.Bot], clip: Clip, nonce: int) -> None:
     payload = voice_payload(clip, nonce)
-    assert payload["enforce_nonce"] is True, "nonce is enforced"
-    assert clip.data, "clip has audio"
     file = discord.File(io.BytesIO(clip.data), filename="voice-message.ogg")
     try:
         form = [
@@ -185,13 +170,10 @@ async def upload(ctx: commands.Context[commands.Bot], clip: Clip, nonce: int) ->
 
 class Speech:
     def __init__(self, worker: Worker) -> None:
-        super().__init__()
         self.worker = worker
         self.lock = asyncio.Lock()
         self.tasks: set[asyncio.Task[None]] = set()
         self.seen: deque[int] = deque(maxlen=HISTORY)
-        assert self.seen.maxlen == HISTORY, "history is bounded"
-        assert not self.tasks, "no tasks at start"
 
     async def submit(
         self,
@@ -203,19 +185,15 @@ class Speech:
         if message.id in self.seen or not can_post(ctx.channel):
             return
         self.seen.append(message.id)
-        assert len(self.tasks) <= MAX_PENDING, "pending tasks are bounded"
         spoken = speech_parts(text, names_in(ctx, text))
         if not spoken:
             return
-        assert all(part.text for part in spoken), "every part has text"
         if len(self.tasks) >= MAX_PENDING:
             await self.notice(ctx, messages.SPEECH_BUSY)
             return
         if not permitted(ctx):
             await self.notice(ctx, messages.SPEECH_PERMISSION)
             return
-        assert not self.lock.locked() or self.tasks, "a locked queue has tasks"
-        assert self.seen[-1] == message.id, "message is remembered"
         task = asyncio.create_task(
             self.post(ctx, spoken, message.id, time.perf_counter(), voice)
         )
@@ -226,7 +204,7 @@ class Speech:
         if not can_post(ctx.channel):
             return
         try:
-            _ = await ctx.reply(view=ui.card(text, ui.CAPY), allowed_mentions=ui.NONE)
+            await ctx.reply(view=ui.card(text, ui.CAPY), allowed_mentions=ui.NONE)
         except discord.HTTPException:
             log.exception("Speech notice failed")
 
@@ -239,8 +217,6 @@ class Speech:
         voice: Voice | None = None,
     ) -> None:
         async with self.lock:
-            assert self.lock.locked(), "post holds the lock"
-            assert len(self.tasks) <= MAX_PENDING, "pending tasks are bounded"
             log.info("Speech queue_secs=%.3f", time.perf_counter() - queued)
             try:
                 if not permitted(ctx):
@@ -257,9 +233,7 @@ class Speech:
 
     async def close(self) -> None:
         tasks = tuple(self.tasks)
-        assert len(tasks) <= MAX_PENDING, "pending tasks are bounded"
         for task in tasks:
-            _ = task.cancel()
-        _ = await asyncio.gather(*tasks, return_exceptions=True)
-        assert all(task.done() for task in tasks), "tasks are finished"
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await self.worker.close()

@@ -28,10 +28,8 @@ class CapyStorage(Database):
                     (guild, START_HP, now, WISHES[0], START_XP),
                 ).close()
             row = self.db.execute(query, (guild,)).fetchone()
-        assert row is not None, "the capy row exists"
         hp, since, fainted = int(row[0]), int(row[1]), row[4]
         number = level_of_xp(int(row[3]))
-        assert number >= 1, "levels start at one"
         if fainted is not None:
             wake = int(fainted) + FAINT_SECONDS
             if now < wake:
@@ -59,8 +57,6 @@ class CapyStorage(Database):
         state = self.capy_state(guild, now)
         top = max_hp(state.level)
         hp = 0 if faint else clamp(state.hp + event.hp, MIN_HP, top)
-        assert 0 <= hp <= top, "hp stays within the level cap"
-        assert faint or hp >= MIN_HP, "only a faint drops hp below the minimum"
         with self.db:
             self.log_capy_event(guild, event, now)
             self.db.execute(
@@ -102,8 +98,6 @@ class CapyStorage(Database):
             "SELECT MAX(fainted) FROM capy_faints WHERE guild_id = ?", (guild,)
         ).fetchone()
         last = None if row[0] is None else int(row[0])
-        assert row is not None, "an aggregate always yields a row"
-        assert (last is None) == (row[0] is None), "last mirrors the row"
         return faint_allowed(last, now)
 
     def capy_top_killers(self, guild: int, limit: int) -> list[tuple[int, int]]:
@@ -112,10 +106,7 @@ class CapyStorage(Database):
             " ORDER BY n DESC, user_id LIMIT ?",
             (guild, limit),
         ).fetchall()
-        killers = [(int(r[0]), int(r[1])) for r in rows]
-        assert len(killers) == len(rows), "one killer per row"
-        assert [u for u, _ in killers] == [int(r[0]) for r in rows], "order kept"
-        return killers
+        return [(int(r[0]), int(r[1])) for r in rows]
 
     def capy_kills_for(self, user: int, guild: int | None) -> int:
         query = "SELECT COALESCE(SUM(n), 0) FROM capy_kills WHERE user_id = ?"
@@ -123,10 +114,7 @@ class CapyStorage(Database):
         if guild is not None:
             query += " AND guild_id = ?"
             params.append(guild)
-        assert query.count("?") == len(params), "one parameter per placeholder"
-        kills = int(self.db.execute(query, params).fetchone()[0])
-        assert kills >= 0, "kills never go negative"
-        return kills
+        return int(self.db.execute(query, params).fetchone()[0])
 
     def capy_top(self, guild: int, limit: int) -> list[tuple[int, int]]:
         rows = self.db.execute(
@@ -135,10 +123,7 @@ class CapyStorage(Database):
             " GROUP BY user_id ORDER BY given DESC, user_id LIMIT ?",
             (guild, limit),
         ).fetchall()
-        top = [(int(r[0]), int(r[1])) for r in rows]
-        assert len(top) == len(rows), "one feeder per row"
-        assert [u for u, _ in top] == [int(r[0]) for r in rows], "order kept"
-        return top
+        return [(int(r[0]), int(r[1])) for r in rows]
 
     def capy_recent(self, guild: int, limit: int) -> list[CapyEvent]:
         rows = self.db.execute(
@@ -146,10 +131,7 @@ class CapyStorage(Database):
             " ORDER BY id DESC LIMIT ?",
             (guild, limit),
         ).fetchall()
-        events = [CapyEvent(int(r[0]), str(r[1]), str(r[2]), int(r[3])) for r in rows]
-        assert len(events) == len(rows), "one event per row"
-        assert [e.user_id for e in events] == [int(r[0]) for r in rows], "order kept"
-        return events
+        return [CapyEvent(int(r[0]), str(r[1]), str(r[2]), int(r[3])) for r in rows]
 
     def capy_last_gift(self, guild: int, user: int) -> str | None:
         row = self.db.execute(
@@ -158,10 +140,7 @@ class CapyStorage(Database):
             " ORDER BY id DESC LIMIT 1",
             (guild, user),
         ).fetchone()
-        assert row is None or len(row) == 1, "one gift column selected"
-        gift = None if row is None else str(row[0])
-        assert gift is None or isinstance(gift, str), "gift is text"
-        return gift
+        return None if row is None else str(row[0])
 
     def capy_extreme_gift(self, guild: int, *, best: bool) -> CapyEvent | None:
         best_query = (
@@ -172,14 +151,10 @@ class CapyStorage(Database):
             "SELECT user_id, kind, text, hp FROM capy_log"
             " WHERE guild_id = ? AND kind = 'gift' ORDER BY hp ASC, id LIMIT 1"
         )
-        assert best_query != worst_query, "extremes use distinct orderings"
         row = self.db.execute(
             best_query if best else worst_query,
             (guild,),
         ).fetchone()
-        assert row is None or len(row) >= 1, "columns selected"
         if row is None:
             return None
-        event = CapyEvent(int(row[0]), str(row[1]), str(row[2]), int(row[3]))
-        assert event.user_id == int(row[0]), "user comes from the row"
-        return event
+        return CapyEvent(int(row[0]), str(row[1]), str(row[2]), int(row[3]))

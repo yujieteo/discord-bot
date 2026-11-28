@@ -77,15 +77,11 @@ class Draw:
 
     @property
     def title(self) -> str:
-        title = f"{self.card.name} (reversed)" if self.reversed else self.card.name
-        assert title.startswith(self.card.name), "title starts with the card"
-        return title
+        return f"{self.card.name} (reversed)" if self.reversed else self.card.name
 
     @property
     def meaning(self) -> str:
-        meaning = self.card.reverse if self.reversed else self.card.upright
-        assert meaning, "every card has a meaning"
-        return meaning
+        return self.card.reverse if self.reversed else self.card.upright
 
 
 def deck() -> list[Card]:
@@ -95,33 +91,24 @@ def deck() -> list[Card]:
         for suit, field in SUITS
         for rank, up, down in RANKS
     ]
-    assert len(cards) == len(MAJORS) + len(RANKS) * len(SUITS), "a full deck"
-    assert len({card.name for card in cards}) == len(cards), "no card twice"
     return cards
 
 
 def spread(rng: random.Random) -> list[Draw]:
     cards = rng.sample(deck(), len(SPREAD))
-    draws = [
+    return [
         Draw(place, card, rng.random() < REVERSED_ODDS)
         for place, card in zip(SPREAD, cards, strict=True)
     ]
-    assert len(draws) == len(SPREAD), "one card per place"
-    assert len({draw.card.name for draw in draws}) == len(draws), "no card twice"
-    return draws
 
 
 def clean_question(raw: str) -> str:
     kept = "".join(c for c in raw if c.isprintable() and c not in "@<>`")
-    question = " ".join(kept.split())[:MAX_QUESTION].strip()
-    assert len(question) <= MAX_QUESTION, "question stays short"
-    assert "@" not in question, "question cannot mention"
-    return question
+    return " ".join(kept.split())[:MAX_QUESTION].strip()
 
 
 def facts(draws: list[Draw]) -> str:
     lines = [f"{d.place}: {d.title}, which means {d.meaning}." for d in draws]
-    assert len(lines) == len(draws), "one fact per card"
     return " ".join(lines)
 
 
@@ -131,7 +118,4 @@ def tarot_text(name: str, question: str, draws: list[Draw], reading: str) -> str
         lines.append(f"> {question}")
     lines += [f"**{d.place}:** {d.title}. *{d.meaning}.*" for d in draws]
     lines += [f"🦫 **Capy reads:** {reading}", FOOTER]
-    text = "\n".join(lines)
-    assert text.startswith("## 🃏 "), "tarot starts with its heading"
-    assert text.endswith(FOOTER), "tarot ends with the footer"
-    return text
+    return "\n".join(lines)

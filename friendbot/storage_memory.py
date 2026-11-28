@@ -40,8 +40,6 @@ class MemoryStorage(Database):
                     title.at,
                 ),
             ).close()
-        assert not self.db.in_transaction, "write is committed"
-        assert self.db.total_changes > 0, "write left a change count"
 
     def aura_board(self, guild: int, limit: int) -> list[AuraTitle]:
         rows = self.db.execute(
@@ -49,13 +47,10 @@ class MemoryStorage(Database):
             " WHERE guild_id = ? ORDER BY id DESC LIMIT ?",
             (guild, limit),
         ).fetchall()
-        titles = [
+        return [
             AuraTitle(int(r[0]), str(r[1]), int(r[2]), str(r[3]), int(r[4]))
             for r in rows
         ]
-        assert len(titles) == len(rows), "one title per row"
-        assert [t.user_id for t in titles] == [int(r[0]) for r in rows], "order kept"
-        return titles
 
     def memory_gifts(self, guild: int, user: int, now: int) -> list[MemoryFact]:
         rows = self.db.execute(
@@ -72,7 +67,7 @@ class MemoryStorage(Database):
             " ORDER BY g.id DESC LIMIT ?",
             memory_gift_parameters(guild, user, now),
         ).fetchall()
-        facts = [
+        return [
             MemoryFact(
                 f"gift:{int(row[0])}",
                 "museum" if row[4] else "gift",
@@ -82,9 +77,6 @@ class MemoryStorage(Database):
             )
             for row in rows
         ]
-        assert len(facts) <= MEMORY_LIMIT, "gift recall is bounded"
-        assert all(len(fact.text) <= MEMORY_TEXT_LIMIT for fact in facts)
-        return facts
 
     def memory_candidates(self, guild: int, user: int, now: int) -> list[MemoryFact]:
         rows = self.db.execute(
@@ -106,10 +98,7 @@ class MemoryStorage(Database):
             )
             for row in rows
         ]
-        facts = self.memory_gifts(guild, user, now) + aura
-        assert len(facts) <= MEMORY_LIMIT * 2, "each evidence source is bounded"
-        assert all(0 <= now - fact.at <= MEMORY_MAX_AGE for fact in facts)
-        return facts
+        return self.memory_gifts(guild, user, now) + aura
 
     def recent_callbacks(self, guild: int, user: int) -> list[Callback]:
         rows = self.db.execute(
@@ -117,17 +106,9 @@ class MemoryStorage(Database):
             " WHERE guild_id = ? AND user_id = ? ORDER BY at DESC, rowid DESC LIMIT ?",
             (guild, user, CALLBACK_HISTORY),
         ).fetchall()
-        callbacks = [Callback(str(row[0]), int(row[1])) for row in rows]
-        assert len(callbacks) <= CALLBACK_HISTORY, "callback history is bounded"
-        assert len({item.key for item in callbacks}) == len(callbacks)
-        return callbacks
+        return [Callback(str(row[0]), int(row[1])) for row in rows]
 
     def record_callback(self, guild: int, user: int, key: str, now: int) -> None:
-        kind, separator, identifier = key.partition(":")
-        assert separator
-        assert kind in {"gift", "aura"}
-        assert identifier.isdecimal()
-        assert now >= 0, "callback clock is not before the epoch"
         with self.db:
             self.db.execute(
                 "INSERT INTO capy_callbacks (guild_id, user_id, source_key, at)"
@@ -142,4 +123,3 @@ class MemoryStorage(Database):
                 " ORDER BY at DESC, rowid DESC LIMIT ?)",
                 (guild, user, guild, user, CALLBACK_HISTORY),
             ).close()
-        assert not self.db.in_transaction, "callbacks are durable after delivery"

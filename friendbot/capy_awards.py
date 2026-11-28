@@ -76,9 +76,6 @@ def finish_gift(
     if scene is not None:
         events.append("museum")
     lines.extend(capy.advance_projects(guild, user, events, award.now))
-    result = GiftResult(
+    return GiftResult(
         ["\n".join(lines)], award.event.hp, fainted=award.fainted, scene=scene
     )
-    assert len(result.frames) == 1, "a gift gives one frame"
-    assert result.applied, "an applied gift is marked applied"
-    return result

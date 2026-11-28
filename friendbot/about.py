@@ -27,8 +27,6 @@ MODEL_TIMEOUT = 3
 GIT_TIMEOUT = 3
 REPO = Path(__file__).resolve().parent.parent
 MIB = 1024 * 1024
-MIN_PERCENT_LENGTH = 2
-BASE_ABOUT_ROWS = 12
 
 
 async def repo_version(repo: Path) -> str:
@@ -55,7 +53,7 @@ async def repo_version(repo: Path) -> str:
     except TimeoutError:
         with contextlib.suppress(ProcessLookupError):
             process.kill()
-        _ = await process.wait()
+        await process.wait()
         log.warning("git took longer than %s s to read the version", GIT_TIMEOUT)
         return UNKNOWN
     if process.returncode != 0:
@@ -76,31 +74,20 @@ def uptime_seconds() -> float:
 
 def uptime_text(seconds: float) -> str:
     total = int(seconds)
-    assert DAY == 24 * HOUR, "day is 24 hours"
-    text = f"{plural(total // DAY, 'day')} {plural(total % DAY // HOUR, 'hour')}"
-    assert "hour" in text, "text names hours"
-    return text
+    return f"{plural(total // DAY, 'day')} {plural(total % DAY // HOUR, 'hour')}"
 
 
 def cpu_usage() -> str:
-    text = f"{psutil.cpu_percent(interval=None):.1f}%"
-    assert text.endswith("%"), "percent sign"
-    assert len(text) >= MIN_PERCENT_LENGTH, "number present"
-    return text
+    return f"{psutil.cpu_percent(interval=None):.1f}%"
 
 
 def memory_usage() -> str:
     mem = psutil.virtual_memory()
-    text = f"{mem.used // MIB}/{mem.total // MIB} MiB ({mem.percent:.1f}%)"
-    assert "MiB" in text, "unit named"
-    return text
+    return f"{mem.used // MIB}/{mem.total // MIB} MiB ({mem.percent:.1f}%)"
 
 
 def python_version() -> str:
-    text = f"{platform.python_version()} (discord.py: {discord.__version__})"
-    assert text.endswith(")"), "version closed"
-    assert "discord.py" in text, "library named"
-    return text
+    return f"{platform.python_version()} (discord.py: {discord.__version__})"
 
 
 def os_name() -> str:
@@ -113,27 +100,20 @@ def kernel() -> str:
 
 def model_id(data: dict[str, list[dict[str, str]]]) -> str:
     name = Path(str(data["data"][0]["id"])).name.removesuffix(".gguf")
-    text = f"{name} (llama.cpp)"
-    assert text.endswith("(llama.cpp)"), "engine named"
-    assert not name.endswith(".gguf"), "suffix removed"
-    return text
+    return f"{name} (llama.cpp)"
 
 
 async def model_name(url: str) -> str:
-    assert not url.endswith("/v1/models"), "url is a base url"
     timeout = aiohttp.ClientTimeout(total=MODEL_TIMEOUT)
     async with (
         aiohttp.ClientSession(timeout=timeout) as session,
         session.get(f"{url}/v1/models") as resp,
     ):
         resp.raise_for_status()
-        text = model_id(await resp.json())
-        assert text.endswith("(llama.cpp)"), "engine named"
-        return text
+        return model_id(await resp.json())
 
 
 def safe(read: Callable[[], object]) -> str:
-    assert callable(read), "reader is callable"
     try:
         return str(read())
     except Exception:
@@ -151,10 +131,7 @@ async def safe_model(url: str) -> str:
 
 def invite_url(app_id: int | None) -> str:
     client_id = UNKNOWN if app_id is None else str(app_id)
-    link = f"https://discord.com/oauth2/authorize?client_id={client_id}&scope=bot"
-    assert link.startswith("https://"), "secure link"
-    assert link.endswith("&scope=bot"), "bot scope"
-    return link
+    return f"https://discord.com/oauth2/authorize?client_id={client_id}&scope=bot"
 
 
 async def about_message(
@@ -176,7 +153,6 @@ async def about_message(
     ]
     if capy is not None:
         rows.append(("Capy", capy))
-    assert len(rows) >= BASE_ABOUT_ROWS, "base rows present"
     return messages.about_text(rows, invite_url(bot.application_id))
 
 
@@ -192,21 +168,17 @@ class About(commands.Cog):
         self.capy = capy
         self.url = url or llm_url()
         self.version = UNKNOWN
-        _ = safe(cpu_usage)
-        assert self.url, "url set"
+        safe(cpu_usage)
 
     @override
     async def cog_load(self) -> None:
         self.version = await git_version()
-        assert self.version, "version set"
 
     @commands.command(help="Show bot facts and an invite link.")
     async def about(self, ctx: commands.Context[commands.Bot]) -> None:
-        assert self.version, "version set"
         capy = None
         read, guild = self.capy, ctx.guild
         if read is not None and guild is not None:
             capy = safe(lambda: read(guild.id))
         text = await about_message(self.bot, self.version, self.url, capy)
-        assert text, "about text not empty"
-        _ = await ctx.send(view=ui.card(text, ui.OTHER), suppress_embeds=True)
+        await ctx.send(view=ui.card(text, ui.OTHER), suppress_embeds=True)

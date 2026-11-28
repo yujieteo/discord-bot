@@ -42,7 +42,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/require-scratch-db.sh\"",
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/require-scratch-db.py\"",
             "timeout": 10,
             "onFailure": "block"
           }

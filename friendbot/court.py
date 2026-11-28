@@ -27,7 +27,6 @@ MAX_DEFENCE = 300
 MAX_SENTENCES = 2
 JUDGE_TOKENS = 250
 MAX_EXPLANATION = 400
-JUDGE_MESSAGE_COUNT = 2
 
 JUDGE_PROMPT = (
     "You are capyslop, an old, tired and cranky capybara judge in a fun Discord "
@@ -84,24 +83,17 @@ class Case:
     def tally(self) -> tuple[int, int]:
         guilty = sum(self.votes.values())
         free = len(self.votes) - guilty
-        assert guilty >= 0, "guilty votes counted"
-        assert free >= 0, "not guilty votes counted"
         return guilty, free
 
 
 def parse_vote(text: str) -> bool | None:
     word = " ".join(text.casefold().split()).strip("!.")
-    assert not GUILTY_VOTES & FREE_VOTES, "a word means one vote"
     if word in GUILTY_VOTES:
         return True
-    vote = False if word in FREE_VOTES else None
-    assert vote is None or word in FREE_VOTES, "a not guilty vote is known"
-    return vote
+    return False if word in FREE_VOTES else None
 
 
 def jury_note(verdict: str, guilty: int, free: int) -> str:
-    assert guilty >= 0, "guilty votes counted"
-    assert free >= 0, "not guilty votes counted"
     if guilty + free == 0:
         return ""
     wanted_guilty = guilty > free
@@ -111,25 +103,17 @@ def jury_note(verdict: str, guilty: int, free: int) -> str:
 
 
 def split_sentences(text: str) -> list[str]:
-    found = [s for s in SENTENCE_SPLIT.split(text.strip()) if s]
-    assert all(found), "sentences not empty"
-    assert len(found) <= len(text) + 1, "sentences bounded by text"
-    return found
+    return [s for s in SENTENCE_SPLIT.split(text.strip()) if s]
 
 
 def cut_explanation(text: str) -> str:
     text = " ".join(text.split())
-    cut = " ".join(split_sentences(text)[:MAX_SENTENCES])[:MAX_EXPLANATION]
-    assert len(cut) <= MAX_EXPLANATION, "explanation within limit"
-    assert len(cut) <= len(text), "cut never grows text"
-    return cut
+    return " ".join(split_sentences(text)[:MAX_SENTENCES])[:MAX_EXPLANATION]
 
 
 def is_one_sentence(text: str) -> bool:
     text = text.strip()
-    found = 0 < len(text) <= MAX_DEFENCE and len(split_sentences(text)) == 1
-    assert not found or text, "accepted text not empty"
-    return found
+    return 0 < len(text) <= MAX_DEFENCE and len(split_sentences(text)) == 1
 
 
 def parse_judgement(text: str) -> Judgement | None:
@@ -141,13 +125,10 @@ def parse_judgement(text: str) -> Judgement | None:
     cut = cut_explanation(explanation.group(1))
     if not cut:
         return None
-    assert len(cut) <= MAX_EXPLANATION, "explanation within limit"
-    assert verdict.group(1).upper() in VERDICTS, "known verdict"
     return Judgement(verdict.group(1).upper(), cut)
 
 
 def fallback_judgement() -> Judgement:
-    assert VERDICTS[1] != DEATH, "fallback is not the death penalty"
     return Judgement(VERDICTS[1], messages.FALLBACK_TEXT)
 
 
@@ -157,13 +138,10 @@ def build_judge_messages(
     evidence = f"CLAIM: {claim}\nDEFENCE: {defence}"
     if sum(votes):
         evidence += f"\nJURY: {votes[0]} guilty, {votes[1]} not guilty"
-    chat = [
+    return [
         {"role": "system", "content": JUDGE_PROMPT},
         {"role": "user", "content": evidence},
     ]
-    assert chat[0]["content"] == JUDGE_PROMPT, "system prompt first"
-    assert len(chat) == JUDGE_MESSAGE_COUNT, "system and user turns"
-    return chat
 
 
 class Court(commands.Cog):
@@ -180,14 +158,11 @@ class Court(commands.Cog):
         self.ask = ask
         self.sleep = sleep
         self.cases: dict[int, Case] = {}
-        assert not self.cases, "no open cases"
-        assert self.ask is ask, "ask stored"
 
     async def judge(
         self, claim: str, defence: str, votes: tuple[int, int] = (0, 0)
     ) -> Judgement | None:
         chat = build_judge_messages(claim, defence, votes)
-        assert len(chat) == JUDGE_MESSAGE_COUNT, "chat built"
         async with self.ask.lock:
             for _ in range(2):
                 try:
@@ -211,13 +186,13 @@ class Court(commands.Cog):
     ) -> None:
         claim = claim.strip()
         if defendant.bot or defendant.id == ctx.author.id:
-            _ = await ctx.send(view=ui.card(messages.COURT_OTHER, ui.COURT))
+            await ctx.send(view=ui.card(messages.COURT_OTHER, ui.COURT))
             return
         if not claim or len(claim) > MAX_CLAIM:
-            _ = await ctx.send(view=ui.card(messages.claim_length(MAX_CLAIM), ui.COURT))
+            await ctx.send(view=ui.card(messages.claim_length(MAX_CLAIM), ui.COURT))
             return
         if defendant.id in self.cases:
-            _ = await ctx.send(
+            await ctx.send(
                 view=ui.card(messages.case_open(defendant.display_name), ui.COURT)
             )
             return
@@ -241,10 +216,10 @@ class Court(commands.Cog):
         async with ctx.typing():
             judgement = await self.judge(claim, defence, case.tally())
         if judgement is None:
-            _ = await ctx.send(view=ui.card(messages.ASLEEP_JUDGE, ui.COURT))
+            await ctx.send(view=ui.card(messages.ASLEEP_JUDGE, ui.COURT))
             return
         ruling = self.announce(defendant, judgement, case.tally())
-        _ = await ctx.send(view=ui.card(ruling, ui.COURT))
+        await ctx.send(view=ui.card(ruling, ui.COURT))
         news = verdict_news(defendant.display_name, judgement.verdict, claim)
         self.store.add_news(defendant.guild.id, int(time.time()), news)
 
@@ -255,7 +230,6 @@ class Court(commands.Cog):
         claim: str,
         case: Case,
     ) -> str:
-        assert case.phase is CasePhase.DEFENCE, "a new case waits for a defence"
         name = defendant.display_name
         text = messages.court_open(
             name, ctx.author.display_name, claim, DEFENCE_SECONDS // 60
@@ -283,7 +257,6 @@ class Court(commands.Cog):
         judgement: Judgement,
         votes: tuple[int, int] = (0, 0),
     ) -> str:
-        assert judgement.verdict in VERDICTS, "known verdict"
         self.store.record_verdict(defendant.id, judgement.verdict)
         text = messages.verdict_text(judgement.verdict, judgement.explanation)
         note = jury_note(judgement.verdict, *votes)
@@ -294,7 +267,6 @@ class Court(commands.Cog):
                 name=defendant.display_name
             )
             text += "\n" + messages.death_text(execution)
-        assert text, "announcement not empty"
         return text
 
     @commands.command(help="Answer your court case in one sentence.")
@@ -304,12 +276,10 @@ class Court(commands.Cog):
     ) -> None:
         case = self.cases.get(ctx.author.id)
         if case is None or case.phase is not CasePhase.DEFENCE:
-            _ = await ctx.send(view=ui.card(messages.NO_DEFENDER_CASE, ui.COURT))
+            await ctx.send(view=ui.card(messages.NO_DEFENDER_CASE, ui.COURT))
             return
         if not is_one_sentence(defence):
-            _ = await ctx.send(
-                view=ui.card(messages.defend_length(MAX_DEFENCE), ui.COURT)
-            )
+            await ctx.send(view=ui.card(messages.defend_length(MAX_DEFENCE), ui.COURT))
             return
         case.defence.set_result(defence.strip())
         await ctx.message.add_reaction("\N{WHITE HEAVY CHECK MARK}")
@@ -339,10 +309,9 @@ class Court(commands.Cog):
         elif voter in case.votes:
             problem = messages.JURY_VOTED
         if problem or case is None or choice is None:
-            _ = await ctx.send(view=ui.card(problem, ui.COURT))
+            await ctx.send(view=ui.card(problem, ui.COURT))
             return
         case.votes[voter] = choice
         line = messages.jury_line(*case.tally())
         text = messages.jury_vote(ctx.author.display_name, guilty=choice, line=line)
-        assert voter in case.votes, "vote stored"
-        _ = await ctx.send(view=ui.card(text, ui.COURT))
+        await ctx.send(view=ui.card(text, ui.COURT))

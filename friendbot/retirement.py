@@ -32,46 +32,31 @@ RETIRED = tuple(RETIRED_COUNT_SQL)
 RETENTION = 7 * 24 * 60 * 60
 METADATA = "economy_retirement"
 BACKUP = "verified.sqlite3"
-DIGEST_LENGTH = 64
 
 
 def tables(db: sqlite3.Connection) -> set[str]:
-    names = {
+    return {
         str(r[0])
         for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
-    assert all(names), "table names are non-empty"
-    assert len(names) >= 0, "names form a set"
-    return names
 
 
 def require_retired(db: sqlite3.Connection) -> None:
-    assert len(RETIRED) == len(set(RETIRED)), "retired tables are unique"
-    assert METADATA not in RETIRED, "metadata table is never retired"
     if tables(db).intersection(RETIRED):
         msg = "Stop the bot and run the approved offline retirement migration first."
         raise RuntimeError(msg)
 
 
 def backup_dir(path: Path) -> Path:
-    folder = path.parent / f".{path.name}-economy-retirement"
-    assert folder.parent == path.parent, "backup sits beside the database"
-    assert folder.name.startswith("."), "backup folder is hidden"
-    return folder
+    return path.parent / f".{path.name}-economy-retirement"
 
 
 def digest(path: Path) -> str:
-    text = hashlib.sha256(path.read_bytes()).hexdigest()
-    assert len(text) == DIGEST_LENGTH, "sha256 hex has 64 characters"
-    assert text == text.lower(), "hex digest is lower case"
-    return text
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def logical_digest(db: sqlite3.Connection) -> str:
-    text = hashlib.sha256("\n".join(db.iterdump()).encode()).hexdigest()
-    assert len(text) == DIGEST_LENGTH, "sha256 hex has 64 characters"
-    assert text == text.lower(), "hex digest is lower case"
-    return text
+    return hashlib.sha256("\n".join(db.iterdump()).encode()).hexdigest()
 
 
 def inspect(db: sqlite3.Connection) -> dict[str, int | float]:
@@ -83,8 +68,6 @@ def inspect(db: sqlite3.Connection) -> dict[str, int | float]:
         result["cash"] = float(
             db.execute("SELECT COALESCE(SUM(cash), 0) FROM wallets").fetchone()[0]
         )
-    assert set(result) - {"cash"} <= set(RETIRED), "counts are for retired tables"
-    assert len(result) >= len(found), "every found table is counted"
     return result
 
 
@@ -131,8 +114,6 @@ def sync_backup(backup: Path) -> None:
 
 
 def migrate(path: Path) -> dict[str, int | float]:
-    assert BACKUP.endswith(".sqlite3"), "backup is a database file"
-    assert RETENTION > 0, "retention is positive"
     with sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True) as db:
         if METADATA in tables(db):
             require_retired(db)
@@ -161,8 +142,6 @@ def migrate(path: Path) -> dict[str, int | float]:
 
 
 def mark_deployed(db: sqlite3.Connection, now: int) -> None:
-    assert RETENTION > 0, "retention is positive"
-    assert METADATA not in RETIRED, "metadata table is never retired"
     require_retired(db)
     if METADATA in tables(db):
         with db:
@@ -174,8 +153,6 @@ def mark_deployed(db: sqlite3.Connection, now: int) -> None:
 
 
 def cleanup(db: sqlite3.Connection, path: Path, now: int) -> bool:
-    assert RETENTION > 0, "retention is positive"
-    assert BACKUP, "backup name is set"
     if METADATA not in tables(db):
         return False
     row = db.execute(
@@ -202,27 +179,23 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Offline retirement; stop all bot writers before migrate."
     )
-    _ = parser.add_argument(
-        "action", choices=("inspect", "migrate", "deployed", "cleanup")
-    )
-    _ = parser.add_argument("--db", type=Path, required=True)
+    parser.add_argument("action", choices=("inspect", "migrate", "deployed", "cleanup"))
+    parser.add_argument("--db", type=Path, required=True)
     args = parser.parse_args()
-    assert args.action in ("inspect", "migrate", "deployed", "cleanup"), "known action"
     path = Path(args.db).expanduser().resolve()
     if args.action == "migrate":
-        _ = sys.stdout.write(json.dumps(migrate(path), sort_keys=True) + "\n")
+        sys.stdout.write(json.dumps(migrate(path), sort_keys=True) + "\n")
         return
     with sqlite3.connect(
         f"{path.as_uri()}?mode={'ro' if args.action == 'inspect' else 'rw'}", uri=True
     ) as db:
         now = int(time.time())
-        assert now >= 0, "clock is not before the epoch"
         if args.action == "inspect":
-            _ = sys.stdout.write(json.dumps(inspect(db), sort_keys=True) + "\n")
+            sys.stdout.write(json.dumps(inspect(db), sort_keys=True) + "\n")
         elif args.action == "deployed":
             mark_deployed(db, now)
         else:
-            _ = sys.stdout.write(json.dumps({"expired": cleanup(db, path, now)}) + "\n")
+            sys.stdout.write(json.dumps({"expired": cleanup(db, path, now)}) + "\n")
 
 
 if __name__ == "__main__":

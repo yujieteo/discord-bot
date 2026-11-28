@@ -31,14 +31,12 @@ Cell = tuple[int, int]
 
 def around(cell: Cell) -> list[Cell]:
     row, col = cell
-    found = [
+    return [
         (row + dr, col + dc)
         for dr in (-1, 0, 1)
         for dc in (-1, 0, 1)
         if (dr or dc) and 0 <= row + dr < POND_SIDE and 0 <= col + dc < POND_SIDE
     ]
-    assert cell not in found, "a tile is not next to itself"
-    return found
 
 
 def open_water(geese: set[Cell], start: Cell) -> set[Cell]:
@@ -51,7 +49,6 @@ def open_water(geese: set[Cell], start: Cell) -> set[Cell]:
             if near not in seen:
                 seen.add(near)
                 queue.append(near)
-    assert not seen & geese, "open water has no goose"
     return seen
 
 
@@ -72,8 +69,6 @@ def pond_rows(rng: random.Random) -> list[str]:
             mark = text.GOOSE if cell in geese else mark
             tiles.append(mark if cell in shown else f"||{mark}||")
         rows.append("".join(tiles))
-    assert len(rows) == POND_SIDE, "one row per side"
-    assert sum(row.count(text.GOOSE) for row in rows) == POND_GEESE, "geese hide"
     return rows
 
 
@@ -91,8 +86,6 @@ def run_ducks(rng: random.Random) -> tuple[list[list[int]], int]:
     for lane in first:
         if lane != winner:
             frames[-1][lane] = DUCK_TRACK - 1
-    assert frames[-1].count(DUCK_TRACK) == 1, "one duck wins"
-    assert len(frames) <= MAX_FRAMES + 1, "the race ends"
     return frames, winner
 
 
@@ -107,21 +100,18 @@ def scratch_rows(rng: random.Random) -> tuple[list[str], int]:
     runs.append([grid[n][SCRATCH_SIDE - 1 - n] for n in span])
     lines = sum(len(set(run)) == 1 for run in runs)
     rows = ["".join(f"||{tile}||" for tile in row) for row in grid]
-    assert len(runs) == 2 * SCRATCH_SIDE + 2, "rows, columns and diagonals"
     return rows, lines
 
 
 def pop_rows(rng: random.Random) -> list[str]:
     duck = (rng.randrange(POP_SIDE), rng.randrange(POP_SIDE))
-    rows = [
+    return [
         "".join(
             f"||{text.DUCK if (row, col) == duck else text.BUBBLE}||"
             for col in range(POP_SIDE)
         )
         for row in range(POP_SIDE)
     ]
-    assert sum(row.count(text.DUCK) for row in rows) == 1, "one duck hides"
-    return rows
 
 
 @dataclass
@@ -132,9 +122,7 @@ class DuckRace:
     open: bool = True
 
     def fans_of(self, lane: int) -> list[str]:
-        found = [self.fans[user] for user, pick in self.picks.items() if pick == lane]
-        assert len(found) <= len(self.picks), "fans come from the picks"
-        return found
+        return [self.fans[user] for user, pick in self.picks.items() if pick == lane]
 
 
 class Arcade(commands.Cog):
@@ -146,7 +134,6 @@ class Arcade(commands.Cog):
         self.rng = rng
         self.sleep = sleep
         self.races: dict[int, DuckRace] = {}
-        assert not self.races, "no race starts open"
 
     async def say(
         self,
@@ -159,12 +146,11 @@ class Arcade(commands.Cog):
     async def play(
         self, ctx: commands.Context[commands.Bot], pages: list[str], delay: float
     ) -> None:
-        assert pages, "at least one frame is needed"
         message = await ctx.send(view=ui.card(pages[0], ui.FRIENDS))
         for page in pages[1:]:
             await self.sleep(delay)
             with contextlib.suppress(discord.HTTPException):
-                _ = await message.edit(
+                await message.edit(
                     view=ui.card(page, ui.FRIENDS), allowed_mentions=ui.NONE
                 )
 
@@ -176,7 +162,6 @@ class Arcade(commands.Cog):
             text.spin_frame(reels[:n] + [text.HIDDEN] * (SPIN_REELS - n))
             for n in range(SPIN_REELS)
         ]
-        assert len(pages) == SPIN_REELS, "one frame per hidden reel"
         await self.play(ctx, pages, SPIN_SECONDS)
         await self.sleep(SPIN_SECONDS)
         end = text.spin_frame(reels, text.spin_end(name, reels))
@@ -191,13 +176,11 @@ class Arcade(commands.Cog):
     )
     async def scratch(self, ctx: commands.Context[commands.Bot]) -> None:
         rows, lines = scratch_rows(self.rng)
-        assert len(rows) == SCRATCH_SIDE, "one row per side"
         await self.say(ctx, text.scratch_text(rows, lines), (menus.SCRATCH,))
 
     @commands.command(help="Get a sheet of bubble wrap. One bubble hides a duck.")
     async def pop(self, ctx: commands.Context[commands.Bot]) -> None:
         rows = pop_rows(self.rng)
-        assert len(rows) == POP_SIDE, "one row per side"
         await self.say(ctx, text.pop_text(rows), (menus.POP,))
 
     @commands.command(
@@ -206,7 +189,6 @@ class Arcade(commands.Cog):
     )
     async def pond(self, ctx: commands.Context[commands.Bot]) -> None:
         rows = pond_rows(self.rng)
-        assert len(rows) == POND_SIDE, "one row per side"
         await self.say(ctx, text.pond_text(rows, POND_GEESE), (menus.POND,))
 
     @commands.command(
@@ -235,7 +217,6 @@ class Arcade(commands.Cog):
         race = self.races.get(ctx.channel.id)
         user = ctx.author.id
         lanes = [str(n) for n in range(1, DUCK_LANES + 1)]
-        assert len(lanes) == DUCK_LANES, "one number per lane"
         if race is None or not race.open or word not in lanes:
             await self.say(ctx, text.DUCKS_NONE)
             return
@@ -250,7 +231,6 @@ class Arcade(commands.Cog):
     async def run_race(
         self, ctx: commands.Context[commands.Bot], race: DuckRace
     ) -> None:
-        assert race.open, "the race takes picks"
         page = text.ducks_open(race.names, DUCK_SECONDS)
         opening = ui.card(page, ui.FRIENDS, actions=menus.duck_picks(race.names))
         await ui.show(ctx, opening, reply=False)

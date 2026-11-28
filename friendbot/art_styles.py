@@ -25,7 +25,6 @@ def tile(canvas: Canvas, dice: Dice, box: Box, inks: tuple[Colour, Colour]) -> N
     front, extra = inks
     kind = dice.below(TILE_KINDS)
     cx, cy = dice.pick((left, right)), dice.pick((top, bottom))
-    assert side > 0, "tile has a size"
     match kind:
         case 0:
             canvas.disc(cx, cy, side, front)
@@ -49,7 +48,6 @@ def tile(canvas: Canvas, dice: Dice, box: Box, inks: tuple[Colour, Colour]) -> N
 def quilt(canvas: Canvas, dice: Dice, palette: Palette) -> None:
     count = dice.whole(*QUILT_SIDES)
     side = canvas.width / count
-    assert count >= QUILT_SIDES[0], "quilt has tiles"
     for row in range(count):
         for col in range(count):
             box = (col * side, row * side, (col + 1) * side, (row + 1) * side)
@@ -67,7 +65,6 @@ def ripples(canvas: Canvas, dice: Dice, palette: Palette) -> None:
     places = [(dice.between(10, 90), dice.between(10, 90)) for _ in range(drops)]
     gaps = [dice.between(3.2, 6.0) for _ in range(drops)]
     rings = dice.whole(*RIPPLE_RINGS)
-    assert drops <= len(colours) + 1, "each drop has a colour"
     for ring in range(rings, 0, -1):
         for n, (x, y) in enumerate(places):
             radius = ring * gaps[n] * unit
@@ -86,7 +83,6 @@ def block(canvas: Canvas, dice: Dice, box: Box, palette: Palette) -> None:
     other = dice.pick([c for c in (*palette.colours, palette.paper) if c != colour])
     choice = dice.below(BLOCK_KINDS)
     mid = ((left + right) / 2, (top + bottom) / 2)
-    assert small > 0, "block has a size"
     match choice:
         case 0:
             canvas.disc(*mid, small * 0.3, other)
@@ -123,7 +119,6 @@ def stacks(canvas: Canvas, dice: Dice, palette: Palette) -> None:
             cut = top + tall * part
             boxes += [((left, top, right, cut), depth + 1)]
             boxes += [((left, cut, right, bottom), depth + 1)]
-    assert done >= 1, "at least one block is drawn"
 
 
 def weave(canvas: Canvas, dice: Dice, palette: Palette) -> None:
@@ -134,7 +129,6 @@ def weave(canvas: Canvas, dice: Dice, palette: Palette) -> None:
     if rule in WEAVE_SEEDED and dice.chance(0.6):
         row = [n == WEAVE_CELLS // 2 for n in range(WEAVE_CELLS)]
     dots = dice.chance(0.5)
-    assert len(row) == WEAVE_CELLS, "the first row is full"
     for line in range(WEAVE_CELLS):
         nexts: list[bool] = []
         for n in range(WEAVE_CELLS):
@@ -160,7 +154,6 @@ def bloom(canvas: Canvas, dice: Dice, palette: Palette) -> None:
     layers = dice.whole(*BLOOM_LAYERS)
     colours = dice.shuffled(palette.colours)
     reach = canvas.width * 0.44
-    assert layers >= BLOOM_LAYERS[0], "bloom has layers"
     canvas.disc(centre, centre, reach * 1.04, mix(palette.paper, palette.ink, 0.12))
     for layer in range(layers, 0, -1):
         radius = reach * layer / (layers + 0.6)

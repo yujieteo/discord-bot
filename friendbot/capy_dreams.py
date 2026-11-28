@@ -35,7 +35,6 @@ class CapyDreams:
         midnight = int(
             local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         )
-        assert midnight <= int(local.timestamp()), "midnight is not in the future"
         facts = self.store.capy_news(guild, midnight, now)
         killer = self.store.capy_killer(guild, wake - FAINT_SECONDS)
         name = None if killer is None else self.member_name(guild, killer)
@@ -44,15 +43,12 @@ class CapyDreams:
         museum = [gift.text for gift in self.store.capy_museum(guild, MUSEUM_SIZE)]
         picks = self.rng.sample(museum, min(DREAM_MUSEUM, len(museum)))
         facts += [f'"{text}" is a gift in your museum.' for text in picks]
-        assert len(picks) <= DREAM_MUSEUM, "dream picks are capped"
         return facts
 
     def member_name(self: CapyContext, guild_id: int, user: int) -> str | None:
         guild = self.bot.get_guild(guild_id)
         member = None if guild is None else guild.get_member(user)
-        name = None if member is None else member.display_name
-        assert member is not None or name is None, "no member means no name"
-        return name
+        return None if member is None else member.display_name
 
     def dream_reply(self: CapyContext, guild: int) -> tuple[list[str], str] | None:
         now = int(time.time())
@@ -65,8 +61,6 @@ class CapyDreams:
         else:
             text = self.rng.choice(messages.DREAM_LINES)
         frames = dream_frames(minutes_left(wake, now), text)
-        assert len(frames) >= 1, "a dream has a frame"
-        assert minutes_left(wake, now) >= 1, "a dream shows a minute"
         return frames, text
 
     async def reply_ask_dream(

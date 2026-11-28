@@ -20,7 +20,7 @@ from friendbot.capy_types import (
     gift_actions,
     guild_id,
 )
-from friendbot.continuity import PROJECT_EVENTS, PROJECTS, ProjectEvent
+from friendbot.continuity import PROJECTS, ProjectEvent
 from friendbot.scenes import (
     Scene,
 )
@@ -66,10 +66,6 @@ class CapyGifts:
             for event in events
             for p in self.store.advance_capy_projects(guild, user, event, now)
         }
-        assert len(events) <= len(PROJECT_EVENTS), (
-            "only gift, wish and museum can advance a project"
-        )
-        assert len(changed) <= len(PROJECTS), "one current project per capybara"
         return [
             f"{PROJECTS[p.persona].title}: {p.status}, {p.progress}/3."
             for p in changed.values()
@@ -112,8 +108,6 @@ class CapyGifts:
         )
         view = posted[0] if posted else None
         await self.update_scene_reply(guild, result, frames, view, message)
-        assert frames, "gift reply has frames"
-        assert actions, "gift reply has actions"
 
     async def give_remix(
         self: CapyContext,

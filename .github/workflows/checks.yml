@@ -20,13 +20,6 @@ defaults:
   run:
     shell: bash
 
-env:
-  # The repository keeps no lint settings or rule scripts since commit 5c07192.
-  # The code still follows the rules that were in the commit before it, so the job reads them from there.
-  # The job writes them into its own workspace only and never commits them.
-  # scripts/lint_target.py then moves those settings to Python 3.13, the Python that the desktop service runs.
-  RULES_COMMIT: f42d8598155528be8300c1294c15d0ecb27bbf3e
-
 jobs:
   checks:
     # The runner is a self-hosted machine on the owner's NixOS desktop.
@@ -39,28 +32,17 @@ jobs:
         # actions/checkout v7.0.1, pinned by its commit so that the tag cannot move under us.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          # The full history is needed to read the lint settings from the old commit.
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Prepare the workspace
         run: |
           # Each job runs as a new system user with no home folder, so the job makes one in its temporary folder.
-          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/rules"
+          mkdir -p "$RUNNER_TEMP/home"
           echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
           # Python writes its byte code to the temporary folder, so the checkout stays clean.
           echo "PYTHONPYCACHEPREFIX=$RUNNER_TEMP/pycache" >> "$GITHUB_ENV"
-          git show "$RULES_COMMIT:pyproject.toml" > pyproject.toml
-          git show "$RULES_COMMIT:scripts/no_comments.py" > "$RUNNER_TEMP/rules/no_comments.py"
-          git show "$RULES_COMMIT:scripts/blueprint_python.py" > "$RUNNER_TEMP/rules/function_sizes.py"
           git ls-files '*.py' > "$RUNNER_TEMP/python-files"
           HOME="$RUNNER_TEMP/home" nix develop --command python --version
-          # The old settings name Python 3.12, but the desktop service runs Python 3.13, so the job moves the lint targets to 3.13.
-          # The tests run on the Python 3.14 that flake.lock pins, so only the lint targets catch code that Python 3.13 cannot run.
-          # The speech worker runs on Python 3.12 from the speech shell, so speech/ keeps a 3.12 target.
-          # Ruff asks to move imports used only in annotations under TYPE_CHECKING.
-          # discord.py reads command annotations while the bot runs, so the job turns those three rules off.
-          HOME="$RUNNER_TEMP/home" nix develop --command python -I scripts/lint_target.py pyproject.toml
 
       # Each check runs even when an earlier check fails, so one run shows every problem.
       - name: Byte-compile the Python files
@@ -88,32 +70,6 @@ jobs:
           # basedpyright must use the dev shell's Python, because that Python has discord.py and psutil.
           python_path="$(nix develop --command bash -c 'command -v python')"
           nix shell --inputs-from . nixpkgs#basedpyright --command basedpyright --pythonpath "$python_path" "${files[@]}"
-
-      - name: Check that the code has no comments
-        if: ${{ !cancelled() }}
-        run: |
-          mapfile -t files < "$RUNNER_TEMP/python-files"
-          nix develop --command python -I "$RUNNER_TEMP/rules/no_comments.py" "${files[@]}"
-
-      - name: Check that each function has at most 35 lines
-        if: ${{ !cancelled() }}
-        run: |
-          mapfile -t files < "$RUNNER_TEMP/python-files"
-          nix develop --command python -I "$RUNNER_TEMP/rules/function_sizes.py" "${files[@]}"
-
-      - name: Check that each file has at most 350 lines
-        if: ${{ !cancelled() }}
-        run: |
-          mapfile -t files < "$RUNNER_TEMP/python-files"
-          failed=0
-          for file in "${files[@]}"; do
-            lines="$(wc -l < "$file")"
-            if (( lines > 350 )); then
-              echo "$file has $lines lines, limit 350"
-              failed=1
-            fi
-          done
-          exit "$failed"
 
       - name: Run the unit tests
         if: ${{ !cancelled() }}

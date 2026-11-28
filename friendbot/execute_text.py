@@ -63,11 +63,8 @@ AFTERMATH = (
 def frame_texts(name: str, verdict: str, method: str, aftermath: str) -> list[str]:
     opening = verdict.format(name=name)
     removal = method.format(name=name)
-    frames = [
+    return [
         opening,
         f"{opening}\n\n{removal}",
         f"{opening}\n\n{removal}\n{aftermath}",
     ]
-    assert all(name in frame for frame in frames), "every frame names the capybara"
-    assert frames[-1].endswith(aftermath), "the last frame ends with the aftermath"
-    return frames

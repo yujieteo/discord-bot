@@ -29,7 +29,6 @@ def seal_cells(dice: Dice) -> list[Cell]:
                 found += [(col, row), (SEAL_GRID - 1 - col, row)]
     if len(found) < SEAL_MIN_CELLS:
         found += [(middle, row) for row in range(1, SEAL_GRID - 1)]
-    assert len(found) >= SEAL_GRID - 2, "the seal has a sign"
     return sorted(set(found))
 
 
@@ -61,7 +60,6 @@ def paint_seal(seed: str) -> tuple[bytes, str]:
         x, y = left + col * cell, left + row * cell
         canvas.rect(x - 0.5, y - 0.5, x + cell + 0.5, y + cell + 0.5, palette.paper)
     result = canvas.png()
-    assert cells, "the seal has a sign"
     return result, palette.name
 
 
@@ -78,13 +76,12 @@ def carve(dice: Dice) -> dict[Cell, set[Cell]]:
             and (x + dx, y + dy) not in doors
         ]
         if not nexts:
-            _ = trail.pop()
+            trail.pop()
             continue
         step = dice.pick(nexts)
         doors[x, y].add(step)
         doors[step] = {(x, y)}
         trail.append(step)
-    assert len(doors) == MAZE_SIDE * MAZE_SIDE, "every cell is reached"
     return doors
 
 
@@ -100,16 +97,12 @@ def way_out(doors: dict[Cell, set[Cell]]) -> list[Cell]:
     path: list[Cell] = [goal]
     while path[-1] != (0, 0):
         path.append(back[path[-1]])
-    assert path[0] == goal, "the way ends at the orange"
-    assert path[-1] == (0, 0), "the way starts at capy"
     return path[::-1]
 
 
 def spot(cell: Cell) -> Point:
     side = (SIZE - 2 * MAZE_EDGE) / MAZE_SIDE
-    point = (MAZE_EDGE + (cell[0] + 0.5) * side, MAZE_EDGE + (cell[1] + 0.5) * side)
-    assert MAZE_EDGE < point[0] < SIZE - MAZE_EDGE, "the cell is in the maze"
-    return point
+    return (MAZE_EDGE + (cell[0] + 0.5) * side, MAZE_EDGE + (cell[1] + 0.5) * side)
 
 
 def draw_walls(canvas: Canvas, doors: dict[Cell, set[Cell]], palette: Palette) -> None:
@@ -117,7 +110,6 @@ def draw_walls(canvas: Canvas, doors: dict[Cell, set[Cell]], palette: Palette) -
     width = side * 0.16
     far = SIZE - MAZE_EDGE
     corners = [(MAZE_EDGE, MAZE_EDGE), (far, MAZE_EDGE), (far, far), (MAZE_EDGE, far)]
-    assert width > 0, "walls have a width"
     canvas.path([*corners, corners[0]], width, palette.ink)
     for (x, y), open_to in doors.items():
         left, top = MAZE_EDGE + x * side, MAZE_EDGE + y * side
@@ -153,5 +145,4 @@ def paint_maze(seed: str, *, solved: bool) -> tuple[bytes, str]:
     canvas.disc(x, y + side * 0.04, side * 0.27, ORANGE)
     canvas.ellipse(x + side * 0.08, y - side * 0.26, side * 0.12, side * 0.06, LEAF)
     result = canvas.png()
-    assert len(path) >= 2 * MAZE_SIDE - 1, "the way crosses the maze"
     return result, str(len(path) - 1)

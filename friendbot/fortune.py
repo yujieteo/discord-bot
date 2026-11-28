@@ -10,7 +10,6 @@ from friendbot import tarot as cards
 from friendbot.ask import Ask
 from friendbot.voice import FACTS_ARE_DATA, Voice, first_sentences
 
-ISO_DAY = 10
 READING_SENTENCES = 2
 READING_PROMPT = (
     "A friend named {name} asks the tarot cards{question}. "
@@ -23,24 +22,19 @@ READING_PROMPT = (
 
 
 def today() -> str:
-    day = datetime.now().astimezone().date().isoformat()
-    assert len(day) == ISO_DAY, "day is an ISO date"
-    return day
+    return datetime.now().astimezone().date().isoformat()
 
 
 def clean_reading(raw: str) -> str:
     reading = first_sentences(raw, READING_SENTENCES)
-    assert READING_SENTENCES >= 1, "a reading has a sentence"
     return "" if "@" in reading or "<" in reading else reading
 
 
 def reading_task(name: str, question: str, draws: list[cards.Draw]) -> str:
     asked = f' this question: "{question}"' if question else " for a reading"
-    task = READING_PROMPT.format(
+    return READING_PROMPT.format(
         name=cards.clean_question(name), question=asked, cards=cards.facts(draws)
     )
-    assert task.startswith("A friend named"), "prompt keeps its start"
-    return task
 
 
 def sign_menu() -> ui.Card:
@@ -48,7 +42,6 @@ def sign_menu() -> ui.Card:
         ui.Action(f"{mark} {name.title()}", f"horoscope {name}")
         for name, mark in text.SIGNS
     ]
-    assert len(picks) == len(text.SIGNS), "one pick per sign"
     return ui.Card(
         [text.HOROSCOPE_USAGE], ui.CAPY, picks=[picks], pick="Pick your sign"
     )
@@ -63,7 +56,6 @@ class Fortune(commands.Cog):
     @commands.command(help="Read your capy fortune for today. It changes each day.")
     async def fortune(self, ctx: commands.Context[commands.Bot]) -> None:
         body = text.fortune_text(ctx.author.display_name, ctx.author.id, today())
-        assert body, "fortune has text"
         await ui.show(ctx, ui.card(body, ui.CAPY, actions=[menus.FORTUNE]), reply=False)
 
     @commands.command(
@@ -80,7 +72,6 @@ class Fortune(commands.Cog):
             task = reading_task(name, question, draws)
             reading = await self.voice.line(task, cards.READINGS, clean=clean_reading)
         body = cards.tarot_text(name, question, draws, reading)
-        assert len(draws) == len(cards.SPREAD), "one card per place"
         await ui.show(ctx, ui.card(body, ui.CAPY, actions=[menus.TAROT]), reply=False)
 
     @commands.command(
@@ -97,7 +88,6 @@ class Fortune(commands.Cog):
             return
         answer = self.rng.choice(text.ORACLE)
         body = text.oracle_text(ctx.author.display_name, question, answer)
-        assert answer in body, "the oracle answers"
         await ui.show(ctx, ui.card(body, ui.CAPY, actions=[menus.ORACLE]), reply=False)
 
     @commands.command(
@@ -112,7 +102,6 @@ class Fortune(commands.Cog):
             await ui.show(ctx, sign_menu(), reply=False)
             return
         body = text.horoscope_text(found, today())
-        assert body.startswith("## "), "horoscope starts with its heading"
         view = ui.card(body, ui.CAPY, actions=[menus.HOROSCOPE])
         await ui.show(ctx, view, reply=False)
 
@@ -121,7 +110,6 @@ class Fortune(commands.Cog):
     )
     async def weather(self, ctx: commands.Context[commands.Bot]) -> None:
         body = text.weather_text(today())
-        assert body.startswith("## 🌦️"), "weather starts with its heading"
         await ui.show(ctx, ui.card(body, ui.CAPY), reply=False)
 
     @commands.command(
@@ -136,5 +124,4 @@ class Fortune(commands.Cog):
             return
         names = (ctx.author.display_name, friend.display_name)
         body = text.bond_text(names, (ctx.author.id, friend.id), today())
-        assert body.startswith("## 🤝"), "bond starts with its heading"
         await ui.show(ctx, ui.card(body, ui.CAPY), reply=False)

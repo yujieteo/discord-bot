@@ -16,7 +16,6 @@ class AskClient(commands.Cog):
     def __init__(self, url: str, speech: Speech | None) -> None:
         super().__init__()
         self.url = url
-        assert not self.url.endswith("/"), "no trailing slash"
         self.speech = speech
         self.lock = asyncio.Lock()
         self.session: aiohttp.ClientSession | None = None
@@ -32,7 +31,6 @@ class AskClient(commands.Cog):
         if self.session is None:
             timeout = aiohttp.ClientTimeout(total=TIMEOUT_SECONDS)
             self.session = aiohttp.ClientSession(timeout=timeout)
-        assert self.url, "url set"
         return self.session
 
     async def request(
@@ -41,8 +39,6 @@ class AskClient(commands.Cog):
         max_tokens: int = MAX_TOKENS,
         temperature: float | None = None,
     ) -> str:
-        assert max_tokens > 0, "max tokens positive"
-        assert len(self.url) > 0, "url present"
         return await request_reply(
             self.client(), self.url, chat, max_tokens, temperature
         )

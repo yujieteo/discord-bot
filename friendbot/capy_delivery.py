@@ -25,7 +25,7 @@ async def valid_gift(ctx: commands.Context[commands.Bot], gift: str) -> bool:
         await ui.show(ctx, view)
         return False
     if len(gift) > MAX_GIFT:
-        _ = await ctx.reply(
+        await ctx.reply(
             view=ui.card(messages.gift_length(MAX_GIFT), ui.CAPY),
             allowed_mentions=discord.AllowedMentions.none(),
         )

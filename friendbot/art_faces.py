@@ -8,7 +8,6 @@ SIZE = 800
 MID = SIZE / 2
 TURN = 2 * math.pi
 RAYS = 14
-NAME_PARTS = 3
 FURS = (0x9C6B45, 0xB07D4F, 0x8A5A3C, 0xC08A5A, 0x7A5236, 0xA9744B)
 HATS = (
     "an orange",
@@ -99,7 +98,7 @@ class Persona:
 def persona(key: str) -> Persona:
     dice = Dice(f"capysona:{key}")
     name = f"{dice.pick(TITLES)} {dice.pick(FIRSTS)} {dice.pick(LASTS)}"
-    made = Persona(
+    return Persona(
         name,
         rgb(dice.pick(FURS)),
         dice.below(len(HATS)),
@@ -109,14 +108,10 @@ def persona(key: str) -> Persona:
         dice.pick(SKILLS),
         pick_palette(dice),
     )
-    assert len(made.name.split()) == NAME_PARTS, "a capy has a full name"
-    assert 0 <= made.hat < len(HATS), "the hat is known"
-    return made
 
 
 def draw_back(canvas: Canvas, palette: Palette) -> None:
     first, second = palette.colours[0], palette.colours[1]
-    assert first != palette.paper, "the sun shows on the paper"
     for n in range(RAYS):
         angle, wide = TURN * n / RAYS, TURN / RAYS / 4
         tips = [
@@ -129,7 +124,6 @@ def draw_back(canvas: Canvas, palette: Palette) -> None:
 
 def draw_head(canvas: Canvas, fur: Colour) -> None:
     dark, light = mix(fur, INK, 0.3), mix(fur, WHITE, 0.3)
-    assert dark != light, "the face has shading"
     canvas.ellipse(MID, 800, 300, 230, mix(fur, INK, 0.12))
     for side in (-1, 1):
         canvas.disc(MID + side * 170, 268, 46, dark)
@@ -147,7 +141,6 @@ def draw_head(canvas: Canvas, fur: Colour) -> None:
 
 
 def draw_eyes(canvas: Canvas, mood: int, fur: Colour) -> None:
-    assert 0 <= mood < len(MOODS), "the mood is known"
     for side in (-1, 1):
         x = MID + side * EYE_X
         canvas.disc(x, EYE_Y, 21 if MOODS[mood] == "wide awake" else 17, INK)
@@ -174,7 +167,6 @@ def draw_eyes(canvas: Canvas, mood: int, fur: Colour) -> None:
 
 def draw_extra(canvas: Canvas, extra: int, palette: Palette) -> None:
     colour = palette.colours[2]
-    assert 0 <= extra < len(EXTRAS), "the extra is known"
     match EXTRAS[extra]:
         case "a scarf":
             canvas.ellipse(MID, 650, 210, 44, colour)
@@ -199,7 +191,6 @@ def draw_extra(canvas: Canvas, extra: int, palette: Palette) -> None:
 
 
 def draw_tall_hat(canvas: Canvas, hat: int, colour: Colour) -> None:
-    assert 0 <= hat < len(HATS), "the hat is known"
     if HATS[hat] == "a crown":
         tips = [(280 + n * 60, 110 if n % 2 == 0 else 180) for n in range(5)]
         canvas.polygon([(280, 250), *tips, (520, 250)], GOLD)
@@ -214,7 +205,6 @@ def draw_tall_hat(canvas: Canvas, hat: int, colour: Colour) -> None:
 
 def draw_hat(canvas: Canvas, hat: int, palette: Palette) -> None:
     colour = palette.colours[3]
-    assert 0 <= hat < len(HATS), "the hat is known"
     match HATS[hat]:
         case "an orange":
             canvas.disc(MID, 196, 62, ORANGE)
@@ -253,5 +243,4 @@ def paint_persona(key: str) -> tuple[bytes, str]:
     draw_extra(canvas, who.extra, who.palette)
     draw_hat(canvas, who.hat, who.palette)
     result = canvas.png()
-    assert result, "the portrait is painted"
     return result, who.palette.name

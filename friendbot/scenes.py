@@ -35,38 +35,28 @@ def scene_context(scene: Scene) -> str:
     facts = [scene.first.text, scene.second.text]
     if scene.story:
         facts.append(scene.story)
-    context = "; ".join(facts)
-    assert scene.first.text in context, "first gift is context"
-    assert scene.second.text in context, "second gift is context"
-    return context
+    return "; ".join(facts)
 
 
 def can_pair(first: SceneGift | None, second: SceneGift) -> bool:
     if first is None or first.user == second.user:
         return False
     elapsed = second.at - first.at
-    assert elapsed == second.at - first.at, "elapsed time follows gift order"
     return 0 <= elapsed <= SCENE_WINDOW
 
 
 def gift_text(text: str) -> str:
     text = " ".join(text.split())[:MAX_GIFT_TEXT]
-    safe = discord.utils.escape_markdown(discord.utils.escape_mentions(text))
-    assert "\n" not in safe, "gifts are on one line"
-    assert len(safe) >= len(text), "escaping preserves text"
-    return safe
+    return discord.utils.escape_markdown(discord.utils.escape_mentions(text))
 
 
 def scene_text(scene: Scene) -> str:
     first, second = scene.first, scene.second
-    text = (
+    return (
         f'#{scene.id}: <@{first.user}> gave "{gift_text(first.text)}". '
         f'<@{second.user}> added "{gift_text(second.text)}". '
         f"{gift_text(scene.story) if scene.story else SCENE_FALLBACK}"
     )
-    assert scene.id > 0, "scene has a stable id"
-    assert first.user != second.user, "a scene has two contributors"
-    return text
 
 
 def remix_text(remix: Remix) -> str:
@@ -74,6 +64,4 @@ def remix_text(remix: Remix) -> str:
     text = f'↳ <@{gift.user}> added "{gift_text(gift.text)}" from this scene.'
     if remix.story:
         text += " " + gift_text(remix.story)
-    assert gift.id > 0, "remix gift has an id"
-    assert bool(text), "remix line is not empty"
     return text
