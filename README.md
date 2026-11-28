@@ -36,6 +36,8 @@ Set `DISCORD_BOT_DB` to a scratch file before a test or script calls `build_bot(
 
 If you change the steps of a game, update [docs/state-machines.md](docs/state-machines.md) in the same change.
 
+CI (`.github/workflows/checks.yml`) checks every `*.py` file with `ruff check`, `ruff format --check` and `basedpyright` targeting Python 3.13 (Python 3.12 under `speech/`), and enforces three extra rules: no comments in `*.py` files, at most 35 lines per function, and at most 350 lines per file.
+
 ## Versions
 
 `flake.lock` pins nixpkgs, and with it Python and the Python packages. Run `nix flake update` to move the pin.
