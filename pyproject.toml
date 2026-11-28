@@ -20,7 +20,6 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S311", "PLR2004"]
 "speech/*.py" = ["INP001"]
-".claude/hooks/*.py" = ["INP001"]
 
 [tool.basedpyright]
 typeCheckingMode = "strict"
