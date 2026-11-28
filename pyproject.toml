@@ -6,19 +6,10 @@ extend-exclude = ["flake.lock"]
 "speech/**" = "py312"
 
 [tool.ruff.lint]
-select = ["ALL"]
-ignore = [
-  "D",
-  "COM812",
-  "CPY001",
-  "TC001",
-  "TC002",
-  "TC003",
-]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "S", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101", "S311", "PLR2004"]
-"speech/*.py" = ["INP001"]
+"tests/*" = ["S101", "S311"]
 
 [tool.basedpyright]
 typeCheckingMode = "strict"

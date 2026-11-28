@@ -115,6 +115,5 @@ class ProjectStorage(Database):
             ).close()
         updated = self.capy_project(guild, user, project.persona)
         if updated is None:
-            msg = f"missing capy project after update: {project.persona}"
-            raise RuntimeError(msg)
+            raise RuntimeError(f"missing capy project after update: {project.persona}")
         return updated

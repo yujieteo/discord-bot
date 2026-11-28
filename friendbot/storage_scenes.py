@@ -25,8 +25,7 @@ class SceneStorage(Database):
             scene_id = cursor.lastrowid
             cursor.close()
         if scene_id is None:
-            msg = "sqlite insert into capy_scenes returned no rowid"
-            raise RuntimeError(msg)
+            raise RuntimeError("sqlite insert into capy_scenes returned no rowid")
         return scene_id
 
     def capy_scenes(
