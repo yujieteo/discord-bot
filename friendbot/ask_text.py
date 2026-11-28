@@ -150,43 +150,30 @@ WORD = re.compile(r"\w+")
 
 
 def llm_url() -> str:
-    url = os.environ.get("LLM_URL", DEFAULT_LLM_URL).rstrip("/")
-    assert not url.endswith("/"), "no trailing slash"
-    return url
+    return os.environ.get("LLM_URL", DEFAULT_LLM_URL).rstrip("/")
 
 
 def keep_case(word: re.Match[str]) -> str:
     text = word.group()
-    assert len(text) > 0, "word not empty"
-    kept = text if len(text) > 1 and text.isupper() else text.lower()
-    assert kept, "kept word not empty"
-    return kept
+    return text if len(text) > 1 and text.isupper() else text.lower()
 
 
 def chill(text: str) -> str:
     parts = CODE_SPAN.split(text)
-    assert len(parts) % 2 == 1, "split keeps one group per separator"
     parts[::2] = [WORD.sub(keep_case, part) for part in parts[::2]]
-    assert len(parts) % 2 == 1, "parts count unchanged"
     return "".join(parts)
 
 
 def cut_reply(text: str, limit: int = DISCORD_LIMIT) -> str:
-    assert limit > 1, "limit leaves room for ellipsis"
     text = text.strip()
     if len(text) <= limit:
         return text
-    cut = text[: limit - 1].rstrip() + "\N{HORIZONTAL ELLIPSIS}"
-    assert len(cut) <= limit, "cut within limit"
-    return cut
+    return text[: limit - 1].rstrip() + "\N{HORIZONTAL ELLIPSIS}"
 
 
 def wants_dream(text: str) -> bool:
     normal = " ".join(re.sub(r"[^\w\s]", " ", text.casefold()).split())
-    wanted = normal in DREAM_REQUESTS
-    assert isinstance(wanted, bool), "dream choice is boolean"
-    assert not normal or normal == normal.strip(), "request is normalized"
-    return wanted
+    return normal in DREAM_REQUESTS
 
 
 def build_messages(
@@ -214,8 +201,6 @@ def build_messages(
             messages[-1]["content"] += "\n" + text
         else:
             messages.append({"role": role, "content": text})
-    assert messages[0]["role"] == "system", "system prompt first"
-    assert len(messages) <= MAX_CHAIN + 2, "history and context bounded"
     return messages
 
 
@@ -241,8 +226,6 @@ async def request_reply(
     max_tokens: int = MAX_TOKENS,
     temperature: float | None = None,
 ) -> str:
-    assert max_tokens > 0, "max tokens positive"
-    assert len(url) > 0, "url present"
     payload = reply_payload(messages, max_tokens, temperature)
     try:
         async with session.post(f"{url}/v1/chat/completions", json=payload) as resp:
@@ -264,23 +247,17 @@ async def request_reply(
     if not content:
         msg = "LLM returned an empty reply"
         raise LlmError(msg)
-    assert content == content.strip(), "reply trimmed"
-    assert len(payload["messages"]) == len(messages), "payload kept messages"
     return content
 
 
 def strip_label(text: str) -> str:
     head, sep, rest = text.partition("\n")
-    stripped = rest if sep and head.startswith(LABEL_MARK) else text
-    assert len(stripped) <= len(text), "stripping never grows text"
-    return stripped
+    return rest if sep and head.startswith(LABEL_MARK) else text
 
 
 def strip_command(text: str, prefix: str = "?ask") -> str:
-    assert prefix, "prefix present"
     if text.lower().startswith(prefix):
         stripped = text[len(prefix) :].strip()
     else:
         stripped = text.strip()
-    assert len(stripped) <= len(text), "stripping never grows text"
     return stripped

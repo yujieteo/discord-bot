@@ -47,8 +47,6 @@ async def walk_chain(
             break
         current = parent
     turns.reverse()
-    assert len(turns) <= MAX_CHAIN, "chain bounded"
-    assert all(text for _, text in turns), "turns have text"
     return turns
 
 
@@ -67,5 +65,4 @@ async def parent_of(message: discord.Message) -> discord.Message | None:
     FETCHED[message.id] = parent
     if len(FETCHED) > MAX_FETCHED:
         del FETCHED[next(iter(FETCHED))]
-    assert len(FETCHED) <= MAX_FETCHED, "fetched parents stay bounded"
     return parent

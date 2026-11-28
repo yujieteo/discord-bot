@@ -85,12 +85,10 @@ class Ask(AskClient):
             ]
             | None
         ) = None
-        assert not self.session, "no session yet"
 
     @commands.command(help="Meet the five fictional capybaras and choose who answers.")
     async def capys(self, ctx: commands.Context[commands.Bot]) -> None:
         text = persona_choices()
-        assert text, "cast has a description"
         actions = [
             ui.Action(
                 p.label.split(" · ")[0].title(), f"ask {p.label.split(' · ')[0]}, hello"
@@ -105,7 +103,7 @@ class Ask(AskClient):
     )
     async def ask(self, ctx: commands.Context[commands.Bot], *, text: str = "") -> None:
         if not text.strip():
-            _ = await self.reply_with_speech(ctx, EMPTY_REPLY)
+            await self.reply_with_speech(ctx, EMPTY_REPLY)
             return
         wanted = SKILL.match(drawing_text(text))
         if self.drawing is not None and wanted:
@@ -151,8 +149,6 @@ class Ask(AskClient):
                 self.store.record_callback(
                     ctx.guild.id, ctx.author.id, turn.callback, now
                 )
-        assert len(self.recent) <= RECENT_TURNS, "recent turns stay bounded"
-        assert key in self.recent, "sent persona can be continued"
 
     async def reply_with_speech(
         self,
@@ -163,7 +159,6 @@ class Ask(AskClient):
         label = persona_of(persona).label
         shown = f"{LABEL_MARK}{label}\n{text}"
         card = ui.card(shown, ui.CAPY)
-        assert card.pages, "card has pages"
         message = await ctx.reply(view=card, allowed_mentions=ui.NONE)
         await self.speak(ctx, text, message, persona)
         return message
@@ -198,7 +193,6 @@ class Ask(AskClient):
     async def plan(
         self, ctx: commands.Context[commands.Bot], chain: list[tuple[bool, str]]
     ) -> Turn | None:
-        assert len(chain) <= MAX_CHAIN, "chain bounded"
         parent = await parent_of(ctx.message)
         before = self.previous_turn(ctx, parent)
         if before is None:
@@ -210,8 +204,6 @@ class Ask(AskClient):
         if parent is not None:
             gap = int((ctx.message.created_at - parent.created_at).total_seconds())
         words = len(chain[-1][1].split()) if chain else 0
-        assert words >= 0, "word count non-negative"
-        assert depth >= 0, "depth non-negative"
         request = requested_persona(chain[-1][1]) if chain else None
         persona = request or (
             pick_persona(self.rng) if before is None else before.persona
@@ -242,7 +234,6 @@ class Ask(AskClient):
         )
         project = self.store.capy_project(ctx.guild.id, ctx.author.id, persona)
         parts = [status, memory, project_context(project) if project else ""]
-        assert len(parts) == CONTEXT_PARTS, "status, memory and project are bounded"
         return "\n".join(part for part in parts if part), key
 
     async def checked_reply(self, chat: list[dict[str, str]]) -> str:
@@ -256,7 +247,6 @@ class Ask(AskClient):
     ) -> tuple[str, Turn | None]:
         async with ctx.typing():
             chain = await walk_chain(ctx.message, ctx.me)
-            assert len(chain) <= MAX_CHAIN, "chain bounded"
             turn = await self.plan(ctx, chain)
             persona = turn.persona if turn else DEFAULT_PERSONA
             status, callback = self.context_for(
@@ -275,5 +265,4 @@ class Ask(AskClient):
                 log.exception("LLM request failed")
                 return ASLEEP_REPLY, turn
         final = cut_reply(chill(reply))
-        assert len(final) <= DISCORD_LIMIT, "reply fits Discord"
         return final, replace(turn, callback=callback) if turn else None

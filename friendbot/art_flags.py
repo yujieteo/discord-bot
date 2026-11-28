@@ -65,27 +65,23 @@ class Flag:
 
 
 def flag_dice(words: str) -> Dice:
-    dice = Dice(f"flag:{words}")
-    assert words, "the nation has a name"
-    return dice
+    return Dice(f"flag:{words}")
 
 
 def flag_facts(words: str) -> Flag:
     dice = flag_dice(words)
     form = dice.pick(FORMS)
-    made = Flag(
+    return Flag(
         f"the {form} of {words.title()}",
         dice.pick(MOTTOS),
         dice.pick(ANIMALS),
         dice.pick(DISHES),
         pick_palette(dice),
     )
-    assert made.nation.startswith("the "), "the nation has an article"
-    return made
 
 
 def star(centre: Point, radius: float) -> list[Point]:
-    points = [
+    return [
         (
             centre[0]
             + (radius if n % 2 == 0 else radius * 0.4) * math.sin(TURN * n / 10),
@@ -94,8 +90,6 @@ def star(centre: Point, radius: float) -> list[Point]:
         )
         for n in range(STAR_POINTS * 2)
     ]
-    assert len(points) == STAR_POINTS * 2, "a star has inner and outer points"
-    return points
 
 
 def draw_emblem(
@@ -104,7 +98,6 @@ def draw_emblem(
     front, back = inks
     x, y = at
     size = HIGH * 0.17
-    assert 0 <= kind < EMBLEMS, "the emblem is known"
     match kind:
         case 0:
             canvas.disc(x, y, size, front)
@@ -133,7 +126,6 @@ def draw_emblem(
 
 def draw_field(canvas: Canvas, dice: Dice, layout: int, inks: list[Colour]) -> Point:
     centre = (WIDE / 2, HIGH / 2)
-    assert 0 <= layout < LAYOUTS, "the layout is known"
     match layout:
         case 0:
             count = dice.whole(2, 4)
@@ -172,7 +164,7 @@ def paint_flag(words: str) -> tuple[bytes, str]:
     facts = flag_facts(words)
     dice = flag_dice(words)
     for _ in range(5):
-        _ = dice.bits()
+        dice.bits()
     palette = facts.palette
     inks = dice.shuffled([*palette.colours, palette.ink, palette.paper])
     canvas = Canvas(WIDE, HIGH, inks[0])
@@ -180,5 +172,4 @@ def paint_flag(words: str) -> tuple[bytes, str]:
     centre = draw_field(canvas, dice, layout, inks)
     draw_emblem(canvas, dice.below(EMBLEMS), centre, (inks[3], inks[4]))
     result = canvas.png()
-    assert result, "the flag is painted"
     return result, palette.name

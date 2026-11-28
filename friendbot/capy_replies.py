@@ -26,9 +26,7 @@ class CapyReplies:
         actions: Sequence[ui.Action] = (),
         capture: list[ui.Card] | None = None,
     ) -> discord.Message | None:
-        assert delay >= 0, "delay must not be negative"
         views = ui.frames(frames, ui.CAPY, actions)
-        assert len(views) == len(frames), "one view per frame"
         reply = FrameReply(ctx, views)
         try:
             await play_frames(frames, reply.post, reply.edit, self.sleep, delay)
@@ -39,8 +37,6 @@ class CapyReplies:
             return None
         if capture is not None:
             capture.append(views[-1])
-        assert len(reply.holder) == 1, "one message holds the frames"
-        assert delay >= 0, "delay must not be negative"
         return reply.holder[0]
 
     def snapshot_for(self: CapyContext, guild: int) -> Snapshot:
@@ -64,15 +60,12 @@ class FrameReply:
     def __init__(
         self, ctx: commands.Context[commands.Bot], views: list[ui.Card]
     ) -> None:
-        super().__init__()
         self.ctx = ctx
         self.views = views
         self.holder: list[discord.Message] = []
         self.later = iter(views[1:])
 
     async def post(self, _text: str) -> None:
-        assert not self.holder, "the first frame is posted once"
-        assert len(self.views) >= 1, "there is a first view"
         ctx = self.ctx
         if not can_post(getattr(ctx, "channel", ctx)):
             message = "Capy replies are not allowed in this channel"
@@ -82,8 +75,6 @@ class FrameReply:
         self.views[0].message = message
 
     async def edit(self, _text: str) -> None:
-        assert len(self.holder) == 1, "the first frame is posted before edits"
-        assert len(self.views) > 1, "edits need later views"
         view = next(self.later)
         view.message = self.holder[0]
-        _ = await self.holder[0].edit(view=view, allowed_mentions=ui.NONE)
+        await self.holder[0].edit(view=view, allowed_mentions=ui.NONE)

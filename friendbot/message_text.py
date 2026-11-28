@@ -2,10 +2,7 @@ DISCORD_LIMIT = 2000
 
 
 def plural(count: int, word: str) -> str:
-    text = f"{count} {word}" if count == 1 else f"{count} {word}s"
-    assert text.startswith(str(count)), "plural starts with the count"
-    assert word in text, "plural keeps the word"
-    return text
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
 PICK_OTHER = "Pick another friend. Do not pick yourself or a bot."

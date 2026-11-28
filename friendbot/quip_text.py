@@ -97,21 +97,16 @@ QUIP_PROMPTS = (
 
 
 def quip_open(prompt: str, seconds: int) -> str:
-    text = (
+    return (
         f"## 🎭 Quip round\n**{prompt}**"
         f"\nGive the funniest answer in {seconds} seconds. Answers stay secret."
     )
-    assert text.startswith("## 🎭 Quip round"), "quip_open starts with its heading"
-    assert text.endswith("secret."), "quip_open ends with the rule"
-    return text
 
 
 def quip_joined(name: str, count: int) -> str:
     text = f"✍️ {name} is in. {plural(count, 'answer')} so far."
     if count == 1:
         text += " Alone? Close the answers and capy plays against you."
-    assert text.startswith("✍️"), "quip_joined starts with its mark"
-    assert str(count) in text, "quip_joined gives the count"
     return text
 
 
@@ -119,16 +114,11 @@ def quip_ballot(prompt: str, answers: Sequence[str], seconds: int) -> str:
     lines = [f"## 🗳️ Vote\n**{prompt}**"]
     lines += [f"**{n}.** {answer}" for n, answer in enumerate(answers, 1)]
     lines.append(f"Pick the best one in {seconds} seconds. Not your own.")
-    assert len(lines) == len(answers) + 2, "one line per answer"
-    assert lines[0].startswith("## 🗳️ Vote"), "ballot starts with its heading"
     return "\n".join(lines)
 
 
 def quip_voted(name: str, count: int) -> str:
-    text = f"🗳️ {name} voted. {plural(count, 'vote')} so far."
-    assert text.startswith("🗳️"), "quip_voted starts with its mark"
-    assert text.endswith("so far."), "quip_voted ends with the count"
-    return text
+    return f"🗳️ {name} voted. {plural(count, 'vote')} so far."
 
 
 def quip_row(rank: int, answer: str, name: str, votes: int | None, *, won: bool) -> str:
@@ -137,22 +127,15 @@ def quip_row(rank: int, answer: str, name: str, votes: int | None, *, won: bool)
     text = f"{medal} {shown} by {name}"
     if votes is not None:
         text += f": {plural(votes, 'vote')}"
-    assert text.startswith(medal), "row starts with its medal"
-    assert name in text, "row names the author"
     return text
 
 
 def quip_line(line: str, why: str) -> str:
-    text = f"⚖️ {why}\n⚖️ **Judge capy:** {line}" if why else f"🦫 {line}"
-    assert text.endswith(line), "the line of capy comes last"
-    assert bool(why) == text.startswith("⚖️"), "only a judged round has the judge"
-    return text
+    return f"⚖️ {why}\n⚖️ **Judge capy:** {line}" if why else f"🦫 {line}"
 
 
 def quip_results(prompt: str, rows: Sequence[str], line: str, board: str) -> str:
     lines = [f"## 🏆 Quip results\n**{prompt}**", *rows, line]
     if board:
         lines.append(f"🏅 **Wins:** {board}")
-    assert lines[0].startswith("## 🏆 Quip results"), "results start with the heading"
-    assert len(lines) >= len(rows) + 2, "one line per row"
     return "\n".join(lines)

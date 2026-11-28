@@ -41,10 +41,8 @@ class Art(commands.Cog):
         self.lock = asyncio.Lock()
         self.queued = 0
         self.cache: OrderedDict[str, Painted] = OrderedDict()
-        assert not self.cache, "no picture is painted yet"
 
     async def paint(self, key: str, maker: Callable[[], Painted]) -> Painted | None:
-        assert 0 <= self.queued <= MAX_QUEUE, "queue count is in range"
         if key in self.cache:
             self.cache.move_to_end(key)
             return self.cache[key]
@@ -58,8 +56,7 @@ class Art(commands.Cog):
             self.queued -= 1
         self.cache[key] = made
         while len(self.cache) > CACHE:
-            _ = self.cache.popitem(last=False)
-        assert len(self.cache) <= CACHE, "cache stays small"
+            self.cache.popitem(last=False)
         return made
 
     async def post(self, ctx: commands.Context[commands.Bot], frame: Frame) -> None:
@@ -69,7 +66,6 @@ class Art(commands.Cog):
             await ui.show(ctx, ui.card(text.ART_BUSY, ui.ART))
             return
         data, note = made
-        assert data, "the picture has bytes"
         view = ui.Card(
             [frame.body(note)],
             ui.ART,
@@ -94,7 +90,6 @@ class Art(commands.Cog):
         rest = rest or text.title(self.rng)
         style = chosen or style_for(rest)
         others = [name for name in STYLES if name != style]
-        assert style in STYLES, "the style is known"
         frame = Frame(
             f"art:{style}:{rest}",
             lambda: paint_art(style, rest),
@@ -115,7 +110,6 @@ class Art(commands.Cog):
         who = friend or ctx.author
         key = str(who.id)
         name = who.display_name
-        assert key.isdigit(), "a friend has a numeric id"
         frame = Frame(
             f"seal:{key}",
             lambda: paint_seal(key),
@@ -131,7 +125,6 @@ class Art(commands.Cog):
     async def sky(self, ctx: commands.Context[commands.Bot]) -> None:
         day = datetime.now().astimezone().date()
         facts = sky_facts(day)
-        assert facts.day == day.isoformat(), "the facts are for today"
         frame = Frame(
             f"sky:{facts.day}",
             lambda: (paint_sky(day), ""),
@@ -154,7 +147,6 @@ class Art(commands.Cog):
         solved = prefix is not None
         title = title or text.title(self.rng)
         actions = [menus.MAZE] if solved else [menus.maze_way(title), menus.MAZE]
-        assert title, "the maze has a title"
         frame = Frame(
             f"maze:{solved}:{title}",
             lambda: paint_maze(title, solved=solved),
@@ -183,7 +175,6 @@ class Art(commands.Cog):
             "skill": capy.skill,
         }
         name = who.display_name
-        assert key.isdigit(), "a friend has a numeric id"
         frame = Frame(
             f"capysona:{key}",
             lambda: paint_persona(key),
@@ -201,7 +192,6 @@ class Art(commands.Cog):
     ) -> None:
         title = text.clean_words(words) or text.title(self.rng)
         facts = flag_facts(title)
-        assert facts.nation, "the nation has a name"
         frame = Frame(
             f"flag:{title}",
             lambda: paint_flag(title),
@@ -222,7 +212,6 @@ class Art(commands.Cog):
         who = friend or ctx.author
         key = f"{who.id}:{datetime.now().astimezone().date().isoformat()}"
         name, giver = who.display_name, ctx.author.display_name
-        assert key, "the flowers have a day"
         frame = Frame(
             f"flowers:{key}",
             lambda: paint_flowers(key),
@@ -239,7 +228,6 @@ class Art(commands.Cog):
         self, ctx: commands.Context[commands.Bot], *, words: str = ""
     ) -> None:
         title = text.clean_words(words) or text.title(self.rng)
-        assert title, "the colours have a title"
         frame = Frame(
             f"palette:{title}",
             lambda: paint_swatches(title),

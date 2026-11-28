@@ -50,23 +50,17 @@ class Sky:
 
     @property
     def lit(self) -> int:
-        part = round((1 - math.cos(TURN * self.phase)) / 2 * FULL)
-        assert 0 <= part <= FULL, "lit part is a percentage"
-        return part
+        return round((1 - math.cos(TURN * self.phase)) / 2 * FULL)
 
 
 def moon_phase(day: date) -> float:
     evening = datetime(day.year, day.month, day.day, EVENING_HOUR, tzinfo=UTC)
     days = (evening - NEW_MOON).total_seconds() / DAY_SECONDS
-    phase = (days % SYNODIC) / SYNODIC
-    assert 0 <= phase < 1, "phase is a part of the month"
-    return phase
+    return (days % SYNODIC) / SYNODIC
 
 
 def sky_dice(day: str) -> Dice:
-    dice = Dice(f"sky:{day}")
-    assert day, "the sky has a day"
-    return dice
+    return Dice(f"sky:{day}")
 
 
 def sky_facts(day: date) -> Sky:
@@ -74,14 +68,12 @@ def sky_facts(day: date) -> Sky:
     stars = dice.whole(*STARS)
     figure = dice.whole(*FIGURE)
     shooting = dice.chance(SHOOTING_ODDS)
-    assert STARS[0] <= stars <= STARS[1], "star count is in range"
     return Sky(day.isoformat(), moon_phase(day), stars, figure, shooting)
 
 
 def draw_moon(canvas: Canvas, centre: Point, phase: float, sky: Colour) -> None:
     edge = math.cos(TURN * phase)
     sides = (edge, 1.0) if phase < HALF else (-1.0, -edge)
-    assert -1 <= edge <= 1, "the edge of the light is on the moon"
     for n in range(4, 0, -1):
         glow = mix(sky, MOONLIGHT, 0.05 * (5 - n) * (0.3 + 0.7 * abs(1 - edge) / 2))
         canvas.disc(*centre, MOON_RADIUS * (1 + 0.28 * n), glow)
@@ -96,7 +88,6 @@ def draw_moon(canvas: Canvas, centre: Point, phase: float, sky: Colour) -> None:
 
 
 def draw_stars(canvas: Canvas, dice: Dice, count: int) -> None:
-    assert count > 0, "the sky has stars"
     for _ in range(count):
         x, y = dice.between(0, WIDE), dice.between(0, HIGH * HORIZON)
         bright = dice.between(0.35, 1.0)
@@ -112,8 +103,6 @@ def draw_figure(canvas: Canvas, dice: Dice, count: int, moon_x: float) -> None:
     step = (right - left) / count
     x, y = left + dice.between(0, step * 0.5), HIGH * dice.between(0.14, 0.3)
     points: list[Point] = []
-    assert count >= FIGURE[0], "a constellation has stars"
-    assert step > 0, "the constellation has room"
     for _ in range(count):
         points.append((x, y))
         x += min(95.0, step) * dice.between(0.55, 1.0)
@@ -129,7 +118,6 @@ def draw_figure(canvas: Canvas, dice: Dice, count: int, moon_x: float) -> None:
 
 
 def draw_land(canvas: Canvas, dice: Dice, low: Colour) -> None:
-    assert HORIZON < 1, "the land is below the horizon"
     for layer, part in enumerate((0.55, 0.8)):
         ridge = waves(dice, 3.0, 11.0)
         base = HIGH * (HORIZON + 0.05 * layer)
@@ -139,7 +127,6 @@ def draw_land(canvas: Canvas, dice: Dice, low: Colour) -> None:
 
 def draw_capy(canvas: Canvas, at: Point, water: float) -> None:
     x, y = at
-    assert water > y - 60, "capy sits in the water"
     canvas.window(0, 0, WIDE, water)
     canvas.ellipse(x, y, 96, 58, FUR)
     canvas.ellipse(x + 84, y - 46, 50, 38, FUR)
@@ -154,7 +141,6 @@ def draw_capy(canvas: Canvas, at: Point, water: float) -> None:
 
 
 def draw_rocks(canvas: Canvas, rocks: list[tuple[Point, Point, Colour]]) -> None:
-    assert len(rocks) <= ROCKS, "rocks come from the rim"
     for (x, y), (rx, ry), colour in rocks:
         canvas.ellipse(x, y, rx, ry, colour)
 
@@ -162,7 +148,6 @@ def draw_rocks(canvas: Canvas, rocks: list[tuple[Point, Point, Colour]]) -> None
 def draw_spring(canvas: Canvas, dice: Dice, moon_x: float) -> None:
     cx, cy = WIDE / 2, HIGH * 0.87
     rx, ry = WIDE * 0.36, HIGH * 0.105
-    assert cy + ry < HIGH, "the spring is in the picture"
     rocks: list[tuple[Point, Point, Colour]] = []
     for n in range(ROCKS):
         angle = TURN * (n + dice.unit() * 0.6) / ROCKS
@@ -191,7 +176,6 @@ def draw_spring(canvas: Canvas, dice: Dice, moon_x: float) -> None:
 
 
 def draw_steam(canvas: Canvas, dice: Dice, back: Colour) -> None:
-    assert HORIZON > HALF, "steam rises over the spring"
     for _ in range(STEAM_WISPS):
         x, y = WIDE * dice.between(0.3, 0.72), HIGH * 0.8
         sway = waves(dice, 3.0, 7.0)
@@ -207,7 +191,7 @@ def paint_sky(day: date) -> bytes:
     facts = sky_facts(day)
     dice = sky_dice(facts.day)
     for _ in range(3):
-        _ = dice.bits()
+        dice.bits()
     high, low = (rgb(c) for c in dice.pick(NIGHTS))
     canvas = Canvas(WIDE, HIGH, high)
     canvas.fade(0, HIGH * (HORIZON + 0.06), high, low)
@@ -222,6 +206,4 @@ def paint_sky(day: date) -> bytes:
     draw_land(canvas, dice, low)
     draw_steam(canvas, dice, mix(low, STONE, 0.72))
     draw_spring(canvas, dice, moon[0])
-    result = canvas.png()
-    assert result, "the sky is painted"
-    return result
+    return canvas.png()

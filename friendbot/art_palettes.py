@@ -12,10 +12,7 @@ class Palette:
 
 
 def palette(name: str, paper: int, ink: int, *colours: int) -> Palette:
-    made = Palette(name, rgb(paper), rgb(ink), tuple(rgb(c) for c in colours))
-    assert len(made.colours) == len(colours), "one colour per value"
-    assert made.name, "palette has a name"
-    return made
+    return Palette(name, rgb(paper), rgb(ink), tuple(rgb(c) for c in colours))
 
 
 PALETTES = (
@@ -32,11 +29,7 @@ PALETTES = (
     palette("old blanket", 0xFAF3DD, 0x5E503F, 0xC8553D, 0x588B8B, 0xFFD5C2, 0xF28F3B),
     palette("pond at dusk", 0x22223B, 0xF2E9E4, 0x4A4E69, 0x9A8C98, 0xC9ADA7, 0xF4A261),
 )
-MIN_COLOURS = 4
 
 
 def pick_palette(dice: Dice) -> Palette:
-    found = dice.pick(PALETTES)
-    assert len(found.colours) >= MIN_COLOURS, "palette has enough colours"
-    assert found.paper != found.ink, "ink shows on the paper"
-    return found
+    return dice.pick(PALETTES)

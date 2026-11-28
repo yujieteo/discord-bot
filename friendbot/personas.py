@@ -222,9 +222,7 @@ MAX_REQUEST = 4000
 
 
 def pick_persona(rng: random.Random) -> str:
-    key = rng.choice(sorted(PERSONAS))
-    assert key in PERSONAS, "persona is known"
-    return key
+    return rng.choice(sorted(PERSONAS))
 
 
 def persona_of(key: str) -> Persona:
@@ -240,8 +238,6 @@ def persona_choices() -> str:
         "\n\nChoose one with ?ask Pip, hello or ?ask Karen, draw a duck. "
         "Replies keep the same capybara unless you ask to switch."
     )
-    assert choices, "cast is not empty"
-    assert all(persona.label in choices for persona in PERSONAS.values())
     return choices
 
 
@@ -270,7 +266,6 @@ def selection(text: str, *, drawing: bool = False) -> tuple[str, str] | None:
     leading = leading_persona(plain)
     body = plain if leading is None else leading[1]
     trailing = trailing_persona(body, drawing=drawing)
-    assert leading is None or leading[0] in PERSONAS, "leading name is known"
     if leading is not None and (
         leading_persona(body) or AMBIGUOUS.match(body) or NARRATION.match(body)
     ):
@@ -284,14 +279,9 @@ def selection(text: str, *, drawing: bool = False) -> tuple[str, str] | None:
 
 def requested_persona(text: str, *, drawing: bool = False) -> str | None:
     found = selection(text, drawing=drawing)
-    assert found is None or found[0] in PERSONAS, "selected persona is known"
-    assert found is None or len(found[1]) <= len(text), "selection never grows text"
     return None if found is None else found[0]
 
 
 def drawing_text(text: str, *, drawing: bool = False) -> str:
     found = selection(text, drawing=drawing)
-    result = text if found is None else found[1]
-    assert len(result) <= len(text), "address removal never grows text"
-    assert found is None or found[0] in PERSONAS, "addressed persona is known"
-    return result
+    return text if found is None else found[1]

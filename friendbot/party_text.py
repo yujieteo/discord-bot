@@ -72,82 +72,55 @@ CHOOSE_LINES = (
 
 
 def wyr_open(options: tuple[str, str], seconds: int) -> str:
-    text = (
+    return (
         "## 🤔 Would you rather"
         f"\n{MARKS[0]} **{options[0]}**\n{MARKS[1]} **{options[1]}**"
         f"\nPick a side in {plural(seconds, 'second')}."
     )
-    assert text.startswith("## 🤔"), "wyr_open starts with its heading"
-    assert all(option in text for option in options), "wyr_open has both options"
-    return text
 
 
 def wyr_voted(name: str, count: int) -> str:
-    text = f"🤔 {name} picked a side. {plural(count, 'pick')} so far."
-    assert text.startswith("🤔"), "wyr_voted starts with its mark"
-    assert text.endswith("so far."), "wyr_voted ends with the count"
-    return text
+    return f"🤔 {name} picked a side. {plural(count, 'pick')} so far."
 
 
 def wyr_side(mark: str, option: str, names: Sequence[str], total: int) -> str:
     shown = ", ".join(names[:MAX_NAMES]) or "no one"
     bar = hp_bar(len(names), max(total, 1))
-    text = f"{mark} **{option}**\n{bar} {len(names)}: {shown}"
-    assert text.startswith(mark), "a side starts with its mark"
-    assert len(names) <= max(total, len(names)), "a side has at most all picks"
-    return text
+    return f"{mark} **{option}**\n{bar} {len(names)}: {shown}"
 
 
 def wyr_results(sides: Sequence[str], capy: int, line: str) -> str:
     lines = ["## 🤔 Would you rather: results", *sides]
     lines.append(f"🦫 **Capy picks {MARKS[capy]}:** {line}")
-    assert len(lines) == len(sides) + 2, "heading, sides and capy"
-    assert lines[-1].endswith(line), "results end with the line of capy"
     return "\n".join(lines)
 
 
 def splash_open(challenger: str, friend: str, seconds: int) -> str:
-    text = (
+    return (
         f"## 💦 Splash race\n{challenger} challenges {friend}. "
         "The first friend in the hot spring wins."
         f"\n{friend}, get ready in {plural(seconds, 'second')}."
     )
-    assert text.startswith("## 💦"), "splash_open starts with its heading"
-    assert text.endswith(("second.", "seconds.")), "splash_open ends with the time"
-    return text
 
 
 def splash_no_show(friend: str) -> str:
-    text = f"💦 {friend} did not come to the hot spring. No race."
-    assert text.startswith("💦"), "splash_no_show starts with its mark"
-    assert friend in text, "splash_no_show names the friend"
-    return text
+    return f"💦 {friend} did not come to the hot spring. No race."
 
 
 def splash_early(loser: str, winner: str) -> str:
-    text = f"💦 {loser} jumps too early and slips. **{winner} wins.**"
-    assert text.startswith("💦"), "splash_early starts with its mark"
-    assert text.endswith("wins.**"), "splash_early ends with the winner"
-    return text
+    return f"💦 {loser} jumps too early and slips. **{winner} wins.**"
 
 
 def splash_win(winner: str, loser: str, seconds: float | None) -> str:
     elapsed = "" if seconds is None else f" in {seconds:.2f} s"
-    text = f"🏆 **{winner} splashes first**{elapsed}. {loser} is still dry."
-    assert text.startswith("🏆"), "splash_win starts with its mark"
-    assert text.endswith("dry."), "splash_win ends with the loser"
-    return text
+    return f"🏆 **{winner} splashes first**{elapsed}. {loser} is still dry."
 
 
 def splash_news(winner: str, loser: str) -> str:
-    text = f"{winner} beat {loser} in a splash race at the hot spring."
-    assert text.startswith(winner), "splash news starts with the winner"
-    assert text.endswith("hot spring."), "splash news ends at the hot spring"
-    return text
+    return f"{winner} beat {loser} in a splash race at the hot spring."
 
 
 def roll_text(name: str, dice: str, rolls: Sequence[int], sides: int) -> str:
-    assert rolls, "a roll has dice"
     shown = " + ".join(str(n) for n in rolls)
     total = f"{shown} = **{sum(rolls)}**" if len(rolls) > 1 else f"**{rolls[0]}**"
     text = f"🎲 {name} rolls {dice}: {total}"
@@ -155,19 +128,12 @@ def roll_text(name: str, dice: str, rolls: Sequence[int], sides: int) -> str:
         text += f"\n🦫 {ROLL_HIGH}"
     elif all(n == 1 for n in rolls):
         text += f"\n🦫 {ROLL_LOW}"
-    assert text.startswith("🎲"), "roll_text starts with its mark"
     return text
 
 
 def flip_text(name: str, side: str) -> str:
-    text = f"🪙 {name} flips a coin: **{side}.**"
-    assert text.startswith("🪙"), "flip_text starts with its mark"
-    assert side in text, "flip_text shows the side"
-    return text
+    return f"🪙 {name} flips a coin: **{side}.**"
 
 
 def choose_text(option: str, line: str) -> str:
-    text = f"👉 Capy points at **{option}**.\n🦫 {line}"
-    assert text.startswith("👉"), "choose_text starts with its mark"
-    assert option in text, "choose_text shows the option"
-    return text
+    return f"👉 Capy points at **{option}**.\n🦫 {line}"

@@ -60,17 +60,11 @@ def is_closing(text: str) -> bool:
         re.sub(r"[^\w\s']", " ", text.casefold().replace("\u2019", "'")).split()
     )
     starts = ("please stop ", "stop ", "leave me alone ", "no more jokes")
-    closing = normal in CLOSING_TURNS or normal.startswith(starts)
-    assert isinstance(closing, bool), "closing is boolean"
-    assert not normal or normal == normal.strip(), "text is normalized"
-    return closing
+    return normal in CLOSING_TURNS or normal.startswith(starts)
 
 
 def hook_allowed(text: str) -> bool:
-    allowed = not is_closing(text)
-    assert isinstance(allowed, bool), "hook permission is boolean"
-    assert allowed != is_closing(text), "closing turns have no hook"
-    return allowed
+    return not is_closing(text)
 
 
 @dataclass(frozen=True)
@@ -88,31 +82,22 @@ class Turn:
 def prompt_wording(turn: Turn | None, text: str) -> str:
     if turn is None or not hook_allowed(text):
         return ""
-    assert turn.wording in WORDINGS, "wording is known"
-    assert hook_allowed(text), "closing turns have no suggestion"
     return turn.wording
 
 
-def fading(depth: int, words: int, gap: int) -> bool:
-    assert depth >= 0, "depth must not be negative"
+def fading(words: int, gap: int) -> bool:
     return words <= SHORT_WORDS or gap > LONG_GAP_SECONDS
 
 
 def first_wording(message_id: int) -> str:
-    assert message_id >= 0, "message id must not be negative"
     digest = hashlib.sha256(str(message_id).encode("ascii")).digest()
-    wording = "AB"[digest[0] % 2]
-    assert wording in WORDINGS, "wording must be a known key"
-    return wording
+    return "AB"[digest[0] % 2]
 
 
 def plan_turn(
     rng: random.Random, *, depth: int, words: int, gap: int | None, wording: str
 ) -> Turn:
     elapsed = max(0, gap) if gap is not None else 0
-    is_fading = gap is not None and fading(depth, words, elapsed)
+    is_fading = gap is not None and fading(words, elapsed)
     hook = is_fading and rng.random() < HOOK_ODDS
-    turn = Turn(depth, words, elapsed, wording, is_fading, hook)
-    assert turn.gap >= 0, "gap must not be negative"
-    assert not turn.hook or turn.fading, "a hook only fires on a fading turn"
-    return turn
+    return Turn(depth, words, elapsed, wording, is_fading, hook)

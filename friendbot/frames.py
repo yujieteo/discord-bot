@@ -12,8 +12,6 @@ async def play_frames(
     sleep: Sleep = asyncio.sleep,
     delay: float = 1.5,
 ) -> None:
-    assert delay >= 0, "delay must not be negative"
-    assert len(frames) >= 1, "at least one frame is needed"
     await post(frames[0])
     for frame in frames[1:]:
         await sleep(delay)

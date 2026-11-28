@@ -50,17 +50,11 @@ HUNGER_FLOOR_SHARE = 5
 
 
 def clamp(value: int, low: int, high: int) -> int:
-    assert low <= high, "clamp bounds must be ordered"
-    result = max(low, min(high, value))
-    assert low <= result <= high, "result must lie within the bounds"
-    return result
+    return max(low, min(high, value))
 
 
 def osrs_xp(number: int) -> int:
-    assert number >= 1, "level number starts at one"
-    total = sum(int(n + 300 * 2 ** (n / 7)) for n in range(1, number)) // 4
-    assert total >= 0, "xp must not be negative"
-    return total
+    return sum(int(n + 300 * 2 ** (n / 7)) for n in range(1, number)) // 4
 
 
 OSRS_TOP_XP = osrs_xp(MAX_LEVEL)
@@ -71,60 +65,42 @@ START_XP = LEVEL_XP[START_LEVEL - 1]
 
 
 def max_hp(number: int) -> int:
-    top = max(BASE_MAX_HP, LEVEL_XP[clamp(number, 1, MAX_LEVEL) - 1])
-    assert top >= BASE_MAX_HP, "max hp never drops below the base"
-    assert top >= MIN_HP, "max hp must allow the minimum hp"
-    return top
+    return max(BASE_MAX_HP, LEVEL_XP[clamp(number, 1, MAX_LEVEL) - 1])
 
 
 def scale(value: int, number: int) -> int:
-    scaled = round(value * max_hp(number) / BASE_MAX_HP)
-    assert (scaled >= 0) == (value >= 0), "scaling keeps the sign"
-    return scaled
+    return round(value * max_hp(number) / BASE_MAX_HP)
 
 
 def decay_hp(number: int) -> int:
-    loss = -(-max_hp(number) // DECAY_STEPS)
-    assert 0 < loss <= max_hp(number), "decay loss is a share of max hp"
-    return loss
+    return -(-max_hp(number) // DECAY_STEPS)
 
 
 def hunger_floor(number: int) -> int:
-    floor = -(-max_hp(number) // HUNGER_FLOOR_SHARE)
-    assert 0 < floor <= max_hp(number), "floor is a share of max hp"
-    return floor
+    return -(-max_hp(number) // HUNGER_FLOOR_SHARE)
 
 
 def loss_cap(number: int) -> int:
-    cap = max_hp(number) // LOSS_SHARE
-    assert 0 < cap <= max_hp(number), "cap is a share of max hp"
-    return cap
+    return max_hp(number) // LOSS_SHARE
 
 
 def decay(hp: int, since: int, now: int, number: int) -> tuple[int, int]:
     steps = max(0, now - since) // DECAY_SECONDS
     lowered = max(hp - decay_hp(number) * steps, min(hp, hunger_floor(number)))
-    assert lowered <= hp, "decay never raises hp"
-    assert steps >= 0, "decay steps must not be negative"
     return lowered, since + steps * DECAY_SECONDS
 
 
 def faint_allowed(last: int | None, now: int) -> bool:
-    allowed = last is None or now - last >= FAINT_GUARD_SECONDS
-    assert last is not None or allowed, "a first faint is always allowed"
-    return allowed
+    return last is None or now - last >= FAINT_GUARD_SECONDS
 
 
 def faint_rolled(change: int, roll: float) -> bool:
-    rolled = change < 0 and roll < FAINT_CHANCE
-    assert change < 0 or not rolled, "only losses can faint"
-    return rolled
+    return change < 0 and roll < FAINT_CHANCE
 
 
 def gift_hp(
     score: int, *, food: bool, wish: bool, number: int, rng: random.Random
 ) -> int:
-    assert GIFT_MIN < 0 < GIFT_MAX, "gift bounds must straddle zero"
     score = clamp(score, 0, MAX_SCORE)
     roll = rng.random()
     if roll < DEEP_CHANCE:
@@ -136,36 +112,23 @@ def gift_hp(
     hp += FOOD_BONUS if food else 0
     if wish and hp > 0:
         hp *= 2
-    result = max(scale(clamp(hp, GIFT_MIN, GIFT_MAX), number), -loss_cap(number))
-    assert result >= -loss_cap(number), "loss never exceeds the cap"
-    return result
+    return max(scale(clamp(hp, GIFT_MIN, GIFT_MAX), number), -loss_cap(number))
 
 
 def play_hp(*, won: bool, number: int) -> int:
-    assert WIN_HP > 0 > LOSS_HP, "a win gains and a loss costs"
-    change = scale(WIN_HP if won else LOSS_HP, number)
-    assert (change > 0) == won, "play hp sign follows the result"
-    return change
+    return scale(WIN_HP if won else LOSS_HP, number)
 
 
 def level(xp: int) -> int:
-    assert len(LEVEL_XP) == MAX_LEVEL, "one xp threshold per level"
-    result = sum(xp >= need for need in LEVEL_XP[1:]) + 1
-    assert 1 <= result <= MAX_LEVEL, "level must be in range"
-    return result
+    return sum(xp >= need for need in LEVEL_XP[1:]) + 1
 
 
 def next_level_xp(number: int) -> int | None:
-    assert len(LEVEL_XP) == MAX_LEVEL, "one xp threshold per level"
-    needed = LEVEL_XP[number] if number < MAX_LEVEL else None
-    assert needed is None or needed >= 0, "xp threshold must not be negative"
-    return needed
+    return LEVEL_XP[number] if number < MAX_LEVEL else None
 
 
 def gift_xp(score: int) -> int:
-    xp = clamp(score, 0, MAX_SCORE)
-    assert 0 <= xp <= MAX_SCORE, "xp must be a valid score"
-    return xp
+    return clamp(score, 0, MAX_SCORE)
 
 
 def level_name(number: int) -> str:
@@ -174,9 +137,7 @@ def level_name(number: int) -> str:
         for bit in range(number.bit_length())
         if number >> bit & 1
     ]
-    name = " ".join([*reversed(words), "Capy"])
-    assert name.endswith("Capy"), "every level name ends in Capy"
-    return name
+    return " ".join([*reversed(words), "Capy"])
 
 
 def mood(hp: int, recent: list[int], number: int) -> str:
@@ -186,10 +147,7 @@ def mood(hp: int, recent: list[int], number: int) -> str:
         index += 1
     elif change <= scale(RECENT_BAD, number):
         index -= 1
-    assert len(MOODS) == len(MOOD_HP) + 1, "one mood per hp band"
-    chosen = MOODS[clamp(index, 0, len(MOODS) - 1)]
-    assert chosen in MOODS, "mood must be a known mood"
-    return chosen
+    return MOODS[clamp(index, 0, len(MOODS) - 1)]
 
 
 COMBO_SECONDS = 2 * 60
@@ -213,11 +171,8 @@ def next_combo(combo: Combo, user: int, now: int) -> Combo:
         and user != combo.user
     )
     step = min(combo.step + 1, len(COMBO_MULTIPLIERS) - 1) if chained else 0
-    assert 0 <= step < len(COMBO_MULTIPLIERS), "combo step must be in range"
     return Combo(step, now, user)
 
 
 def combo_hp(change: int, step: int) -> int:
-    boosted = round(change * COMBO_MULTIPLIERS[step]) if change > 0 else change
-    assert change <= 0 or boosted >= change, "combos never shrink a gain"
-    return boosted
+    return round(change * COMBO_MULTIPLIERS[step]) if change > 0 else change

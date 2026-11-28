@@ -16,9 +16,7 @@ FRAME_SECONDS = 1.5
 
 
 def short_name(raw: str) -> str:
-    result = " ".join(raw.split())[: text.MAX_NAME]
-    assert len(result) <= text.MAX_NAME, "name within limit"
-    return result
+    return " ".join(raw.split())[: text.MAX_NAME]
 
 
 class Execute(commands.Cog):
@@ -26,17 +24,14 @@ class Execute(commands.Cog):
         super().__init__()
         self.rng = rng
         self.sleep = sleep
-        assert self.rng is rng, "rng stored"
 
     def frames_for(self, name: str) -> list[str]:
-        frames = text.frame_texts(
+        return text.frame_texts(
             name,
             self.rng.choice(text.VERDICTS),
             self.rng.choice(text.METHODS),
             self.rng.choice(text.AFTERMATH),
         )
-        assert frames, "frames built"
-        return frames
 
     @commands.command(
         help=(
@@ -65,19 +60,17 @@ class Execute(commands.Cog):
         holder: list[ui.Card] = []
 
         async def post(body: str) -> None:
-            assert not holder, "posted once"
             view = ui.card(body, ui.CAPY)
             await ui.show(ctx, view, reply=False)
             holder.append(view)
 
         async def edit(body: str) -> None:
-            assert len(holder) == 1, "post came first"
             message = holder[0].message
             if message is None:
                 return
             view = ui.card(body, ui.CAPY)
             view.message = message
-            _ = await message.edit(view=view, allowed_mentions=ui.NONE)
+            await message.edit(view=view, allowed_mentions=ui.NONE)
 
         try:
             await play_frames(frames, post, edit, self.sleep, FRAME_SECONDS)

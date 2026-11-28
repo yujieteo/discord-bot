@@ -1,7 +1,6 @@
 from typing import cast
 
 from friendbot.continuity import (
-    PROJECT_EVENTS,
     PROJECTS,
     Project,
     ProjectEvent,
@@ -12,7 +11,6 @@ from friendbot.storage_database import Database
 
 class ProjectStorage(Database):
     def capy_project(self, guild: int, user: int, persona: str) -> Project | None:
-        assert persona in PROJECTS, "only fixed character projects are available"
         row = self.db.execute(
             "SELECT status, gift, wish, museum, started_at, updated_at"
             " FROM capy_projects WHERE guild_id = ? AND user_id = ? AND persona = ?",
@@ -21,7 +19,6 @@ class ProjectStorage(Database):
         if row is None:
             return None
         status = str(row[0])
-        assert status in {"active", "completed", "stopped"}, "stored status is valid"
         return Project(
             persona,
             cast("ProjectStatus", status),
@@ -35,8 +32,6 @@ class ProjectStorage(Database):
     def start_capy_project(
         self, guild: int, user: int, persona: str, now: int, *, restart: bool = False
     ) -> Project:
-        assert persona in PROJECTS, "only fixed character projects are available"
-        assert now >= 0, "project clock is not before the epoch"
         existing = self.capy_project(guild, user, persona)
         if existing is not None and not restart:
             return existing
@@ -50,15 +45,12 @@ class ProjectStorage(Database):
                 (guild, user, persona, now, now),
             ).close()
         project = self.capy_project(guild, user, persona)
-        assert project is not None, "start creates or replaces a project"
-        assert project.progress == 0, "start resets only explicitly"
+        assert project is not None
         return project
 
     def set_project_status(
         self, guild: int, user: int, persona: str, status: ProjectStatus
     ) -> Project | None:
-        assert persona in PROJECTS, "only fixed character projects are available"
-        assert status in {"completed", "stopped"}, "only explicit closure is permitted"
         with self.db:
             self.db.execute(
                 "UPDATE capy_projects SET status = ? WHERE guild_id = ?"
@@ -68,28 +60,16 @@ class ProjectStorage(Database):
         return self.capy_project(guild, user, persona)
 
     def stop_capy_project(self, guild: int, user: int, persona: str) -> Project | None:
-        assert persona in PROJECTS, "stop belongs to one fixed character"
-        project = self.set_project_status(guild, user, persona, "stopped")
-        assert project is None or project.status != "active", (
-            "stop closes an active project"
-        )
-        return project
+        return self.set_project_status(guild, user, persona, "stopped")
 
     def finish_capy_project(
         self, guild: int, user: int, persona: str
     ) -> Project | None:
-        assert persona in PROJECTS, "finish belongs to one fixed character"
-        project = self.set_project_status(guild, user, persona, "completed")
-        assert project is None or project.status != "active", (
-            "finish closes an active project"
-        )
-        return project
+        return self.set_project_status(guild, user, persona, "completed")
 
     def advance_capy_projects(
         self, guild: int, user: int, event: ProjectEvent, now: int
     ) -> list[Project]:
-        assert event in PROJECT_EVENTS, "project advances only on a known activity"
-        assert now >= 0, "project clock is not before the epoch"
         changed: list[Project] = []
         for persona in PROJECTS:
             project = self.capy_project(guild, user, persona)
@@ -102,14 +82,11 @@ class ProjectStorage(Database):
                 continue
             updated = self.advance_capy_project(guild, user, project, event, now)
             changed.append(updated)
-        assert len(changed) <= len(PROJECTS), "at most one update per character"
         return changed
 
     def advance_capy_project(
         self, guild: int, user: int, project: Project, event: ProjectEvent, now: int
     ) -> Project:
-        assert event in PROJECT_EVENTS, "event must be a fixed column name"
-        assert project.status == "active", "only active projects advance"
         gift = project.gift or event == "gift"
         wish = project.wish or event == "wish"
         museum = project.museum or event == "museum"
@@ -131,5 +108,5 @@ class ProjectStorage(Database):
                 ),
             ).close()
         updated = self.capy_project(guild, user, project.persona)
-        assert updated is not None, "existing project survives progress update"
+        assert updated is not None
         return updated

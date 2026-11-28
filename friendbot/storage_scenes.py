@@ -1,4 +1,4 @@
-from friendbot.scenes import SCENE_TEXT_MAX, Remix, Scene, SceneGift
+from friendbot.scenes import Remix, Scene, SceneGift
 from friendbot.storage_database import Database
 from friendbot.storage_models import MuseumGift
 
@@ -13,14 +13,9 @@ class SceneStorage(Database):
         ).fetchone()
         if row is None:
             return None
-        gift = SceneGift(int(row[0]), int(row[1]), str(row[2]), int(row[3]))
-        assert gift.id > 0, "gift has an id"
-        assert gift.at >= 0, "gift has a timestamp"
-        return gift
+        return SceneGift(int(row[0]), int(row[1]), str(row[2]), int(row[3]))
 
     def capy_add_scene(self, guild: int, first: SceneGift, second: SceneGift) -> int:
-        assert first.id != second.id, "scene gifts differ"
-        assert first.user != second.user, "scene contributors differ"
         with self.db:
             cursor = self.db.execute(
                 "INSERT INTO capy_scenes (guild_id, first_gift, second_gift)"
@@ -29,7 +24,7 @@ class SceneStorage(Database):
             )
             scene_id = cursor.lastrowid
             cursor.close()
-        assert scene_id is not None, "insert returns a scene id"
+        assert scene_id is not None
         return scene_id
 
     def capy_scenes(
@@ -44,7 +39,7 @@ class SceneStorage(Database):
             " ORDER BY s.id DESC LIMIT ?",
             (guild, scene_id, scene_id, limit),
         ).fetchall()
-        scenes = [
+        return [
             Scene(
                 int(r[0]),
                 SceneGift(int(r[1]), int(r[2]), str(r[3]), int(r[4])),
@@ -53,13 +48,8 @@ class SceneStorage(Database):
             )
             for r in rows
         ]
-        assert len(scenes) == len(rows), "one scene per row"
-        assert len(scenes) <= limit, "scene count is limited"
-        return scenes
 
     def capy_add_remix(self, guild: int, scene_id: int, gift: SceneGift) -> None:
-        assert scene_id > 0, "remix names a scene"
-        assert gift.id > 0, "remix names a gift"
         with self.db:
             self.db.execute(
                 "INSERT INTO capy_remixes (guild_id, scene_id, gift_id)"
@@ -77,13 +67,9 @@ class SceneStorage(Database):
         if row is None:
             return None
         gift = SceneGift(int(row[0]), int(row[1]), str(row[2]), int(row[3]))
-        assert gift.id > 0, "remix gift has an id"
-        assert gift.at >= 0, "remix has a timestamp"
         return Remix(gift, str(row[4]))
 
     def capy_remix_story(self, guild: int, gift_id: int, story: str) -> None:
-        assert len(story) <= SCENE_TEXT_MAX, "remix story stays short"
-        assert bool(story), "remix story is not empty"
         with self.db:
             self.db.execute(
                 "UPDATE capy_remixes SET story = ? WHERE guild_id = ? AND gift_id = ?",
@@ -91,8 +77,6 @@ class SceneStorage(Database):
             ).close()
 
     def capy_scene_story(self, guild: int, scene_id: int, story: str) -> None:
-        assert len(story) <= SCENE_TEXT_MAX, "scene story stays short"
-        assert bool(story), "scene story is not empty"
         with self.db:
             self.db.execute(
                 "UPDATE capy_scenes SET story = ? WHERE guild_id = ? AND id = ?",
@@ -101,10 +85,7 @@ class SceneStorage(Database):
 
     def capy_scene(self, guild: int, scene_id: int) -> Scene | None:
         scenes = self.capy_scenes(guild, 1, scene_id)
-        scene = next((item for item in scenes if item.id == scene_id), None)
-        assert scene is None or scene.id == scene_id, "id selects the scene"
-        assert scene_id >= 0, "scene id is nonnegative"
-        return scene
+        return next((item for item in scenes if item.id == scene_id), None)
 
     def capy_museum(self, guild: int, limit: int) -> list[MuseumGift]:
         rows = self.db.execute(
@@ -113,10 +94,7 @@ class SceneStorage(Database):
             " AND at IS NOT NULL ORDER BY score DESC, hp DESC, id LIMIT ?",
             (guild, limit),
         ).fetchall()
-        gifts = [
+        return [
             MuseumGift(int(r[0]), str(r[1]), int(r[2]), int(r[3]), int(r[4]))
             for r in rows
         ]
-        assert len(gifts) == len(rows), "one gift per row"
-        assert [g.user_id for g in gifts] == [int(r[0]) for r in rows], "order kept"
-        return gifts

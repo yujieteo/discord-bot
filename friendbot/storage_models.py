@@ -19,10 +19,7 @@ class CapyState:
 
     @property
     def level(self) -> int:
-        number = level_of_xp(self.xp)
-        assert number >= 1, "levels start at one"
-        assert number == level_of_xp(self.xp), "level depends only on xp"
-        return number
+        return level_of_xp(self.xp)
 
 
 @dataclass(frozen=True)

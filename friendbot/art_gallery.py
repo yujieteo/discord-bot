@@ -27,17 +27,13 @@ def split_style(words: str) -> tuple[str | None, str]:
 
 
 def style_for(words: str) -> str:
-    style = Dice(f"style:{words}").pick(sorted(STYLES))
-    assert style in STYLES, "the style is known"
-    return style
+    return Dice(f"style:{words}").pick(sorted(STYLES))
 
 
 def paint_art(style: str, words: str) -> tuple[bytes, str]:
-    assert style in STYLES, "the style is known"
     dice = Dice(f"art:{style}:{words}")
     palette = pick_palette(dice)
     canvas = Canvas(SIZE, SIZE, palette.paper)
     STYLES[style](canvas, dice, palette)
     result = canvas.png()
-    assert result, "the picture is painted"
     return result, palette.name

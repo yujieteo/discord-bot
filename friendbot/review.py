@@ -33,18 +33,14 @@ def short(raw: str, limit: int) -> str:
     result = " ".join(raw.split())
     if len(result) > limit:
         result = result[: limit - 1].rstrip() + "\N{HORIZONTAL ELLIPSIS}"
-    assert len(result) <= limit, "text within limit"
     return result
 
 
 def clean_better(raw: str) -> str:
-    better = short(raw.strip().strip("\"'*_`"), MAX_BETTER)
-    assert len(better) <= MAX_BETTER, "suggestion stays short"
-    return better
+    return short(raw.strip().strip("\"'*_`"), MAX_BETTER)
 
 
 def parse_verdict(reply: str, grade: str) -> Verdict | None:
-    assert grade in text.GRADES, "grade is known"
     reply = THINK_PATTERN.sub("", reply)
     found = [p.search(reply) for p in (WHY_PATTERN, BETTER_PATTERN, BETTER_WHY_PATTERN)]
     if any(match is None for match in found):
@@ -62,9 +58,7 @@ def parse_verdict(reply: str, grade: str) -> Verdict | None:
 
 
 def grade_name(grade: str) -> str:
-    name = text.GRADES[grade].split("**")[1]
-    assert name, "grade has a name"
-    return name
+    return text.GRADES[grade].split("**")[1]
 
 
 def build_chat(
@@ -76,12 +70,10 @@ def build_chat(
         json.dumps({"from": name, "text": message}, ensure_ascii=False),
     ]
     order = text.GRADE_ORDER.format(grade=grade_name(grade), angle=angle)
-    chat = [
+    return [
         {"role": "system", "content": f"{text.REVIEW_PROMPT}\n{order}"},
         {"role": "user", "content": "\n".join(lines)},
     ]
-    assert chat[-1]["content"].endswith("}"), "message comes last"
-    return chat
 
 
 async def earlier(target: discord.Message) -> list[str]:
@@ -95,7 +87,6 @@ async def earlier(target: discord.Message) -> list[str]:
     except discord.HTTPException:
         log.exception("Review history request failed")
     found.reverse()
-    assert len(found) <= MAX_CONTEXT, "context stays bounded"
     return found
 
 
@@ -104,13 +95,10 @@ class Review(commands.Cog):
         super().__init__()
         self.rng = rng
         self.ask = ask
-        assert self.ask is ask, "ask stored"
 
     def pick_grade(self) -> str:
         side = self.rng.choice((text.GOOD_GRADES, text.BAD_GRADES))
-        grade = self.rng.choice(side)
-        assert grade in text.GRADES, "grade is known"
-        return grade
+        return self.rng.choice(side)
 
     def fallback(self, grade: str) -> Verdict:
         return Verdict(
@@ -162,5 +150,4 @@ class Review(commands.Cog):
             return
         async with ctx.typing():
             body = await self.verdict_text(target, message)
-        assert body, "review has text"
         await ui.show(ctx, ui.card(body, ui.FRIENDS))

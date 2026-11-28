@@ -47,15 +47,12 @@ class Painter(Protocol):
 
 def sd_url() -> str:
     port = os.environ.get("IMAGE_PORT", "18234")
-    url = f"http://127.0.0.1:{port}"
-    assert url.startswith("http://127.0.0.1:"), "image worker is local"
-    assert not url.endswith("/"), "url has no trailing slash"
-    return url
+    return f"http://127.0.0.1:{port}"
 
 
 def default_command() -> list[str]:
     models = Path(os.environ.get("IMAGE_MODELS", MODELS)).expanduser()
-    command = [
+    return [
         "nix",
         "shell",
         f"{ROOT}#stable-diffusion-cpp",
@@ -70,14 +67,10 @@ def default_command() -> list[str]:
         "--listen-port",
         os.environ.get("IMAGE_PORT", "18234"),
     ]
-    assert command[0] == "nix", "command starts with nix"
-    assert len(command) > 1, "command has arguments"
-    return command
 
 
 class ImageWorker:
     def __init__(self, command: list[str]) -> None:
-        super().__init__()
         self.command = command
         self.process: asyncio.subprocess.Process | None = None
         self.lock = asyncio.Lock()
@@ -87,11 +80,9 @@ class ImageWorker:
         if self.session is None:
             timeout = aiohttp.ClientTimeout(total=DRAW_TIMEOUT)
             self.session = aiohttp.ClientSession(timeout=timeout)
-        assert self.session.timeout.total == DRAW_TIMEOUT, "session timeout is set"
         return self.session
 
     async def ready(self) -> bool:
-        assert sd_url(), "worker url is set"
         try:
             async with self.client().get(f"{sd_url()}/") as resp:
                 return resp.status == HTTP_OK
@@ -99,9 +90,7 @@ class ImageWorker:
             return False
 
     async def start(self) -> None:
-        assert START_TIMEOUT > POLL_SECONDS, "timeout exceeds poll interval"
         async with self.lock:
-            assert self.lock.locked(), "start holds the lock"
             if self.process is not None and self.process.returncode is not None:
                 self.process = None
             if self.process is None:
@@ -114,7 +103,6 @@ class ImageWorker:
                 )
             loop = asyncio.get_running_loop()
             deadline = loop.time() + START_TIMEOUT
-            assert deadline >= loop.time(), "deadline is not in the past"
             while not await self.ready():
                 if self.process.returncode is not None or loop.time() > deadline:
                     await self.stop()
@@ -156,20 +144,16 @@ class ImageWorker:
 
     async def stop(self) -> None:
         process, self.process = self.process, None
-        assert self.process is None, "process is cleared"
-        assert process is not self.process or process is None, "old process kept"
         if process is not None and process.returncode is None:
             process.terminate()
             try:
-                _ = await asyncio.wait_for(process.wait(), 30)
+                await asyncio.wait_for(process.wait(), 30)
             except TimeoutError:
                 process.kill()
-                _ = await process.wait()
+                await process.wait()
 
     async def close(self) -> None:
         async with self.lock:
             await self.stop()
-            assert self.process is None, "process stopped under lock"
         if self.session:
             await self.session.close()
-        assert self.session is None or self.session.closed, "session is closed"

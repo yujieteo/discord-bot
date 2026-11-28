@@ -22,7 +22,6 @@ def draw_head(canvas: Canvas, dice: Dice, at: Point, colour: Colour) -> None:
     x, y = at
     size = dice.between(40, 62)
     kind = dice.below(HEAD_KINDS)
-    assert size > 0, "the flower has a size"
     match kind:
         case 0:
             petals = dice.whole(6, 10)
@@ -49,7 +48,6 @@ def draw_head(canvas: Canvas, dice: Dice, at: Point, colour: Colour) -> None:
 def draw_wrap(canvas: Canvas, x: float, palette: Palette) -> None:
     wrap, bow = palette.colours[1], palette.colours[2]
     left, low = (x - 150, 520.0), (x - 44, 770.0)
-    assert wrap != palette.paper, "the wrap shows on the paper"
     canvas.polygon([left, (x + 150, 520), (x + 44, 770), low], wrap)
     canvas.polygon([left, (x, 600), low], mix(wrap, palette.ink, 0.18))
     canvas.ellipse(x, 640, 74, 18, bow)
@@ -78,7 +76,6 @@ def paint_flowers(seed: str) -> tuple[bytes, str]:
     for head in dice.shuffled(heads):
         draw_head(canvas, dice, head, dice.pick(palette.colours))
     result = canvas.png()
-    assert len(heads) == count, "one flower per stem"
     return result, str(count)
 
 
@@ -93,7 +90,6 @@ def swatches(words: str) -> list[Colour]:
             hue, dice.between(0.32, 0.78), dice.between(0.38, 0.82)
         )
         found.append((round(red * BYTE), round(green * BYTE), round(blue * BYTE)))
-    assert len(found) == SWATCHES, "the palette has its colours"
     return found
 
 
@@ -107,5 +103,4 @@ def paint_swatches(words: str) -> tuple[bytes, str]:
         canvas.disc((n + 0.5) * wide, SWATCH_HIGH * 0.78, 13, mix(colour, rgb(0), 0.3))
     codes = " ".join(f"{r:02X}{g:02X}{b:02X}" for r, g, b in colours)
     result = canvas.png()
-    assert len(codes.split()) == SWATCHES, "one code per colour"
     return result, codes

@@ -53,7 +53,6 @@ def four_board(cells: Sequence[Sequence[int]], rows: int) -> list[str]:
         "".join(MARKS[col[row]] if row < len(col) else EMPTY for col in cells)
         for row in range(rows - 1, -1, -1)
     ]
-    assert len(lines) == rows + 1, "one line per row, and the heads"
     return lines
 
 
@@ -64,62 +63,38 @@ def four_text(names: tuple[str, str], board: Sequence[str], end: str) -> str:
         *board,
         end,
     ]
-    text = "\n".join(lines)
-    assert text.startswith("## 🍊"), "four_text starts with its heading"
-    assert text.endswith(end), "four_text ends with the state"
-    return text
+    return "\n".join(lines)
 
 
 def four_turn(mark: str, name: str) -> str:
-    text = f"{mark} **{name}**, pick a column."
-    assert text.startswith(mark), "four_turn starts with the mark"
-    assert name in text, "four_turn names the player"
-    return text
+    return f"{mark} **{name}**, pick a column."
 
 
 def four_win(mark: str, name: str) -> str:
-    text = f"🏆 {mark} **{name}** has four in a row. Capy nods at the board."
-    assert text.startswith("🏆"), "four_win starts with its mark"
-    assert name in text, "four_win names the winner"
-    return text
+    return f"🏆 {mark} **{name}** has four in a row. Capy nods at the board."
 
 
 def four_others(names: tuple[str, str]) -> str:
-    text = f"🍊 This game is between {names[0]} and {names[1]}."
-    assert text.startswith("🍊"), "four_others starts with its mark"
-    assert names[0] in text, "four_others names the players"
-    return text
+    return f"🍊 This game is between {names[0]} and {names[1]}."
 
 
 def four_news(winner: str, loser: str) -> str:
-    text = f"{winner} beat {loser} at four in a row."
-    assert winner in text, "four_news names the winner"
-    assert text.endswith("."), "four_news ends with a full stop"
-    return text
+    return f"{winner} beat {loser} at four in a row."
 
 
 def nibble_text(shown: str, left: int, eaten: int, missed: Sequence[str]) -> str:
     plate = SLICE * left + EATEN * eaten
     misses = f" · Missed: {', '.join(missed)}" if missed else ""
-    text = "\n".join(["## 🍉 Nibble", NIBBLE_HELP, f"`{shown}`", f"{plate}{misses}"])
-    assert text.startswith("## 🍉"), "nibble_text starts with its heading"
-    assert left >= 0, "slices are not negative"
-    return text
+    return "\n".join(["## 🍉 Nibble", NIBBLE_HELP, f"`{shown}`", f"{plate}{misses}"])
 
 
 def nibble_win(name: str, word: str, left: int) -> str:
-    text = (
+    return (
         f"🍉 **{name}** finished the word: **{word}**. "
         f"Capy shares the last {plural(left, 'slice')}."
     )
-    assert text.startswith("🍉"), "nibble_win starts with its mark"
-    assert word in text, "nibble_win shows the word"
-    return text
 
 
 def nibble_loss(word: str, *, slow: bool) -> str:
     start = "No guess came. Capy ate the rest." if slow else "Capy ate the whole melon."
-    text = f"🍉 {start} The word was **{word}**."
-    assert text.startswith("🍉"), "nibble_loss starts with its mark"
-    assert word in text, "nibble_loss shows the word"
-    return text
+    return f"🍉 {start} The word was **{word}**."

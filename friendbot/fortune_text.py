@@ -195,13 +195,10 @@ TOGETHER = (
 
 def draws(key: str, day: str) -> list[int]:
     digest = hashlib.sha256(f"{key}:{day}".encode()).digest()
-    found = [
+    return [
         int.from_bytes(digest[n : n + DRAW_BYTES], "big")
         for n in range(0, DRAWS * DRAW_BYTES, DRAW_BYTES)
     ]
-    assert len(found) == DRAWS, "one draw per fortune part"
-    assert all(d >= 0 for d in found), "draws are not negative"
-    return found
 
 
 def fortune_text(name: str, user: int, day: str) -> str:
@@ -216,28 +213,20 @@ def fortune_text(name: str, user: int, day: str) -> str:
         f"🦫 **Capy says:** {ADVICE[advice % len(ADVICE)]}",
         FOOTER,
     ]
-    text = "\n".join(lines)
-    assert text.startswith("## 🔮 "), "fortune starts with its heading"
-    assert text.endswith(FOOTER), "fortune ends with the footer"
-    return text
+    return "\n".join(lines)
 
 
 def oracle_text(name: str, question: str, answer: str) -> str:
-    text = (
+    return (
         f"🍊 **{name[:MAX_NAME]} asks:** {question}"
         f"\n🦫 *capy looks into the orange.* **{answer}**"
     )
-    assert text.startswith("🍊"), "oracle starts with the orange"
-    assert text.endswith(f"**{answer}**"), "oracle ends with the answer"
-    return text
 
 
 def find_sign(raw: str) -> int | None:
     word = raw.strip().casefold()
     names = [name for name, _ in SIGNS]
-    found = names.index(word) if word in names else None
-    assert found is None or SIGNS[found][0] == word, "the sign matches the word"
-    return found
+    return names.index(word) if word in names else None
 
 
 def horoscope_text(sign: int, day: str) -> str:
@@ -253,8 +242,6 @@ def horoscope_text(sign: int, day: str) -> str:
         f"⏰ **Lucky hour:** {hour % HOURS:02d}:00",
         STAR_FOOTER,
     ]
-    assert other != name, "the best company is another sign"
-    assert len(lines) > DRAWS, "one line per draw, and the heading"
     return "\n".join(lines)
 
 
@@ -270,8 +257,6 @@ def bond_text(names: tuple[str, str], users: tuple[int, int], day: str) -> str:
         f"🎯 **Do together:** {TOGETHER[plan % len(TOGETHER)]}",
         BOND_FOOTER,
     ]
-    assert 0 <= score <= MAX_BOND, "the bond is a percentage"
-    assert low <= high, "the pair has one order"
     return "\n".join(lines)
 
 
@@ -287,7 +272,4 @@ def weather_text(day: str) -> str:
         f"😴 **Nap index:** {hp_bar(rest, MAX_LUCK)} {rest}/{MAX_LUCK}",
         WEATHER_FOOTER,
     ]
-    text = "\n".join(lines)
-    assert text.startswith("## 🌦️ "), "weather starts with its heading"
-    assert text.endswith(WEATHER_FOOTER), "weather ends with the footer"
-    return text
+    return "\n".join(lines)

@@ -107,7 +107,7 @@ class CapyCommands:
             return
         key = (guild, ctx.author.id)
         if key in self.players:
-            _ = await ctx.send(view=ui.card(messages.CAPY_PLAY_BUSY, ui.CAPY))
+            await ctx.send(view=ui.card(messages.CAPY_PLAY_BUSY, ui.CAPY))
             return
         self.players.add(key)
         try:
@@ -126,7 +126,7 @@ class CapyCommands:
 
     async def run_game(self: CapyContext, ctx: commands.Context[commands.Bot]) -> Step:
         game = pick_game(self.rng)
-        _ = await ctx.send(view=ui.card(game.start(), ui.CAPY))
+        await ctx.send(view=ui.card(game.start(), ui.CAPY))
 
         def check(message: discord.Message) -> bool:
             return (
@@ -144,7 +144,7 @@ class CapyCommands:
             step = game.answer(answer.content)
             if step.done:
                 return step
-            _ = await ctx.send(view=ui.card(step.text, ui.CAPY))
+            await ctx.send(view=ui.card(step.text, ui.CAPY))
         return Step(messages.TOO_SLOW, done=True)
 
     async def show_museum(

@@ -55,8 +55,6 @@ class Snapshot:
 
 def gift_actions(result: GiftResult) -> list[ui.Action]:
     actions = [menus.GIVE, menus.WANTS, menus.MUSEUM]
-    assert actions[0] == menus.GIVE, "give is the first action"
-    assert menus.MUSEUM in actions, "normal gifts offer the museum"
     if not result.applied or result.fainted:
         return [menus.GIVE]
     if result.scene is not None:

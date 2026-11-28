@@ -10,15 +10,12 @@ class AwardStorage(Database):
         self, recipient: int, name: str, sender: int, today: str | None = None
     ) -> None:
         given_on = today or datetime.now(UTC).date().isoformat()
-        assert bool(given_on), "an award has a day"
         with self.db:
             self.db.execute(
                 "INSERT INTO awards (recipient, name, sender, given_on)"
                 " VALUES (?, ?, ?, ?)",
                 (recipient, name, sender, given_on),
             ).close()
-        assert not self.db.in_transaction, "write is committed"
-        assert self.db.total_changes > 0, "write left a change count"
 
     def remove_award(
         self, recipient: int, name: str, requester: int, *, is_owner: bool
@@ -32,10 +29,8 @@ class AwardStorage(Database):
             query += " AND sender = ?"
             params.append(requester)
         query += " ORDER BY id DESC LIMIT 1)"
-        assert query.count("?") == len(params), "one parameter per placeholder"
         with self.db:
             cursor = self.db.execute(query, params)
-        assert cursor.rowcount in (0, 1), "at most one award is removed"
         return cursor.rowcount == 1
 
     def awards_for(self, recipient: int) -> list[Award]:
@@ -43,10 +38,7 @@ class AwardStorage(Database):
             "SELECT name, sender, given_on FROM awards WHERE recipient = ? ORDER BY id",
             (recipient,),
         ).fetchall()
-        awards = [Award(str(r[0]), int(r[1]), str(r[2])) for r in rows]
-        assert len(awards) == len(rows), "one award per row"
-        assert [a.name for a in awards] == [str(r[0]) for r in rows], "order kept"
-        return awards
+        return [Award(str(r[0]), int(r[1]), str(r[2])) for r in rows]
 
     def record_verdict(self, user: int, verdict: str) -> None:
         with self.db:
@@ -55,18 +47,13 @@ class AwardStorage(Database):
                 " ON CONFLICT (user_id, verdict) DO UPDATE SET n = n + 1",
                 (user, verdict),
             ).close()
-        assert not self.db.in_transaction, "write is committed"
-        assert self.db.total_changes > 0, "write left a change count"
 
     def verdicts_for(self, user: int) -> dict[str, int]:
         rows = self.db.execute(
             "SELECT verdict, n FROM verdicts WHERE user_id = ? ORDER BY verdict",
             (user,),
         ).fetchall()
-        counts = {str(r[0]): int(r[1]) for r in rows}
-        assert len(counts) <= len(rows), "verdicts never outnumber rows"
-        assert bool(counts) == bool(rows), "verdicts exist when rows exist"
-        return counts
+        return {str(r[0]): int(r[1]) for r in rows}
 
     def add_quip_win(self, guild: int, user: int) -> None:
         with self.db:
@@ -75,8 +62,6 @@ class AwardStorage(Database):
                 " ON CONFLICT (guild_id, user_id) DO UPDATE SET n = n + 1",
                 (guild, user),
             ).close()
-        assert not self.db.in_transaction, "write is committed"
-        assert self.db.total_changes > 0, "write left a change count"
 
     def quip_top(self, guild: int, limit: int) -> list[tuple[int, int]]:
         rows = self.db.execute(
@@ -84,10 +69,7 @@ class AwardStorage(Database):
             " ORDER BY n DESC, user_id LIMIT ?",
             (guild, limit),
         ).fetchall()
-        top = [(int(r[0]), int(r[1])) for r in rows]
-        assert len(top) <= max(limit, 0), "top stays within the limit"
-        assert all(n > 0 for _, n in top), "every listed friend has a win"
-        return top
+        return [(int(r[0]), int(r[1])) for r in rows]
 
     def add_ask_turn(
         self, guild: int, user: int, now: int, message_id: int, turn: Turn
@@ -111,8 +93,6 @@ class AwardStorage(Database):
                     turn.persona,
                 ),
             ).close()
-        assert not self.db.in_transaction, "write is committed"
-        assert self.db.total_changes >= 0, "write left a change count"
 
     def ask_turn(self, guild: int, message_id: int) -> Turn | None:
         row = self.db.execute(
@@ -120,10 +100,9 @@ class AwardStorage(Database):
             " WHERE guild_id = ? AND message_id = ?",
             (guild, message_id),
         ).fetchone()
-        assert row is None or len(row) >= 1, "columns selected"
         if row is None:
             return None
-        turn = Turn(
+        return Turn(
             int(row[0]),
             int(row[1]),
             int(row[2]),
@@ -132,5 +111,3 @@ class AwardStorage(Database):
             bool(row[5]),
             str(row[6]),
         )
-        assert turn.depth == int(row[0]), "depth comes from the row"
-        return turn

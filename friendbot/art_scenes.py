@@ -7,7 +7,6 @@ TURN = 2 * math.pi
 HILL_LAYERS = (4, 6)
 HILL_STEPS = 80
 WAVES = 3
-SWELL_LIMIT = 1.0001
 FLOW_LINES = 240
 FLOW_STEPS = 34
 ORBITS = (4, 7)
@@ -18,19 +17,15 @@ Wave = tuple[float, float, float]
 
 
 def waves(dice: Dice, slow: float, fast: float) -> list[Wave]:
-    found = [
+    return [
         (dice.between(slow, fast), dice.between(0, TURN), dice.between(0.4, 1.0))
         for _ in range(WAVES)
     ]
-    assert len(found) == WAVES, "one wave per term"
-    return found
 
 
 def swell(parts: list[Wave], at: float) -> float:
     total = sum(size * math.sin(speed * at + shift) for speed, shift, size in parts)
-    result = total / sum(size for _, _, size in parts)
-    assert abs(result) <= SWELL_LIMIT, "swell is a unit wave"
-    return result
+    return total / sum(size for _, _, size in parts)
 
 
 def hills(canvas: Canvas, dice: Dice, palette: Palette) -> None:
@@ -42,7 +37,6 @@ def hills(canvas: Canvas, dice: Dice, palette: Palette) -> None:
     canvas.disc(*sun, wide * 0.13, mix(palette.paper, near, 0.25))
     canvas.disc(*sun, wide * 0.09, near)
     layers = dice.whole(*HILL_LAYERS)
-    assert layers >= HILL_LAYERS[0], "the land has layers"
     for layer in range(layers):
         depth = layer / (layers - 1)
         base = high * (0.42 + 0.44 * depth)
@@ -61,7 +55,6 @@ def flow(canvas: Canvas, dice: Dice, palette: Palette) -> None:
     unit = wide / 100
     across, down = waves(dice, 2.0, 7.0), waves(dice, 2.0, 7.0)
     twist = dice.between(0.6, 1.4)
-    drawn = 0
     for _ in range(FLOW_LINES):
         x, y = dice.between(-5, 105) * unit, dice.between(-5, 105) * unit
         colour = dice.pick((*palette.colours, palette.ink))
@@ -73,13 +66,10 @@ def flow(canvas: Canvas, dice: Dice, palette: Palette) -> None:
             x, y = x + math.cos(angle) * 2.2 * unit, y + math.sin(angle) * 2.2 * unit
             points.append((x, y))
         canvas.path(points, width, colour)
-        drawn += 1
-    assert drawn == FLOW_LINES, "every line is drawn"
 
 
 def specks(canvas: Canvas, dice: Dice, colour: Colour) -> None:
     unit = canvas.width / 100
-    assert unit > 0, "the picture has a size"
     for _ in range(SPECKS):
         x, y = dice.between(0, 100) * unit, dice.between(0, 100) * unit
         canvas.disc(x, y, dice.between(0.12, 0.42) * unit, colour)
@@ -93,7 +83,6 @@ def orbit(canvas: Canvas, dice: Dice, palette: Palette) -> None:
     count = dice.whole(*ORBITS)
     canvas.disc(centre, centre, 7.5 * unit, mix(palette.paper, colours[0], 0.35))
     canvas.disc(centre, centre, 5 * unit, colours[0])
-    assert count >= ORBITS[0], "the star has planets"
     for n in range(1, count + 1):
         radius = (9 + n * 36 / count) * unit
         canvas.ring(
@@ -142,4 +131,3 @@ def sprout(canvas: Canvas, dice: Dice, palette: Palette) -> None:
             limbs.append(
                 (end, angle + spread, length * dice.between(0.62, 0.8), depth - 1)
             )
-    assert tips > 0, "the plant has leaves"

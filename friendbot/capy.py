@@ -57,11 +57,10 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
         self.pictures: (
             Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
         ) = None
-        assert not self.players, "no player starts in a game"
 
     @override
     async def cog_load(self) -> None:
-        _ = self.capy_loop.start()
+        self.capy_loop.start()
 
     @override
     async def cog_unload(self) -> None:

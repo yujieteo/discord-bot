@@ -1,0 +1,47 @@
+[tool.ruff]
+target-version = "py313"
+extend-exclude = ["flake.lock"]
+
+[tool.ruff.per-file-target-version]
+"speech/**" = "py312"
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+  "D",
+  "COM812",
+  "CPY001",
+  "S101",
+  "TC001",
+  "TC002",
+  "TC003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S311", "PLR2004"]
+"speech/*.py" = ["INP001"]
+".claude/hooks/*.py" = ["INP001"]
+
+[tool.basedpyright]
+typeCheckingMode = "strict"
+pythonVersion = "3.13"
+failOnWarnings = true
+include = ["bot.py", "friendbot", "speech", "tests"]
+extraPaths = ["."]
+reportImplicitOverride = "error"
+reportUninitializedInstanceVariable = "error"
+reportPropertyTypeMismatch = "error"
+reportUnnecessaryTypeIgnoreComment = "error"
+reportImportCycles = "error"
+deprecateTypingAliases = true
+
+[[tool.basedpyright.executionEnvironments]]
+root = "speech"
+pythonVersion = "3.12"
+extraPaths = ["."]
+
+[[tool.basedpyright.executionEnvironments]]
+root = "."
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

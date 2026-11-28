@@ -9,7 +9,6 @@ PLAIN = " '-.,!?"
 NUMBER_ODDS = 0.3
 MAX_NUMBER = 99
 EIGHTH = 0.125
-FULL_LIT = 100
 SOLVED = "solved"
 
 ART_FOOTER = "-# The same words always paint the same picture: `?art {style} {words}`."
@@ -120,8 +119,6 @@ def split_words(raw: str, prefixes: Collection[str]) -> tuple[str | None, str]:
     head, _, rest = words.partition(" ")
     prefix = head if head in prefixes else None
     words = (rest if prefix is not None else words)[:MAX_WORDS].strip()
-    assert len(words) <= MAX_WORDS, "words stay short"
-    assert "@" not in words, "words cannot mention"
     return prefix, words
 
 
@@ -131,37 +128,27 @@ def clean_words(raw: str) -> str:
 
 def clean_name(raw: str) -> str:
     kept = "".join(c for c in raw if c.isalnum() or c in PLAIN)
-    name = " ".join(kept.split())[:MAX_NAME].strip() or "a friend"
-    assert name, "a friend has a name"
-    assert "@" not in name, "name cannot mention"
-    return name
+    return " ".join(kept.split())[:MAX_NAME].strip() or "a friend"
 
 
 def title(rng: random.Random) -> str:
     words = f"{rng.choice(ADJECTIVES)} {rng.choice(NOUNS)}"
     if rng.random() < NUMBER_ODDS:
         words += f" {rng.randint(2, MAX_NUMBER)}"
-    assert clean_words(words) == words, "a title is clean"
     return words
 
 
 def line_for(key: str, lines: Sequence[str]) -> str:
-    line = Dice(f"line:{key}").pick(lines)
-    assert line in lines, "the line comes from the list"
-    return line
+    return Dice(f"line:{key}").pick(lines)
 
 
 def star_name(day: str) -> str:
     dice = Dice(f"stars:{day}")
-    name = f"The {dice.pick(ADJECTIVES).title()} {dice.pick(NOUNS).title()}"
-    assert name.startswith("The "), "a constellation has an article"
-    return name
+    return f"The {dice.pick(ADJECTIVES).title()} {dice.pick(NOUNS).title()}"
 
 
 def moon_name(phase: float) -> tuple[str, str]:
     index = int((phase + EIGHTH / 2) / EIGHTH) % len(MOONS)
-    assert 0 <= phase < 1, "phase is a part of the month"
-    assert 0 <= index < len(MOONS), "the moon has a name"
     return MOONS[index]
 
 
@@ -172,10 +159,7 @@ def art_text(words: str, style: str, colours: str) -> str:
         f"🦫 {line_for(f'art:{words}', ART_LINES)}",
         ART_FOOTER.format(style=style, words=words),
     ]
-    text = "\n".join(lines)
-    assert text.startswith("## 🖼️ "), "art starts with its heading"
-    assert text.endswith("`."), "art ends with the command"
-    return text
+    return "\n".join(lines)
 
 
 def seal_text(name: str, colours: str, key: str) -> str:
@@ -185,10 +169,7 @@ def seal_text(name: str, colours: str, key: str) -> str:
         f"🦫 {line_for(f'seal:{key}', SEAL_LINES)}",
         SEAL_FOOTER,
     ]
-    text = "\n".join(lines)
-    assert text.startswith("## 🔏 "), "seal starts with its heading"
-    assert text.endswith(SEAL_FOOTER), "seal ends with the footer"
-    return text
+    return "\n".join(lines)
 
 
 def sky_text(day: str, phase: float, lit: int, stars: int, *, shooting: bool) -> str:
@@ -202,8 +183,6 @@ def sky_text(day: str, phase: float, lit: int, stars: int, *, shooting: bool) ->
     if shooting:
         lines.append(SHOOTING)
     lines += [f"🦫 {line_for(f'sky:{day}', SKY_LINES)}", SKY_FOOTER]
-    assert 0 <= lit <= FULL_LIT, "lit part is a percentage"
-    assert stars > 0, "the sky has stars"
     return "\n".join(lines)
 
 
@@ -218,10 +197,7 @@ def maze_text(words: str, steps: int, *, solved: bool) -> str:
         f"🦫 {task} {line_for(f'maze:{words}', MAZE_LINES)}",
         MAZE_FOOTER.format(words=words),
     ]
-    text = "\n".join(lines)
-    assert text.startswith("## 🌀 "), "maze starts with its heading"
-    assert steps > 0, "the way has steps"
-    return text
+    return "\n".join(lines)
 
 
 def capysona_text(name: str, traits: dict[str, str]) -> str:
@@ -234,10 +210,7 @@ def capysona_text(name: str, traits: dict[str, str]) -> str:
         f"✨ **Skill:** {traits['skill']}",
         CAPYSONA_FOOTER,
     ]
-    text = "\n".join(lines)
-    assert text.startswith("## 🦫 "), "capysona starts with its heading"
-    assert text.endswith(CAPYSONA_FOOTER), "capysona ends with the footer"
-    return text
+    return "\n".join(lines)
 
 
 def flag_text(words: str, nation: str, facts: tuple[str, str, str]) -> str:
@@ -249,10 +222,7 @@ def flag_text(words: str, nation: str, facts: tuple[str, str, str]) -> str:
         f"🍲 **National dish:** {dish}",
         FLAG_FOOTER.format(words=words),
     ]
-    text = "\n".join(lines)
-    assert text.startswith("## 🏳️ "), "flag starts with its heading"
-    assert nation in text, "flag names the nation"
-    return text
+    return "\n".join(lines)
 
 
 def flowers_text(name: str, giver: str, count: int, key: str) -> str:
@@ -264,10 +234,7 @@ def flowers_text(name: str, giver: str, count: int, key: str) -> str:
         f"🦫 capy picked {count} flowers for {who}{source}. {line}",
         FLOWERS_FOOTER,
     ]
-    text = "\n".join(lines)
-    assert text.startswith("## 💐 "), "flowers start with their heading"
-    assert count > 0, "the bunch has flowers"
-    return text
+    return "\n".join(lines)
 
 
 def palette_text(words: str, codes: str) -> str:
@@ -276,7 +243,4 @@ def palette_text(words: str, codes: str) -> str:
         dice = Dice(f"colour:{code}")
         rows.append(f"`#{code}` {dice.pick(ADJECTIVES)} {dice.pick(NOUNS)}")
     lines = [f"## 🎨 Colours of {words}", *rows, PALETTE_FOOTER.format(words=words)]
-    text = "\n".join(lines)
-    assert text.startswith("## 🎨 "), "palette starts with its heading"
-    assert len(rows) == len(codes.split()), "one row per colour"
-    return text
+    return "\n".join(lines)

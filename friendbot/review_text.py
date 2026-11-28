@@ -131,13 +131,10 @@ ENGINE_LINES = (
 
 def quoted(text: str) -> str:
     lines = [line for line in text.splitlines() if line.strip()] or [text]
-    result = "\n".join(f"> {line}" for line in lines)
-    assert result.startswith("> "), "quote has a marker"
-    return result
+    return "\n".join(f"> {line}" for line in lines)
 
 
 def review_text(verdict: Verdict, name: str, message: str) -> str:
-    assert verdict.grade in GRADES, "grade is known"
     parts = [
         GRADES[verdict.grade],
         f"Message from **{name}**:",
@@ -150,6 +147,4 @@ def review_text(verdict: Verdict, name: str, message: str) -> str:
         "Why:",
         quoted(verdict.better_why),
     ]
-    text = "\n".join(parts)
-    assert text.startswith(GRADES[verdict.grade]), "grade comes first"
-    return text
+    return "\n".join(parts)
