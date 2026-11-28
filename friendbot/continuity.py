@@ -10,7 +10,6 @@ MEMORY_INPUT_LIMIT = 2000
 MEMORY_MAX_AGE = 90 * 24 * 60 * 60
 CALLBACK_COOLDOWN = 10 * 60
 CALLBACK_HISTORY = 5
-PROJECT_EVENTS = ("gift", "wish", "museum")
 type ProjectEvent = Literal["gift", "wish", "museum"]
 type ProjectStatus = Literal["active", "completed", "stopped"]
 STOP_WORDS = frozenset(

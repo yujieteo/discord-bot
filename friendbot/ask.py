@@ -42,13 +42,10 @@ parent_of = ask_history.parent_of
 walk_chain = ask_history.walk_chain
 
 CAPY_ETHOS = ask_text.CAPY_ETHOS
-CONTEXT_PARTS = ask_text.CONTEXT_PARTS
 COSY_FUNNY = ask_text.COSY_FUNNY
 DEADPAN = ask_text.DEADPAN
-DISCORD_LIMIT = ask_text.DISCORD_LIMIT
 DISCORD_STYLE = ask_text.DISCORD_STYLE
 LABEL_MARK = ask_text.LABEL_MARK
-MAX_CHAIN = ask_text.MAX_CHAIN
 PERSONA = ask_text.PERSONA
 RECENT_TURNS = ask_text.RECENT_TURNS
 WAIT_EMOJI = ask_text.WAIT_EMOJI

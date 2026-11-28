@@ -44,9 +44,15 @@ class ProjectStorage(Database):
                 " started_at = excluded.started_at, updated_at = excluded.updated_at",
                 (guild, user, persona, now, now),
             ).close()
-        project = self.capy_project(guild, user, persona)
-        assert project is not None
-        return project
+        return Project(
+            persona=persona,
+            status="active",
+            gift=False,
+            wish=False,
+            museum=False,
+            started_at=now,
+            updated_at=now,
+        )
 
     def set_project_status(
         self, guild: int, user: int, persona: str, status: ProjectStatus
@@ -108,5 +114,7 @@ class ProjectStorage(Database):
                 ),
             ).close()
         updated = self.capy_project(guild, user, project.persona)
-        assert updated is not None
+        if updated is None:
+            msg = f"missing capy project after update: {project.persona}"
+            raise RuntimeError(msg)
         return updated

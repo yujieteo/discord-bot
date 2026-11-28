@@ -3,7 +3,6 @@
 Many parts of the bot move through fixed steps, such as "take answers, then take votes, then show the result".
 Most of these steps are not written down as a type. This page lists every one, so you can find where each step is kept and what may change it.
 
-The code has no comments, so this page and the tests are the place for these notes.
 If you add a step or change how one is kept, update this page in the same change.
 
 ## Rules for game rounds
@@ -45,7 +44,7 @@ Notes:
 `ui.Card` in `ui.py` is open until `on_timeout` runs, from its timer or from `ui.close`. Then `closed` is true and the card has no buttons.
 `Card.message` is `None` until the card is posted.
 
-Some replies animate by editing one message: capy replies in `capy_replies.py` and aura reveals in `aura.py`.
+Some replies animate by editing one message: capy replies in `capy_replies.py`, aura reveals in `aura.py`, and executions in `execute.py`.
 The first frame is posted once and kept in a `holder` list. Each later frame edits that message.
 
 ## Capy, kept in the database

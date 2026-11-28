@@ -26,8 +26,7 @@ Set these through the environment:
 
 ## Desktop times
 
-These runs used a Ryzen 7 5800X with 8 cores.
-The plan said 512x512 would take 5 to 15 s. The test showed that was wrong:
+These runs used a Ryzen 7 5800X with 8 cores:
 
 - 512x512 with the model's own decoder: 152 s. The decoder alone took 116 s.
 - 384x384 with the tiny TAESD decoder: 24 s.

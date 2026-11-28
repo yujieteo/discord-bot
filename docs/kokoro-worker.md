@@ -34,10 +34,7 @@ The model and voices need about 354 MB.
 Allow more space for Python and the usual Nix/uv caches.
 No sudo or system rebuild is needed.
 
-The approved plan named `~/.cache/vid`.
-That path, `~/src/vid`, `~/.cache/kokoro` and `~/.local/share/kokoro` were absent when the desktop was checked.
-Setup creates the last path as a shared place that does not belong to vid.
-It does not move vid or change its setup. Other projects can choose to use these files.
+Setup writes to `~/.local/share/kokoro`, a shared location other projects can reuse.
 
 ## How to use one long-lived process
 
