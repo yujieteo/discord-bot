@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import random
 import re
@@ -157,7 +158,7 @@ class Court(commands.Cog):
         self.rng = rng
         self.ask = ask
         self.sleep = sleep
-        self.cases: dict[int, Case] = {}
+        self.cases: dict[tuple[int, int], Case] = {}
 
     async def judge(
         self, claim: str, defence: str, votes: tuple[int, int] = (0, 0)
@@ -191,18 +192,21 @@ class Court(commands.Cog):
         if not claim or len(claim) > MAX_CLAIM:
             await ctx.send(view=ui.card(messages.claim_length(MAX_CLAIM), ui.COURT))
             return
-        if defendant.id in self.cases:
+        if ctx.guild is None:
+            return
+        key = (ctx.guild.id, defendant.id)
+        if key in self.cases:
             await ctx.send(
                 view=ui.card(messages.case_open(defendant.display_name), ui.COURT)
             )
             return
         future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         case = Case(ctx.channel, future, ctx.author.id)
-        self.cases[defendant.id] = case
+        self.cases[key] = case
         try:
             await self.resolve_case(ctx, defendant, claim, case)
         finally:
-            del self.cases[defendant.id]
+            self.cases.pop(key, None)
 
     async def resolve_case(
         self,
@@ -274,15 +278,23 @@ class Court(commands.Cog):
     async def defend(
         self, ctx: commands.Context[commands.Bot], *, defence: str = ""
     ) -> None:
-        case = self.cases.get(ctx.author.id)
-        if case is None or case.phase is not CasePhase.DEFENCE:
+        if ctx.guild is None:
+            return
+        case = self.cases.get((ctx.guild.id, ctx.author.id))
+        here = getattr(None if case is None else case.channel, "id", None)
+        if (
+            case is None
+            or case.phase is not CasePhase.DEFENCE
+            or here != ctx.channel.id
+        ):
             await ctx.send(view=ui.card(messages.NO_DEFENDER_CASE, ui.COURT))
             return
         if not is_one_sentence(defence):
             await ctx.send(view=ui.card(messages.defend_length(MAX_DEFENCE), ui.COURT))
             return
         case.defence.set_result(defence.strip())
-        await ctx.message.add_reaction("\N{WHITE HEAVY CHECK MARK}")
+        with contextlib.suppress(discord.HTTPException):
+            await ctx.message.add_reaction("\N{WHITE HEAVY CHECK MARK}")
 
     @commands.command(
         help="Vote on an open court case: ?jury @friend guilty, or not guilty."
@@ -295,7 +307,9 @@ class Court(commands.Cog):
         *,
         vote: str = "",
     ) -> None:
-        case = self.cases.get(defendant.id)
+        if ctx.guild is None:
+            return
+        case = self.cases.get((ctx.guild.id, defendant.id))
         choice = parse_vote(vote)
         here = getattr(None if case is None else case.channel, "id", None)
         voter = ctx.author.id

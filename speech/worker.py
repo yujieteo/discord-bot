@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import math
+import re
 import sys
 import time
 import wave
@@ -31,10 +32,12 @@ def load_engine(assets: Path, threads: int) -> Any:
 
 LOGGER = logging.getLogger(__name__)
 MAX_TEXT = 4000
+MAX_LINE = 32768
 MAX_THREADS = 8
 MIN_SPEED = 0.5
 MAX_SPEED = 2
 MAX_PENDING = 4
+REQUEST_ID_PATTERN = re.compile(r'"id"\s*:\s*(?:"([^"\\]*)"|(-?\d+))')
 
 
 class BusyError(Exception):
@@ -162,6 +165,30 @@ async def respond(worker: Worker, line: str) -> None:
         emit({"id": request_id, "ok": False, "error": "synthesis_failed"})
 
 
+def extract_request_id(prefix: str) -> str | int | None:
+    match = REQUEST_ID_PATTERN.search(prefix)
+    if match is None:
+        return None
+    if match.group(1) is not None:
+        return match.group(1)
+    return int(match.group(2))
+
+
+def read_request_line(
+    stream: Any, max_chars: int = MAX_LINE
+) -> tuple[str | None, bool]:
+    chunk: str = stream.readline(max_chars + 1)
+    if not chunk:
+        return None, False
+    if chunk.endswith("\n"):
+        return chunk, len(chunk) > max_chars
+    while True:
+        rest: str = stream.readline(max_chars)
+        if not rest or rest.endswith("\n"):
+            break
+    return chunk, True
+
+
 async def serve(assets: Path, threads: int) -> None:
     worker = Worker(lambda: load_engine(assets, threads))
     try:
@@ -170,7 +197,19 @@ async def serve(assets: Path, threads: int) -> None:
             {"ready": True, "startup_secs": startup, "provider": "CPUExecutionProvider"}
         )
         pending: set[asyncio.Task[None]] = set()
-        while line := await asyncio.to_thread(sys.stdin.readline, 32768):
+        while True:
+            line, oversize = await asyncio.to_thread(read_request_line, sys.stdin)
+            if line is None:
+                break
+            if oversize:
+                emit(
+                    {
+                        "id": extract_request_id(line),
+                        "ok": False,
+                        "error": "request_too_large",
+                    }
+                )
+                continue
             task = asyncio.create_task(respond(worker, line))
             pending.add(task)
             task.add_done_callback(pending.discard)

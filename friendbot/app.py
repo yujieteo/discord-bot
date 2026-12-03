@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, override
 
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from friendbot import menus, messages, ui
 from friendbot.about import About
@@ -103,6 +103,25 @@ class FriendBot(commands.Bot):
         capy.pictures = draw.quiet
         await self.add_cog(capy)
         await self.add_cog(About(self, capy.summary_for))
+        if not self.maintenance_loop.is_running():
+            self.maintenance_loop.start()
+
+    @tasks.loop(hours=24)
+    async def maintenance_loop(self) -> None:
+        self.store.maintenance()
+
+    @maintenance_loop.before_loop
+    async def before_maintenance_loop(self) -> None:
+        await self.wait_until_ready()
+
+    @override
+    async def close(self) -> None:
+        if self.maintenance_loop.is_running():
+            self.maintenance_loop.cancel()
+        try:
+            await super().close()
+        finally:
+            self.store.close()
 
     @override
     def get_channel(
