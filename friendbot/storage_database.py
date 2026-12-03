@@ -16,6 +16,9 @@ class Database:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.path = None if path == ":memory:" else Path(path).resolve()
         self.db = sqlite3.connect(path)
+        if path != ":memory:":
+            self.db.execute("PRAGMA journal_mode=WAL").close()
+            self.db.execute("PRAGMA busy_timeout=15000").close()
         require_retired(self.db)
         self.cleanup_retirement()
         self.db.executescript(SCHEMA).close()
@@ -41,3 +44,12 @@ class Database:
     def cleanup_retirement(self) -> None:
         if self.path is not None:
             cleanup(self.db, self.path, int(time.time()))
+
+    def maintenance(self, now: int | None = None) -> None:
+        ts = int(time.time()) if now is None else now
+        self.cleanup_retirement()
+        with self.db:
+            self.prune(ts)
+
+    def close(self) -> None:
+        self.db.close()

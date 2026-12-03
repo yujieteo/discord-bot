@@ -1,3 +1,4 @@
+import contextlib
 import logging
 import random
 import secrets
@@ -114,18 +115,21 @@ class Ask(AskClient):
             return
         waiting = self.lock.locked()
         if waiting:
-            await ctx.message.add_reaction(WAIT_EMOJI)
+            with contextlib.suppress(discord.HTTPException):
+                await ctx.message.add_reaction(WAIT_EMOJI)
         queued = time.perf_counter()
         try:
             async with self.lock:
                 log.info("Ask model_queue_secs=%.3f", time.perf_counter() - queued)
                 if waiting:
-                    await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
+                    with contextlib.suppress(discord.HTTPException):
+                        await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
                     waiting = False
                 reply, turn = await self.answer(ctx)
         finally:
             if waiting:
-                await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
+                with contextlib.suppress(discord.HTTPException):
+                    await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
         persona = turn.persona if turn is not None else DEFAULT_PERSONA
         sent = await self.reply_with_speech(ctx, reply, persona)
         if turn is not None:

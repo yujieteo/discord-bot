@@ -1,10 +1,12 @@
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import math
 import os
 import shlex
+import signal
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -25,6 +27,7 @@ log = logging.getLogger(__name__)
 TIMEOUT = 120
 ENCODE_TIMEOUT = 30
 MAX_RESPONSE = 32 * 1024 * 1024
+MAX_TEXT = 4000
 ROOT = Path(__file__).resolve().parent.parent
 MIN_PITCH = -12
 MAX_PITCH = 24
@@ -126,6 +129,7 @@ class Kokoro:
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     limit=MAX_RESPONSE,
+                    start_new_session=True,
                 )
                 self.reader = asyncio.create_task(self.read())
             if self.ready is not None:
@@ -207,6 +211,9 @@ class Kokoro:
     async def request_wav(
         self, text: str, voice: str, speed: float = 1
     ) -> dict[str, Any]:
+        if not text.strip() or len(text) > MAX_TEXT:
+            msg = f"Speech text must contain 1 to {MAX_TEXT} characters"
+            raise ValueError(msg)
         await self.start()
         process = self.process
         if process is None or process.stdin is None:
@@ -245,7 +252,11 @@ class Kokoro:
             try:
                 await asyncio.wait_for(process.wait(), ENCODE_TIMEOUT)
             except TimeoutError:
-                process.kill()
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                if process.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        process.kill()
                 await process.wait()
         if reader is not None:
             await asyncio.gather(reader, return_exceptions=True)
