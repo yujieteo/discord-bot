@@ -19,6 +19,7 @@ from friendbot.capy import Capy
 from friendbot.court import Court
 from friendbot.execute import Execute
 from friendbot.fortune import Fortune
+from friendbot.hanabi import Hanabi
 from friendbot.help import Help
 from friendbot.imagegen import Draw
 from friendbot.kokoro import Kokoro
@@ -97,6 +98,7 @@ class FriendBot(commands.Bot):
         await self.add_cog(Art(rng))
         await self.add_cog(Arcade(self.store, rng))
         await self.add_cog(Tabletop(self.store, rng))
+        await self.add_cog(Hanabi(self.store, rng))
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
         ask.dream = capy.reply_ask_dream

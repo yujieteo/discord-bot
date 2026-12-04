@@ -21,6 +21,12 @@ class SplashPhase(StrEnum):
     FINISHED = "finished"
 
 
+class HanabiPhase(StrEnum):
+    LOBBY = "lobby"
+    PLAYING = "playing"
+    ENDED = "ended"
+
+
 def case_phase(defence: asyncio.Future[str], *, closed: bool) -> CasePhase:
     if closed or defence.cancelled():
         return CasePhase.CLOSED
