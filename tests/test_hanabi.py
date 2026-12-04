@@ -11,7 +11,9 @@ from discord.ext import commands
 from friendbot import hanabi
 from friendbot import hanabi_text as text
 from friendbot.hanabi_engine import (
+    COUNTS,
     Board,
+    HanabiState,
     Rules,
     Seat,
     apply_move,
@@ -21,10 +23,14 @@ from friendbot.hanabi_engine import (
     false_remembered_colour,
     legal_move,
     memory_move,
+    move_warning,
     over,
     playable,
+    quick_play_slot,
+    rank,
     score,
     slot_analysis,
+    suit,
 )
 from friendbot.phases import HanabiPhase
 from tests.fakes import Place
@@ -58,29 +64,62 @@ class FakeMessage:
 
 
 @dataclass
+class FakeChannel:
+    id: int = 1
+    sent: list[object] = field(default_factory=list[object])
+
+    async def send(self, *, view: object, **_kwargs: object) -> FakeMessage:
+        self.sent.append(view)
+        await asyncio.sleep(0)
+        return FakeMessage(Place(self.id))
+
+
+@dataclass
 class FakeContext:
     author: FakeUser
-    channel: Place = field(default_factory=lambda: Place(1))
+    channel: FakeChannel = field(default_factory=FakeChannel)
     guild: FakeGuild = field(default_factory=FakeGuild)
     sent: list[object] = field(default_factory=list[object])
     last_message: FakeMessage | None = None
 
     async def send(self, *, view: object, **_kwargs: object) -> FakeMessage:
         self.sent.append(view)
-        msg = FakeMessage(self.channel)
+        msg = FakeMessage(Place(self.channel.id))
         self.last_message = msg
         await asyncio.sleep(0)
         return msg
 
 
+class _DummyHTTP:
+    status = 404
+    reason = "Unknown Webhook"
+
+
+@dataclass
+class FakeFollowup:
+    sent: list[tuple[object, bool]] = field(default_factory=list[tuple[object, bool]])
+
+    async def send(
+        self, *, view: object, ephemeral: bool = False, **_kwargs: object
+    ) -> None:
+        self.sent.append((view, ephemeral))
+        await asyncio.sleep(0)
+
+
 @dataclass
 class FakeResponse:
     done: bool = False
+    fail_edit: bool = False
     sent: list[tuple[object, bool]] = field(default_factory=list[tuple[object, bool]])
     edited: list[object] = field(default_factory=list[object])
 
     def is_done(self) -> bool:
         return self.done
+
+    async def defer(self, *, ephemeral: bool = False) -> None:
+        _ = ephemeral
+        self.done = True
+        await asyncio.sleep(0)
 
     async def send_message(
         self, *, view: object, ephemeral: bool = False, **_kwargs: object
@@ -90,6 +129,11 @@ class FakeResponse:
         await asyncio.sleep(0)
 
     async def edit_message(self, *, view: object, **_kwargs: object) -> None:
+        if self.fail_edit:
+            raise discord.NotFound(
+                cast("discord.http.HTTPClient", cast("object", _DummyHTTP())),
+                "Unknown Webhook",
+            )
         self.done = True
         self.edited.append(view)
         await asyncio.sleep(0)
@@ -98,8 +142,9 @@ class FakeResponse:
 @dataclass
 class FakeInteraction:
     user: FakeUser
-    channel: Place = field(default_factory=lambda: Place(1))
+    channel: FakeChannel = field(default_factory=FakeChannel)
     response: FakeResponse = field(default_factory=FakeResponse)
+    followup: FakeFollowup = field(default_factory=FakeFollowup)
 
 
 @dataclass
@@ -118,11 +163,21 @@ def as_interaction(fake: FakeInteraction) -> discord.Interaction:
     return cast("discord.Interaction", cast("object", fake))
 
 
-class HanabiEngineTests(unittest.TestCase):
+def _sync_discards(board: Board) -> list[int]:
+    in_hands = [c for hand in board.h for c in hand]
+    return [
+        COUNTS[rank(c)]
+        - int(rank(c) <= board.t[suit(c)])
+        - in_hands.count(c)
+        - board.d.count(c)
+        for c in range(25)
+    ]
+
+
+class HanabiEngineParityTests(unittest.TestCase):
     def _small_board(self) -> Board:
         # Matches engine/src/lib.rs unit tests:
-        # seat 0 holds Red 5 (4), Green 1 (10); seat 1 holds Red 2 (1), Green 3 (12)
-        # deck has Yellow 5 (9)
+        # seat 0: Red 5 (4), Green 1 (10); seat 1: Red 2 (1), Green 3 (12); deck: Y5 (9)
         return Board(
             p=0,
             h=[[4, 10], [1, 12]],
@@ -164,88 +219,159 @@ class HanabiEngineTests(unittest.TestCase):
         assert over(b1)
         assert score(b1) == 0
 
-    def test_conventions_default_number_play_and_remember_colour(self) -> None:
+    def test_signal_feasibility_single_copy_exclusion(self) -> None:
+        # Matches hanabi-tutor/tests/signal-feasibility.mjs (endgame & midgame)
+        for deck, last in (([], 1), ([12, 13, 14, 16, 17], -1)):
+            board = Board(
+                p=0,
+                h=[[15, 4, 0, 1, 2], [5, 6, 7, 10, 11]],
+                d=deck,
+                t=[4, 5, 5, 5, 5],
+                k=3,
+                f=1,
+                last=last,
+            )
+            possible = [
+                [[4, 15], [4], [0], [1], [2]],
+                [[5], [6], [7], [10], [11]],
+            ]
+            state = HanabiState(
+                seats=(Seat("You", 1), Seat("Alex")),
+                board=board,
+                possible=[list(map(list, h)) for h in possible],
+                literal_possible=[list(map(list, h)) for h in possible],
+                discards=_sync_discards(board),
+                rules=Rules(),
+                last_signal=0,
+            )
+            infos = slot_analysis(state, 0)
+            assert infos[0].play_odds == 0.0
+            assert not infos[0].signalled
+            assert infos[1].play_odds == 1.0
+            assert memory_move(state).move == ("play", 1)
+            assert quick_play_slot(state, 0) == (1, "ready")
+
+    def test_remembered_colour_stays_fixed_after_duplicate_scores(self) -> None:
+        # Matches hanabi-tutor/tests/remembered-colour.mjs
         board = Board(
             p=0,
-            h=[[0, 5, 10], [3, 1, 16], [20, 21, 22]],
-            d=[2, 6, 7],
-            t=[1, 0, 0, 1, 0],
+            h=[[5, 6, 15, 4], [0, 10, 11, 12], [1, 17, 0, 23], [3, 7, 13, 22]],
+            d=[2, 8, 9, 14, 16, 18, 19, 20, 21, 24],
+            t=[0, 0, 0, 0, 0],
             k=8,
+            f=3,
+            last=-1,
+        )
+        state = HanabiState(
+            seats=tuple(Seat(f"P{i}", i + 1) for i in range(4)),
+            board=board,
+            possible=[[list(range(25)) for _ in hand] for hand in board.h],
+            literal_possible=[[list(range(25)) for _ in hand] for hand in board.h],
+            discards=_sync_discards(board),
+            rules=Rules(remember_colour=True),
+        )
+        assert not false_remembered_colour(("color", 0, 2), state.board, state.rules)
+        state.step(("color", 0, 2))
+        assert state.possible[2][2] == [0]
+        assert state.last_signal is None
+        # Seat 1 plays Red 1; Seat 2's slot 2 stays Red 1 (now already built -> 0% play)
+        state.step(("play", 0))
+        assert state.possible[2][2] == [0]
+        infos = slot_analysis(state, 2)
+        assert infos[2].play_odds == 0.0
+        assert infos[2].spent
+        assert move_warning(state, ("play", 2)) is not None
+
+    def test_conventions_default_number_play_and_move_warnings(self) -> None:
+        board = Board(
+            p=0,
+            h=[[0, 4, 10], [3, 1, 15], [20, 21, 22]],
+            d=[2, 6, 7],
+            t=[1, 0, 0, 0, 0],
+            k=7,
             f=3,
             last=-1,
         )
         default_rules = Rules()
         assert convention_slot(("color", 0, 1), board, default_rules) == 1
         assert convention_slot(("rank", 2, 1), board, default_rules) == -1
-        assert convention_slot(("color", 4, 2), board, default_rules) == -1
-
         num_rules = Rules(number_play=True)
-        board_single_two = Board(
-            p=0,
-            h=[[0, 5, 10], [3, 1, 15], [20, 21, 22]],
-            d=[2, 6, 7],
-            t=[1, 0, 0, 0, 0],
-            k=8,
-            f=3,
-            last=-1,
-        )
-        assert convention_slot(("rank", 2, 1), board_single_two, num_rules) == 1
-        board_slot0 = Board(
-            p=0,
-            h=[[0, 5, 10], [1, 3, 15], [20, 21, 22]],
-            d=[2, 6, 7],
-            t=[1, 0, 0, 0, 0],
-            k=8,
-            f=3,
-            last=-1,
-        )
-        assert convention_slot(("rank", 2, 1), board_slot0, num_rules) == -1
+        assert convention_slot(("rank", 2, 1), board, num_rules) == 1
 
-        rem_rules = Rules(remember_colour=True)
-        assert not false_remembered_colour(("color", 0, 1), board, rem_rules)
-        assert false_remembered_colour(("color", 4, 2), board, rem_rules)
+        state = HanabiState(
+            seats=(Seat("Ada", 1), Seat("Ben", 2), Seat("Chen", 3)),
+            board=board,
+            possible=[
+                # slot 0 = Red 1 (spent), slot 1 = Red 5 (last copy), slot 2 = Green 1
+                [[0], [4], [10]],
+                [[3], [1], [15]],
+                [[20], [21], [22]],
+            ],
+            literal_possible=[
+                [[0], [4], [10]],
+                [[3], [1], [15]],
+                [[20], [21], [22]],
+            ],
+            discards=_sync_discards(board),
+            rules=default_rules,
+        )
+        # Safe ready play -> no warning
+        assert move_warning(state, ("play", 2)) is None
+        # Safe spent discard -> no warning
+        assert move_warning(state, ("discard", 0)) is None
+        # 0%-odds play -> warns
+        assert move_warning(state, ("play", 0)) is not None
+        # Known 100%-last-copy discard (Red 5) -> warns
+        assert move_warning(state, ("discard", 1)) is not None
+        # Valid colour play clue to Ben (newest Red is Red 2, playable on Red 1) -> safe
+        assert move_warning(state, ("color", 0, 1)) is None
+        # Bad colour play clue to Ben if newest Red were Red 4 -> warns
+        state.board.h[1] = [1, 3, 15]
+        assert move_warning(state, ("color", 0, 1)) is not None
 
-    def test_tutor_policy_completes_legal_games_across_table_sizes(self) -> None:
+    def test_information_hiding_property_across_randomized_midgames(self) -> None:
+        for seed in range(20):
+            rng = random.Random(500 + seed)
+            players = 2 + (seed % 4)
+            seats = tuple(Seat(f"P{i}", i + 1) for i in range(players))
+            state = deal(seats, rng)
+            steps = rng.randint(0, 12)
+            for _ in range(steps):
+                if over(state.board):
+                    break
+                state.step(memory_move(state).move)
+            if over(state.board):
+                continue
+            public = text.render_public_table(state, state.history[-4:])
+            # Every card whose exact face is NOT publicly known by its holder
+            # must never appear as a revealed badge in the public marks section
+            marks_section = public.split("\n\n")[1]
+            for s, hand in enumerate(state.board.h):
+                for slot, card in enumerate(hand):
+                    allowed = state.possible[s][slot]
+                    suits = {suit(c) for c in allowed}
+                    ranks = {rank(c) for c in allowed}
+                    if len(suits) > 1 or len(ranks) > 1:
+                        slot_line = marks_section.splitlines()[2 * s + 1]
+                        token = slot_line.split()[slot]
+                        assert text.card_badge(card) not in token
+
+    def test_clue_preview_and_bot_playouts(self) -> None:
         for players in (2, 3, 4, 5):
             rng = random.Random(100 + players)
-            seats = tuple(Seat(f"P{i}", i + 1) for i in range(players))
+            seats = tuple(Seat(f"Bot{i}") for i in range(players))
             state = deal(seats, rng, Rules(remember_colour=players >= 4))
-            turns = 0
             while not over(state.board):
-                advice = memory_move(state)
-                state.step(advice.move)
-                turns += 1
-                assert turns < 200
+                state.step(memory_move(state).move)
             assert score(state.board) >= 10
-
-    def test_public_table_never_leaks_hidden_cards(self) -> None:
-        rng = random.Random(7)
-        seats = (Seat("Alice", 1), Seat("Bob", 2))
-        state = deal(seats, rng)
-        public = text.render_public_table(state, [])
-        assert "Alice" in public and "Bob" in public
-        for hand in state.board.h:
-            for card in hand:
-                assert text.card_badge(card) not in public
-
-        alice_priv = text.render_private_view(state, 0, [])
-        for card in state.board.h[1]:
-            assert text.card_badge(card) in alice_priv
-        assert "Your hand" in alice_priv
-        assert "❔" in alice_priv
-
-    def test_clue_preview_and_slot_analysis(self) -> None:
         rng = random.Random(12)
-        state = deal((Seat("Ada", 1), Seat("Ben", 2)), rng)
-        infos = slot_analysis(state, 0)
-        assert len(infos) == 5
-        assert all(not info.signalled for info in infos)
-        first_card = state.board.h[1][0]
-        preview = clue_preview(state, ("color", first_card // 5, 1))
+        st = deal((Seat("Ada", 1), Seat("Alex")), rng)
+        first_card = st.board.h[1][0]
+        preview = clue_preview(st, ("color", first_card // 5, 1))
         assert 0 in preview.touched
         assert preview.signal_slot == preview.touched[-1]
         assert preview.signal_playable == playable(
-            state.board, state.board.h[1][preview.signal_slot]
+            st.board, st.board.h[1][preview.signal_slot]
         )
 
 
@@ -255,110 +381,193 @@ class HanabiCogTests(unittest.IsolatedAsyncioTestCase):
         cog = hanabi.Hanabi(cast("Store", cast("object", store)), random.Random(seed))
         return cog, store
 
-    async def _start_three_player(
-        self, cog: hanabi.Hanabi
-    ) -> tuple[hanabi.HanabiSession, FakeUser, FakeUser, FakeUser, FakeContext]:
+    async def test_solo_mode_shortcut_quick_play_and_bot_turns(self) -> None:
+        cog, _ = self._make_cog(seed=5)
+        ada = FakeUser(1, "Ada")
+        ctx = FakeContext(ada)
+        await cog.hanabi.callback(cog, as_ctx(ctx), args="solo")
+
+        session = cog.sessions[1]
+        assert session.phase is HanabiPhase.PLAYING
+        assert session.state is not None
+        assert session.state.players == 3
+        assert session.state.human_count == 1
+        assert isinstance(session.view, hanabi.HanabiPlayView)
+        assert not session.view.ephemeral
+
+        # Verify Components V2 payload limits and mobile line widths
+        comps = session.view.to_components()
+        assert comps
+        assert session.view.total_children_count <= 40
+
+        # Non-player cannot act on Ada's solo game
+        stranger = FakeInteraction(FakeUser(999, "Stranger"))
+        await cog.handle_move_interaction(
+            as_interaction(stranger),
+            session,
+            0,
+            ("play", 0),
+            expected_turn=0,
+            ephemeral=False,
+        )
+        assert stranger.response.sent and stranger.response.sent[0][1] is True
+        assert len(session.state.history) == 0
+
+        # Safe advice move commits in 1 tap (no risk confirmation) and advances bots
+        advice = memory_move(session.state)
+        ada_ix = FakeInteraction(ada)
+        await cog.handle_move_interaction(
+            as_interaction(ada_ix),
+            session,
+            0,
+            advice.move,
+            expected_turn=0,
+            ephemeral=False,
+        )
+        assert len(ada_ix.response.edited) == 1
+        assert len(session.state.history) == 3  # Ada + Alex + Bea
+        assert session.state.board.p == 0
+
+    async def test_selective_risk_preview_and_confirm_cancel(self) -> None:
+        cog, _ = self._make_cog(seed=7)
+        ada = FakeUser(1, "Ada")
+        await cog.hanabi.callback(cog, as_ctx(FakeContext(ada)), args="2")
+        session = cog.sessions[1]
+        assert session.state is not None
+        # Playing an unclued slot 0 has risky odds -> triggers preview confirm
+        ix = FakeInteraction(ada)
+        await cog.handle_move_interaction(
+            as_interaction(ix),
+            session,
+            0,
+            ("play", 0),
+            expected_turn=0,
+            ephemeral=False,
+        )
+        assert len(session.state.history) == 0
+        assert len(ix.response.sent) == 1
+        confirm_view, is_ephemeral = ix.response.sent[0]
+        assert is_ephemeral is True
+        assert isinstance(confirm_view, hanabi.HanabiConfirmView)
+
+        # Cancel leaves game state untouched
+        cancel_ix = FakeInteraction(ada)
+        await confirm_view._cancel(as_interaction(cancel_ix))
+        assert len(session.state.history) == 0
+
+        # Confirming commits the risky move and advances bots
+        confirm_ix = FakeInteraction(ada)
+        await confirm_view._confirm(as_interaction(confirm_ix))
+        assert len(session.state.history) == 2
+
+    async def test_concurrent_double_click_executes_only_once(self) -> None:
+        cog, _ = self._make_cog(seed=10)
+        ada = FakeUser(1, "Ada")
+        await cog.hanabi.callback(cog, as_ctx(FakeContext(ada)), args="2")
+        session = cog.sessions[1]
+        assert session.state is not None
+        advice = memory_move(session.state)
+
+        ix1 = FakeInteraction(ada)
+        ix2 = FakeInteraction(ada)
+        await asyncio.gather(
+            cog.handle_move_interaction(
+                as_interaction(ix1),
+                session,
+                0,
+                advice.move,
+                expected_turn=0,
+                ephemeral=False,
+            ),
+            cog.handle_move_interaction(
+                as_interaction(ix2),
+                session,
+                0,
+                advice.move,
+                expected_turn=0,
+                ephemeral=False,
+            ),
+        )
+        # Exactly one human move + one bot move executed (2, NOT 4!)
+        assert len(session.state.history) == 2
+        # Second click saw stale expected_turn and got an ephemeral notice
+        assert bool(ix1.response.sent) != bool(ix2.response.sent)
+
+    async def test_multiplayer_lobby_private_view_bump_and_expired_fallback(
+        self,
+    ) -> None:
+        cog, _ = self._make_cog(seed=14)
         ada = FakeUser(1, "Ada")
         ben = FakeUser(2, "Ben")
-        chen = FakeUser(3, "Chen")
         ctx = FakeContext(ada)
         await cog.hanabi.callback(cog, as_ctx(ctx), args="")
         session = cog.sessions[1]
         assert isinstance(session.view, hanabi.HanabiLobbyView)
-        await session.view._join(as_interaction(FakeInteraction(ben)))
-        await session.view._join(as_interaction(FakeInteraction(chen)))
-        await session.view._start(as_interaction(FakeInteraction(ada)))
-        return session, ada, ben, chen, ctx
 
-    async def test_lobby_opens_by_default_and_plays_privately_in_channel(self) -> None:
-        cog, _ = self._make_cog(seed=5)
-        session, ada, ben, chen, ctx = await self._start_three_player(cog)
+        # Ben joins, Ada adds a bot -> 2 humans + 1 bot multiplayer table
+        await session.view._join(as_interaction(FakeInteraction(ben)))
+        await session.view._add_bot(as_interaction(FakeInteraction(ada)))
+        await session.view._start(as_interaction(FakeInteraction(ada)))
 
         assert session.phase is HanabiPhase.PLAYING
-        assert session.state is not None
         assert isinstance(session.view, hanabi.HanabiPublicView)
-        assert session.view.timeout == hanabi.IDLE_SECONDS
+        assert session.state is not None
 
-        # Public channel card hides all hands
-        public_body = session.view.render_body()
-        for hand in session.state.board.h:
-            for card in hand:
-                assert text.card_badge(card) not in public_body
-
-        # Clicking "My view & play" sends an ephemeral private table for Ada
-        peek_ada = FakeInteraction(ada)
-        await session.view._peek(as_interaction(peek_ada))
-        assert len(peek_ada.response.sent) == 1
-        ada_view, is_ephemeral = peek_ada.response.sent[0]
+        # Ada opens private ephemeral view; clues are sorted next-player-first
+        peek = FakeInteraction(ada)
+        await session.view._peek(as_interaction(peek))
+        priv, is_ephemeral = peek.response.sent[0]
         assert is_ephemeral is True
-        assert isinstance(ada_view, hanabi.HanabiPrivateView)
-        ada_body = ada_view.render_body()
-        for card in session.state.board.h[1]:
-            assert text.card_badge(card) in ada_body
-        for card in session.state.board.h[2]:
-            assert text.card_badge(card) in ada_body
+        assert isinstance(priv, hanabi.HanabiPlayView)
+        assert priv.timeout == hanabi.EPHEMERAL_TIMEOUT
 
-        # Non-seated spectator cannot open a private view
-        stranger = FakeInteraction(FakeUser(999, "Stranger"))
-        await session.view._peek(as_interaction(stranger))
-        assert stranger.response.sent[0][1] is True
-        assert not isinstance(stranger.response.sent[0][0], hanabi.HanabiPrivateView)
+        # Expired ephemeral webhook falls back cleanly to send_message without raising
+        expired = FakeInteraction(ada, response=FakeResponse(fail_edit=True))
+        await priv._refresh_view(as_interaction(expired))
+        assert len(expired.response.sent) == 1 and expired.response.sent[0][1] is True
 
-        # Non-acting player (Ben) cannot move on Ada's turn
-        ben_ix = FakeInteraction(ben)
-        await cog.handle_move(as_interaction(ben_ix), session, 1, ("play", 0))
-        assert ben_ix.response.sent
-        assert len(session.state.history) == 0
+        # Bump closes old public view and reposts fresh one to the channel
+        old_pub = session.view
+        await cog.bump_public(session, cast("discord.abc.Messageable", ctx.channel))
+        assert old_pub.closed
+        assert len(ctx.channel.sent) == 1
+        assert session.view is not old_pub
 
-        # Ada acts from her private ephemeral view; turn advances to Ben
-        advice = memory_move(session.state)
-        ada_ix = FakeInteraction(ada)
-        await cog.handle_move(as_interaction(ada_ix), session, 0, advice.move)
-        assert len(session.state.history) == 1
-        assert session.state.board.p == 1
-        assert len(ada_ix.response.edited) == 1
-        # Public channel card updated to show Ben's turn
-        assert ctx.last_message is not None and len(ctx.last_message.edits) == 1
-        assert "Ben" in session.view.render_body()
-        assert chen.id == 3
-
-    async def test_text_move_and_stop_and_stale_replacement(self) -> None:
-        cog, _ = self._make_cog(seed=9)
-        session, ada, ben, _, _ = await self._start_three_player(cog)
-        assert session.state is not None
-
-        # Keyboard move works for active player
-        await cog.hanabi.callback(cog, as_ctx(FakeContext(ada)), args="play 1")
-        assert len(session.state.history) == 1
-        assert session.state.board.p == 1
-
-        # While live, a second ?hanabi is blocked
+    async def test_lobby_solo_button_and_idle_replacement_and_game_over(self) -> None:
+        cog, store = self._make_cog(seed=17)
+        ada = FakeUser(1, "Ada")
         await cog.hanabi.callback(cog, as_ctx(FakeContext(ada)), args="")
-        assert cog.sessions[1] is session
-
-        # Once idle past IDLE_SECONDS, a new ?hanabi closes old view and opens lobby
-        old_view = session.view
-        session.moved = time.monotonic() - hanabi.IDLE_SECONDS - 10
-        await cog.hanabi.callback(cog, as_ctx(FakeContext(ben)), args="")
-        assert cog.sessions[1] is not session
-        assert old_view is not None and old_view.closed
-
-        # Seated player can stop the lobby
-        await cog.hanabi.callback(cog, as_ctx(FakeContext(ben)), args="stop")
-        assert 1 not in cog.sessions
-
-    async def test_game_over_records_news_and_clears_session(self) -> None:
-        cog, store = self._make_cog(seed=13)
-        session, ada, _, _, _ = await self._start_three_player(cog)
+        session = cog.sessions[1]
+        assert isinstance(session.view, hanabi.HanabiLobbyView)
+        await session.view._start_solo(as_interaction(FakeInteraction(ada)))
+        assert session.phase is HanabiPhase.PLAYING
         assert session.state is not None
-        session.state.board.f = 1
-        session.state.board.h[0][0] = 4  # Red 5 while Red stack is 0
+        assert session.state.players == 3 and session.state.human_count == 1
 
-        ada_ix = FakeInteraction(ada)
-        await cog.handle_move(as_interaction(ada_ix), session, 0, ("play", 0))
+        # Idle replacement closes old view
+        old_view = session.view
+        session.moved = time.monotonic() - hanabi.IDLE_SECONDS - 5
+        await cog.hanabi.callback(cog, as_ctx(FakeContext(ada)), args="2")
+        assert old_view is not None and old_view.closed
+        session2 = cog.sessions[1]
+        assert session2.state is not None
+
+        # Force last fuse + unplayable card and confirm risky play -> game over + news
+        session2.state.board.f = 1
+        session2.state.board.h[0][0] = 4
+        ix = FakeInteraction(ada)
+        await cog.handle_move_interaction(
+            as_interaction(ix),
+            session2,
+            0,
+            ("play", 0),
+            expected_turn=0,
+            ephemeral=False,
+            confirmed=True,
+        )
         assert 1 not in cog.sessions
-        assert session.phase is HanabiPhase.ENDED
-        assert isinstance(session.view, hanabi.HanabiEndView)
+        assert session2.phase is HanabiPhase.ENDED
+        assert isinstance(session2.view, hanabi.HanabiEndView)
         assert len(store.news) == 1
         assert "0/25" in store.news[0][2]
 

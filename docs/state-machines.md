@@ -30,7 +30,7 @@ These live in memory and are lost when the bot restarts.
 | Would you rather | `party.py`, `Poll` | open → closed | `Poll.open` |
 | Duck race | `arcade.py`, `DuckRace` | open → closed | `DuckRace.open` |
 | Four in a row | `tabletop.py`, `Board` | turn 0 ↔ turn 1, then won or drawn | `Board.turn`. A board that is won or drawn is removed from `Tabletop.boards`. |
-| Hanabi | `hanabi.py`, `HanabiSession` | lobby → playing → ended (direct `?hanabi @friends` starts in playing) | `HanabiSession.phase`, a `HanabiPhase`. An ended session is removed from `Hanabi.sessions`. |
+| Hanabi | `hanabi.py`, `HanabiSession` | lobby → playing → ended (solo `?hanabi solo` / `2-5` and direct `?hanabi @friends` start in playing) | `HanabiSession.phase`, a `HanabiPhase`. An ended session is removed from `Hanabi.sessions`. |
 | Nibble | `tabletop.py`, `Word` | guessing → solved, or out of slices, or timed out | The channel is in `Tabletop.words`. `Word.done` reads the found letters and the misses. |
 | Capy play | `capgames.py`, `minigames.py`, `capy_commands.py` | started → answered (won or lost) or too slow | The player is in `Capy.players`. Each answer returns a `Step` with `done` and `won`. |
 
@@ -39,7 +39,7 @@ Notes:
 - **Court case.** The jury may vote in the defence step and the jury step. Only the defendant may defend, and only in the defence step. The case is kept by defendant, not by channel.
 - **Splash race.** A hit in the racing step is a false start if it comes before the SPLASH card, and a win after it. `Party.run_race` decides which, by which wait gets the hit. A hit that comes while the SPLASH card is still being sent counts as a win with no time.
 - **Four in a row.** A board blocks a new game in its channel for `IDLE_SECONDS` (600) after the last move. Its buttons last as long. After that, a new `?four` replaces it. `Board.view` is the one card that has live buttons.
-- **Hanabi.** A session blocks a new game in its channel for `IDLE_SECONDS` (3600) after the last move. The public channel card shows only stacks, tokens, recent moves, and public clue marks; each seated player clicks **My view & play** to open an ephemeral private view in the channel with teammates' hands and 1-click move controls. Table agreements lock after the first move.
+- **Hanabi.** A session blocks a new game in its channel for `IDLE_SECONDS` (3600) after the last move. In solo mode (1 human + bots), the public channel card shows the player's table and updates in place; in multiplayer (2+ humans, optionally with bots), the public channel card hides all hands and players use ephemeral views (`EPHEMERAL_TIMEOUT` 840 s) to view teammates' hands and act. Every move control carries `expected_turn` to guard against double-clicks and stale menus, risky moves pause on an ephemeral confirmation card before committing, and `Bump` closes the old public card and reposts it at the bottom of chat. Table agreements lock after the first move.
 
 ## Cards
 
