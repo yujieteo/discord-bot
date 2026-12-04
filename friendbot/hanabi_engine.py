@@ -1228,3 +1228,97 @@ def memory_move(state: HanabiState) -> Advice:
         "Every slot could hold a last copy. This one looks least costly after "
         "protecting fives and lower ranks.",
     )
+
+
+def quick_play_slot(state: HanabiState, viewer: int) -> tuple[int, str] | None:
+    """Return a 1-tap safe play slot (signalled or 100%-ready) for the acting seat."""
+    if viewer != state.board.p or over(state.board):
+        return None
+    infos = slot_analysis(state, viewer)
+    for info in infos:
+        if info.signalled:
+            return info.slot, "signalled"
+    for info in infos:
+        if info.ready:
+            return info.slot, "ready"
+    return None
+
+
+def move_warning(state: HanabiState, move: Move) -> str | None:
+    """Return a preview warning for risky moves, or None for clean 1-tap commits.
+
+    Uses only information visible to the acting player (never leaks their hidden hand).
+    """
+    board = state.board
+    if not legal_move(board, move):
+        return None
+    infos = slot_analysis(state, board.p)
+    sig = state.last_signal
+    has_signal = (
+        state.rules.use_signal
+        and sig is not None
+        and 0 <= sig < len(infos)
+        and infos[sig].signalled
+    )
+    if len(move) == 3:
+        if state.rules.use_signal and false_remembered_colour(move, board, state.rules):
+            return (
+                "The newest touched card does not match the rank this colour clue "
+                "promises."
+            )
+        if has_signal and sig is not None:
+            return (
+                f"Your last clue signalled **Play #{sig + 1}**. "
+                "Giving a clue ignores that signal."
+            )
+        target_slot = convention_slot(move, board, state.rules)
+        if target_slot >= 0 and not playable(board, board.h[move[2]][target_slot]):
+            card = board.h[move[2]][target_slot]
+            return (
+                f"This clue signals **{state.seats[move[2]].name}** to play "
+                f"#{target_slot + 1} ({card_name(card)}), which would miss and cost "
+                "a fuse."
+            )
+        return None
+
+    kind, slot = move
+    info = infos[slot]
+    if kind == "play":
+        if has_signal and sig is not None:
+            if slot == sig:
+                return None
+            return (
+                f"Your last clue signalled **Play #{sig + 1}**. "
+                f"Playing #{slot + 1} instead ignores that signal."
+            )
+        if info.play_odds >= 1.0 - 1e-10:
+            return None
+        if board.last == 1 and board.f > 1 and info.play_odds > 0.0:
+            return None
+        if board.last == 2 and board.f > 2 and info.play_odds > 0.0:
+            return None
+        if info.play_odds <= 1e-10:
+            return (
+                f"Slot #{slot + 1} has a **0% chance** to score from your clues — "
+                "playing it will cost a fuse."
+            )
+        return (
+            f"Slot #{slot + 1} only has a **{_format_percent(info.play_odds)} chance** "
+            "to score from your clues and could cost a fuse."
+        )
+
+    # Discard
+    if board.last == 1:
+        return None
+    if has_signal and sig is not None:
+        return (
+            f"Your last clue signalled **Play #{sig + 1}**. "
+            f"Discarding #{slot + 1} ignores that signal."
+        )
+    if info.risk.prob >= 1.0 - 1e-10:
+        pts = "point" if info.risk.max_loss == 1 else "points"
+        return (
+            f"Every possible card in slot #{slot + 1} is the **last copy** of a "
+            f"reachable rank (up to {info.risk.max_loss} {pts} lost)."
+        )
+    return None
