@@ -1,4 +1,4 @@
-"""Playable five-colour Hanabi for Discord (solo with bots or multiplayer)."""
+"""In-channel multiplayer five-colour Hanabi with private ephemeral views."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ from discord.ext import commands
 from friendbot import hanabi_text as text
 from friendbot import say, ui
 from friendbot.hanabi_engine import (
-    BOT_NAMES,
     MAX_CLUES,
     MAX_PLAYERS,
     MIN_PLAYERS,
@@ -38,9 +37,8 @@ from friendbot.party import name_of
 from friendbot.phases import HanabiPhase
 from friendbot.storage import Store
 
-IDLE_SECONDS = 1800.0
-DEFAULT_PLAYERS = 3
-MAX_BOT_TURNS = 120
+IDLE_SECONDS = 3600.0
+RECENT_LIMIT = 6
 
 COLOUR_ALIASES: dict[str, int] = {
     "r": 0,
@@ -56,22 +54,7 @@ COLOUR_ALIASES: dict[str, int] = {
 }
 
 
-def _next_bot_name(seats: list[Seat]) -> str:
-    taken = {s.name for s in seats}
-    for name in BOT_NAMES:
-        if name not in taken:
-            return name
-    return f"Bot {len(seats) + 1}"
-
-
-def _fill_bots(seats: list[Seat], total: int) -> tuple[Seat, ...]:
-    result = list(seats)
-    while len(result) < total:
-        result.append(Seat(_next_bot_name(result)))
-    return tuple(result)
-
-
-def _ephemeral_card(body: str) -> discord.ui.LayoutView:
+def _static_card(body: str) -> discord.ui.LayoutView:
     view = discord.ui.LayoutView(timeout=None)
     view.add_item(
         discord.ui.Container(
@@ -83,7 +66,7 @@ def _ephemeral_card(body: str) -> discord.ui.LayoutView:
 
 
 async def _reply_ephemeral(interaction: discord.Interaction, body: str) -> None:
-    view = _ephemeral_card(body)
+    view = _static_card(body)
     if interaction.response.is_done():
         await interaction.followup.send(
             view=view, ephemeral=True, allowed_mentions=ui.NONE
@@ -127,23 +110,6 @@ class HanabiSession:
 
     def rules_locked(self) -> bool:
         return self.state is not None and len(self.state.history) > 0
-
-
-def advance_bots(session: HanabiSession) -> list[TurnRecord]:
-    state = session.state
-    if state is None:
-        return []
-    bot_turns: list[TurnRecord] = []
-    for _ in range(MAX_BOT_TURNS):
-        if over(state.board):
-            break
-        if not state.seats[state.board.p].is_bot:
-            break
-        advice = memory_move(state)
-        rec = state.step(advice.move)
-        bot_turns.append(rec)
-    session.recent.extend(bot_turns)
-    return bot_turns
 
 
 class _HanabiCard(discord.ui.LayoutView):
@@ -216,26 +182,17 @@ class _MoveSelect(discord.ui.Select[_HanabiCard]):
         cog: Hanabi,
         session: HanabiSession,
         viewer: int,
-        *,
-        ephemeral: bool,
     ) -> None:
         super().__init__(placeholder=placeholder[: ui.OPTION], options=options[:25])
         self._moves = moves_by_value
         self._cog = cog
         self._session = session
         self._viewer = viewer
-        self._ephemeral = ephemeral
 
     @override
     async def callback(self, interaction: discord.Interaction) -> None:
         move = self._moves[self.values[0]]
-        await self._cog.handle_move_interaction(
-            interaction,
-            self._session,
-            self._viewer,
-            move,
-            ephemeral=self._ephemeral,
-        )
+        await self._cog.handle_move(interaction, self._session, self._viewer, move)
 
 
 class HanabiRulesView(_HanabiCard):
@@ -334,15 +291,10 @@ class HanabiLobbyView(_HanabiCard):
     def action_rows(self) -> list[discord.ui.ActionRow[_HanabiCard]]:
         seats = self.session.lobby_seats
         full = len(seats) >= MAX_PLAYERS
-        has_bot = any(s.is_bot for s in seats)
         can_start = MIN_PLAYERS <= len(seats) <= MAX_PLAYERS
-        row1 = discord.ui.ActionRow(
+        row = discord.ui.ActionRow(
             _CallbackButton("✋ Join", disabled=full, handler=self._join),
             _CallbackButton("🚪 Leave", handler=self._leave),
-            _CallbackButton("🤖 +Bot", disabled=full, handler=self._add_bot),
-            _CallbackButton("🤖 -Bot", disabled=not has_bot, handler=self._remove_bot),
-        )
-        row2 = discord.ui.ActionRow(
             _CallbackButton(
                 "🎆 Start",
                 style=ui.PRIMARY,
@@ -356,21 +308,20 @@ class HanabiLobbyView(_HanabiCard):
                 handler=self._cancel,
             ),
         )
-        return [row1, row2]
+        return [row]
 
     async def _join(self, interaction: discord.Interaction) -> None:
         async with self.session.lock:
             if self.session.phase is not HanabiPhase.LOBBY:
                 return
-            if self.session.has_user(interaction.user.id):
+            uid = interaction.user.id
+            if self.session.has_user(uid):
                 await _reply_ephemeral(interaction, "🎆 You are already at this table.")
                 return
             if len(self.session.lobby_seats) >= MAX_PLAYERS:
                 await _reply_ephemeral(interaction, text.LOBBY_FULL)
                 return
-            self.session.lobby_seats.append(
-                Seat(name_of(interaction.user), interaction.user.id)
-            )
+            self.session.lobby_seats.append(Seat(name_of(interaction.user), uid))
             self.session.moved = time.monotonic()
             self.rebuild()
             await interaction.response.edit_message(view=self, allowed_mentions=ui.NONE)
@@ -393,42 +344,6 @@ class HanabiLobbyView(_HanabiCard):
             if len(self.session.lobby_seats) == before:
                 await _reply_ephemeral(interaction, text.NOT_PLAYER)
                 return
-            self.session.moved = time.monotonic()
-            self.rebuild()
-            await interaction.response.edit_message(view=self, allowed_mentions=ui.NONE)
-
-    async def _add_bot(self, interaction: discord.Interaction) -> None:
-        async with self.session.lock:
-            if self.session.phase is not HanabiPhase.LOBBY:
-                return
-            if interaction.user.id != self.session.host_id:
-                await _reply_ephemeral(
-                    interaction, "🎆 Only the table host can add bots."
-                )
-                return
-            if len(self.session.lobby_seats) >= MAX_PLAYERS:
-                await _reply_ephemeral(interaction, text.LOBBY_FULL)
-                return
-            self.session.lobby_seats.append(
-                Seat(_next_bot_name(self.session.lobby_seats))
-            )
-            self.session.moved = time.monotonic()
-            self.rebuild()
-            await interaction.response.edit_message(view=self, allowed_mentions=ui.NONE)
-
-    async def _remove_bot(self, interaction: discord.Interaction) -> None:
-        async with self.session.lock:
-            if self.session.phase is not HanabiPhase.LOBBY:
-                return
-            if interaction.user.id != self.session.host_id:
-                await _reply_ephemeral(
-                    interaction, "🎆 Only the table host can remove bots."
-                )
-                return
-            for i in range(len(self.session.lobby_seats) - 1, -1, -1):
-                if self.session.lobby_seats[i].is_bot:
-                    self.session.lobby_seats.pop(i)
-                    break
             self.session.moved = time.monotonic()
             self.rebuild()
             await interaction.response.edit_message(view=self, allowed_mentions=ui.NONE)
@@ -457,7 +372,6 @@ class HanabiLobbyView(_HanabiCard):
             self.session.phase = HanabiPhase.PLAYING
             self.session.recent = []
             self.session.moved = time.monotonic()
-            advance_bots(self.session)
             new_view = self.cog.build_public_view(self.session)
             new_view.message = self.session.message
             self.stop()
@@ -479,28 +393,18 @@ class HanabiLobbyView(_HanabiCard):
             self.cog.sessions.pop(self.session.channel_id, None)
             self.closed = True
             self.stop()
-            done = _ephemeral_card("🎆 Hanabi lobby cancelled.")
+            done = _static_card("🎆 Hanabi lobby cancelled.")
             await interaction.response.edit_message(view=done, allowed_mentions=ui.NONE)
 
 
-class HanabiPlayView(_HanabiCard):
-    """Live player table view: public in solo mode, ephemeral in multiplayer."""
+class HanabiPrivateView(_HanabiCard):
+    """Ephemeral private table view sent right inside the channel."""
 
-    def __init__(
-        self,
-        cog: Hanabi,
-        session: HanabiSession,
-        viewer: int,
-        *,
-        ephemeral: bool,
-        solo: bool,
-    ) -> None:
-        super().__init__(timeout=ui.TIMEOUT if ephemeral else IDLE_SECONDS)
+    def __init__(self, cog: Hanabi, session: HanabiSession, viewer: int) -> None:
+        super().__init__(timeout=ui.TIMEOUT)
         self.cog = cog
         self.session = session
         self.viewer = viewer
-        self.ephemeral = ephemeral
-        self.solo = solo
         self.rebuild()
 
     @override
@@ -512,9 +416,7 @@ class HanabiPlayView(_HanabiCard):
             return text.render_game_over(
                 state, self.session.recent, abandoned=self.session.abandoned
             )
-        return text.render_player_view(
-            state, self.viewer, self.session.recent, solo=self.solo
-        )
+        return text.render_private_view(state, self.viewer, self.session.recent)
 
     def _clue_select(
         self, state: HanabiState, kind: Literal["color", "rank"]
@@ -543,13 +445,7 @@ class HanabiPlayView(_HanabiCard):
             "🎨 Clue a colour..." if kind == "color" else "🔢 Clue a number..."
         )
         return _MoveSelect(
-            placeholder,
-            options,
-            mapping,
-            self.cog,
-            self.session,
-            self.viewer,
-            ephemeral=self.ephemeral,
+            placeholder, options, mapping, self.cog, self.session, self.viewer
         )
 
     @override
@@ -580,7 +476,6 @@ class HanabiPlayView(_HanabiCard):
                             self.cog,
                             self.session,
                             self.viewer,
-                            ephemeral=self.ephemeral,
                         )
                     )
                 )
@@ -604,7 +499,6 @@ class HanabiPlayView(_HanabiCard):
                                 self.cog,
                                 self.session,
                                 self.viewer,
-                                ephemeral=self.ephemeral,
                             )
                         )
                     )
@@ -616,33 +510,20 @@ class HanabiPlayView(_HanabiCard):
                 if rank_sel is not None:
                     rows.append(discord.ui.ActionRow(rank_sel))
 
-        buttons: list[discord.ui.Button[_HanabiCard]] = []
-        if self.ephemeral:
-            buttons.append(
-                _CallbackButton(
-                    "🔄 Refresh", style=ui.PRIMARY, handler=self._refresh_view
-                )
-            )
+        buttons: list[discord.ui.Button[_HanabiCard]] = [
+            _CallbackButton("🔄 Refresh", style=ui.PRIMARY, handler=self._refresh_view)
+        ]
         if my_turn:
             buttons.append(_CallbackButton("💡 Hint", handler=self._hint))
         buttons.append(_CallbackButton("📊 Odds", handler=self._odds))
-        if self.solo:
-            buttons.append(_CallbackButton("⚙️ Rules", handler=self._rules))
-            buttons.append(
-                _CallbackButton(
-                    "🛑 End", style=discord.ButtonStyle.danger, handler=self._end
-                )
-            )
-        if buttons:
-            rows.append(discord.ui.ActionRow(*buttons[: ui.ROW]))
+        rows.append(discord.ui.ActionRow(*buttons[: ui.ROW]))
         return rows
 
     def _is_owner(self, interaction: discord.Interaction) -> bool:
         state = self.session.state
         if state is None:
             return False
-        seat = state.seats[self.viewer]
-        return seat.user_id == interaction.user.id
+        return state.seats[self.viewer].user_id == interaction.user.id
 
     async def _refresh_view(self, interaction: discord.Interaction) -> None:
         if not self._is_owner(interaction):
@@ -675,22 +556,9 @@ class HanabiPlayView(_HanabiCard):
             return
         await _reply_ephemeral(interaction, text.render_odds(state, self.viewer))
 
-    async def _rules(self, interaction: discord.Interaction) -> None:
-        can_edit = interaction.user.id == self.session.host_id
-        view = HanabiRulesView(self.cog, self.session, can_edit=can_edit)
-        await interaction.response.send_message(
-            view=view, ephemeral=True, allowed_mentions=ui.NONE
-        )
-
-    async def _end(self, interaction: discord.Interaction) -> None:
-        if not self._is_owner(interaction):
-            await _reply_ephemeral(interaction, text.NOT_PLAYER)
-            return
-        await self.cog.end_session_interaction(interaction, self.session)
-
 
 class HanabiPublicView(_HanabiCard):
-    """Public channel card for multiplayer Hanabi (hides all human hands)."""
+    """Public channel card (never exposes any player's hidden cards)."""
 
     def __init__(self, cog: Hanabi, session: HanabiSession) -> None:
         super().__init__(timeout=IDLE_SECONDS)
@@ -703,7 +571,7 @@ class HanabiPublicView(_HanabiCard):
         state = self.session.state
         if state is None:
             return text.NONE
-        return text.render_public_multiplayer(state, self.session.recent)
+        return text.render_public_table(state, self.session.recent)
 
     @override
     def action_rows(self) -> list[discord.ui.ActionRow[_HanabiCard]]:
@@ -711,7 +579,9 @@ class HanabiPublicView(_HanabiCard):
             return []
         return [
             discord.ui.ActionRow(
-                _CallbackButton("👀 Peek & play", style=ui.PRIMARY, handler=self._peek),
+                _CallbackButton(
+                    "👀 My view & play", style=ui.PRIMARY, handler=self._peek
+                ),
                 _CallbackButton("📊 Odds", handler=self._odds),
                 _CallbackButton("⚙️ Rules", handler=self._rules),
                 _CallbackButton(
@@ -729,9 +599,7 @@ class HanabiPublicView(_HanabiCard):
         if seat is None:
             await _reply_ephemeral(interaction, text.NOT_PLAYER)
             return
-        private_view = HanabiPlayView(
-            self.cog, self.session, seat, ephemeral=True, solo=False
-        )
+        private_view = HanabiPrivateView(self.cog, self.session, seat)
         await interaction.response.send_message(
             view=private_view, ephemeral=True, allowed_mentions=ui.NONE
         )
@@ -762,7 +630,7 @@ class HanabiPublicView(_HanabiCard):
 
 
 class HanabiEndView(_HanabiCard):
-    """Final revealed table with a one-click Play again button."""
+    """Final revealed table with a one-click rematch button."""
 
     def __init__(self, cog: Hanabi, session: HanabiSession) -> None:
         super().__init__(timeout=ui.TIMEOUT)
@@ -817,7 +685,6 @@ class HanabiEndView(_HanabiCard):
             rules=self.session.rules,
             state=deal(state.seats, self.cog.rng, self.session.rules),
         )
-        advance_bots(fresh)
         self.cog.sessions[fresh.channel_id] = fresh
         view = self.cog.build_public_view(fresh)
         fresh.view = view
@@ -836,7 +703,7 @@ def parse_text_move(state: HanabiState, tokens: list[str]) -> Move | None:
         return ("play", int(tokens[1]) - 1)
     if verb in ("discard", "d", "disc") and len(tokens) == 2 and tokens[1].isdigit():
         return ("discard", int(tokens[1]) - 1)
-    if verb in ("clue", "c", "hint") and len(tokens) >= 3:
+    if verb in ("clue", "c") and len(tokens) >= 3:
         target_tok = tokens[1].lower().lstrip("@")
         attr_tok = tokens[2].lower()
         target = -1
@@ -869,14 +736,10 @@ class Hanabi(commands.Cog):
         self.sessions: dict[int, HanabiSession] = {}
 
     def build_public_view(self, session: HanabiSession) -> _HanabiCard:
-        state = session.state
-        if state is None:
+        if session.state is None:
             return HanabiLobbyView(self, session)
         if session.phase is HanabiPhase.ENDED:
             return HanabiEndView(self, session)
-        if state.human_count == 1:
-            viewer = next(i for i, s in enumerate(state.seats) if not s.is_bot)
-            return HanabiPlayView(self, session, viewer, ephemeral=False, solo=True)
         return HanabiPublicView(self, session)
 
     async def refresh_public(self, session: HanabiSession) -> None:
@@ -904,14 +767,12 @@ class Hanabi(commands.Cog):
                 session.guild_id, int(time.time()), text.hanabi_news(session.state)
             )
 
-    async def handle_move_interaction(
+    async def handle_move(
         self,
         interaction: discord.Interaction,
         session: HanabiSession,
         viewer: int,
         move: Move,
-        *,
-        ephemeral: bool,
     ) -> None:
         async with session.lock:
             state = session.state
@@ -929,39 +790,21 @@ class Hanabi(commands.Cog):
             except ValueError as exc:
                 await _reply_ephemeral(interaction, f"⚠️ {exc}")
                 return
-            session.recent = [rec]
-            advance_bots(session)
+            session.recent = [*session.recent, rec][-RECENT_LIMIT:]
             session.moved = time.monotonic()
             finished = over(state.board)
             if finished:
                 self._finish_session(session)
-
-            if ephemeral:
-                if finished:
-                    priv_done = _ephemeral_card(
-                        text.render_game_over(state, session.recent)
-                    )
-                    await interaction.response.edit_message(
-                        view=priv_done, allowed_mentions=ui.NONE
-                    )
-                else:
-                    priv = HanabiPlayView(
-                        self, session, viewer, ephemeral=True, solo=False
-                    )
-                    await interaction.response.edit_message(
-                        view=priv, allowed_mentions=ui.NONE
-                    )
-                await self.refresh_public(session)
-            else:
-                new_view = self.build_public_view(session)
-                new_view.message = session.message
-                old = session.view
-                session.view = new_view
-                if old is not None and old is not new_view:
-                    old.stop()
+                done = _static_card(text.render_game_over(state, session.recent))
                 await interaction.response.edit_message(
-                    view=new_view, allowed_mentions=ui.NONE
+                    view=done, allowed_mentions=ui.NONE
                 )
+            else:
+                priv = HanabiPrivateView(self, session, viewer)
+                await interaction.response.edit_message(
+                    view=priv, allowed_mentions=ui.NONE
+                )
+            await self.refresh_public(session)
 
     async def end_session_interaction(
         self, interaction: discord.Interaction, session: HanabiSession
@@ -1001,31 +844,6 @@ class Hanabi(commands.Cog):
         self.sessions.pop(channel_id, None)
         return True
 
-    async def _start_game(
-        self,
-        ctx: commands.Context[commands.Bot],
-        seats: tuple[Seat, ...],
-        rules: Rules | None = None,
-    ) -> None:
-        if not await self._replace_stale(ctx.channel.id):
-            await say.say(ctx, text.BUSY)
-            return
-        guild_id = ctx.guild.id if ctx.guild is not None else None
-        chosen_rules = rules if rules is not None else Rules()
-        state = deal(seats, self.rng, chosen_rules)
-        session = HanabiSession(
-            channel_id=ctx.channel.id,
-            guild_id=guild_id,
-            host_id=ctx.author.id,
-            host_name=name_of(ctx.author),
-            phase=HanabiPhase.PLAYING,
-            rules=chosen_rules,
-            state=state,
-        )
-        advance_bots(session)
-        self.sessions[ctx.channel.id] = session
-        await self._post_session(ctx, session)
-
     async def _open_lobby(self, ctx: commands.Context[commands.Bot]) -> None:
         if not await self._replace_stale(ctx.channel.id):
             await say.say(ctx, text.BUSY)
@@ -1039,6 +857,41 @@ class Hanabi(commands.Cog):
             host_name=host_seat.name,
             phase=HanabiPhase.LOBBY,
             lobby_seats=[host_seat],
+        )
+        self.sessions[ctx.channel.id] = session
+        await self._post_session(ctx, session)
+
+    async def _start_direct(
+        self, ctx: commands.Context[commands.Bot], tokens: list[str]
+    ) -> None:
+        if not await self._replace_stale(ctx.channel.id):
+            await say.say(ctx, text.BUSY)
+            return
+        seats: list[Seat] = [Seat(name_of(ctx.author), ctx.author.id)]
+        seen_ids: set[int] = {ctx.author.id}
+        converter = commands.MemberConverter()
+        for tok in tokens:
+            member = await converter.convert(ctx, tok)
+            if member.bot:
+                await say.say(
+                    ctx, "🎆 Mention real people in this server to play Hanabi."
+                )
+                return
+            if member.id not in seen_ids:
+                seen_ids.add(member.id)
+                seats.append(Seat(name_of(member), member.id))
+        if not (MIN_PLAYERS <= len(seats) <= MAX_PLAYERS):
+            await say.say(ctx, text.BAD_SEATS)
+            return
+        guild_id = ctx.guild.id if ctx.guild is not None else None
+        state = deal(tuple(seats), self.rng, Rules())
+        session = HanabiSession(
+            channel_id=ctx.channel.id,
+            guild_id=guild_id,
+            host_id=ctx.author.id,
+            host_name=seats[0].name,
+            phase=HanabiPhase.PLAYING,
+            state=state,
         )
         self.sessions[ctx.channel.id] = session
         await self._post_session(ctx, session)
@@ -1087,7 +940,7 @@ class Hanabi(commands.Cog):
                 await say.say(
                     ctx,
                     "🎆 Could not read that move. Try `play 1`, `discard 1`, or "
-                    "`clue Alex red` / `clue Alex 5`.",
+                    "`clue Name red` / `clue Name 5`.",
                 )
                 return
             try:
@@ -1095,81 +948,18 @@ class Hanabi(commands.Cog):
             except ValueError as exc:
                 await say.say(ctx, f"⚠️ {exc}")
                 return
-            session.recent = [rec]
-            advance_bots(session)
+            session.recent = [*session.recent, rec][-RECENT_LIMIT:]
             session.moved = time.monotonic()
             if over(state.board):
                 self._finish_session(session)
             await self.refresh_public(session)
 
-    async def _hint_command(self, ctx: commands.Context[commands.Bot]) -> None:
-        session = self.sessions.get(ctx.channel.id)
-        if (
-            session is None
-            or session.state is None
-            or session.phase is not HanabiPhase.PLAYING
-        ):
-            await say.say(ctx, text.NONE)
-            return
-        state = session.state
-        if state.human_count > 1:
-            await say.say(
-                ctx,
-                "💡 In multiplayer, click **👀 Peek & play → 💡 Hint** "
-                "so your hint stays private.",
-            )
-            return
-        if state.seat_of(ctx.author.id) != state.board.p:
-            await say.say(ctx, text.NOT_TURN)
-            return
-        advice = memory_move(state)
-        await say.say(ctx, text.render_hint(state, advice))
-
-    async def _parse_start_args(
-        self, ctx: commands.Context[commands.Bot], tokens: list[str]
-    ) -> tuple[Seat, ...] | None:
-        humans: list[Seat] = [Seat(name_of(ctx.author), ctx.author.id)]
-        seen_ids: set[int] = {ctx.author.id}
-        target_total: int | None = None
-        converter = commands.MemberConverter()
-        for tok in tokens:
-            if tok.isascii() and tok.isdigit():
-                val = int(tok)
-                if not (MIN_PLAYERS <= val <= MAX_PLAYERS):
-                    await say.say(ctx, text.BAD_SEATS)
-                    return None
-                target_total = val
-                continue
-            member = await converter.convert(ctx, tok)
-            if member.bot:
-                await say.say(
-                    ctx,
-                    "🎆 Pick real friends — add a seat count (2-5) "
-                    "to include Hanabi bots.",
-                )
-                return None
-            if member.id not in seen_ids:
-                seen_ids.add(member.id)
-                humans.append(Seat(name_of(member), member.id))
-        if len(humans) > MAX_PLAYERS:
-            await say.say(ctx, text.BAD_SEATS)
-            return None
-        total = (
-            target_total
-            if target_total is not None
-            else max(len(humans), DEFAULT_PLAYERS if len(humans) == 1 else len(humans))
-        )
-        if total < len(humans) or not (MIN_PLAYERS <= total <= MAX_PLAYERS):
-            await say.say(ctx, text.BAD_SEATS)
-            return None
-        return _fill_bots(humans, total)
-
     @commands.command(
         aliases=("hana",),
-        help="Play five-colour Hanabi solo with bots or with friends: "
-        "?hanabi [2-5 | @friend ... | lobby | stop]. "
-        "Use the menus on the table to play, discard, or clue. "
-        "Default rule: a colour clue to the next player means play "
+        help="Play five-colour Hanabi with friends right in the channel: "
+        "?hanabi (open lobby) or ?hanabi @friend ... (2-5 players). "
+        "Click My view & play on the table to view teammates' hands privately "
+        "and act. Default rule: a colour clue to the next player means play "
         "the newest (rightmost) match.",
     )
     @commands.guild_only()
@@ -1178,10 +968,7 @@ class Hanabi(commands.Cog):
     ) -> None:
         tokens = args.split()
         if not tokens:
-            seats = _fill_bots(
-                [Seat(name_of(ctx.author), ctx.author.id)], DEFAULT_PLAYERS
-            )
-            await self._start_game(ctx, seats)
+            await self._open_lobby(ctx)
             return
         head = tokens[0].lower()
         if head in ("help", "usage"):
@@ -1196,16 +983,18 @@ class Hanabi(commands.Cog):
         if head == "rules":
             session = self.sessions.get(ctx.channel.id)
             rules = session.rules if session is not None else Rules()
-            players = session.seat_count() if session is not None else DEFAULT_PLAYERS
+            players = session.seat_count() if session is not None else 3
             locked = session.rules_locked() if session is not None else True
             await say.say(ctx, text.render_rules(rules, players, locked=locked))
             return
         if head == "hint":
-            await self._hint_command(ctx)
+            await say.say(
+                ctx,
+                "💡 Click **👀 My view & play → 💡 Hint** on the table "
+                "so your hint stays private.",
+            )
             return
         if head in ("play", "p", "discard", "d", "disc", "clue", "c"):
             await self._text_move(ctx, tokens)
             return
-        seats = await self._parse_start_args(ctx, tokens)
-        if seats is not None:
-            await self._start_game(ctx, seats)
+        await self._start_direct(ctx, tokens)

@@ -1,4 +1,4 @@
-"""Discord markdown rendering and labels for Hanabi."""
+"""Discord markdown rendering and labels for in-channel multiplayer Hanabi."""
 
 from __future__ import annotations
 
@@ -33,12 +33,12 @@ from friendbot.hanabi_engine import (
 SUIT_EMOJI: tuple[str, ...] = ("🟥", "🟨", "🟩", "🟦", "⬜")
 
 USAGE = (
-    "🎆 Play Hanabi right here:\n"
-    "- `?hanabi` — solo 3-player game with bots Alex & Bea\n"
-    "- `?hanabi 2`..`5` — solo game with 2 to 5 players\n"
-    "- `?hanabi @friend ...` — play with friends (add a number to fill with bots)\n"
-    "- `?hanabi lobby` — open a joinable table in this channel\n"
-    "- `?hanabi stop` — end the channel's current game"
+    "🎆 Play Hanabi with friends right in this channel:\n"
+    "- `?hanabi` — open a joinable lobby\n"
+    "- `?hanabi @friend ...` — deal right away with 2 to 5 people\n"
+    "- Click **👀 My view & play** on the table to see teammates' hands privately "
+    "and take your turn\n"
+    "- `?hanabi stop` — end the current game and reveal all hands"
 )
 BUSY = (
     "🎆 A Hanabi game is already running in this channel. "
@@ -47,10 +47,10 @@ BUSY = (
 NONE = "🎆 No Hanabi game is open in this channel. Start one with `?hanabi`."
 NOT_PLAYER = "🎆 You are not seated at this Hanabi table."
 NOT_TURN = "🎆 It is not your turn yet."
-BAD_SEATS = "🎆 Hanabi takes 2 to 5 players."
+BAD_SEATS = "🎆 Hanabi takes 2 to 5 people."
 ONLY_BEFORE_START = "🎆 Table agreements can only be changed before the first move."
 LOBBY_FULL = "🎆 The table is full (5 players max)."
-LOBBY_NEED_TWO = "🎆 Add another player or a bot — Hanabi needs at least 2 players."
+LOBBY_NEED_TWO = "🎆 Wait for at least one friend to join — Hanabi needs 2 to 5 people."
 
 
 def card_badge(card: int) -> str:
@@ -191,9 +191,7 @@ def _rules_footer(rules: Rules, players: int) -> str:
     return "-# " + " · ".join(extras)
 
 
-def _teammate_marks(
-    state: HanabiState, viewer: int, seat: int, slot: int, common: list[int]
-) -> str:
+def _teammate_marks(state: HanabiState, seat: int, slot: int, common: list[int]) -> str:
     board = state.board
     marked = state.possible[seat][slot]
     feasible = [c for c in marked if common[c] > 0] or marked
@@ -221,7 +219,7 @@ def _visible_hand_line(
     cards: list[str] = []
     for i, card in enumerate(board.h[seat]):
         star = "★" if loss[card] > 0 else ""
-        mark = _teammate_marks(state, viewer, seat, i, common)
+        mark = _teammate_marks(state, seat, i, common)
         cards.append(f"`{i + 1}` {card_badge(card)}{star}{mark}")
     tag = ""
     if seat == board.p:
@@ -231,13 +229,8 @@ def _visible_hand_line(
     return f"**{state.seats[seat].name}**{tag}: " + " · ".join(cards)
 
 
-def _hidden_hand_lines(
-    state: HanabiState, viewer: int, infos: Sequence[SlotInfo]
-) -> list[str]:
-    owner = (
-        "Your hand" if viewer == state.board.p else f"{state.seats[viewer].name}'s hand"
-    )
-    lines = [f"**{owner}** *(oldest #1 → newest #{len(infos)})*"]
+def _hidden_hand_lines(infos: Sequence[SlotInfo]) -> list[str]:
+    lines = [f"**Your hand** *(oldest #1 → newest #{len(infos)})*"]
     for info in infos:
         badge = hidden_badge(info.known_suit, info.known_rank)
         tags: list[str] = []
@@ -290,8 +283,7 @@ def _public_marks_line(state: HanabiState, seat: int) -> str:
         )
         slots.append(f"`{i + 1}` {badge}{sig}")
     turn_tag = " 🎯" if seat == board.p else ""
-    bot_tag = " 🤖" if state.seats[seat].is_bot else ""
-    return f"**{state.seats[seat].name}**{bot_tag}{turn_tag}: " + " · ".join(slots)
+    return f"**{state.seats[seat].name}**{turn_tag}: " + " · ".join(slots)
 
 
 def _recent_block(recent: Sequence[TurnRecord]) -> list[str]:
@@ -301,22 +293,19 @@ def _recent_block(recent: Sequence[TurnRecord]) -> list[str]:
     return ["**Recent moves**", *(format_turn(r) for r in shown)]
 
 
-def render_player_view(
+def render_private_view(
     state: HanabiState,
     viewer: int,
     recent: Sequence[TurnRecord],
-    *,
-    solo: bool,
 ) -> str:
     board = state.board
     remaining = state.remaining_copies()
     stock = material(board.t, remaining)
     infos = slot_analysis(state, viewer)
-    title = (
-        f"## 🎆 Hanabi · {state.players} players"
-        if solo
-        else f"## 👀 Your table view · {state.seats[viewer].name}"
-    )
+    if viewer == board.p:
+        title = f"## 🎯 Hanabi · Your turn, {state.seats[viewer].name}!"
+    else:
+        title = f"## 👀 Private table · {state.seats[viewer].name}"
     sections: list[str] = [
         "\n".join([title, *_status_block(state)]),
     ]
@@ -327,19 +316,22 @@ def render_player_view(
         for offset in range(1, state.players)
     ]
     sections.append("**Teammates**\n" + "\n".join(teammate_lines))
-    sections.append("\n".join(_hidden_hand_lines(state, viewer, infos)))
+    sections.append("\n".join(_hidden_hand_lines(infos)))
     rec = _recent_block(recent)
     if rec:
         sections.append("\n".join(rec))
     if viewer == board.p:
-        turn_line = f"🎯 **{state.seats[viewer].name}'s turn** — pick a move below."
+        turn_line = f"🎯 **{state.seats[viewer].name}**, pick your move below."
     else:
-        turn_line = f"⏳ Waiting for **{state.seats[board.p].name}**."
+        turn_line = (
+            f"⏳ Waiting for **{state.seats[board.p].name}** "
+            "(click **🔄 Refresh** after they move)."
+        )
     sections.append("\n".join([turn_line, _rules_footer(state.rules, state.players)]))
     return "\n\n".join(sections)
 
 
-def render_public_multiplayer(state: HanabiState, recent: Sequence[TurnRecord]) -> str:
+def render_public_table(state: HanabiState, recent: Sequence[TurnRecord]) -> str:
     board = state.board
     sections: list[str] = [
         "\n".join([f"## 🎆 Hanabi · {state.players} players", *_status_block(state)]),
@@ -353,8 +345,8 @@ def render_public_multiplayer(state: HanabiState, recent: Sequence[TurnRecord]) 
     sections.append(
         "\n".join(
             [
-                f"🎯 **{actor}'s turn** — click **👀 Peek & play** "
-                "to view teammates' hands and act.",
+                f"🎯 **{actor}'s turn** — click **👀 My view & play** "
+                "for your private view and move menus.",
                 _rules_footer(state.rules, state.players),
             ]
         )
@@ -477,16 +469,14 @@ def render_rules(rules: Rules, players: int, *, locked: bool) -> str:
 
 
 def render_lobby(seats: Sequence[Seat], rules: Rules, host_name: str) -> str:
-    roster = "\n".join(
-        f"{i + 1}. **{seat.name}**" + (" 🤖" if seat.is_bot else "")
-        for i, seat in enumerate(seats)
-    )
+    roster = "\n".join(f"{i + 1}. **{seat.name}**" for i, seat in enumerate(seats))
     return (
         f"## 🎆 Hanabi table · Lobby\n"
-        f"Hosted by **{host_name}** ({len(seats)}/5 seated)\n\n"
+        f"Hosted by **{host_name}** ({len(seats)}/5 seated) · "
+        f"Everyone views teammates' hands privately right in this channel.\n\n"
         f"{roster}\n\n"
         f"{_rules_footer(rules, max(len(seats), 2))}\n"
-        f"Click **Join** to take a seat, add bots if you like, then click **Start**."
+        f"Click **✋ Join** to take a seat, then **{host_name}** clicks **🎆 Start**."
     )
 
 
@@ -550,7 +540,6 @@ def clue_option_text(state: HanabiState, preview: CluePreview) -> tuple[str, str
 
 
 def hanabi_news(state: HanabiState) -> str:
-    pts = score(state.board)
-    humans = [s.name for s in state.seats if not s.is_bot]
-    who = ", ".join(humans) if humans else "The bots"
+    pts = score(board=state.board)
+    who = ", ".join(s.name for s in state.seats)
     return f"{who} finished a {state.players}-player Hanabi game with {pts}/25."
