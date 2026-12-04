@@ -1,0 +1,556 @@
+"""Discord markdown rendering and labels for Hanabi."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from friendbot.hanabi_engine import (
+    MAX_CLUES,
+    MAX_FUSES,
+    SUIT_LETTERS,
+    SUITS,
+    Advice,
+    ClueMove,
+    CluePreview,
+    HanabiState,
+    Move,
+    Rules,
+    Seat,
+    SlotInfo,
+    TurnRecord,
+    card_name,
+    material,
+    over,
+    playable,
+    rank,
+    remembers_colour,
+    score,
+    shared_unseen_copies,
+    slot_analysis,
+    suit,
+)
+
+SUIT_EMOJI: tuple[str, ...] = ("🟥", "🟨", "🟩", "🟦", "⬜")
+
+USAGE = (
+    "🎆 Play Hanabi right here:\n"
+    "- `?hanabi` — solo 3-player game with bots Alex & Bea\n"
+    "- `?hanabi 2`..`5` — solo game with 2 to 5 players\n"
+    "- `?hanabi @friend ...` — play with friends (add a number to fill with bots)\n"
+    "- `?hanabi lobby` — open a joinable table in this channel\n"
+    "- `?hanabi stop` — end the channel's current game"
+)
+BUSY = (
+    "🎆 A Hanabi game is already running in this channel. "
+    "Finish it or use `?hanabi stop`."
+)
+NONE = "🎆 No Hanabi game is open in this channel. Start one with `?hanabi`."
+NOT_PLAYER = "🎆 You are not seated at this Hanabi table."
+NOT_TURN = "🎆 It is not your turn yet."
+BAD_SEATS = "🎆 Hanabi takes 2 to 5 players."
+ONLY_BEFORE_START = "🎆 Table agreements can only be changed before the first move."
+LOBBY_FULL = "🎆 The table is full (5 players max)."
+LOBBY_NEED_TWO = "🎆 Add another player or a bot — Hanabi needs at least 2 players."
+
+
+def card_badge(card: int) -> str:
+    return f"{SUIT_EMOJI[suit(card)]}{rank(card)}"
+
+
+def hidden_badge(known_suit: int | None, known_rank: int | None) -> str:
+    if known_suit is not None and known_rank is not None:
+        return f"{SUIT_EMOJI[known_suit]}{known_rank}"
+    if known_suit is not None:
+        return f"{SUIT_EMOJI[known_suit]}?"
+    if known_rank is not None:
+        return f"❔{known_rank}"
+    return "❔"
+
+
+def _pct(value: float) -> str:
+    if value <= 0.0:
+        return "0%"
+    if value >= 1.0 - 1e-9:
+        return "100%"
+    return f"{100.0 * value:.0f}%" if value * 100 >= 10 else f"{100.0 * value:.1f}%"
+
+
+def score_rating(points: int) -> str:
+    if points == 0:
+        return "Horrible! The crowd boos."
+    if points <= 5:
+        return "Oh dear — the fireworks fizzled."
+    if points <= 10:
+        return "Mediocre — scattered sparks."
+    if points <= 15:
+        return "Honourable — a respectable show."
+    if points <= 20:
+        return "Excellent! The crowd cheers."
+    if points <= 24:
+        return "Extraordinary! A dazzling display."
+    return "Legendary! A perfect 25/25!"
+
+
+def _slots_text(slots: Sequence[int]) -> str:
+    return ", ".join(f"#{i + 1}" for i in slots)
+
+
+def move_label(state: HanabiState, move: Move, *, reveal: bool = False) -> str:
+    if len(move) == 3:
+        kind, val, target = move
+        if kind == "color":
+            return f"Clue {state.seats[target].name} · {SUIT_EMOJI[val]} {SUITS[val]}"
+        return f"Clue {state.seats[target].name} · {val}"
+    card_kind, slot = move
+    word = "Play" if card_kind == "play" else "Discard"
+    if reveal and slot < len(state.board.h[state.board.p]):
+        return f"{word} #{slot + 1} ({card_badge(state.board.h[state.board.p][slot])})"
+    return f"{word} #{slot + 1}"
+
+
+def format_turn(record: TurnRecord) -> str:
+    kind = record.move[0]
+    if kind in ("color", "rank"):
+        clue_txt = (
+            f"{SUIT_EMOJI[record.move[1]]} {SUITS[record.move[1]]}"
+            if kind == "color"
+            else f"{record.move[1]}"
+        )
+        touches = _slots_text(record.touched)
+        sig = (
+            f" → **play #{record.signal_slot + 1}**" if record.signal_slot >= 0 else ""
+        )
+        return (
+            f"- **{record.actor_name}** clued **{record.target_name}** · "
+            f"**{clue_txt}** ({touches}{sig})"
+        )
+    slot = record.move[1] + 1
+    badge = card_badge(record.card) if record.card is not None else "?"
+    if kind == "discard":
+        return f"- **{record.actor_name}** discarded #{slot} ({badge}) → +1 clue"
+    if record.scored:
+        bonus = " · +1 clue!" if record.regained_clue else ""
+        return (
+            f"- **{record.actor_name}** played #{slot} ({badge}) → **scored!**{bonus}"
+        )
+    return f"- **{record.actor_name}** played #{slot} ({badge}) → 💥 **missed!**"
+
+
+def _status_block(state: HanabiState) -> list[str]:
+    board = state.board
+    stock = state.material()
+    stacks = " · ".join(f"{SUIT_EMOJI[s]}`{board.t[s]}`" for s in range(5))
+    pts = score(board)
+    ceiling = f" *(max {stock.ceiling})*" if stock.ceiling < 25 else ""
+    fuses = "❤️" * board.f + "🖤" * (MAX_FUSES - board.f)
+    lines = [
+        f"**Stacks:** {stacks} — **{pts}/25**{ceiling}",
+        f"**Clues:** `{board.k}/{MAX_CLUES}` · **Fuses:** {fuses} · "
+        f"**Deck:** `{len(board.d)}` left",
+    ]
+    if not over(board):
+        if board.last == 1:
+            lines.append(f"⏳ **Last turn:** {state.seats[board.p].name}")
+        elif board.last > 1:
+            order = " → ".join(
+                state.seats[(board.p + i) % state.players].name
+                for i in range(board.last)
+            )
+            lines.append(f"⏳ **Final {board.last} turns:** {order}")
+        elif len(board.d) == 1:
+            lines.append(
+                "⏳ **1 card left in deck** — whoever draws it takes the last turn."
+            )
+    discards = _discards_line(state, stock.tops)
+    if discards:
+        lines.append(discards)
+    return lines
+
+
+def _discards_line(state: HanabiState, tops: Sequence[int]) -> str:
+    parts: list[str] = []
+    for s in range(5):
+        ranks: list[str] = []
+        for r in range(1, 6):
+            c = s * 5 + r - 1
+            ranks.extend([str(r)] * state.discards[c])
+        if ranks:
+            cap = f"*(max {tops[s]})*" if tops[s] < 5 else ""
+            parts.append(f"{SUIT_EMOJI[s]}{cap} {','.join(ranks)}")
+    return f"**Discards:** {' · '.join(parts)}" if parts else ""
+
+
+def _rules_footer(rules: Rules, players: int) -> str:
+    if not rules.use_signal:
+        return "-# Table rule: literal clues only."
+    extras: list[str] = ["Colour clue to next = play newest (rightmost)"]
+    if rules.number_play:
+        extras.append("Number play clues (2-4 single outside #1)")
+    if remembers_colour(rules, players):
+        extras.append("Colour play clues to anyone")
+    return "-# " + " · ".join(extras)
+
+
+def _teammate_marks(
+    state: HanabiState, viewer: int, seat: int, slot: int, common: list[int]
+) -> str:
+    board = state.board
+    marked = state.possible[seat][slot]
+    feasible = [c for c in marked if common[c] > 0] or marked
+    cols = sorted({suit(c) for c in feasible})
+    nums = sorted({rank(c) for c in feasible})
+    if feasible and all(playable(board, c) for c in feasible):
+        return "`✓`"
+    pieces: list[str] = []
+    if len(cols) == 1:
+        pieces.append(SUIT_LETTERS[cols[0]])
+    if len(nums) == 1:
+        pieces.append(str(nums[0]))
+    return f"`{''.join(pieces)}`" if pieces else ""
+
+
+def _visible_hand_line(
+    state: HanabiState,
+    viewer: int,
+    seat: int,
+    remaining: list[int],
+    loss: Sequence[int],
+) -> str:
+    board = state.board
+    common = shared_unseen_copies(remaining, board.h, viewer, seat)
+    cards: list[str] = []
+    for i, card in enumerate(board.h[seat]):
+        star = "★" if loss[card] > 0 else ""
+        mark = _teammate_marks(state, viewer, seat, i, common)
+        cards.append(f"`{i + 1}` {card_badge(card)}{star}{mark}")
+    tag = ""
+    if seat == board.p:
+        tag = " *(acting)*"
+    elif seat == (board.p + 1) % state.players:
+        tag = " *(next)*"
+    return f"**{state.seats[seat].name}**{tag}: " + " · ".join(cards)
+
+
+def _hidden_hand_lines(
+    state: HanabiState, viewer: int, infos: Sequence[SlotInfo]
+) -> list[str]:
+    owner = (
+        "Your hand" if viewer == state.board.p else f"{state.seats[viewer].name}'s hand"
+    )
+    lines = [f"**{owner}** *(oldest #1 → newest #{len(infos)})*"]
+    for info in infos:
+        badge = hidden_badge(info.known_suit, info.known_rank)
+        tags: list[str] = []
+        if info.signalled:
+            tags.append("**▶ Play now!**")
+        elif info.ready:
+            tags.append("**✓ Ready**")
+        elif info.spent:
+            tags.append("♻️ Already built")
+        elif info.blocked:
+            tags.append("♻️ Blocked")
+        notes: list[str] = []
+        if info.known_suit is None and len(info.possible_suits) < 5:
+            if len(info.possible_suits) <= 3:
+                notes.append("/".join(SUIT_LETTERS[s] for s in info.possible_suits))
+            else:
+                missing = [
+                    SUIT_LETTERS[s] for s in range(5) if s not in info.possible_suits
+                ]
+                notes.append("no " + ",".join(missing))
+        if info.known_rank is None and len(info.possible_ranks) < 5:
+            if len(info.possible_ranks) <= 3:
+                notes.append("/".join(str(r) for r in info.possible_ranks))
+            else:
+                missing_r = [
+                    str(r) for r in range(1, 6) if r not in info.possible_ranks
+                ]
+                notes.append("no " + ",".join(missing_r))
+        risk_txt = "" if (info.signalled or info.ready) else info.risk.label
+        parts = [p for p in (" · ".join(notes), " ".join(tags), risk_txt) if p]
+        detail = f" — {' · '.join(parts)}" if parts else ""
+        lines.append(f"`#{info.slot + 1}` {badge}{detail}")
+    return lines
+
+
+def _public_marks_line(state: HanabiState, seat: int) -> str:
+    board = state.board
+    slots: list[str] = []
+    for i, allowed in enumerate(state.possible[seat]):
+        cols = sorted({suit(c) for c in allowed})
+        nums = sorted({rank(c) for c in allowed})
+        badge = hidden_badge(
+            cols[0] if len(cols) == 1 else None,
+            nums[0] if len(nums) == 1 else None,
+        )
+        sig = (
+            "▶"
+            if (seat == board.p and state.last_signal == i and state.rules.use_signal)
+            else ""
+        )
+        slots.append(f"`{i + 1}` {badge}{sig}")
+    turn_tag = " 🎯" if seat == board.p else ""
+    bot_tag = " 🤖" if state.seats[seat].is_bot else ""
+    return f"**{state.seats[seat].name}**{bot_tag}{turn_tag}: " + " · ".join(slots)
+
+
+def _recent_block(recent: Sequence[TurnRecord]) -> list[str]:
+    if not recent:
+        return []
+    shown = recent[-6:]
+    return ["**Recent moves**", *(format_turn(r) for r in shown)]
+
+
+def render_player_view(
+    state: HanabiState,
+    viewer: int,
+    recent: Sequence[TurnRecord],
+    *,
+    solo: bool,
+) -> str:
+    board = state.board
+    remaining = state.remaining_copies()
+    stock = material(board.t, remaining)
+    infos = slot_analysis(state, viewer)
+    title = (
+        f"## 🎆 Hanabi · {state.players} players"
+        if solo
+        else f"## 👀 Your table view · {state.seats[viewer].name}"
+    )
+    sections: list[str] = [
+        "\n".join([title, *_status_block(state)]),
+    ]
+    teammate_lines = [
+        _visible_hand_line(
+            state, viewer, (viewer + offset) % state.players, remaining, stock.loss
+        )
+        for offset in range(1, state.players)
+    ]
+    sections.append("**Teammates**\n" + "\n".join(teammate_lines))
+    sections.append("\n".join(_hidden_hand_lines(state, viewer, infos)))
+    rec = _recent_block(recent)
+    if rec:
+        sections.append("\n".join(rec))
+    if viewer == board.p:
+        turn_line = f"🎯 **{state.seats[viewer].name}'s turn** — pick a move below."
+    else:
+        turn_line = f"⏳ Waiting for **{state.seats[board.p].name}**."
+    sections.append("\n".join([turn_line, _rules_footer(state.rules, state.players)]))
+    return "\n\n".join(sections)
+
+
+def render_public_multiplayer(state: HanabiState, recent: Sequence[TurnRecord]) -> str:
+    board = state.board
+    sections: list[str] = [
+        "\n".join([f"## 🎆 Hanabi · {state.players} players", *_status_block(state)]),
+        "**Public clue marks** *(hands hidden)*\n"
+        + "\n".join(_public_marks_line(state, s) for s in range(state.players)),
+    ]
+    rec = _recent_block(recent)
+    if rec:
+        sections.append("\n".join(rec))
+    actor = state.seats[board.p].name
+    sections.append(
+        "\n".join(
+            [
+                f"🎯 **{actor}'s turn** — click **👀 Peek & play** "
+                "to view teammates' hands and act.",
+                _rules_footer(state.rules, state.players),
+            ]
+        )
+    )
+    return "\n\n".join(sections)
+
+
+def render_game_over(
+    state: HanabiState, recent: Sequence[TurnRecord], *, abandoned: bool = False
+) -> str:
+    board = state.board
+    pts = score(board)
+    stock = state.material()
+    headline = (
+        f"## 🎆 Hanabi · Ended early ({pts}/25)"
+        if abandoned
+        else f"## 🎆 Hanabi · Final score: {pts}/25"
+    )
+    blurb = (
+        "Game stopped early. All hands are revealed below."
+        if abandoned
+        else (
+            f"**{score_rating(pts)}** "
+            f"*(reachable with remaining copies: {stock.ceiling}/25)*"
+        )
+    )
+    if not abandoned and board.f == 0:
+        blurb = f"💥 Out of fuses — **{score_rating(0)}**"
+    revealed = [
+        f"**{state.seats[s].name}:** "
+        + (
+            " · ".join(f"`{i + 1}` {card_badge(c)}" for i, c in enumerate(hand))
+            or "*(empty)*"
+        )
+        for s, hand in enumerate(board.h)
+    ]
+    sections = [
+        "\n".join([headline, blurb, *_status_block(state)]),
+        "**Final hands**\n" + "\n".join(revealed),
+    ]
+    rec = _recent_block(recent)
+    if rec:
+        sections.append("\n".join(rec))
+    return "\n\n".join(sections)
+
+
+def render_hint(state: HanabiState, advice: Advice) -> str:
+    move_txt = move_label(state, advice.move, reveal=False)
+    return f"## 💡 Tutor hint\n**Suggested move:** {move_txt}\n{advice.reason}"
+
+
+def render_odds(state: HanabiState, viewer: int) -> str:
+    board = state.board
+    remaining = state.remaining_copies()
+    stock = material(board.t, remaining)
+    infos = slot_analysis(state, viewer)
+    pool = shared_unseen_copies(remaining, board.h, viewer, viewer)
+    header = "Suit    1  2  3  4  5"
+    rows = [header]
+    for s in range(5):
+        cells: list[str] = []
+        for r in range(1, 6):
+            c = s * 5 + r - 1
+            star = "*" if stock.loss[c] > 0 else " "
+            cells.append(f"{remaining[c]}{star} ")
+        rows.append(f"{SUITS[s]:<7} " + "".join(cells).rstrip())
+    table = "```\n" + "\n".join(rows) + "\n```"
+    slot_lines: list[str] = []
+    for info in infos:
+        at_risk = [
+            f"{card_name(c)} (-{stock.loss[c]})"
+            for c in state.possible[viewer][info.slot]
+            if pool[c] > 0 and stock.loss[c] > 0
+        ]
+        risk_cards = ", ".join(at_risk[:5]) + ("…" if len(at_risk) > 5 else "")
+        extra = f" · At risk: {risk_cards}" if risk_cards else ""
+        pts_word = "pt" if info.risk.max_loss == 1 else "pts"
+        slot_lines.append(
+            f"- `#{info.slot + 1}` **{info.risk.label}** "
+            f"(play {_pct(info.play_odds)}, "
+            f"up to {info.risk.max_loss} {pts_word}){extra}"
+        )
+    clue_note = (
+        "\nClues are full (8/8) — you cannot discard this turn."
+        if board.k == MAX_CLUES
+        else ""
+    )
+    return (
+        f"## 📊 Discards & odds\n"
+        f"Reachable with remaining copies: **{stock.ceiling}/25**. "
+        f"`*` = last copy of a reachable rank.{clue_note}\n"
+        f"{table}\n"
+        f"**Your slot risks**\n" + "\n".join(slot_lines)
+    )
+
+
+def render_rules(rules: Rules, players: int, *, locked: bool) -> str:
+    def flag(on: bool) -> str:
+        return "✅ On" if on else "⬜ Off"
+
+    lines = [
+        "## ⚙️ Hanabi table agreements",
+        f"- **Core rule:** {flag(rules.use_signal)} — "
+        "*A colour clue to the next player means play the newest "
+        "(rightmost) card it touches.*",
+        f"- **Number play clues:** {flag(rules.number_play)} — "
+        "*A 2, 3, or 4 clue touching one card outside slot #1 asks "
+        "the next player to play it.*",
+        f"- **Colour play clues to anyone (3-5p):** "
+        f"{flag(rules.remember_colour)} — "
+        "*A colour clue to any teammate marks its newest match as "
+        "the next rank of that colour.*"
+        + (" *(needs 3+ players)*" if players < 3 else ""),
+    ]
+    if locked:
+        lines.append("-# Agreements are locked once the first move is played.")
+    else:
+        lines.append("-# Toggle agreements before the first move is played.")
+    return "\n".join(lines)
+
+
+def render_lobby(seats: Sequence[Seat], rules: Rules, host_name: str) -> str:
+    roster = "\n".join(
+        f"{i + 1}. **{seat.name}**" + (" 🤖" if seat.is_bot else "")
+        for i, seat in enumerate(seats)
+    )
+    return (
+        f"## 🎆 Hanabi table · Lobby\n"
+        f"Hosted by **{host_name}** ({len(seats)}/5 seated)\n\n"
+        f"{roster}\n\n"
+        f"{_rules_footer(rules, max(len(seats), 2))}\n"
+        f"Click **Join** to take a seat, add bots if you like, then click **Start**."
+    )
+
+
+def play_option_text(info: SlotInfo) -> tuple[str, str]:
+    badge = hidden_badge(info.known_suit, info.known_rank)
+    tag = " ★ Play now" if info.signalled else (" ✓ Ready" if info.ready else "")
+    label = f"Play #{info.slot + 1} · {badge}{tag}"
+    desc = f"{_pct(info.play_odds)} to score"
+    if info.signalled:
+        desc = f"Signalled by last clue · {desc}"
+    elif info.spent:
+        desc = "Already built (would miss!)"
+    elif info.blocked:
+        desc = "Blocked card (would miss!)"
+    return label[:100], desc[:100]
+
+
+def discard_option_text(info: SlotInfo) -> tuple[str, str]:
+    badge = hidden_badge(info.known_suit, info.known_rank)
+    tag = " ♻️ Safe" if info.blocked else ""
+    label = f"Discard #{info.slot + 1} · {badge}{tag}"
+    if info.blocked:
+        desc = "Already built or blocked · recover a clue"
+    elif info.risk.prob < 1e-12:
+        desc = "Copy-safe · 0 pts at risk"
+    else:
+        pts_word = "pt" if info.risk.max_loss == 1 else "pts"
+        desc = f"{info.risk.label} · up to {info.risk.max_loss} {pts_word} at risk"
+    return label[:100], desc[:100]
+
+
+def clue_option_text(state: HanabiState, preview: CluePreview) -> tuple[str, str]:
+    move: ClueMove = preview.move
+    kind, value, target = move
+    name = state.seats[target].name
+    attr = SUITS[value] if kind == "color" else str(value)
+    touches = _slots_text(preview.touched)
+    label = f"{name} · {attr} ({touches})"
+    hand = state.board.h[target]
+    if preview.remember_false:
+        desc = "⛔ Blocked: newest match is not the next rank"
+    elif preview.signal_slot >= 0:
+        card = hand[preview.signal_slot]
+        if preview.signal_playable:
+            desc = f"▶ Signals play #{preview.signal_slot + 1} ({card_badge(card)} ✓)"
+        else:
+            desc = (
+                f"⚠️ Signals play #{preview.signal_slot + 1} "
+                f"({card_badge(card)} — misses!)"
+            )
+    else:
+        parts: list[str] = []
+        if preview.saves_critical:
+            parts.append("★ Marks critical card")
+        if preview.learns:
+            parts.append(f"learns {_slots_text(preview.learns)}")
+        if preview.rules_out:
+            parts.append(f"rules out {_slots_text(preview.rules_out)}")
+        desc = " · ".join(parts) if parts else "Already known (no new clue marks)"
+    return label[:100], desc[:100]
+
+
+def hanabi_news(state: HanabiState) -> str:
+    pts = score(state.board)
+    humans = [s.name for s in state.seats if not s.is_bot]
+    who = ", ".join(humans) if humans else "The bots"
+    return f"{who} finished a {state.players}-player Hanabi game with {pts}/25."
