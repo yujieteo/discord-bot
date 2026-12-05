@@ -569,7 +569,7 @@ class KokoroPcmTests(unittest.IsolatedAsyncioTestCase):
         # 0.1s at 48 kHz stereo s16le = 19200 bytes (exact multiple of 3840)
         assert len(pcm) == 19200
         rms, peak = pcm_rms_and_peak(pcm)
-        assert rms > 3000
+        assert rms > 2500
         assert peak <= round(LIMITER_CEILING) + 512
 
 

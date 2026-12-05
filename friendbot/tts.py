@@ -18,8 +18,8 @@ from friendbot.speech import names_in, speech_text
 log = logging.getLogger(__name__)
 
 MAX_TTS_CHARS = 500
-MAX_CLAUSE_CHARS = 110
-MIN_CLAUSE_CHARS = 24
+MAX_CLAUSE_CHARS = 70
+MIN_CLAUSE_CHARS = 20
 MAX_QUEUE = 8
 IDLE_SECONDS = 900.0
 FRAME_BYTES = 3840
