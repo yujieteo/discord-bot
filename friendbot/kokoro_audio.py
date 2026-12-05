@@ -164,9 +164,9 @@ def level_mono_pcm(raw: bytes, rate: int) -> bytes:
 class StreamingPcmConverter:
     """Stateful mono->48 kHz stereo converter for low-latency audio streaming."""
 
-    def __init__(self, rate: int = 24000) -> None:
+    def __init__(self, rate: int = 24000, *, fixed_gain: float | None = None) -> None:
         self.rate = rate
-        self.gain: float | None = None
+        self.gain: float | None = fixed_gain
         self._ratecv_state: tuple[int, tuple[tuple[int, int], ...]] | None = None
 
     def convert_chunk(self, raw: bytes, rate: int | None = None) -> bytes:

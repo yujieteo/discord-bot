@@ -12,9 +12,16 @@ import discord
 from discord.ext import commands
 
 from friendbot import ui
-from friendbot.autotune import SING_STYLES, SingStyle, parse_sing_input
+from friendbot.autotune import (
+    DEFAULT_STYLE,
+    SING_STYLES,
+    STYLES_BY_KEY,
+    SingStyle,
+    parse_sing_input,
+)
 from friendbot.gemini_live import (
     GeminiConfigError,
+    GeminiQuotaError,
     StreamingPCMSource,
     gemini_voice_for,
 )
@@ -566,15 +573,35 @@ class TTS(commands.Cog):
             dave_ver, can_encrypt = dave_telemetry(vc)
             log.info(
                 "TTS super guild=%s voice=%s sing=%s ttfa_ms=%.1f duration_ms=%.1f "
-                "dave_ver=%d can_encrypt=%s",
+                "underruns=%d dave_ver=%d can_encrypt=%s",
                 guild.id,
                 gemini_voice_for(item.voice),
                 item.super_sing,
                 ttfa_ms,
                 (source.total_bytes / PCM_BYTES_PER_SEC) * 1000,
+                source.underruns,
                 dave_ver,
                 can_encrypt,
             )
+        except GeminiQuotaError:
+            log.warning(
+                "Gemini Live quota reached in guild %s; falling back to local Kokoro",
+                guild.id,
+            )
+            source.abort()
+            if not producer.done():
+                producer.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await producer
+            state.active_stream = None
+            fallback = Utterance(
+                item.text,
+                item.voice,
+                item.ctx,
+                item.enqueued_at,
+                sing_style=STYLES_BY_KEY[DEFAULT_STYLE] if item.super_sing else None,
+            )
+            await self._speak_utterance(guild, state, fallback)
         finally:
             source.abort()
             if not producer.done():
