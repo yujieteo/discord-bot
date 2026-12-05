@@ -12,7 +12,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from friendbot import kokoro_audio
+from friendbot import autotune, kokoro_audio
+from friendbot.autotune import SingStyle
 from friendbot.kokoro_audio import pitch_filters, pitch_options
 from friendbot.personas import Voice
 from friendbot.speech import Clip, Part
@@ -202,6 +203,32 @@ class Kokoro:
             voice.name,
             synth_ms,
             (time.perf_counter() - pcm_start) * 1000,
+            len(out),
+        )
+        return out
+
+    async def synthesize_sing_pcm(
+        self,
+        text: str,
+        voice: Voice,
+        style: SingStyle,
+        notes: Sequence[int] | None = None,
+    ) -> bytes:
+        await self.start()
+        started = time.perf_counter()
+        sing_speed = max(0.5, min(2.0, voice.speed * 0.88))
+        data = await self.request_wav(text, voice.name, sing_speed)
+        synth_ms = (time.perf_counter() - started) * 1000
+        wav = base64.b64decode(data["wav_base64"], validate=True)
+        dsp_start = time.perf_counter()
+        tuned = await asyncio.to_thread(autotune.autotune_wav, wav, style, notes)
+        out = await asyncio.to_thread(kokoro_audio.to_voice_pcm, tuned)
+        log.info(
+            "TTS sing voice=%s style=%s synth_ms=%.1f dsp_ms=%.1f bytes=%d",
+            voice.name,
+            style.key,
+            synth_ms,
+            (time.perf_counter() - dsp_start) * 1000,
             len(out),
         )
         return out

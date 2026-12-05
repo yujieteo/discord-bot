@@ -15,8 +15,16 @@ import discord
 from discord import gateway, voice_state
 from discord.ext import commands
 
+from friendbot.autotune import (
+    STYLES_BY_KEY,
+    SingStyle,
+    autotune_wav,
+    estimate_f0_track,
+    midi_to_hz,
+    parse_sing_input,
+)
 from friendbot.kokoro import Kokoro
-from friendbot.kokoro_audio import LIMITER_CEILING, to_voice_pcm
+from friendbot.kokoro_audio import LIMITER_CEILING, pcm, to_voice_pcm
 from friendbot.limits import GENERAL_VOICE, TEXACKERS, can_post
 from friendbot.personas import Voice
 from friendbot.tts import (
@@ -146,6 +154,7 @@ class FakeWorker:
         self.pcm = pcm
         self.fail_on = fail_on or set()
         self.calls: list[tuple[str, Voice]] = []
+        self.sing_calls: list[tuple[str, Voice, str, tuple[int, ...] | None]] = []
         self.started = False
 
     async def start(self) -> None:
@@ -156,6 +165,18 @@ class FakeWorker:
         if text in self.fail_on:
             msg = f"boom: {text}"
             raise RuntimeError(msg)
+        return self.pcm
+
+    async def synthesize_sing_pcm(
+        self,
+        text: str,
+        voice: Voice,
+        style: SingStyle,
+        notes: Any = None,
+    ) -> bytes:
+        self.sing_calls.append(
+            (text, voice, style.key, tuple(notes) if notes is not None else None)
+        )
         return self.pcm
 
 
@@ -552,6 +573,90 @@ class TTSCogTests(unittest.IsolatedAsyncioTestCase):
         assert vc.disconnected is True
         await cog.cog_unload()
 
+    async def test_sing_command_joins_synthesizes_with_style_and_reacts(self) -> None:
+        worker = FakeWorker()
+        cog = TTS(worker)
+        guild = self._guild()
+        vc_chan = make_voice_channel(guild, GENERAL_VOICE, "General")
+        ctx_help, sent_help = make_ctx(
+            guild, vc_chan, author_id=10, voice_channel=vc_chan
+        )
+        ctx_sing, _ = make_ctx(guild, vc_chan, author_id=10, voice_channel=vc_chan)
+
+        await cog.sing.callback(cog, ctx_help, text="")
+        await cog.sing.callback(cog, ctx_sing, text="tpain C4:hello G4:world")
+        await asyncio.sleep(0.05)
+
+        assert sent_help
+        assert worker.sing_calls == [
+            ("hello world", Voice("af_heart", 0, 1.0), "tpain", (60, 67))
+        ]
+        vc = guild.voice_client
+        assert isinstance(vc, FakeVoiceClient)
+        assert len(vc.played) == 1
+        ctx_sing.message.add_reaction.assert_awaited_once()
+        await cog.cog_unload()
+
+
+class AutotuneDspTests(unittest.TestCase):
+    def _harmonic_wav(self, freq: float, seconds: float = 0.5) -> bytes:
+        rate = 24000
+        n = int(rate * seconds)
+        samples = array.array(
+            "h",
+            (
+                round(
+                    12000 * math.sin(2 * math.pi * freq * i / rate)
+                    + 6000 * math.sin(2 * math.pi * 2 * freq * i / rate)
+                    + 3000 * math.sin(2 * math.pi * 3 * freq * i / rate)
+                )
+                for i in range(n)
+            ),
+        )
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(rate)
+            audio.writeframes(samples.tobytes())
+        return buf.getvalue()
+
+    def test_parse_sing_input_styles_and_explicit_notes(self) -> None:
+        style, lyrics, notes = parse_sing_input("hello world")
+        assert style.key == "pop" and lyrics == "hello world" and notes is None
+
+        style2, lyrics2, notes2 = parse_sing_input("tpain yeah baby")
+        assert style2.key == "tpain" and lyrics2 == "yeah baby" and notes2 is None
+
+        style3, lyrics3, notes3 = parse_sing_input("opera C4:hap D4:py G4:day")
+        assert style3.key == "opera"
+        assert lyrics3 == "hap py day"
+        assert notes3 == (60, 62, 67)
+
+    def test_autotune_locks_harmonic_voice_onto_target_pitch(self) -> None:
+        wav_in = self._harmonic_wav(180.0, seconds=0.5)
+        rate, raw_in = pcm(wav_in)
+        in_samples = [v / 32768.0 for v in array.array("h", raw_in)]
+        f0_in, _ = estimate_f0_track(in_samples, rate)
+        voiced_in = sorted(f for f in f0_in if f > 0.0)
+        assert abs(voiced_in[len(voiced_in) // 2] - 180.0) < 3.0
+
+        # Shift 180 Hz -> C4 (MIDI 60 = 261.63 Hz) in robot (zero-vibrato) mode
+        wav_out = autotune_wav(wav_in, STYLES_BY_KEY["robot"], explicit_midi=(60,))
+        out_rate, raw_out = pcm(wav_out)
+        assert out_rate == rate
+        assert len(raw_out) == len(raw_in)
+
+        out_samples = [v / 32768.0 for v in array.array("h", raw_out)]
+        f0_out, _ = estimate_f0_track(out_samples, out_rate)
+        voiced_out = sorted(f for f in f0_out if f > 0.0)
+        assert voiced_out, "autotuned output lost voicing"
+        median_out = voiced_out[len(voiced_out) // 2]
+        target_hz = midi_to_hz(60)
+        assert abs(median_out - target_hz) < 6.0, (
+            f"expected ~{target_hz:.1f} Hz (C4), got {median_out:.1f} Hz"
+        )
+
 
 class KokoroPcmTests(unittest.IsolatedAsyncioTestCase):
     async def test_synthesize_pcm_levels_and_resamples_without_ffmpeg(self) -> None:
@@ -564,12 +669,33 @@ class KokoroPcmTests(unittest.IsolatedAsyncioTestCase):
                 kokoro, "request_wav", AsyncMock(return_value={"wav_base64": wav_b64})
             ),
         ):
-            pcm = await kokoro.synthesize_pcm("hello", Voice("af_heart", 0, 1.0))
+            pcm_out = await kokoro.synthesize_pcm("hello", Voice("af_heart", 0, 1.0))
 
         # 0.1s at 48 kHz stereo s16le = 19200 bytes (exact multiple of 3840)
-        assert len(pcm) == 19200
-        rms, peak = pcm_rms_and_peak(pcm)
+        assert len(pcm_out) == 19200
+        rms, peak = pcm_rms_and_peak(pcm_out)
         assert rms > 2500
+        assert peak <= round(LIMITER_CEILING) + 512
+
+    async def test_synthesize_sing_pcm_autotunes_and_levels(self) -> None:
+        wav_b64 = base64.b64encode(make_sine_wav(2500, seconds=0.3, freq=180.0)).decode(
+            "ascii"
+        )
+
+        kokoro = Kokoro(command=["true"])
+        with (
+            patch.object(kokoro, "start", AsyncMock()),
+            patch.object(
+                kokoro, "request_wav", AsyncMock(return_value={"wav_base64": wav_b64})
+            ),
+        ):
+            pcm_out = await kokoro.synthesize_sing_pcm(
+                "la la la", Voice("af_heart", 0, 1.0), STYLES_BY_KEY["pop"]
+            )
+
+        assert len(pcm_out) == 57600
+        rms, peak = pcm_rms_and_peak(pcm_out)
+        assert rms > 2000
         assert peak <= round(LIMITER_CEILING) + 512
 
 

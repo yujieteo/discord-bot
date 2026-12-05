@@ -4,6 +4,7 @@ import io
 import logging
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol, override
 
@@ -11,6 +12,7 @@ import discord
 from discord.ext import commands
 
 from friendbot import ui
+from friendbot.autotune import SING_STYLES, SingStyle, parse_sing_input
 from friendbot.limits import can_post
 from friendbot.personas import Voice
 from friendbot.speech import names_in, speech_text
@@ -18,6 +20,7 @@ from friendbot.speech import names_in, speech_text
 log = logging.getLogger(__name__)
 
 MAX_TTS_CHARS = 500
+MAX_SING_CHARS = 240
 MAX_CLAUSE_CHARS = 70
 MIN_CLAUSE_CHARS = 20
 MAX_QUEUE = 8
@@ -25,6 +28,7 @@ IDLE_SECONDS = 900.0
 FRAME_BYTES = 3840
 PCM_BYTES_PER_SEC = 48000 * 4
 SPEAK_EMOJI = "🔊"
+SING_EMOJI = "🎵"
 SKIP_EMOJI = "⏭️"
 DEFAULT_PRESET = "heart"
 SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
@@ -117,6 +121,13 @@ KOKORO_VOICES: frozenset[str] = frozenset(
 class PcmWorker(Protocol):
     async def start(self) -> None: ...
     async def synthesize_pcm(self, text: str, voice: Voice) -> bytes: ...
+    async def synthesize_sing_pcm(
+        self,
+        text: str,
+        voice: Voice,
+        style: SingStyle,
+        notes: Sequence[int] | None = None,
+    ) -> bytes: ...
 
 
 @dataclass(frozen=True)
@@ -125,6 +136,8 @@ class Utterance:
     voice: Voice
     ctx: commands.Context[commands.Bot]
     enqueued_at: float
+    sing_style: SingStyle | None = None
+    sing_notes: tuple[int, ...] | None = None
 
 
 class GuildQueue:
@@ -209,6 +222,44 @@ def dave_telemetry(vc: discord.VoiceClient) -> tuple[int, bool]:
     version = int(getattr(conn, "dave_protocol_version", 0) or 0)
     can_encrypt = bool(getattr(conn, "can_encrypt", False))
     return version, can_encrypt
+
+
+def sing_help_card(current_voice: str) -> ui.Card:
+    lines = [
+        "🎵 **Singing mode (DSP pitch-contour autotune)**",
+        "Use `?sing <lyrics>`, `?sing <style> <lyrics>`, or explicit notes "
+        "like `?sing C4:hap D4:py E4:birth C4:day`.",
+        f"Your current voice: **{current_voice}**.",
+        "",
+        *(
+            f"- `{style.key}` — {style.label.split(' · ', 1)[1]}"
+            for style in SING_STYLES
+        ),
+    ]
+    actions = (
+        ui.Action(
+            "🎤 Sing Pop",
+            "sing pop",
+            (ui.Field("Lyrics", "capybara in the warm spring", long=True),),
+            main=True,
+        ),
+        ui.Action(
+            "🤖 T-Pain",
+            "sing tpain",
+            (ui.Field("Lyrics", "yeah I am singing in voice chat", long=True),),
+        ),
+        ui.Action(
+            "🎭 Opera",
+            "sing opera",
+            (ui.Field("Lyrics", "bring me another watermelon", long=True),),
+        ),
+        ui.Action(
+            "🎂 Birthday",
+            "sing birthday",
+            (ui.Field("Lyrics", "happy birthday to you", long=True),),
+        ),
+    )
+    return ui.Card(["\n".join(lines)], ui.CAPY, actions=actions)
 
 
 def voice_picker_card(body: str) -> ui.Card:
@@ -398,6 +449,32 @@ class TTS(commands.Cog):
         state: GuildQueue,
         item: Utterance,
     ) -> None:
+        if item.sing_style is not None:
+            state.skip_requested = False
+            pcm = await self.worker.synthesize_sing_pcm(
+                item.text, item.voice, item.sing_style, item.sing_notes
+            )
+            if state.skip_requested:
+                state.skip_requested = False
+                return
+            vc = guild_voice_client(guild)
+            if vc is None or not vc.is_connected():
+                return
+            ttfa_ms = (time.perf_counter() - item.enqueued_at) * 1000
+            await self._play_pcm(vc, pcm)
+            dave_ver, can_encrypt = dave_telemetry(vc)
+            log.info(
+                "TTS sang guild=%s voice=%s style=%s ttfa_ms=%.1f duration_ms=%.1f "
+                "dave_ver=%d can_encrypt=%s",
+                guild.id,
+                item.voice.name,
+                item.sing_style.key,
+                ttfa_ms,
+                (len(pcm) / PCM_BYTES_PER_SEC) * 1000,
+                dave_ver,
+                can_encrypt,
+            )
+            return
         clauses = split_clauses(item.text)
         if not clauses:
             return
@@ -596,6 +673,82 @@ class TTS(commands.Cog):
         self._ensure_worker(guild)
         with contextlib.suppress(discord.HTTPException):
             await ctx.message.add_reaction(SPEAK_EMOJI)
+
+    @commands.command(
+        aliases=("autotune",),
+        help=(
+            "Sing lyrics in voice using DSP pitch-contour autotune: "
+            "?sing <lyrics>, ?sing tpain <lyrics>, or ?sing C4:do D4:re E4:mi. "
+            "Run ?sing alone to see all styles."
+        ),
+    )
+    @commands.guild_only()
+    async def sing(
+        self, ctx: commands.Context[commands.Bot], *, text: str = ""
+    ) -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
+        if not text.strip():
+            label, _ = self.voice_for(guild.id, ctx.author.id)
+            await ui.show(ctx, sing_help_card(label))
+            return
+        style, raw_lyrics, explicit_notes = parse_sing_input(text)
+        spoken = speech_text(raw_lyrics, names_in(ctx, raw_lyrics))
+        if not spoken:
+            await ui.show(ctx, ui.card("Give me some lyrics to sing.", ui.CAPY))
+            return
+        if len(spoken) > MAX_SING_CHARS:
+            await ui.show(
+                ctx,
+                ui.card(
+                    f"Keep sung lyrics under {MAX_SING_CHARS} characters.",
+                    ui.CAPY,
+                ),
+            )
+            return
+        channel = target_channel(ctx)
+        if channel is None:
+            await ui.show(
+                ctx,
+                ui.card(
+                    "Join a voice channel first, or use `?sing` in its text chat.",
+                    ui.CAPY,
+                ),
+            )
+            return
+        existing = self.queues.get(guild.id)
+        if existing is not None and existing.items.full():
+            await ui.show(
+                ctx,
+                ui.card("TTS queue is full. Wait a moment and try again.", ui.CAPY),
+            )
+            return
+        vc = await self._ensure_connected(ctx, channel)
+        if vc is None:
+            return
+        state = self._queue(guild.id)
+        _, voice = self.voice_for(guild.id, ctx.author.id)
+        try:
+            state.items.put_nowait(
+                Utterance(
+                    spoken,
+                    voice,
+                    ctx,
+                    time.perf_counter(),
+                    sing_style=style,
+                    sing_notes=explicit_notes,
+                )
+            )
+        except asyncio.QueueFull:
+            await ui.show(
+                ctx,
+                ui.card("TTS queue is full. Wait a moment and try again.", ui.CAPY),
+            )
+            return
+        self._ensure_worker(guild)
+        with contextlib.suppress(discord.HTTPException):
+            await ctx.message.add_reaction(SING_EMOJI)
 
     @commands.command(
         aliases=("shush",),
