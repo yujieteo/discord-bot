@@ -19,6 +19,7 @@ from friendbot.capy import Capy
 from friendbot.court import Court
 from friendbot.execute import Execute
 from friendbot.fortune import Fortune
+from friendbot.gemini_api import GeminiApi
 from friendbot.gemini_live import GeminiLive
 from friendbot.hanabi import Hanabi
 from friendbot.help import Help
@@ -83,19 +84,31 @@ class FriendBot(commands.Bot):
         rng = secrets.SystemRandom()
         await self.add_cog(Awards(self.store))
         kokoro = Kokoro()
-        ask = Ask(speech=Speech(kokoro), store=self.store, rng=rng)
+        gemini_api = GeminiApi()
+        gemini_live = GeminiLive()
+        ask = Ask(
+            speech=Speech(kokoro),
+            store=self.store,
+            rng=rng,
+            gemini=gemini_api,
+            gemini_live=gemini_live,
+        )
         await self.add_cog(ask)
-        await self.add_cog(TTS(kokoro, gemini=GeminiLive()))
-        draw = Draw(rng=rng)
+        tts = TTS(kokoro, gemini=gemini_live)
+        await self.add_cog(tts)
+        draw = Draw(rng=rng, gemini=gemini_api)
         await self.add_cog(draw)
         ask.drawing = draw.skill
+        ask.super_drawing = draw.super_skill
         draw.turn = ask.plan
         draw.record = ask.remember
         await self.add_cog(Aura(self.store, rng, ask))
         await self.add_cog(Profiles(self.store))
-        await self.add_cog(Court(self.store, rng, ask))
+        court = Court(self.store, rng, ask)
+        await self.add_cog(court)
         await self.add_cog(Quips(self.store, rng, ask))
-        await self.add_cog(Review(rng, ask))
+        review = Review(rng, ask)
+        await self.add_cog(review)
         await self.add_cog(Execute(rng))
         await self.add_cog(Party(self.store, rng, ask))
         await self.add_cog(Fortune(rng, ask))
@@ -107,7 +120,14 @@ class FriendBot(commands.Bot):
         ask.status = capy.status_for
         ask.dream = capy.reply_ask_dream
         capy.pictures = draw.quiet
+        capy.super_pictures = draw.super_quiet
         await self.add_cog(capy)
+        tts.super_ask = ask.super_ask
+        tts.super_review = review.super_review
+        tts.super_court = court.super_court
+        tts.super_draw = draw.super_draw
+        tts.super_givecapy = capy.super_givecapy
+        tts.super_remix = capy.super_remix
         await self.add_cog(About(self, capy.summary_for))
         if not self.maintenance_loop.is_running():
             self.maintenance_loop.start()

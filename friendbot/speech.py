@@ -7,7 +7,7 @@ import math
 import re
 import time
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -181,6 +181,8 @@ class Speech:
         text: str,
         message: discord.Message,
         voice: Voice | None = None,
+        *,
+        custom_synth: Callable[[], Awaitable[Clip]] | None = None,
     ) -> None:
         if message.id in self.seen or not can_post(ctx.channel):
             return
@@ -195,7 +197,14 @@ class Speech:
             await self.notice(ctx, messages.SPEECH_PERMISSION)
             return
         task = asyncio.create_task(
-            self.post(ctx, spoken, message.id, time.perf_counter(), voice)
+            self.post(
+                ctx,
+                spoken,
+                message.id,
+                time.perf_counter(),
+                voice,
+                custom_synth=custom_synth,
+            )
         )
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
@@ -215,6 +224,8 @@ class Speech:
         nonce: int,
         queued: float,
         voice: Voice | None = None,
+        *,
+        custom_synth: Callable[[], Awaitable[Clip]] | None = None,
     ) -> None:
         async with self.lock:
             log.info("Speech queue_secs=%.3f", time.perf_counter() - queued)
@@ -222,7 +233,17 @@ class Speech:
                 if not permitted(ctx):
                     await self.notice(ctx, messages.SPEECH_PERMISSION)
                     return
-                clip = await self.worker.synthesize(text, voice)
+                clip: Clip | None = None
+                if custom_synth is not None:
+                    try:
+                        clip = await custom_synth()
+                    except Exception:
+                        log.warning(
+                            "Super voice-note synthesis failed; falling back to Kokoro",
+                            exc_info=True,
+                        )
+                if clip is None:
+                    clip = await self.worker.synthesize(text, voice)
                 if permitted(ctx):
                     started = time.perf_counter()
                     await upload(ctx, clip, nonce)

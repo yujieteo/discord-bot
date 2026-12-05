@@ -4,7 +4,7 @@ import io
 import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol, override
 
@@ -45,6 +45,26 @@ SUPER_EMOJI = "✨"
 SKIP_EMOJI = "⏭️"
 SUPER_SPEAK_PREFIX = re.compile(r"^\??(?:tts|say|speak)\b\s*", re.IGNORECASE)
 SUPER_SING_PREFIX = re.compile(r"^\??(?:sing|autotune)\b\s*", re.IGNORECASE)
+SUPER_COMMAND_PATTERN = re.compile(r"^\??([a-zA-Z]+)(?:\s+(.*))?$", re.DOTALL)
+SUPER_SUBCOMMANDS: dict[str, str] = {
+    "ask": "ask",
+    "review": "review",
+    "court": "court",
+    "draw": "draw",
+    "paint": "draw",
+    "sketch": "draw",
+    "givecapy": "givecapy",
+    "give": "givecapy",
+    "remix": "remix",
+    "translate": "translate",
+    "trans": "translate",
+    "tr": "translate",
+    "sing": "sing",
+    "autotune": "sing",
+    "tts": "tts",
+    "say": "tts",
+    "speak": "tts",
+}
 DEFAULT_PRESET = "heart"
 SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 CLAUSE_SPLIT = re.compile(r"(?<=[;:,])\s+")
@@ -154,6 +174,7 @@ class SuperWorker(Protocol):
         voice: Voice,
         *,
         sing: bool = False,
+        translate_to: str = "",
     ) -> float: ...
     async def close(self) -> None: ...
 
@@ -168,6 +189,7 @@ class Utterance:
     sing_notes: tuple[int, ...] | None = None
     use_super: bool = False
     super_sing: bool = False
+    translate_to: str = ""
 
 
 class GuildQueue:
@@ -266,30 +288,72 @@ def parse_super_input(raw: str) -> tuple[bool, str]:
     return False, stripped
 
 
+def parse_super_command(raw: str) -> tuple[str, str]:
+    stripped = raw.strip()
+    if not stripped:
+        return "help", ""
+    match = SUPER_COMMAND_PATTERN.match(stripped)
+    if match is not None:
+        token = match.group(1).casefold()
+        mapped = SUPER_SUBCOMMANDS.get(token)
+        if mapped is not None:
+            return mapped, (match.group(2) or "").strip()
+    return "tts", stripped
+
+
+def parse_translate_input(raw: str) -> tuple[str, str]:
+    parts = raw.strip().split(None, 1)
+    if not parts:
+        return "", ""
+    if len(parts) == 1:
+        return parts[0], ""
+    return parts[0], parts[1].strip()
+
+
 def super_help_card(current_voice: str, gemini_voice: str, *, ready: bool) -> ui.Card:
     status = (
-        f"Ready (Gemini Live voice: **{gemini_voice}**, "
-        f"mapped from **{current_voice}**)."
+        f"Ready (Gemini Free tier · voice: **{gemini_voice}**, "
+        f"mapped from **{current_voice}**, auto-falls back to local models)."
         if ready
-        else "Super voice is not configured on this bot yet."
+        else "Super mode is not configured on this bot yet."
     )
     body = "\n".join(
         [
-            "✨ **Super Voice (Gemini 4 Live expressive acting & singing)**",
-            "Wrap any voice command or line with `?super`:",
-            "- `?super ?tts (whispering) did you hear that?`",
-            "- `?super (dramatic movie trailer) In a world with no mic...`",
-            "- `?super ?sing (opera) happy birthday to you`",
+            "✨ **Super Mode (Gemini Free tier + local fallback)**",
+            "Prefix any of these commands with `?super`:",
+            "- `?super ?ask <question>` — smarter reply + image vision + voice note",
+            "- `?super ?review` — reply to a message or screenshot/meme to grade it",
+            "- `?super ?court @friend <claim>` — Gemini-judged comedy court",
+            "- `?super ?draw <prompt>` — Gemini art-directed HQ drawing",
+            "- `?super ?givecapy <gift>` — Gemini gift judge + art-directed HQ drawing",
+            "- `?super ?translate <lang> <text>` — live translated speech in voice",
+            "- `?super ?tts (mood) <line>` / `?super ?sing (style) <lyrics>` — "
+            "Gemini 4 Live acting & singing",
             "",
             status,
         ]
     )
     actions = (
         ui.Action(
+            "💬 Super Ask",
+            "super ?ask",
+            (ui.Field("Question", "Pip, explain quantum tunneling", long=True),),
+            main=True,
+        ),
+        ui.Action(
+            "🎨 Super Draw",
+            "super ?draw",
+            (ui.Field("Prompt", "capybara astronaut on Saturn", long=True),),
+        ),
+        ui.Action(
+            "🌐 Translate",
+            "super ?translate",
+            (ui.Field("Language + text", "japanese hello everyone!", long=True),),
+        ),
+        ui.Action(
             "🎭 Super Act",
             "super ?tts",
             (ui.Field("Line + mood cue", "(excited) we actually won!", long=True),),
-            main=True,
         ),
         ui.Action(
             "🎤 Super Sing",
@@ -375,6 +439,24 @@ class TTS(commands.Cog):
         self.queues: dict[int, GuildQueue] = {}
         self.locks: dict[int, asyncio.Lock] = {}
         self._warmup: asyncio.Task[None] | None = None
+        self.super_ask: (
+            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
+        ) = None
+        self.super_review: (
+            Callable[[commands.Context[commands.Bot]], Awaitable[None]] | None
+        ) = None
+        self.super_court: (
+            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
+        ) = None
+        self.super_draw: (
+            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
+        ) = None
+        self.super_givecapy: (
+            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
+        ) = None
+        self.super_remix: (
+            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
+        ) = None
 
     def _warm_worker(self) -> None:
         if self._warmup is not None and not self._warmup.done():
@@ -541,9 +623,22 @@ class TTS(commands.Cog):
         loop = asyncio.get_running_loop()
         source = StreamingPCMSource(loop)
         state.active_stream = source
-        producer = asyncio.create_task(
-            self.gemini.stream_into(source, item.text, item.voice, sing=item.super_sing)
-        )
+        if item.translate_to:
+            producer = asyncio.create_task(
+                self.gemini.stream_into(
+                    source,
+                    item.text,
+                    item.voice,
+                    sing=False,
+                    translate_to=item.translate_to,
+                )
+            )
+        else:
+            producer = asyncio.create_task(
+                self.gemini.stream_into(
+                    source, item.text, item.voice, sing=item.super_sing
+                )
+            )
         try:
             await source.ready.wait()
             if state.skip_requested:
@@ -931,9 +1026,10 @@ class TTS(commands.Cog):
     @commands.command(
         name="super",
         help=(
-            "Use Gemini 4 Live for expressive acting or singing in voice: "
-            "?super ?tts (whispering) hello, ?super (excited) we won!, "
-            "or ?super ?sing (opera) happy birthday to you."
+            "Upgrade capyslop commands with Gemini Free tier (auto-falls back to local "
+            "models): ?super ?ask, ?super ?review, ?super ?court, ?super ?draw, "
+            "?super ?givecapy, ?super ?translate <lang> <text>, ?super ?tts, "
+            "?super ?sing."
         ),
     )
     @commands.guild_only()
@@ -950,15 +1046,47 @@ class TTS(commands.Cog):
                     ctx,
                     ui.card(
                         "`?super` is only enabled on private home servers. "
-                        "Use `?tts` or `?sing` here instead.",
+                        "Use the normal local commands here instead.",
                         ui.CAPY,
                     ),
                 )
                 return
+        mode, body = parse_super_command(text)
+        if mode == "ask" and self.super_ask is not None:
+            await self.super_ask(ctx, body)
+            return
+        if mode == "review" and self.super_review is not None:
+            await self.super_review(ctx)
+            return
+        if mode == "court" and self.super_court is not None:
+            await self.super_court(ctx, body)
+            return
+        if mode == "draw" and self.super_draw is not None:
+            await self.super_draw(ctx, body)
+            return
+        if mode == "givecapy" and self.super_givecapy is not None:
+            await self.super_givecapy(ctx, body)
+            return
+        if mode == "remix" and self.super_remix is not None:
+            await self.super_remix(ctx, body)
+            return
         label, voice = self.voice_for(guild.id, ctx.author.id)
         ready = self.gemini is not None and self.gemini.available()
-        is_sing, body = parse_super_input(text)
-        if not body:
+        translate_to = ""
+        is_sing = mode == "sing"
+        if mode == "translate":
+            translate_to, body = parse_translate_input(body)
+            if not translate_to or not body:
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        "Use `?super ?translate <language> <text>`, "
+                        "for example `?super ?translate japanese hello everyone!`.",
+                        ui.CAPY,
+                    ),
+                )
+                return
+        if mode == "help" or not body:
             await ui.show(
                 ctx,
                 super_help_card(label, gemini_voice_for(voice), ready=ready),
@@ -1011,6 +1139,7 @@ class TTS(commands.Cog):
                     time.perf_counter(),
                     use_super=True,
                     super_sing=is_sing,
+                    translate_to=translate_to,
                 )
             )
         except asyncio.QueueFull:

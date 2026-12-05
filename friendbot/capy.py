@@ -56,9 +56,24 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
         self.pictures: (
             Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
         ) = None
+        self.super_pictures: (
+            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
+        ) = None
 
-    async def judge(self, gift: str, wish: str) -> GiftJudgement:
+    async def judge(
+        self, gift: str, wish: str, *, use_super: bool = False
+    ) -> GiftJudgement:
         chat = build_gift_messages(gift, wish)
+        if use_super:
+            for _ in range(2):
+                reply = await self.ask.request_gemini(chat, GIFT_TOKENS)
+                if reply is None:
+                    break
+                parsed = parse_gift(reply)
+                if parsed:
+                    return GiftJudgement(
+                        parsed.score, parsed.food, parsed.wish, chill(parsed.reaction)
+                    )
         async with self.ask.lock:
             for _ in range(2):
                 try:
@@ -136,9 +151,25 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
     ) -> None:
         await self.give_gift(ctx, gift)
 
+    async def super_givecapy(
+        self, ctx: commands.Context[commands.Bot], gift: str = ""
+    ) -> None:
+        await self.give_gift(ctx, gift, use_super=True)
+
     @commands.command(help="Give a gift inspired by a museum scene.")
     @commands.guild_only()
     async def remix(
         self, ctx: commands.Context[commands.Bot], scene_id: int, *, gift: str = ""
     ) -> None:
         await self.give_remix(ctx, scene_id, gift=gift)
+
+    async def super_remix(
+        self, ctx: commands.Context[commands.Bot], raw: str = ""
+    ) -> None:
+        parts = raw.strip().split(None, 1)
+        if not parts or not parts[0].isdigit():
+            await self.give_gift(ctx, raw, use_super=True)
+            return
+        scene_id = int(parts[0])
+        gift = parts[1] if len(parts) > 1 else ""
+        await self.give_remix(ctx, scene_id, gift=gift, use_super=True)

@@ -161,20 +161,46 @@ class Court(commands.Cog):
         self.cases: dict[tuple[int, int], Case] = {}
 
     async def judge(
-        self, claim: str, defence: str, votes: tuple[int, int] = (0, 0)
+        self,
+        claim: str,
+        defence: str,
+        votes: tuple[int, int] = (0, 0),
+        *,
+        use_super: bool = False,
     ) -> Judgement | None:
+        judgement, _ = await self._judge_with_mode(
+            claim, defence, votes, use_super=use_super
+        )
+        return judgement
+
+    async def _judge_with_mode(
+        self,
+        claim: str,
+        defence: str,
+        votes: tuple[int, int] = (0, 0),
+        *,
+        use_super: bool = False,
+    ) -> tuple[Judgement | None, bool]:
         chat = build_judge_messages(claim, defence, votes)
+        if use_super:
+            for _ in range(2):
+                reply = await self.ask.request_gemini(chat, JUDGE_TOKENS)
+                if reply is None:
+                    break
+                parsed = parse_judgement(reply)
+                if parsed:
+                    return Judgement(parsed.verdict, chill(parsed.explanation)), True
         async with self.ask.lock:
             for _ in range(2):
                 try:
                     reply = await self.ask.request(chat, JUDGE_TOKENS)
                 except LlmError:
                     log.exception("Judge request failed")
-                    return None
+                    return None, False
                 parsed = parse_judgement(reply)
                 if parsed:
-                    return Judgement(parsed.verdict, chill(parsed.explanation))
-        return fallback_judgement()
+                    return Judgement(parsed.verdict, chill(parsed.explanation)), False
+        return fallback_judgement(), False
 
     @commands.command(help="Open a free comedy court case against a friend.")
     @commands.guild_only()
@@ -184,6 +210,32 @@ class Court(commands.Cog):
         defendant: discord.Member,
         *,
         claim: str = "",
+    ) -> None:
+        await self.run_court(ctx, defendant, claim, use_super=False)
+
+    async def super_court(
+        self, ctx: commands.Context[commands.Bot], raw: str = ""
+    ) -> None:
+        parts = raw.strip().split(None, 1)
+        if not parts:
+            await ctx.send(view=ui.card(messages.BAD_ARGUMENT, ui.COURT))
+            return
+        token = parts[0]
+        claim = parts[1] if len(parts) > 1 else ""
+        try:
+            defendant = await commands.MemberConverter().convert(ctx, token)
+        except commands.BadArgument:
+            await ctx.send(view=ui.card(messages.BAD_ARGUMENT, ui.COURT))
+            return
+        await self.run_court(ctx, defendant, claim, use_super=True)
+
+    async def run_court(
+        self,
+        ctx: commands.Context[commands.Bot],
+        defendant: discord.Member,
+        claim: str = "",
+        *,
+        use_super: bool = False,
     ) -> None:
         claim = claim.strip()
         if defendant.bot or defendant.id == ctx.author.id:
@@ -204,7 +256,10 @@ class Court(commands.Cog):
         case = Case(ctx.channel, future, ctx.author.id)
         self.cases[key] = case
         try:
-            await self.resolve_case(ctx, defendant, claim, case)
+            if use_super:
+                await self.resolve_case(ctx, defendant, claim, case, use_super=True)
+            else:
+                await self.resolve_case(ctx, defendant, claim, case)
         finally:
             self.cases.pop(key, None)
 
@@ -214,15 +269,25 @@ class Court(commands.Cog):
         defendant: discord.Member,
         claim: str,
         case: Case,
+        *,
+        use_super: bool = False,
     ) -> None:
         defence = await self.hear(ctx, defendant, claim, case)
         case.closed = True
         async with ctx.typing():
-            judgement = await self.judge(claim, defence, case.tally())
+            if use_super:
+                judgement, used_super = await self._judge_with_mode(
+                    claim, defence, case.tally(), use_super=True
+                )
+            else:
+                judgement = await self.judge(claim, defence, case.tally())
+                used_super = False
         if judgement is None:
             await ctx.send(view=ui.card(messages.ASLEEP_JUDGE, ui.COURT))
             return
         ruling = self.announce(defendant, judgement, case.tally())
+        if used_super:
+            ruling = f"-# ✨ super court\n{ruling}"
         await ctx.send(view=ui.card(ruling, ui.COURT))
         news = verdict_news(defendant.display_name, judgement.verdict, claim)
         self.store.add_news(defendant.guild.id, int(time.time()), news)

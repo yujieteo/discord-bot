@@ -1,4 +1,6 @@
 import asyncio
+import logging
+from collections.abc import Sequence
 from typing import override
 
 import aiohttp
@@ -9,14 +11,32 @@ from friendbot.ask_text import (
     TIMEOUT_SECONDS,
     request_reply,
 )
+from friendbot.gemini_api import GeminiApi, ImageInput
+from friendbot.gemini_live import (
+    GeminiConfigError,
+    GeminiLive,
+    GeminiLiveError,
+    GeminiQuotaError,
+)
 from friendbot.speech import Speech
+
+log = logging.getLogger(__name__)
 
 
 class AskClient(commands.Cog):
-    def __init__(self, url: str, speech: Speech | None) -> None:
+    def __init__(
+        self,
+        url: str,
+        speech: Speech | None,
+        *,
+        gemini: GeminiApi | None = None,
+        gemini_live: GeminiLive | None = None,
+    ) -> None:
         super().__init__()
         self.url = url
         self.speech = speech
+        self.gemini = gemini
+        self.gemini_live = gemini_live
         self.lock = asyncio.Lock()
         self.session: aiohttp.ClientSession | None = None
 
@@ -24,6 +44,8 @@ class AskClient(commands.Cog):
     async def cog_unload(self) -> None:
         if self.speech is not None:
             await self.speech.close()
+        if self.gemini is not None:
+            await self.gemini.close()
         if self.session:
             await self.session.close()
 
@@ -42,3 +64,29 @@ class AskClient(commands.Cog):
         return await request_reply(
             self.client(), self.url, chat, max_tokens, temperature
         )
+
+    async def request_gemini(
+        self,
+        chat: list[dict[str, str]],
+        max_tokens: int = MAX_TOKENS,
+        temperature: float | None = None,
+        *,
+        images: Sequence[ImageInput] = (),
+        search: bool = False,
+    ) -> str | None:
+        if self.gemini is None or not self.gemini.available():
+            return None
+        try:
+            return await self.gemini.generate_text(
+                chat,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                images=images,
+                search=search,
+            )
+        except (GeminiConfigError, GeminiQuotaError, GeminiLiveError):
+            log.warning(
+                "Gemini text request failed; falling back to local LLM",
+                exc_info=True,
+            )
+            return None

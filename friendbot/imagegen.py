@@ -14,6 +14,12 @@ from discord.ext import commands
 
 from friendbot import image_prompts, image_worker, messages, ui
 from friendbot.ask_text import WAIT_EMOJI
+from friendbot.gemini_api import GeminiApi
+from friendbot.gemini_live import (
+    GeminiConfigError,
+    GeminiLiveError,
+    GeminiQuotaError,
+)
 from friendbot.personas import (
     DEFAULT_PERSONA,
     drawing_text,
@@ -55,11 +61,16 @@ class StableDiffusion(image_worker.ImageWorker):
 
 class Draw(commands.Cog):
     def __init__(
-        self, painter: Painter | None = None, rng: random.Random | None = None
+        self,
+        painter: Painter | None = None,
+        rng: random.Random | None = None,
+        *,
+        gemini: GeminiApi | None = None,
     ) -> None:
         super().__init__()
         self.painter: Painter = painter or StableDiffusion()
         self.rng = rng or secrets.SystemRandom()
+        self.gemini = gemini
         self.lock = asyncio.Lock()
         self.queued = 0
         self.turn: (
@@ -88,6 +99,50 @@ class Draw(commands.Cog):
         finally:
             self.queued -= 1
 
+    async def picture_super(
+        self, text: str, persona: str | None = None
+    ) -> tuple[bytes, bool]:
+        base_prompt = request_for(text, persona)
+        if self.gemini is None or not self.gemini.available():
+            return await self.picture(text, persona), False
+        if self.gemini.image_model:
+            try:
+                return await self.gemini.generate_image(base_prompt), True
+            except (GeminiConfigError, GeminiQuotaError, GeminiLiveError):
+                log.warning(
+                    "Gemini image generation failed; falling back to local SD",
+                    exc_info=True,
+                )
+        chosen = None if persona is None else persona_of(persona)
+        style = image_prompts.STYLE if chosen is None else chosen.drawing
+        appearance = "" if chosen is None else chosen.appearance
+        prompt = base_prompt
+        enhanced_ok = False
+        try:
+            enhanced = await self.gemini.enhance_draw_prompt(
+                text, style, appearance=appearance
+            )
+            if enhanced and not blocked(enhanced):
+                prompt = enhanced
+                enhanced_ok = True
+        except (GeminiConfigError, GeminiQuotaError, GeminiLiveError):
+            log.warning(
+                "Gemini draw prompt enhancement failed; using local prompt",
+                exc_info=True,
+            )
+        if self.queued >= MAX_QUEUE:
+            raise BusyError
+        self.queued += 1
+        try:
+            async with self.lock:
+                if enhanced_ok and isinstance(self.painter, image_worker.ImageWorker):
+                    data = await self.painter.paint_super(prompt)
+                else:
+                    data = await self.painter.paint(prompt)
+                return data, enhanced_ok
+        finally:
+            self.queued -= 1
+
     async def notice(
         self, ctx: commands.Context[commands.Bot], text: str, persona: str | None
     ) -> discord.Message:
@@ -103,6 +158,7 @@ class Draw(commands.Cog):
         *,
         loud: bool,
         persona: str | None = None,
+        use_super: bool = False,
     ) -> discord.Message | None:
         if blocked(text):
             return (
@@ -114,9 +170,13 @@ class Draw(commands.Cog):
         if waiting:
             with contextlib.suppress(discord.HTTPException):
                 await ctx.message.add_reaction(WAIT_EMOJI)
+        used_super = False
         try:
             async with ctx.typing():
-                data = await self.picture(text, persona)
+                if use_super:
+                    data, used_super = await self.picture_super(text, persona)
+                else:
+                    data = await self.picture(text, persona)
         except BusyError:
             return await self.notice(ctx, messages.DRAW_BUSY, persona) if loud else None
         except ImageError:
@@ -126,15 +186,23 @@ class Draw(commands.Cog):
             if waiting:
                 with contextlib.suppress(discord.HTTPException):
                     await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
-        return await self.send_picture(ctx, data, persona)
+        return await self.send_picture(ctx, data, persona, used_super=used_super)
 
     async def send_picture(
-        self, ctx: commands.Context[commands.Bot], data: bytes, persona: str | None
+        self,
+        ctx: commands.Context[commands.Bot],
+        data: bytes,
+        persona: str | None,
+        *,
+        used_super: bool = False,
     ) -> discord.Message | None:
         try:
-            label = (
-                "" if persona is None else f"-# {persona_of(persona).label} · drawing"
-            )
+            if persona is None:
+                label = "-# ✨ super drawing" if used_super else ""
+            elif used_super:
+                label = f"-# ✨ {persona_of(persona).label} · drawing"
+            else:
+                label = f"-# {persona_of(persona).label} · drawing"
             return await ctx.reply(
                 view=ui.card(label, ui.CAPY, image=FILENAME),
                 file=discord.File(io.BytesIO(data), filename=FILENAME),
@@ -152,9 +220,31 @@ class Draw(commands.Cog):
     ) -> discord.Message | None:
         return await self.post(ctx, text, loud=True, persona=persona)
 
+    async def super_skill(
+        self,
+        ctx: commands.Context[commands.Bot],
+        text: str,
+        persona: str | None = None,
+    ) -> discord.Message | None:
+        return await self.post(ctx, text, loud=True, persona=persona, use_super=True)
+
     @commands.command(help="Ask a named capybara to draw in their own style.")
     async def draw(
         self, ctx: commands.Context[commands.Bot], *, text: str = ""
+    ) -> None:
+        await self.run_draw(ctx, text=text, use_super=False)
+
+    async def super_draw(
+        self, ctx: commands.Context[commands.Bot], text: str = ""
+    ) -> None:
+        await self.run_draw(ctx, text=text, use_super=True)
+
+    async def run_draw(
+        self,
+        ctx: commands.Context[commands.Bot],
+        *,
+        text: str = "",
+        use_super: bool = False,
     ) -> None:
         if not text.strip():
             await ui.show(ctx, ui.card(messages.DRAW_USAGE, ui.CAPY))
@@ -170,7 +260,9 @@ class Draw(commands.Cog):
         if not subject.strip():
             await ui.show(ctx, ui.card(messages.DRAW_USAGE, ui.CAPY))
             return
-        sent = await self.post(ctx, subject, loud=True, persona=persona)
+        sent = await self.post(
+            ctx, subject, loud=True, persona=persona, use_super=use_super
+        )
         if sent is not None and turn is not None and self.record is not None:
             self.record(ctx, sent, replace(turn, persona=persona, hook=False))
 
@@ -181,3 +273,11 @@ class Draw(commands.Cog):
         persona: str | None = None,
     ) -> None:
         await self.post(ctx, text, loud=False, persona=persona)
+
+    async def super_quiet(
+        self,
+        ctx: commands.Context[commands.Bot],
+        text: str,
+        persona: str | None = None,
+    ) -> None:
+        await self.post(ctx, text, loud=False, persona=persona, use_super=True)

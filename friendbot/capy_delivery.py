@@ -17,6 +17,7 @@ class GiftRequest:
     wish: str
     name: str
     source: Scene | None
+    use_super: bool = False
 
 
 async def valid_gift(ctx: commands.Context[commands.Bot], gift: str) -> bool:
@@ -38,7 +39,7 @@ async def judge_gift(
 ) -> GiftResult:
     gift, wish, name = request.text, request.wish, request.name
     guild = guild_id(ctx)
-    judgement = await capy.judge(gift, wish)
+    judgement = await capy.judge(gift, wish, use_super=request.use_super)
     new_wish = (
         await capy.voice.next_wish(
             wish,

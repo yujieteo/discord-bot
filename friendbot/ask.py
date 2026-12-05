@@ -3,6 +3,7 @@ import logging
 import random
 import secrets
 import time
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -21,6 +22,8 @@ from friendbot.engagement import (
     plan_turn,
     prompt_wording,
 )
+from friendbot.gemini_api import GeminiApi, ImageInput, extract_images
+from friendbot.gemini_live import GeminiLive
 from friendbot.imagegen import SKILL
 from friendbot.messages import ASLEEP_REPLY, EMPTY_REPLY
 from friendbot.personas import (
@@ -32,7 +35,7 @@ from friendbot.personas import (
     pick_persona,
     requested_persona,
 )
-from friendbot.speech import Speech
+from friendbot.speech import Clip, Speech, names_in, speech_parts
 from friendbot.storage import Store
 
 if TYPE_CHECKING:
@@ -67,8 +70,16 @@ class Ask(AskClient):
         speech: Speech | None = None,
         store: Store | None = None,
         rng: random.Random | None = None,
+        *,
+        gemini: GeminiApi | None = None,
+        gemini_live: GeminiLive | None = None,
     ) -> None:
-        super().__init__(url or llm_url(), speech)
+        super().__init__(
+            url or llm_url(),
+            speech,
+            gemini=gemini,
+            gemini_live=gemini_live,
+        )
         self.store = store
         self.rng = rng or secrets.SystemRandom()
         self.status: Callable[[int, int], str] | None = None
@@ -77,6 +88,13 @@ class Ask(AskClient):
             Callable[[commands.Context[commands.Bot]], Awaitable[bool]] | None
         ) = None
         self.drawing: (
+            Callable[
+                [commands.Context[commands.Bot], str, str],
+                Awaitable[discord.Message | None],
+            ]
+            | None
+        ) = None
+        self.super_drawing: (
             Callable[
                 [commands.Context[commands.Bot], str, str],
                 Awaitable[discord.Message | None],
@@ -100,19 +118,71 @@ class Ask(AskClient):
         "Reply to keep the same capy, or address another by name to switch."
     )
     async def ask(self, ctx: commands.Context[commands.Bot], *, text: str = "") -> None:
-        if not text.strip():
+        await self.run_ask(ctx, text=text, use_super=False)
+
+    async def super_ask(
+        self, ctx: commands.Context[commands.Bot], text: str = ""
+    ) -> None:
+        await self.run_ask(ctx, text=text, use_super=True)
+
+    async def run_ask(
+        self,
+        ctx: commands.Context[commands.Bot],
+        *,
+        text: str = "",
+        use_super: bool = False,
+    ) -> None:
+        images: list[ImageInput] = []
+        if use_super:
+            parent = await parent_of(ctx.message)
+            images = await extract_images([ctx.message, parent])
+        if not text.strip() and not images:
             await self.reply_with_speech(ctx, EMPTY_REPLY)
             return
-        wanted = SKILL.match(drawing_text(text))
-        if self.drawing is not None and wanted:
+        wanted = SKILL.match(drawing_text(text)) if text.strip() else None
+        drawer = (
+            self.super_drawing
+            if use_super and self.super_drawing is not None
+            else self.drawing
+        )
+        if drawer is not None and wanted:
             turn = await self.plan(ctx, [(False, text)])
             persona = turn.persona if turn else DEFAULT_PERSONA
-            sent = await self.drawing(ctx, wanted["text"], persona)
+            sent = await drawer(ctx, wanted["text"], persona)
             if sent is not None and turn is not None:
                 self.remember(ctx, sent, replace(turn, hook=False))
             return
-        if wants_dream(text) and self.dream is not None and await self.dream(ctx):
+        if (
+            text.strip()
+            and wants_dream(text)
+            and self.dream is not None
+            and await self.dream(ctx)
+        ):
             return
+        used_super = False
+        if use_super:
+            override_text = text.strip() or "Look at this image and respond."
+            reply, turn, used_super = await self._answer_super(
+                ctx, override_text, images
+            )
+        else:
+            reply, turn = await self._answer_locked(ctx)
+        persona = turn.persona if turn is not None else DEFAULT_PERSONA
+        if use_super:
+            sent = await self.reply_with_speech(
+                ctx, reply, persona, used_super=used_super, super_voice=True
+            )
+        else:
+            sent = await self.reply_with_speech(ctx, reply, persona)
+        if turn is not None:
+            self.remember(ctx, sent, turn)
+
+    async def _answer_locked(
+        self,
+        ctx: commands.Context[commands.Bot],
+        *,
+        override_text: str | None = None,
+    ) -> tuple[str, Turn | None]:
         waiting = self.lock.locked()
         if waiting:
             with contextlib.suppress(discord.HTTPException):
@@ -125,15 +195,49 @@ class Ask(AskClient):
                     with contextlib.suppress(discord.HTTPException):
                         await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
                     waiting = False
-                reply, turn = await self.answer(ctx)
+                if override_text is None:
+                    return await self.answer(ctx)
+                return await self.answer(ctx, override_text=override_text)
         finally:
             if waiting:
                 with contextlib.suppress(discord.HTTPException):
                     await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
-        persona = turn.persona if turn is not None else DEFAULT_PERSONA
-        sent = await self.reply_with_speech(ctx, reply, persona)
-        if turn is not None:
-            self.remember(ctx, sent, turn)
+
+    async def _answer_super(
+        self,
+        ctx: commands.Context[commands.Bot],
+        override_text: str,
+        images: Sequence[ImageInput],
+    ) -> tuple[str, Turn | None, bool]:
+        async with ctx.typing():
+            chain = await walk_chain(ctx.message, ctx.me)
+            if chain and not chain[-1][0]:
+                chain[-1] = (False, override_text)
+            else:
+                chain.append((False, override_text))
+            turn = await self.plan(ctx, chain)
+            persona = turn.persona if turn else DEFAULT_PERSONA
+            status, callback = self.context_for(
+                ctx, persona, chain[-1][1] if chain else ""
+            )
+            chat = build_messages(
+                chain,
+                status,
+                prompt_wording(turn, drawing_text(chain[-1][1]) if chain else ""),
+                hook=turn.hook if turn else False,
+                persona=persona,
+            )
+            gemini_reply = await self.request_gemini(
+                chat,
+                max_tokens=220,
+                images=images,
+                search=True,
+            )
+        if gemini_reply is not None:
+            final = cut_reply(chill(to_discord(gemini_reply)))
+            return final, replace(turn, callback=callback) if turn else None, True
+        reply, local_turn = await self._answer_locked(ctx, override_text=override_text)
+        return reply, local_turn, False
 
     def remember(
         self, ctx: commands.Context[commands.Bot], sent: discord.Message, turn: Turn
@@ -156,12 +260,16 @@ class Ask(AskClient):
         ctx: commands.Context[commands.Bot],
         text: str,
         persona: str = DEFAULT_PERSONA,
+        *,
+        used_super: bool = False,
+        super_voice: bool = False,
     ) -> discord.Message:
         label = persona_of(persona).label
-        shown = f"{LABEL_MARK}{label}\n{text}"
+        prefix = f"{LABEL_MARK}✨ {label}" if used_super else f"{LABEL_MARK}{label}"
+        shown = f"{prefix}\n{text}"
         card = ui.card(shown, ui.CAPY)
         message = await ctx.reply(view=card, allowed_mentions=ui.NONE)
-        await self.speak(ctx, text, message, persona)
+        await self.speak(ctx, text, message, persona, use_super=super_voice)
         return message
 
     async def speak(
@@ -170,9 +278,31 @@ class Ask(AskClient):
         text: str,
         message: discord.Message,
         persona: str = DEFAULT_PERSONA,
+        *,
+        use_super: bool = False,
     ) -> None:
-        if self.speech is not None:
-            await self.speech.submit(ctx, text, message, persona_of(persona).voice)
+        if self.speech is None:
+            return
+        custom_synth = None
+        if use_super and self.gemini_live is not None and self.gemini_live.available():
+            live = self.gemini_live
+            parts = speech_parts(text, names_in(ctx, text))
+            script = " ".join(
+                f"({part.text})" if part.narrator else part.text for part in parts
+            )
+            if script:
+
+                async def synth() -> Clip:
+                    return await live.synthesize_ogg(script, persona_key=persona)
+
+                custom_synth = synth
+        await self.speech.submit(
+            ctx,
+            text,
+            message,
+            persona_of(persona).voice,
+            custom_synth=custom_synth,
+        )
 
     def status_text(self, ctx: commands.Context[commands.Bot]) -> str:
         if self.status is None or ctx.guild is None:
@@ -244,10 +374,18 @@ class Ask(AskClient):
         return reply
 
     async def answer(
-        self, ctx: commands.Context[commands.Bot]
+        self,
+        ctx: commands.Context[commands.Bot],
+        *,
+        override_text: str | None = None,
     ) -> tuple[str, Turn | None]:
         async with ctx.typing():
             chain = await walk_chain(ctx.message, ctx.me)
+            if override_text is not None:
+                if chain and not chain[-1][0]:
+                    chain[-1] = (False, override_text)
+                else:
+                    chain.append((False, override_text))
             turn = await self.plan(ctx, chain)
             persona = turn.persona if turn else DEFAULT_PERSONA
             status, callback = self.context_for(

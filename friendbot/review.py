@@ -2,6 +2,7 @@ import json
 import logging
 import random
 import re
+from collections.abc import Sequence
 
 import discord
 from discord.ext import commands
@@ -10,6 +11,7 @@ from friendbot import review_text as text
 from friendbot import ui
 from friendbot.ask import Ask, LlmError, chill, parent_of
 from friendbot.court import THINK_PATTERN
+from friendbot.gemini_api import ImageInput, extract_images
 from friendbot.review_text import Verdict
 from friendbot.voice import first_sentences
 
@@ -108,7 +110,37 @@ class Review(commands.Cog):
             self.rng.choice(text.FALLBACK_BETTER_WHY),
         )
 
-    async def judge(self, chat: list[dict[str, str]], grade: str) -> Verdict:
+    async def judge(
+        self,
+        chat: list[dict[str, str]],
+        grade: str,
+        *,
+        use_super: bool = False,
+        images: Sequence[ImageInput] = (),
+    ) -> Verdict:
+        verdict, _ = await self._judge_with_mode(
+            chat, grade, use_super=use_super, images=images
+        )
+        return verdict
+
+    async def _judge_with_mode(
+        self,
+        chat: list[dict[str, str]],
+        grade: str,
+        *,
+        use_super: bool = False,
+        images: Sequence[ImageInput] = (),
+    ) -> tuple[Verdict, bool]:
+        if use_super:
+            for _ in range(REVIEW_TRIES):
+                reply = await self.ask.request_gemini(
+                    chat, REVIEW_TOKENS, images=images
+                )
+                if reply is None:
+                    break
+                verdict = parse_verdict(reply, grade)
+                if verdict:
+                    return verdict, True
         async with self.ask.lock:
             for _ in range(REVIEW_TRIES):
                 try:
@@ -118,20 +150,38 @@ class Review(commands.Cog):
                     break
                 verdict = parse_verdict(reply, grade)
                 if verdict:
-                    return verdict
-        return self.fallback(grade)
+                    return verdict, False
+        return self.fallback(grade), False
 
-    async def verdict_text(self, target: discord.Message, message: str) -> str:
+    async def verdict_text(
+        self,
+        target: discord.Message,
+        message: str,
+        *,
+        use_super: bool = False,
+        images: Sequence[ImageInput] = (),
+    ) -> str:
         name = target.author.display_name
         grade = self.pick_grade()
         angle = self.rng.choice(text.ANGLES)
-        chat = build_chat(await earlier(target), name, message, grade, angle)
-        found = await self.judge(chat, grade)
+        prompt_message = message or "[attached image]"
+        chat = build_chat(await earlier(target), name, prompt_message, grade, angle)
+        found, used_super = await self._judge_with_mode(
+            chat, grade, use_super=use_super, images=images
+        )
         shown = Verdict(
             found.grade, chill(found.why), found.better, chill(found.better_why)
         )
-        body = text.review_text(shown, discord.utils.escape_markdown(name), message)
-        return f"{body}\n{self.rng.choice(text.ENGINE_LINES)}"
+        shown_quote = message or "[image]"
+        body = text.review_text(shown, discord.utils.escape_markdown(name), shown_quote)
+        engine = self.rng.choice(text.ENGINE_LINES)
+        if used_super:
+            engine = (
+                engine.replace("-# ", "-# ✨ ", 1)
+                if engine.startswith("-# ")
+                else f"✨ {engine}"
+            )
+        return f"{body}\n{engine}"
 
     @commands.command(
         help=(
@@ -140,14 +190,25 @@ class Review(commands.Cog):
         )
     )
     async def review(self, ctx: commands.Context[commands.Bot]) -> None:
+        await self.run_review(ctx, use_super=False)
+
+    async def super_review(self, ctx: commands.Context[commands.Bot]) -> None:
+        await self.run_review(ctx, use_super=True)
+
+    async def run_review(
+        self, ctx: commands.Context[commands.Bot], *, use_super: bool = False
+    ) -> None:
         target = await parent_of(ctx.message)
         if target is None:
             await ui.show(ctx, ui.card(text.USAGE, ui.FRIENDS))
             return
+        images = await extract_images([target]) if use_super else []
         message = short(ui.text_of(target), MAX_MESSAGE)
-        if not message:
+        if not message and not images:
             await ui.show(ctx, ui.card(text.NOTHING, ui.FRIENDS))
             return
         async with ctx.typing():
-            body = await self.verdict_text(target, message)
+            body = await self.verdict_text(
+                target, message, use_super=use_super, images=images
+            )
         await ui.show(ctx, ui.card(body, ui.FRIENDS))

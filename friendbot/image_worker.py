@@ -21,6 +21,12 @@ SIZE = 256
 STEPS = 1
 
 
+SUPER_SIZE = 384
+
+
+SUPER_STEPS = 2
+
+
 GUIDANCE = 1.0
 
 
@@ -111,14 +117,20 @@ class ImageWorker:
                 await asyncio.sleep(POLL_SECONDS)
 
     async def paint(self, prompt: str) -> bytes:
+        return await self._paint_with(prompt, size=SIZE, steps=STEPS)
+
+    async def paint_super(self, prompt: str) -> bytes:
+        return await self._paint_with(prompt, size=SUPER_SIZE, steps=SUPER_STEPS)
+
+    async def _paint_with(self, prompt: str, *, size: int, steps: int) -> bytes:
         await self.start()
         payload: dict[str, Any] = {
             "prompt": prompt,
             "negative_prompt": NEGATIVE,
-            "steps": STEPS,
+            "steps": steps,
             "cfg_scale": GUIDANCE,
-            "width": SIZE,
-            "height": SIZE,
+            "width": size,
+            "height": size,
             "sampler_name": "euler a",
             "seed": -1,
         }

@@ -76,6 +76,8 @@ class CapyGifts:
         ctx: commands.Context[commands.Bot],
         gift: str,
         source: Scene | None = None,
+        *,
+        use_super: bool = False,
     ) -> None:
         gift = " ".join(gift.split())
         if not await valid_gift(ctx, gift):
@@ -85,14 +87,20 @@ class CapyGifts:
             return
         wish = self.snapshot_for(guild).wish
         name = ctx.author.display_name
-        request = GiftRequest(gift, wish, name, source)
+        request = GiftRequest(gift, wish, name, source, use_super=use_super)
         async with ctx.typing():
             result, frames = await prepare_gift(self, ctx, request)
         await self.post_gift(ctx, guild, result, frames)
         if result.fainted:
             await self.dream_if_due(guild, int(time.time()))
-        if result.applied and self.pictures is not None:
-            await self.pictures(ctx, gift)
+        if result.applied:
+            drawer = (
+                self.super_pictures
+                if use_super and self.super_pictures is not None
+                else self.pictures
+            )
+            if drawer is not None:
+                await drawer(ctx, gift)
 
     async def post_gift(
         self: CapyContext,
@@ -115,9 +123,10 @@ class CapyGifts:
         scene_id: int,
         *,
         gift: str = "",
+        use_super: bool = False,
     ) -> None:
         scene = self.store.capy_scene(guild_id(ctx), max(0, scene_id))
         if scene is None:
             await ui.show(ctx, ui.card("That scene is not in this museum.", ui.CAPY))
             return
-        await self.give_gift(ctx, gift, source=scene)
+        await self.give_gift(ctx, gift, source=scene, use_super=use_super)

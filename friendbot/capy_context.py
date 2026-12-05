@@ -30,6 +30,9 @@ class CapyContext(Protocol):
     voice: Voice
     players: set[tuple[int, int]]
     pictures: Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
+    super_pictures: (
+        Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
+    )
 
     def advance_projects(
         self, guild: int, user: int, events: Sequence[ProjectEvent], now: int
@@ -65,9 +68,13 @@ class CapyContext(Protocol):
         ctx: commands.Context[commands.Bot],
         gift: str,
         source: Scene | None = None,
+        *,
+        use_super: bool = False,
     ) -> None: ...
 
-    async def judge(self, gift: str, wish: str) -> GiftJudgement: ...
+    async def judge(
+        self, gift: str, wish: str, *, use_super: bool = False
+    ) -> GiftJudgement: ...
 
     def member_name(self, guild_id: int, user: int) -> str | None: ...
 
