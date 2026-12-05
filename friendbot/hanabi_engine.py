@@ -1,4 +1,11 @@
-"""Pure-Python port of hanabi-tutor rules, conventions, probability, and bot AI."""
+"""Pure-Python port of hanabi-tutor rules, conventions, probability, and bot AI.
+
+Domain encodings used throughout this module:
+- ``CardId`` (0..24): encoded as ``suit * 5 + (rank - 1)``, where suit is 0..4
+  (Red, Yellow, Green, Blue, White) and rank is 1..5.
+- ``CardMask``: 25-bit integer bitmask where bit ``1 << card_id`` marks membership.
+- Hand order: slot ``0`` is the oldest card (chop) and slot ``-1`` is the newest.
+"""
 
 from __future__ import annotations
 
@@ -11,8 +18,8 @@ SUIT_LETTERS: tuple[str, ...] = ("R", "Y", "G", "B", "W")
 COUNTS: tuple[int, ...] = (0, 3, 2, 2, 2, 1)
 BOT_NAMES: tuple[str, ...] = ("Alex", "Bea", "Chen", "Dara", "Eli")
 
-COLOUR_MASKS: tuple[int, ...] = tuple(31 << (5 * i) for i in range(5))
-RANK_MASKS: tuple[int, ...] = (
+COLOUR_MASKS: tuple[CardMask, ...] = tuple(31 << (5 * i) for i in range(5))
+RANK_MASKS: tuple[CardMask, ...] = (
     0,
     *(sum(1 << (5 * s + r - 1) for s in range(5)) for r in range(1, 6)),
 )
@@ -22,29 +29,35 @@ MAX_FUSES = 3
 MIN_PLAYERS = 2
 MAX_PLAYERS = 5
 
-type PlayMove = tuple[Literal["play"], int]
-type DiscardMove = tuple[Literal["discard"], int]
-type ClueMove = tuple[Literal["color", "rank"], int, int]
+type CardId = int  # 0..24, encoded as suit * 5 + (rank - 1)
+type CardMask = int  # 25-bit bitmask: bit (1 << card_id) marks membership
+type SeatIndex = int  # 0..players-1 seat index around the table
+type Slot = int  # 0..len(hand)-1 hand index (0 = oldest, -1 = newest)
+type ClueKind = Literal["color", "rank"]
+
+type PlayMove = tuple[Literal["play"], Slot]
+type DiscardMove = tuple[Literal["discard"], Slot]
+type ClueMove = tuple[ClueKind, int, SeatIndex]
 type Move = PlayMove | DiscardMove | ClueMove
 
 
-def suit(card: int) -> int:
+def suit(card: CardId) -> int:
     return card // 5
 
 
-def rank(card: int) -> int:
+def rank(card: CardId) -> int:
     return card % 5 + 1
 
 
-def card_name(card: int) -> str:
+def card_name(card: CardId) -> str:
     return f"{SUITS[suit(card)]} {rank(card)}"
 
 
-def mask_for(kind: Literal["color", "rank"], value: int) -> int:
+def mask_for(kind: ClueKind, value: int) -> CardMask:
     return RANK_MASKS[value] if kind == "rank" else COLOUR_MASKS[value]
 
 
-def bit_index(bit: int) -> int:
+def bit_index(bit: CardMask) -> int:
     return bit.bit_length() - 1
 
 
@@ -67,19 +80,27 @@ class Rules:
 
 @dataclass(frozen=True)
 class Material:
-    tops: tuple[int, ...]
-    loss: tuple[int, ...]
-    ceiling: int
+    tops: tuple[int, ...]  # highest still-reachable rank (0..5) per suit
+    loss: tuple[int, ...]  # length-25 point ceiling lost if last copy of CardId dies
+    ceiling: int  # sum(tops): maximum score still achievable
 
 
 @dataclass
 class Board:
-    p: int
-    h: list[list[int]]
-    d: list[int]
-    t: list[int]
-    k: int = MAX_CLUES
-    f: int = MAX_FUSES
+    """Mutable Hanabi table state.
+
+    Card IDs are 0..24 (``suit * 5 + rank - 1``). Each hand is ordered from
+    oldest card at index ``0`` to newest card at index ``-1``.
+    """
+
+    p: SeatIndex  # active player's seat index (0..len(h)-1)
+    h: list[list[CardId]]  # hands per seat, oldest (0) to newest (-1)
+    d: list[CardId]  # remaining draw deck, next draw at index 0
+    t: list[int]  # tableau stack heights per suit (0..5), indexed by suit 0..4
+    k: int = MAX_CLUES  # remaining clue tokens (0..MAX_CLUES)
+    f: int = MAX_FUSES  # remaining fuse tokens (0..MAX_FUSES; 0 ends game at score 0)
+    # Endgame countdown: -1 while deck is non-empty; set to len(h) when the final
+    # card is drawn, then decremented after each subsequent turn until 0 ends the game.
     last: int = -1
 
     def clone(self) -> Board:
@@ -94,7 +115,7 @@ class Board:
         )
 
 
-def playable(board: Board, card: int) -> bool:
+def playable(board: Board, card: CardId) -> bool:
     return 0 <= card < 25 and card % 5 == board.t[card // 5]
 
 
@@ -121,7 +142,7 @@ def legal_move(board: Board, move: Move) -> bool:
     return any(prop(c) == value for c in board.h[target])
 
 
-def _seat_clue_moves(hand: list[int], seat: int) -> list[ClueMove]:
+def _seat_clue_moves(hand: list[CardId], seat: SeatIndex) -> list[ClueMove]:
     moves: list[ClueMove] = []
     for kind in ("color", "rank"):
         seen = 0
@@ -201,7 +222,10 @@ def material(stacks: list[int], remaining: list[int]) -> Material:
 
 
 def shared_unseen_copies(
-    remaining: list[int], hands: list[list[int]], viewer: int, holder: int
+    remaining: list[int],
+    hands: list[list[CardId]],
+    viewer: SeatIndex,
+    holder: SeatIndex,
 ) -> list[int]:
     copies = remaining.copy()
     for seat, hand in enumerate(hands):
@@ -215,7 +239,9 @@ def remembers_colour(rules: Rules, players: int) -> bool:
     return rules.use_signal and rules.remember_colour and players >= 3
 
 
-def remembered_colour(move: Move, board: Board, rules: Rules) -> tuple[int, int] | None:
+def remembered_colour(
+    move: Move, board: Board, rules: Rules
+) -> tuple[Slot, CardId] | None:
     if move[0] != "color" or not remembers_colour(rules, len(board.h)):
         return None
     colour, seat = move[1], move[2]
@@ -239,7 +265,7 @@ def false_remembered_colour(move: Move, board: Board, rules: Rules) -> bool:
     return board.h[move[2]][slot] != expected
 
 
-def convention_slot(move: Move, board: Board, rules: Rules) -> int:
+def convention_slot(move: Move, board: Board, rules: Rules) -> Slot:
     if not rules.use_signal or board.last == 1:
         return -1
     if move[0] == "play" or move[0] == "discard":
@@ -263,7 +289,7 @@ def convention_slot(move: Move, board: Board, rules: Rules) -> int:
 
 
 def _fallback_distribution(
-    allowed: list[list[int]], pool: list[int]
+    allowed: list[list[CardId]], pool: list[int]
 ) -> list[list[float]]:
     fallback: list[list[float]] = []
     for slot_cards in allowed:
@@ -319,7 +345,7 @@ def _accumulate_suffix(
 
 
 def distribution(
-    allowed: list[list[int]], pool: list[int]
+    allowed: list[list[CardId]], pool: list[int]
 ) -> tuple[float, list[list[float]]]:
     hand_len = len(allowed)
     size = 1 << hand_len
@@ -344,7 +370,7 @@ def distribution(
     return total, [[val / total for val in row] for row in prob]
 
 
-def _visit_orders(counts: list[int], allowed: list[int]) -> list[int]:
+def _visit_orders(counts: list[int], allowed: list[CardMask]) -> list[CardMask]:
     cards = [c for c, n in enumerate(counts) if n > 0]
     hand_len = len(allowed)
     hand = [0] * hand_len
@@ -367,7 +393,9 @@ def _visit_orders(counts: list[int], allowed: list[int]) -> list[int]:
     return seen_masks
 
 
-def end_play_odds(available: list[int], masks: list[int], ready: int) -> list[float]:
+def end_play_odds(
+    available: list[int], masks: list[CardMask], ready: CardMask
+) -> list[float]:
     counts = available.copy()
     cards = [c for c, n in enumerate(counts) if n > 0]
     hand_len = len(masks)
@@ -397,7 +425,7 @@ def end_play_odds(available: list[int], masks: list[int], ready: int) -> list[fl
     return [h / total for h in hits]
 
 
-def _live_mask(copies: list[int]) -> int:
+def _live_mask(copies: list[int]) -> CardMask:
     mask = 0
     for card, count in enumerate(copies):
         if count > 0:
@@ -405,7 +433,7 @@ def _live_mask(copies: list[int]) -> int:
     return mask
 
 
-def _oldest_unmarked(hand_masks: list[int]) -> int:
+def _oldest_unmarked(hand_masks: list[CardMask]) -> Slot:
     for i, mask in enumerate(hand_masks):
         if mask == 0:
             continue
@@ -415,7 +443,9 @@ def _oldest_unmarked(hand_masks: list[int]) -> int:
     return -1
 
 
-def _can_match_slot(copies: list[int], own: list[int], slot: int, target: int) -> bool:
+def _can_match_slot(
+    copies: list[int], own: list[CardMask], slot: Slot, target: CardMask
+) -> bool:
     if not (0 <= slot < len(own)):
         return False
     restricted = own[slot] & target
@@ -459,7 +489,7 @@ class SlotRisk:
 
 @dataclass(frozen=True)
 class SlotInfo:
-    slot: int
+    slot: Slot
     known_suit: int | None
     known_rank: int | None
     possible_suits: tuple[int, ...]
@@ -475,12 +505,12 @@ class SlotInfo:
 @dataclass(frozen=True)
 class CluePreview:
     move: ClueMove
-    touched: tuple[int, ...]
-    signal_slot: int
+    touched: tuple[Slot, ...]
+    signal_slot: Slot
     signal_playable: bool
     remember_false: bool
-    learns: tuple[int, ...]
-    rules_out: tuple[int, ...]
+    learns: tuple[Slot, ...]
+    rules_out: tuple[Slot, ...]
     saves_critical: bool
 
 
@@ -493,28 +523,32 @@ class Advice:
 @dataclass(frozen=True)
 class TurnRecord:
     turn: int
-    seat: int
+    seat: SeatIndex
     actor_name: str
     move: Move
-    card: int | None = None
+    card: CardId | None = None
     scored: bool = False
     missed: bool = False
-    touched: tuple[int, ...] = ()
-    signal_slot: int = -1
+    touched: tuple[Slot, ...] = ()
+    signal_slot: Slot = -1
     target_name: str = ""
     regained_clue: bool = False
 
 
 @dataclass
 class HanabiState:
-    seats: tuple[Seat, ...]
-    board: Board
-    possible: list[list[list[int]]]
-    literal_possible: list[list[list[int]]]
-    discards: list[int]
-    rules: Rules = field(default_factory=Rules)
-    last_signal: int | None = None
-    history: list[TurnRecord] = field(default_factory=list)
+    """Full game state pairing the table board with per-slot card knowledge."""
+
+    seats: tuple[Seat, ...]  # seat metadata in turn order (0..players-1)
+    board: Board  # current table state
+    # Per-seat, per-slot candidate CardIds, including convention/remembered deductions.
+    possible: list[list[list[CardId]]]
+    # Per-seat, per-slot candidate CardIds from literal clue constraints only.
+    literal_possible: list[list[list[CardId]]]
+    discards: list[int]  # length-25 count of discarded or missed copies per CardId
+    rules: Rules = field(default_factory=Rules)  # active convention flags
+    last_signal: Slot | None = None  # slot signalled for play by the prior clue
+    history: list[TurnRecord] = field(default_factory=list)  # chronological turn log
 
     @property
     def players(self) -> int:
@@ -524,7 +558,7 @@ class HanabiState:
     def human_count(self) -> int:
         return sum(1 for s in self.seats if not s.is_bot)
 
-    def seat_of(self, user_id: int) -> int | None:
+    def seat_of(self, user_id: int) -> SeatIndex | None:
         for idx, seat in enumerate(self.seats):
             if seat.user_id == user_id:
                 return idx
@@ -539,7 +573,7 @@ class HanabiState:
     def material(self) -> Material:
         return material(self.board.t, self.remaining_copies())
 
-    def knowledge_masks(self, *, literal: bool = False) -> list[list[int]]:
+    def knowledge_masks(self, *, literal: bool = False) -> list[list[CardMask]]:
         src = self.literal_possible if literal else self.possible
         return [[sum(1 << c for c in slot) for slot in hand] for hand in src]
 
@@ -656,7 +690,7 @@ def deal(
     )
 
 
-def slot_analysis(state: HanabiState, viewer: int) -> list[SlotInfo]:
+def slot_analysis(state: HanabiState, viewer: SeatIndex) -> list[SlotInfo]:
     board = state.board
     remaining = state.remaining_copies()
     stock = material(board.t, remaining)
@@ -758,8 +792,11 @@ def clue_preview(state: HanabiState, move: ClueMove) -> CluePreview:
 
 
 def _already_ready_mask(
-    hand: list[int], known: list[int], common: int, ready: int
-) -> int:
+    hand: list[CardId],
+    known: list[CardMask],
+    common: CardMask,
+    ready: CardMask,
+) -> CardMask:
     already_ready = 0
     for i, card in enumerate(hand):
         before = known[i] & common
@@ -768,7 +805,7 @@ def _already_ready_mask(
     return already_ready
 
 
-def _seat_clue_candidates(hand: list[int], seat: int) -> list[ClueMove]:
+def _seat_clue_candidates(hand: list[CardId], seat: SeatIndex) -> list[ClueMove]:
     candidates: list[ClueMove] = []
     for kind in ("rank", "color"):
         visited = 0
@@ -1124,7 +1161,7 @@ def _finishing_five_clue(
     return ("rank", 5, nxt) if (before & ~ready) else None
 
 
-def _ready_and_spent_masks(board: Board, stock: Material) -> tuple[int, int]:
+def _ready_and_spent_masks(board: Board, stock: Material) -> tuple[CardMask, CardMask]:
     ready = 0
     spent = 0
     for c in range(25):
@@ -1329,7 +1366,7 @@ def memory_move(state: HanabiState) -> Advice:
     )
 
 
-def quick_play_slot(state: HanabiState, viewer: int) -> tuple[int, str] | None:
+def quick_play_slot(state: HanabiState, viewer: SeatIndex) -> tuple[Slot, str] | None:
     """Return a 1-tap safe play slot (signalled or 100%-ready) for the acting seat."""
     if viewer != state.board.p or over(state.board):
         return None
