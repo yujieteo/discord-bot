@@ -13,27 +13,27 @@
         let
           daveySources = {
             x86_64-linux = {
-              url = "https://files.pythonhosted.org/packages/74/06/058b62333a7fd80363b1187300878852a27b24b9851be16af0c770e6b66d/davey-0.2.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl";
-              sha256 = "a517e3841a8023432c3a675748599b102ff7da7b111afa7e3dd7acfafb8a7a3e";
+              url = "https://files.pythonhosted.org/packages/43/61/27b063474f8649fef948ac88149d700e9e5ab3af99e81ff462e350876d79/davey-0.1.7-cp314-cp314-manylinux_2_17_x86_64.manylinux2014_x86_64.whl";
+              sha256 = "51e374db5bb2176edd15c1bc160019259b0f08f01bf843d1e51062493fc37035";
             };
             aarch64-linux = {
-              url = "https://files.pythonhosted.org/packages/46/ac/3dedbe9d228327f047573d0ad68b3b6e5a70142942e6af25204a1eb74736/davey-0.2.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.whl";
-              sha256 = "b1d15cda7f12411a579c4f9dab130368d30e48bed7a5a31e21ee7979de8a9c1a";
+              url = "https://files.pythonhosted.org/packages/92/39/a97cd6999e6491634c7e89328237944d2415a0e03615ffcef6c6c5998641/davey-0.1.7-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl";
+              sha256 = "1df503b9c56598e3a1c21c0575048fb11afcc9b05401a6f5e8487f25c80c91a7";
             };
             aarch64-darwin = {
-              url = "https://files.pythonhosted.org/packages/c0/ed/2329d84501d7a671fd4dbdb357a74cc7d99264a5c3e975b5f6c920e06721/davey-0.2.0-cp314-cp314-macosx_11_0_arm64.whl";
-              sha256 = "cafc233db9193103f659f5d951f97351fcc513c6ae056a09916da00988a5c798";
+              url = "https://files.pythonhosted.org/packages/e8/18/ab559c086911bd01d9ca61593becaf104e537effc9d26af33c80dc245e37/davey-0.1.7-cp314-cp314-macosx_11_0_arm64.whl";
+              sha256 = "d9ded029b1104aacd528abdd8c3c6dec3da589d6397a8ff7d3272305d20f3e5e";
             };
             x86_64-darwin = {
-              url = "https://files.pythonhosted.org/packages/2e/bb/704df18cce811040e3192a66758d389a0872cddad1ac28c5be59dd0c8adc/davey-0.2.0-cp314-cp314-macosx_10_12_x86_64.whl";
-              sha256 = "e625fd35a8b47ed0fe46b25dd5b626e09b1d7f56648eda23919f100724124061";
+              url = "https://files.pythonhosted.org/packages/7d/8b/eb491fa9f19432bf6d8c63c6c55b05887f59355a9bc6932975e95b328f0c/davey-0.1.7-cp314-cp314-macosx_10_12_x86_64.whl";
+              sha256 = "6158dabcc522f4ded189f8c518230704251252a5ecaede7eb3a42f4f3efb4b81";
             };
           };
           python = pkgs.python3.withPackages (ps:
             let
               davey = ps.buildPythonPackage {
                 pname = "davey";
-                version = "0.2.0";
+                version = "0.1.7";
                 format = "wheel";
                 src = pkgs.fetchurl daveySources.${pkgs.stdenv.hostPlatform.system};
                 nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.autoPatchelfHook ];

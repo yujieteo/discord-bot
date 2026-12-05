@@ -78,6 +78,9 @@ class FakeWorker:
         self.pcm = pcm
         self.calls: list[tuple[str, Voice]] = []
 
+    async def start(self) -> None:
+        return
+
     async def synthesize_pcm(self, text: str, voice: Voice) -> bytes:
         self.calls.append((text, voice))
         return self.pcm

@@ -107,6 +107,7 @@ KOKORO_VOICES: frozenset[str] = frozenset(
 
 
 class PcmWorker(Protocol):
+    async def start(self) -> None: ...
     async def synthesize_pcm(self, text: str, voice: Voice) -> bytes: ...
 
 
@@ -193,6 +194,17 @@ class TTS(commands.Cog):
         self.voices: dict[tuple[int, int], tuple[str, Voice]] = {}
         self.queues: dict[int, GuildQueue] = {}
         self.locks: dict[int, asyncio.Lock] = {}
+        self._warmup: asyncio.Task[None] | None = None
+
+    def _warm_worker(self) -> None:
+        if self._warmup is not None and not self._warmup.done():
+            return
+
+        async def run() -> None:
+            with contextlib.suppress(Exception):
+                await self.worker.start()
+
+        self._warmup = asyncio.create_task(run())
 
     def _lock(self, guild_id: int) -> asyncio.Lock:
         lock = self.locks.get(guild_id)
@@ -236,6 +248,7 @@ class TTS(commands.Cog):
             )
             return None
         async with self._lock(guild.id):
+            self._warm_worker()
             vc = guild_voice_client(guild)
             try:
                 if vc is None or not vc.is_connected():
@@ -303,7 +316,7 @@ class TTS(commands.Cog):
             loop.call_soon_threadsafe(done.set)
 
         source = discord.PCMAudio(io.BytesIO(pad_pcm(pcm)))
-        vc.play(source, after=after)
+        vc.play(source, after=after, signal_type="voice")
         await done.wait()
         if errors:
             raise errors[0]
@@ -374,6 +387,10 @@ class TTS(commands.Cog):
 
     @override
     async def cog_unload(self) -> None:
+        if self._warmup is not None and not self._warmup.done():
+            self._warmup.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._warmup
         for state in list(self.queues.values()):
             if state.worker is not None and not state.worker.done():
                 state.worker.cancel()
