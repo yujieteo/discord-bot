@@ -121,15 +121,13 @@ def active_rms(samples: array[int], rate: int) -> float:
     return math.sqrt(sum(energies) / len(energies))
 
 
-def level_mono_pcm(raw: bytes, rate: int) -> bytes:
+def apply_gain_and_limiter(raw: bytes, gain: float) -> bytes:
     samples = array("h")
     samples.frombytes(raw)
     if sys.byteorder != "little":
         samples.byteswap()
     if not samples:
         return raw
-    rms = active_rms(samples, rate)
-    gain = max(MIN_GAIN, min(MAX_GAIN, TARGET_ACTIVE_RMS / rms)) if rms > 0 else 1.0
     headroom = LIMITER_CEILING - LIMITER_KNEE
     out = array("h", (0,)) * len(samples)
     for i, value in enumerate(samples):
@@ -144,6 +142,49 @@ def level_mono_pcm(raw: bytes, rate: int) -> bytes:
     if sys.byteorder != "little":
         out.byteswap()
     return out.tobytes()
+
+
+def compute_level_gain(raw: bytes, rate: int) -> float:
+    samples = array("h")
+    samples.frombytes(raw)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    if not samples:
+        return 1.0
+    rms = active_rms(samples, rate)
+    return max(MIN_GAIN, min(MAX_GAIN, TARGET_ACTIVE_RMS / rms)) if rms > 0 else 1.0
+
+
+def level_mono_pcm(raw: bytes, rate: int) -> bytes:
+    if not raw:
+        return raw
+    return apply_gain_and_limiter(raw, compute_level_gain(raw, rate))
+
+
+class StreamingPcmConverter:
+    """Stateful mono->48 kHz stereo converter for low-latency audio streaming."""
+
+    def __init__(self, rate: int = 24000) -> None:
+        self.rate = rate
+        self.gain: float | None = None
+        self._ratecv_state: tuple[int, tuple[tuple[int, int], ...]] | None = None
+
+    def convert_chunk(self, raw: bytes, rate: int | None = None) -> bytes:
+        if not raw:
+            return b""
+        if rate is not None and rate != self.rate:
+            self.rate = rate
+            self._ratecv_state = None
+        if self.gain is None:
+            self.gain = compute_level_gain(raw, self.rate)
+        leveled = apply_gain_and_limiter(raw, self.gain)
+        if self.rate != VOICE_RATE:
+            resampled, self._ratecv_state = audioop.ratecv(
+                leveled, PCM_BYTES, 1, self.rate, VOICE_RATE, self._ratecv_state
+            )
+        else:
+            resampled = leveled
+        return audioop.tostereo(resampled, PCM_BYTES, 1, 1)
 
 
 def raw_mono_to_voice_pcm(raw: bytes, rate: int) -> bytes:

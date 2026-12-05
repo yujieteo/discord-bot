@@ -16,7 +16,11 @@ from discord.ext import commands
 
 from friendbot import ui
 from friendbot.autotune import SING_STYLES, SingStyle, parse_sing_input
-from friendbot.gemini_live import GeminiConfigError, gemini_voice_for
+from friendbot.gemini_live import (
+    GeminiConfigError,
+    StreamingPCMSource,
+    gemini_voice_for,
+)
 from friendbot.limits import can_post, can_use_super
 from friendbot.personas import Voice
 from friendbot.speech import names_in, speech_text
@@ -142,9 +146,14 @@ class PcmWorker(Protocol):
 
 class SuperWorker(Protocol):
     def available(self) -> bool: ...
-    async def synthesize_pcm(
-        self, text: str, voice: Voice, *, sing: bool = False
-    ) -> bytes: ...
+    async def stream_into(
+        self,
+        source: StreamingPCMSource,
+        text: str,
+        voice: Voice,
+        *,
+        sing: bool = False,
+    ) -> float: ...
     async def close(self) -> None: ...
 
 
@@ -165,6 +174,7 @@ class GuildQueue:
         self.items: asyncio.Queue[Utterance] = asyncio.Queue(maxsize=MAX_QUEUE)
         self.worker: asyncio.Task[None] | None = None
         self.skip_requested = False
+        self.active_stream: StreamingPCMSource | None = None
 
 
 def resolve_voice(name: str) -> tuple[str, Voice] | None:
@@ -505,6 +515,8 @@ class TTS(commands.Cog):
         state = self.queues.pop(guild.id, None)
         if state is not None:
             state.skip_requested = True
+            if state.active_stream is not None:
+                state.active_stream.abort()
             if state.worker is not None and not state.worker.done():
                 state.worker.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -525,8 +537,10 @@ class TTS(commands.Cog):
         if state.worker is None or state.worker.done():
             state.worker = asyncio.create_task(self._playback_loop(guild, state))
 
-    async def _play_pcm(self, vc: discord.VoiceClient, pcm: bytes) -> None:
-        if not pcm or not vc.is_connected():
+    async def _play_source(
+        self, vc: discord.VoiceClient, source: discord.AudioSource
+    ) -> None:
+        if not vc.is_connected():
             return
         loop = asyncio.get_running_loop()
         done = asyncio.Event()
@@ -537,33 +551,57 @@ class TTS(commands.Cog):
                 errors.append(error)
             loop.call_soon_threadsafe(done.set)
 
-        source = discord.PCMAudio(io.BytesIO(pad_pcm(pcm)))
         vc.play(source, after=after, signal_type="voice")
         await done.wait()
         if errors:
             raise errors[0]
 
-    async def _speak_utterance(
+    async def _play_pcm(self, vc: discord.VoiceClient, pcm: bytes) -> None:
+        if not pcm or not vc.is_connected():
+            return
+        await self._play_source(vc, discord.PCMAudio(io.BytesIO(pad_pcm(pcm))))
+
+    async def _speak_super(
         self,
         guild: discord.Guild,
         state: GuildQueue,
         item: Utterance,
     ) -> None:
-        if item.use_super:
-            if self.gemini is None:
-                return
-            state.skip_requested = False
-            pcm = await self.gemini.synthesize_pcm(
-                item.text, item.voice, sing=item.super_sing
-            )
+        if self.gemini is None:
+            return
+        state.skip_requested = False
+        loop = asyncio.get_running_loop()
+        source = StreamingPCMSource(loop)
+        state.active_stream = source
+        producer = asyncio.create_task(
+            self.gemini.stream_into(source, item.text, item.voice, sing=item.super_sing)
+        )
+        try:
+            await source.ready.wait()
             if state.skip_requested:
-                state.skip_requested = False
+                source.abort()
+                producer.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await producer
+                return
+            if source.total_bytes == 0:
+                await producer
                 return
             vc = guild_voice_client(guild)
             if vc is None or not vc.is_connected():
+                source.abort()
+                producer.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await producer
                 return
             ttfa_ms = (time.perf_counter() - item.enqueued_at) * 1000
-            await self._play_pcm(vc, pcm)
+            await self._play_source(vc, source)
+            if state.skip_requested and not producer.done():
+                producer.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await producer
+            else:
+                await producer
             dave_ver, can_encrypt = dave_telemetry(vc)
             log.info(
                 "TTS super guild=%s voice=%s sing=%s ttfa_ms=%.1f duration_ms=%.1f "
@@ -572,10 +610,27 @@ class TTS(commands.Cog):
                 gemini_voice_for(item.voice),
                 item.super_sing,
                 ttfa_ms,
-                (len(pcm) / PCM_BYTES_PER_SEC) * 1000,
+                (source.total_bytes / PCM_BYTES_PER_SEC) * 1000,
                 dave_ver,
                 can_encrypt,
             )
+        finally:
+            source.abort()
+            if not producer.done():
+                producer.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await producer
+            state.active_stream = None
+            state.skip_requested = False
+
+    async def _speak_utterance(
+        self,
+        guild: discord.Guild,
+        state: GuildQueue,
+        item: Utterance,
+    ) -> None:
+        if item.use_super:
+            await self._speak_super(guild, state, item)
             return
         if item.sing_style is not None:
             state.skip_requested = False
@@ -1005,6 +1060,8 @@ class TTS(commands.Cog):
         active = False
         if state is not None:
             state.skip_requested = True
+            if state.active_stream is not None:
+                state.active_stream.abort()
             active = True
         if vc is not None and (vc.is_playing() or vc.is_paused()):
             vc.stop()

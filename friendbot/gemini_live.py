@@ -4,11 +4,13 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import aiohttp
+import discord
 
 from friendbot import kokoro_audio
 from friendbot.personas import Voice
@@ -26,6 +28,10 @@ MAX_AUDIO_SECONDS = 45
 MAX_AUDIO_BYTES = DEFAULT_RATE * 2 * MAX_AUDIO_SECONDS
 CONNECT_TIMEOUT = 15.0
 TURN_TIMEOUT = 30.0
+PREROLL_BYTES = 48000 * 4 * 120 // 1000  # 120 ms jitter buffer (48 kHz stereo)
+STREAM_READ_WAIT = 0.25
+STREAM_MAX_STALLS = 40
+SILENCE_FRAME = b"\x00" * kokoro_audio.VOICE_FRAME_BYTES
 RATE_PATTERN = re.compile(r"rate=(\d+)")
 
 SPEAK_INSTRUCTION = (
@@ -158,6 +164,80 @@ def parse_ws_json(msg: aiohttp.WSMessage) -> dict[str, Any] | None:
     return None
 
 
+class StreamingPCMSource(discord.AudioSource):
+    """Thread-safe streaming 48 kHz stereo PCM source for Discord AudioPlayer."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+        self._cond = threading.Condition()
+        self._buf = bytearray()
+        self._eof = False
+        self._aborted = False
+        self._stalls = 0
+        self.total_bytes = 0
+        self.ready = asyncio.Event()
+
+    def push(self, pcm_bytes: bytes) -> None:
+        if not pcm_bytes:
+            return
+        notify_ready = False
+        with self._cond:
+            if self._aborted or self._eof:
+                return
+            self._buf.extend(pcm_bytes)
+            self.total_bytes += len(pcm_bytes)
+            self._stalls = 0
+            if self.total_bytes >= PREROLL_BYTES:
+                notify_ready = True
+            self._cond.notify_all()
+        if notify_ready and not self.ready.is_set():
+            self._loop.call_soon_threadsafe(self.ready.set)
+
+    def finish(self) -> None:
+        with self._cond:
+            self._eof = True
+            self._cond.notify_all()
+        if not self.ready.is_set():
+            self._loop.call_soon_threadsafe(self.ready.set)
+
+    def abort(self) -> None:
+        with self._cond:
+            self._buf.clear()
+            self._eof = True
+            self._aborted = True
+            self._cond.notify_all()
+        if not self.ready.is_set():
+            self._loop.call_soon_threadsafe(self.ready.set)
+
+    @override
+    def read(self) -> bytes:
+        frame = kokoro_audio.VOICE_FRAME_BYTES
+        with self._cond:
+            if len(self._buf) < frame and not self._eof:
+                self._cond.wait(timeout=STREAM_READ_WAIT)
+            if self._aborted:
+                return b""
+            if len(self._buf) >= frame:
+                out = bytes(self._buf[:frame])
+                del self._buf[:frame]
+                self._stalls = 0
+                return out
+            if self._eof:
+                if not self._buf:
+                    return b""
+                tail = bytes(self._buf)
+                self._buf.clear()
+                return tail + b"\x00" * (frame - len(tail))
+            self._stalls += 1
+            if self._stalls >= STREAM_MAX_STALLS:
+                return b""
+            return SILENCE_FRAME
+
+    @override
+    def is_opus(self) -> bool:
+        return False
+
+
 class GeminiLive:
     def __init__(
         self,
@@ -179,6 +259,98 @@ class GeminiLive:
             timeout = aiohttp.ClientTimeout(total=TURN_TIMEOUT + CONNECT_TIMEOUT)
             self.session = aiohttp.ClientSession(timeout=timeout)
         return self.session
+
+    async def stream_into(
+        self,
+        source: StreamingPCMSource,
+        text: str,
+        voice: Voice,
+        *,
+        sing: bool = False,
+    ) -> float:
+        api_key = load_api_key()
+        if not api_key:
+            source.abort()
+            msg = "Gemini API key is not configured"
+            raise GeminiConfigError(msg)
+        voice_name = gemini_voice_for(voice)
+        started = time.perf_counter()
+        converter = kokoro_audio.StreamingPcmConverter(DEFAULT_RATE)
+        ttfa_ms = 0.0
+        raw_total = 0
+        try:
+            session = self._client()
+            headers = {"x-goog-api-key": api_key}
+            async with session.ws_connect(
+                self.endpoint,
+                headers=headers,
+                receive_timeout=TURN_TIMEOUT,
+                heartbeat=20.0,
+            ) as ws:
+                await ws.send_json(
+                    build_setup_payload(self.model, voice_name, sing=sing)
+                )
+                await self._wait_setup(ws)
+                await ws.send_json(build_turn_payload(text, sing=sing))
+                deadline = time.perf_counter() + TURN_TIMEOUT
+                while True:
+                    remaining = deadline - time.perf_counter()
+                    if remaining <= 0:
+                        break
+                    msg = await asyncio.wait_for(ws.receive(), timeout=remaining)
+                    payload = parse_ws_json(msg)
+                    if payload is None:
+                        continue
+                    server = payload.get("serverContent")
+                    if not isinstance(server, dict):
+                        continue
+                    turn = server.get("modelTurn")
+                    if isinstance(turn, dict):
+                        for part in turn.get("parts") or ():
+                            if not isinstance(part, dict):
+                                continue
+                            inline = part.get("inlineData")
+                            if not isinstance(inline, dict):
+                                continue
+                            mime = str(inline.get("mimeType", ""))
+                            raw_b64 = inline.get("data")
+                            if "audio/pcm" not in mime or not isinstance(raw_b64, str):
+                                continue
+                            rate = parse_sample_rate(mime)
+                            decoded = base64.b64decode(raw_b64)
+                            if not raw_total:
+                                ttfa_ms = (time.perf_counter() - started) * 1000
+                            raw_total += len(decoded)
+                            pcm_chunk = await asyncio.to_thread(
+                                converter.convert_chunk, decoded, rate
+                            )
+                            source.push(pcm_chunk)
+                            if raw_total >= MAX_AUDIO_BYTES:
+                                break
+                    if (
+                        raw_total >= MAX_AUDIO_BYTES
+                        or server.get("turnComplete") is True
+                    ):
+                        break
+            if raw_total == 0:
+                msg = "Gemini Live returned no audio"
+                raise GeminiLiveError(msg)
+            log.info(
+                "TTS gemini stream model=%s voice=%s sing=%s ttfa_ms=%.1f "
+                "total_ms=%.1f bytes=%d",
+                self.model,
+                voice_name,
+                sing,
+                ttfa_ms,
+                (time.perf_counter() - started) * 1000,
+                source.total_bytes,
+            )
+            return ttfa_ms
+        except BaseException:
+            source.abort()
+            raise
+        finally:
+            source.finish()
 
     async def synthesize_pcm(
         self,

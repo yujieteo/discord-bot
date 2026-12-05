@@ -30,6 +30,7 @@ from friendbot.autotune import (
 )
 from friendbot.gemini_live import (
     GeminiLive,
+    StreamingPCMSource,
     build_setup_payload,
     gemini_voice_for,
     load_api_key,
@@ -205,11 +206,18 @@ class FakeSuperWorker:
     def available(self) -> bool:
         return self.ready
 
-    async def synthesize_pcm(
-        self, text: str, voice: Voice, *, sing: bool = False
-    ) -> bytes:
+    async def stream_into(
+        self,
+        source: StreamingPCMSource,
+        text: str,
+        voice: Voice,
+        *,
+        sing: bool = False,
+    ) -> float:
         self.calls.append((text, voice, sing))
-        return self.pcm_bytes
+        source.push(self.pcm_bytes)
+        source.finish()
+        return 10.0
 
     async def close(self) -> None:
         self.closed = True
@@ -887,9 +895,14 @@ class GeminiLiveTests(unittest.IsolatedAsyncioTestCase):
             port = sockets[0].getsockname()[1]
             client = GeminiLive(endpoint=f"ws://127.0.0.1:{port}/ws")
             with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}, clear=False):
-                out = await client.synthesize_pcm(
-                    "(excited) hello!", Voice("af_heart", 0, 1.0), sing=False
+                source = StreamingPCMSource(asyncio.get_running_loop())
+                await client.stream_into(
+                    source, "(excited) hello!", Voice("af_heart", 0, 1.0), sing=False
                 )
+                chunks: list[bytes] = []
+                while frame := source.read():
+                    chunks.append(frame)
+                out = b"".join(chunks)
             await client.close()
         finally:
             await runner.cleanup()
