@@ -121,6 +121,20 @@ def legal_move(board: Board, move: Move) -> bool:
     return any(prop(c) == value for c in board.h[target])
 
 
+def _seat_clue_moves(hand: list[int], seat: int) -> list[ClueMove]:
+    moves: list[ClueMove] = []
+    for kind in ("color", "rank"):
+        seen = 0
+        for card in hand:
+            value = suit(card) if kind == "color" else rank(card)
+            bit = 1 << value
+            if seen & bit:
+                continue
+            moves.append((kind, value, seat))
+            seen |= bit
+    return moves
+
+
 def legal_moves(board: Board) -> list[Move]:
     if over(board):
         return []
@@ -130,18 +144,11 @@ def legal_moves(board: Board) -> list[Move]:
         result.append(("play", slot))
         if board.k < MAX_CLUES:
             result.append(("discard", slot))
-    if board.k > 0:
-        for seat in range(len(board.h)):
-            if seat == actor:
-                continue
-            for kind in ("color", "rank"):
-                seen = 0
-                for card in board.h[seat]:
-                    value = suit(card) if kind == "color" else rank(card)
-                    bit = 1 << value
-                    if not (seen & bit):
-                        result.append((kind, value, seat))
-                        seen |= bit
+    if board.k == 0:
+        return result
+    for seat, hand in enumerate(board.h):
+        if seat != actor:
+            result.extend(_seat_clue_moves(hand, seat))
     return result
 
 
@@ -255,16 +262,69 @@ def convention_slot(move: Move, board: Board, rules: Rules) -> int:
     return -1
 
 
+def _fallback_distribution(
+    allowed: list[list[int]], pool: list[int]
+) -> list[list[float]]:
+    fallback: list[list[float]] = []
+    for slot_cards in allowed:
+        row = [0.0] * 25
+        weights = [max(0, pool[c]) for c in slot_cards]
+        denom = sum(weights)
+        if denom > 0:
+            for c, w in zip(slot_cards, weights, strict=True):
+                row[c] = w / denom
+        elif slot_cards:
+            uniform = 1.0 / len(slot_cards)
+            for c in slot_cards:
+                row[c] = uniform
+        fallback.append(row)
+    return fallback
+
+
+def _advance_prefix(prev: list[float], mask: int) -> list[float]:
+    nxt = prev.copy()
+    if not mask:
+        return nxt
+    for state, ways in enumerate(prev):
+        if not ways:
+            continue
+        bits = mask & ~state
+        while bits:
+            bit = bits & -bits
+            nxt[state | bit] += ways
+            bits &= bits - 1
+    return nxt
+
+
+def _accumulate_suffix(
+    suffix: list[float],
+    pref: list[float],
+    mask: int,
+    card: int,
+    prob: list[list[float]],
+) -> list[float]:
+    nxt = suffix.copy()
+    if not mask:
+        return nxt
+    for state in range(len(suffix)):
+        bits = mask & ~state
+        while bits:
+            bit = bits & -bits
+            ways = suffix[state | bit]
+            if ways:
+                nxt[state] += ways
+                prob[bit_index(bit)][card] += pref[state] * ways
+            bits &= bits - 1
+    return nxt
+
+
 def distribution(
     allowed: list[list[int]], pool: list[int]
 ) -> tuple[float, list[list[float]]]:
     hand_len = len(allowed)
     size = 1 << hand_len
     full = size - 1
-    deck: list[int] = []
-    for card, count in enumerate(pool):
-        if count > 0:
-            deck.extend([card] * count)
+    deck = [card for card, count in enumerate(pool) if count > 0 for _ in range(count)]
     allowed_sets = [set(slot_cards) for slot_cards in allowed]
     masks = [
         sum(1 << i for i, s in enumerate(allowed_sets) if card in s) for card in deck
@@ -272,51 +332,15 @@ def distribution(
     prefix: list[list[float]] = [[0.0] * size]
     prefix[0][0] = 1.0
     for mask in masks:
-        prev = prefix[-1]
-        nxt = prev.copy()
-        if mask:
-            for state, ways in enumerate(prev):
-                if ways:
-                    bits = mask & ~state
-                    while bits:
-                        bit = bits & -bits
-                        nxt[state | bit] += ways
-                        bits &= bits - 1
-        prefix.append(nxt)
+        prefix.append(_advance_prefix(prefix[-1], mask))
     total = prefix[len(deck)][full]
     if total <= 0.0:
-        fallback: list[list[float]] = []
-        for slot_cards in allowed:
-            row = [0.0] * 25
-            weights = [max(0, pool[c]) for c in slot_cards]
-            denom = sum(weights)
-            if denom > 0:
-                for c, w in zip(slot_cards, weights, strict=True):
-                    row[c] = w / denom
-            elif slot_cards:
-                for c in slot_cards:
-                    row[c] = 1.0 / len(slot_cards)
-            fallback.append(row)
-        return 0.0, fallback
+        return 0.0, _fallback_distribution(allowed, pool)
     prob = [[0.0] * 25 for _ in range(hand_len)]
     suffix = [0.0] * size
     suffix[full] = 1.0
     for j in range(len(deck) - 1, -1, -1):
-        mask = masks[j]
-        nxt = suffix.copy()
-        if mask:
-            card = deck[j]
-            pref_j = prefix[j]
-            for state in range(size):
-                bits = mask & ~state
-                while bits:
-                    bit = bits & -bits
-                    ways = suffix[state | bit]
-                    if ways:
-                        nxt[state] += ways
-                        prob[bit_index(bit)][card] += pref_j[state] * ways
-                    bits &= bits - 1
-        suffix = nxt
+        suffix = _accumulate_suffix(suffix, prefix[j], masks[j], deck[j], prob)
     return total, [[val / total for val in row] for row in prob]
 
 
