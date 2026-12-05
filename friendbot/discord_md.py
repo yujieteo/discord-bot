@@ -51,14 +51,16 @@ def to_discord(text: str) -> str:
             flush()
             in_code = not in_code
             out.append(line)
-        elif in_code:
+            continue
+        if in_code:
             out.append(line)
-        elif TABLE_ROW.match(line):
+            continue
+        if TABLE_ROW.match(line):
             table.append(clean_line(line))
-        else:
-            flush()
-            if RULE.match(line) or FOOTNOTE_DEF.match(line):
-                continue
-            out.append(clean_line(line))
+            continue
+        flush()
+        if RULE.match(line) or FOOTNOTE_DEF.match(line):
+            continue
+        out.append(clean_line(line))
     flush()
     return "\n".join(out).strip()
