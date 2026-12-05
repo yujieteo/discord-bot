@@ -643,7 +643,7 @@ class TTSCogTests(unittest.IsolatedAsyncioTestCase):
     async def test_super_command_routes_tts_and_sing_to_gemini_live(self) -> None:
         worker = FakeWorker()
         gemini = FakeSuperWorker(ready=True)
-        cog = TTS(worker, gemini=gemini, super_cooldown=0.0)
+        cog = TTS(worker, gemini=gemini)
         guild = self._guild()
         vc_chan = make_voice_channel(guild, GENERAL_VOICE, "General")
         ctx1, _ = make_ctx(guild, vc_chan, author_id=10, voice_channel=vc_chan)
@@ -667,14 +667,11 @@ class TTSCogTests(unittest.IsolatedAsyncioTestCase):
         await cog.cog_unload()
         assert gemini.closed is True
 
-    async def test_super_blocks_public_guilds_and_enforces_cooldown_and_budget(
-        self,
-    ) -> None:
+    async def test_super_blocks_public_guilds_for_non_owners(self) -> None:
         worker = FakeWorker()
         gemini = FakeSuperWorker(ready=True)
-        cog = TTS(worker, gemini=gemini, super_cooldown=60.0, super_daily_limit=1)
+        cog = TTS(worker, gemini=gemini)
 
-        # Public guild (not TeXackers) is blocked for non-owner users
         public_guild = self._guild(guild_id=123456789)
         public_vc = make_voice_channel(public_guild, 555, "Lobby")
         ctx_pub, sent_pub = make_ctx(
@@ -684,21 +681,6 @@ class TTSCogTests(unittest.IsolatedAsyncioTestCase):
         await cog.super_voice.callback(cog, ctx_pub, text="?tts sneaky")
         public_vc.connect.assert_not_awaited()
         assert sent_pub and gemini.calls == []
-
-        # Inside TeXackers: first succeeds, second hits cooldown, other hits daily cap
-        guild = self._guild(TEXACKERS)
-        vc_chan = make_voice_channel(guild, GENERAL_VOICE, "General")
-        ctx_a1, _ = make_ctx(guild, vc_chan, author_id=10, voice_channel=vc_chan)
-        ctx_a2, sent_a2 = make_ctx(guild, vc_chan, author_id=10, voice_channel=vc_chan)
-        ctx_b1, sent_b1 = make_ctx(guild, vc_chan, author_id=11, voice_channel=vc_chan)
-
-        await cog.super_voice.callback(cog, ctx_a1, text="first line")
-        await cog.super_voice.callback(cog, ctx_a2, text="too fast")
-        await cog.super_voice.callback(cog, ctx_b1, text="over daily budget")
-        await asyncio.sleep(0.05)
-
-        assert len(gemini.calls) == 1
-        assert sent_a2 and sent_b1
         await cog.cog_unload()
 
     async def test_super_command_shows_setup_card_when_unconfigured(self) -> None:
