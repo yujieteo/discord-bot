@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import random
 import time
 import unittest
@@ -16,12 +17,16 @@ from friendbot.hanabi_engine import (
     HanabiState,
     Rules,
     Seat,
+    SlotInfo,
+    SlotRisk,
     apply_move,
     clue_preview,
     convention_slot,
     deal,
+    distribution,
     false_remembered_colour,
     legal_move,
+    legal_moves,
     memory_move,
     move_warning,
     over,
@@ -372,6 +377,218 @@ class HanabiEngineParityTests(unittest.TestCase):
         assert preview.signal_slot == preview.touched[-1]
         assert preview.signal_playable == playable(
             st.board, st.board.h[1][preview.signal_slot]
+        )
+
+
+class HanabiCharacterizationTests(unittest.TestCase):
+    def test_legal_moves_deduplicates_clues_and_respects_clue_bounds(self) -> None:
+        board = Board(
+            p=0,
+            h=[[0, 1], [5, 6, 10]],
+            d=[20],
+            t=[0, 0, 0, 0, 0],
+            k=8,
+            f=3,
+            last=-1,
+        )
+        # Full clues: play only, no discards; seat 1 has Yellow 1, Yellow 2, Green 1
+        self.assertEqual(
+            legal_moves(board),
+            [
+                ("play", 0),
+                ("play", 1),
+                ("color", 1, 1),
+                ("color", 2, 1),
+                ("rank", 1, 1),
+                ("rank", 2, 1),
+            ],
+        )
+        # Zero clues: plays and discards, no clues
+        board.k = 0
+        self.assertEqual(
+            legal_moves(board),
+            [("play", 0), ("discard", 0), ("play", 1), ("discard", 1)],
+        )
+        # Game over: no legal moves
+        board.f = 0
+        self.assertEqual(legal_moves(board), [])
+
+    def test_distribution_exact_and_infeasible_fallbacks(self) -> None:
+        pool = [0] * 25
+        pool[0] = 1
+        pool[1] = 2
+        total, prob = distribution([[0, 1], [0]], pool)
+        self.assertEqual(total, 2.0)
+        self.assertAlmostEqual(prob[0][1], 1.0)
+        self.assertAlmostEqual(prob[1][0], 1.0)
+
+        # Infeasible joint assignment falls back to pool-weighted marginals
+        zero_total, fallback = distribution([[0], [0]], pool)
+        self.assertEqual(zero_total, 0.0)
+        self.assertAlmostEqual(fallback[0][0], 1.0)
+        self.assertAlmostEqual(fallback[1][0], 1.0)
+
+        # Zero pool weight in slot falls back to uniform over slot_cards
+        empty_pool = [0] * 25
+        zero_total2, uniform = distribution([[2, 3]], empty_pool)
+        self.assertEqual(zero_total2, 0.0)
+        self.assertAlmostEqual(uniform[0][2], 0.5)
+        self.assertAlmostEqual(uniform[0][3], 0.5)
+
+    def test_memory_move_endgame_and_clue_branches(self) -> None:
+        # 1. Finishing-five clue when two suits at 4 and others at 5
+        board = Board(
+            p=0,
+            h=[[4, 0], [9, 5]],
+            d=[1],
+            t=[4, 4, 5, 5, 5],
+            k=2,
+            f=3,
+            last=-1,
+        )
+        state = HanabiState(
+            seats=(Seat("P0", 1), Seat("P1", 2)),
+            board=board,
+            possible=[[[4], [0]], [[1, 9], [5]]],
+            literal_possible=[[[4], [0]], [[1, 9], [5]]],
+            discards=_sync_discards(board),
+            rules=Rules(),
+        )
+        adv = memory_move(state)
+        self.assertEqual(adv.move, ("rank", 5, 1))
+        self.assertIn("other five", adv.reason)
+
+        # 2. Last turn with spare fuse picks highest play-odds slot (<100% sure)
+        board2 = Board(
+            p=0,
+            h=[[0, 1, 2], [5, 6, 7]],
+            d=[],
+            t=[0, 0, 0, 0, 0],
+            k=0,
+            f=2,
+            last=1,
+        )
+        state2 = HanabiState(
+            seats=(Seat("P0", 1), Seat("P1", 2)),
+            board=board2,
+            possible=[[[1, 2], [0, 1], [0, 1, 2]], [[5], [6], [7]]],
+            literal_possible=[[[1, 2], [0, 1], [0, 1, 2]], [[5], [6], [7]]],
+            discards=_sync_discards(board2),
+            rules=Rules(),
+        )
+        adv2 = memory_move(state2)
+        self.assertEqual(adv2.move, ("play", 1))
+        self.assertIn("spare fuse", adv2.reason)
+
+        # 3. Last 2 turns with 3 fuses: final scoring clue vs best-odds play
+        board3 = Board(
+            p=0,
+            h=[[5, 2], [0, 6]],
+            d=[],
+            t=[0, 0, 0, 0, 0],
+            k=1,
+            f=3,
+            last=2,
+        )
+        state3 = HanabiState(
+            seats=(Seat("P0", 1), Seat("P1", 2)),
+            board=board3,
+            possible=[[[5, 2], [5, 2]], [[0, 6], [0, 6]]],
+            literal_possible=[[[5, 2], [5, 2]], [[0, 6], [0, 6]]],
+            discards=_sync_discards(board3),
+            rules=Rules(),
+        )
+        adv3 = memory_move(state3)
+        self.assertEqual(adv3.move[2], 1)
+        self.assertIn("final teammate", adv3.reason)
+
+        # 4. Save clue on oldest unmarked critical card when no play clue exists
+        board4 = Board(
+            p=0,
+            h=[[1, 2], [4, 7]],
+            d=[0, 1, 2, 3],
+            t=[0, 0, 0, 0, 0],
+            k=4,
+            f=3,
+            last=-1,
+        )
+        state4 = HanabiState(
+            seats=(Seat("P0", 1), Seat("P1", 2)),
+            board=board4,
+            possible=[[[1, 2], [2, 3]], [list(range(25)), list(range(25))]],
+            literal_possible=[[[1, 2], [2, 3]], [list(range(25)), list(range(25))]],
+            discards=_sync_discards(board4),
+            rules=Rules(),
+        )
+        adv4 = memory_move(state4)
+        self.assertEqual(adv4.move, ("rank", 5, 1))
+        self.assertIn("last copy", adv4.reason)
+
+    def test_memory_move_playout_fingerprints_across_rule_variants(self) -> None:
+        expected = [
+            (2, Rules(), 21, 69, "293d9f588f571d1f"),
+            (3, Rules(number_play=True), 18, 64, "8a7c1adbb8cac3b9"),
+            (4, Rules(remember_colour=True), 20, 63, "208edf6b63f5fb13"),
+            (
+                5,
+                Rules(number_play=True, remember_colour=True),
+                20,
+                56,
+                "411757cdfbedbb2d",
+            ),
+            (3, Rules(use_signal=False), 16, 67, "e4afb89a687137c7"),
+        ]
+        for idx, (players, rules, exp_score, exp_turns, exp_sha) in enumerate(expected):
+            rng = random.Random(2026 + idx)
+            seats = tuple(Seat(f"Bot{i}") for i in range(players))
+            st = deal(seats, rng, rules)
+            trace: list[tuple[object, str]] = []
+            while not over(st.board):
+                adv = memory_move(st)
+                trace.append((adv.move, adv.reason))
+                st.step(adv.move)
+            digest = hashlib.sha256(repr(trace).encode()).hexdigest()[:16]
+            self.assertEqual(score(st.board), exp_score)
+            self.assertEqual(len(trace), exp_turns)
+            self.assertEqual(digest, exp_sha)
+
+    def test_hidden_hand_lines_covers_tags_notes_and_risk_labels(self) -> None:
+        safe = SlotRisk(0.0, 0, 0.0, 0.0, "Copy-safe")
+        risky = SlotRisk(1.0, 2, 2.0, 0.0, "Last copy!")
+        infos = [
+            SlotInfo(0, 0, None, (0,), (1, 2), True, False, False, False, 0.5, risky),
+            SlotInfo(
+                1, None, 1, (0, 1, 2, 3), (1,), False, True, False, False, 1.0, risky
+            ),
+            SlotInfo(
+                2, None, None, (0, 1), (1, 2, 3, 4), False, False, True, True, 0.0, safe
+            ),
+            SlotInfo(
+                3,
+                None,
+                None,
+                (0, 1, 2, 3, 4),
+                (2, 3),
+                False,
+                False,
+                False,
+                True,
+                0.0,
+                safe,
+            ),
+            SlotInfo(4, 2, 5, (2,), (5,), False, False, False, False, 0.0, risky),
+        ]
+        lines = text._hidden_hand_lines(infos)
+        self.assertEqual(
+            lines,
+            [
+                "**Your hand** *(oldest #1 → newest #5)*",
+                "`1` 🟥? · **▶ Play now!** · 1/2",
+                "`2` ❔1 · **✓ Ready** · ¬W",
+                "`3` ❔ · ♻️ Built · R/Y · ¬5 · Copy-safe",
+                "`4` ❔ · ♻️ Blocked · 2/3 · Copy-safe",
+                "`5` 🟩5 · Last copy!",
+            ],
         )
 
 
