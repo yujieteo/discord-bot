@@ -1,0 +1,539 @@
+import asyncio
+import contextlib
+import io
+import logging
+from dataclasses import dataclass
+from typing import Protocol, override
+
+import discord
+from discord.ext import commands
+
+from friendbot import ui
+from friendbot.limits import can_post
+from friendbot.personas import Voice
+from friendbot.speech import names_in, speech_text
+
+log = logging.getLogger(__name__)
+
+MAX_TTS_CHARS = 500
+MAX_QUEUE = 8
+IDLE_SECONDS = 900.0
+FRAME_BYTES = 3840
+SPEAK_EMOJI = "🔊"
+DEFAULT_PRESET = "heart"
+
+type VoiceTarget = discord.VoiceChannel | discord.StageChannel
+
+
+@dataclass(frozen=True)
+class Preset:
+    key: str
+    label: str
+    voice: Voice
+
+
+PRESETS: tuple[Preset, ...] = (
+    Preset("heart", "Heart · warm female (default)", Voice("af_heart", 0, 1.0)),
+    Preset("bella", "Bella · clear female", Voice("af_bella", 0, 1.0)),
+    Preset("nova", "Nova · bright female", Voice("af_nova", 0, 1.0)),
+    Preset("sky", "Sky · light female", Voice("af_sky", 0, 1.0)),
+    Preset("emma", "Emma · British female", Voice("bf_emma", 0, 1.0)),
+    Preset("michael", "Michael · warm male", Voice("am_michael", 0, 1.0)),
+    Preset("adam", "Adam · clear male", Voice("am_adam", 0, 1.0)),
+    Preset("fenrir", "Fenrir · deep male", Voice("am_fenrir", 0, 1.0)),
+    Preset("puck", "Puck · lively male", Voice("am_puck", 0, 1.0)),
+    Preset("george", "George · British male", Voice("bm_george", 0, 1.0)),
+    Preset("grandpa", "Grandpa · capyslop voice", Voice("am_onyx", -2, 0.8)),
+)
+PRESETS_BY_KEY: dict[str, Preset] = {preset.key: preset for preset in PRESETS}
+KOKORO_VOICES: frozenset[str] = frozenset(
+    {
+        "af_alloy",
+        "af_aoede",
+        "af_bella",
+        "af_heart",
+        "af_jessica",
+        "af_kore",
+        "af_nicole",
+        "af_nova",
+        "af_river",
+        "af_sarah",
+        "af_sky",
+        "am_adam",
+        "am_echo",
+        "am_eric",
+        "am_fenrir",
+        "am_liam",
+        "am_michael",
+        "am_onyx",
+        "am_puck",
+        "am_santa",
+        "bf_alice",
+        "bf_emma",
+        "bf_isabella",
+        "bf_lily",
+        "bm_daniel",
+        "bm_fable",
+        "bm_george",
+        "bm_lewis",
+        "ef_dora",
+        "em_alex",
+        "em_santa",
+        "ff_siwis",
+        "hf_alpha",
+        "hf_beta",
+        "hm_omega",
+        "hm_psi",
+        "if_sara",
+        "im_nicola",
+        "jf_alpha",
+        "jf_gongitsune",
+        "jf_nezumi",
+        "jf_tebukuro",
+        "jm_kumo",
+        "pf_dora",
+        "pm_alex",
+        "pm_santa",
+        "zf_xiaobei",
+        "zf_xiaoni",
+        "zf_xiaoxiao",
+        "zf_xiaoyi",
+        "zm_yunjian",
+        "zm_yunxi",
+        "zm_yunxia",
+        "zm_yunyang",
+    }
+)
+
+
+class PcmWorker(Protocol):
+    async def synthesize_pcm(self, text: str, voice: Voice) -> bytes: ...
+
+
+@dataclass(frozen=True)
+class Utterance:
+    text: str
+    voice: Voice
+    ctx: commands.Context[commands.Bot]
+
+
+class GuildQueue:
+    def __init__(self) -> None:
+        self.items: asyncio.Queue[Utterance] = asyncio.Queue(maxsize=MAX_QUEUE)
+        self.worker: asyncio.Task[None] | None = None
+
+
+def resolve_voice(name: str) -> tuple[str, Voice] | None:
+    key = name.strip().casefold()
+    if key in PRESETS_BY_KEY:
+        preset = PRESETS_BY_KEY[key]
+        return preset.label, preset.voice
+    if key in KOKORO_VOICES:
+        return key, Voice(key, 0, 1.0)
+    return None
+
+
+def pad_pcm(pcm: bytes) -> bytes:
+    remainder = len(pcm) % FRAME_BYTES
+    if remainder:
+        return pcm + b"\x00" * (FRAME_BYTES - remainder)
+    return pcm
+
+
+def target_channel(ctx: commands.Context[commands.Bot]) -> VoiceTarget | None:
+    if isinstance(ctx.author, discord.Member):
+        state = ctx.author.voice
+        if state is not None and state.channel is not None:
+            return state.channel
+    if isinstance(ctx.channel, discord.VoiceChannel | discord.StageChannel):
+        return ctx.channel
+    return None
+
+
+def can_speak_in(guild: discord.Guild, channel: VoiceTarget) -> bool:
+    permissions = channel.permissions_for(guild.me)
+    return bool(permissions.view_channel and permissions.connect and permissions.speak)
+
+
+def guild_voice_client(guild: discord.Guild) -> discord.VoiceClient | None:
+    client = guild.voice_client
+    return client if isinstance(client, discord.VoiceClient) else None
+
+
+def voice_picker_card(body: str) -> ui.Card:
+    picks = [[ui.Action(preset.label, f"voice {preset.key}") for preset in PRESETS]]
+    actions = (
+        ui.Action(
+            "🗣️ Speak",
+            "tts",
+            (ui.Field("Message", "hello everyone", long=True),),
+            main=True,
+        ),
+        ui.Action("👋 Leave", "leave"),
+    )
+    return ui.Card(
+        [body],
+        ui.CAPY,
+        actions=actions,
+        picks=picks,
+        pick="Choose a TTS voice",
+    )
+
+
+class TTS(commands.Cog):
+    def __init__(
+        self,
+        worker: PcmWorker,
+        *,
+        idle_seconds: float = IDLE_SECONDS,
+    ) -> None:
+        super().__init__()
+        self.worker = worker
+        self.idle_seconds = idle_seconds
+        self.voices: dict[tuple[int, int], tuple[str, Voice]] = {}
+        self.queues: dict[int, GuildQueue] = {}
+        self.locks: dict[int, asyncio.Lock] = {}
+
+    def _lock(self, guild_id: int) -> asyncio.Lock:
+        lock = self.locks.get(guild_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self.locks[guild_id] = lock
+        return lock
+
+    def _queue(self, guild_id: int) -> GuildQueue:
+        queue = self.queues.get(guild_id)
+        if queue is None:
+            queue = GuildQueue()
+            self.queues[guild_id] = queue
+        return queue
+
+    def voice_for(self, guild_id: int, user_id: int) -> tuple[str, Voice]:
+        chosen = self.voices.get((guild_id, user_id))
+        if chosen is not None:
+            return chosen
+        default = PRESETS_BY_KEY[DEFAULT_PRESET]
+        return default.label, default.voice
+
+    async def _ensure_connected(
+        self,
+        ctx: commands.Context[commands.Bot],
+        channel: VoiceTarget,
+    ) -> discord.VoiceClient | None:
+        guild = ctx.guild
+        if guild is None:
+            return None
+        if not can_post(channel):
+            await ui.show(
+                ctx,
+                ui.card("I am not allowed to join that voice channel.", ui.CAPY),
+            )
+            return None
+        if not can_speak_in(guild, channel):
+            await ui.show(
+                ctx,
+                ui.card("I need View, Connect and Speak permissions there.", ui.CAPY),
+            )
+            return None
+        async with self._lock(guild.id):
+            vc = guild_voice_client(guild)
+            try:
+                if vc is None or not vc.is_connected():
+                    vc = await channel.connect(self_deaf=True)
+                elif vc.channel != channel:
+                    await vc.move_to(channel)
+            except Exception:
+                log.exception("Failed to connect to voice channel %s", channel.id)
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        "I could not join the voice channel right now. Try again.",
+                        ui.CAPY,
+                    ),
+                )
+                return None
+            return vc
+
+    def _clear_queue(self, guild_id: int) -> None:
+        state = self.queues.get(guild_id)
+        if state is None:
+            return
+        while not state.items.empty():
+            with contextlib.suppress(asyncio.QueueEmpty):
+                state.items.get_nowait()
+
+    async def _shutdown_guild(
+        self,
+        guild: discord.Guild,
+        *,
+        disconnect: bool = True,
+    ) -> bool:
+        self._clear_queue(guild.id)
+        state = self.queues.pop(guild.id, None)
+        if state is not None and state.worker is not None and not state.worker.done():
+            state.worker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await state.worker
+        vc = guild_voice_client(guild)
+        if vc is None:
+            return False
+        if vc.is_playing() or vc.is_paused():
+            vc.stop()
+        if disconnect and vc.is_connected():
+            with contextlib.suppress(Exception):
+                await vc.disconnect(force=False)
+            return True
+        return False
+
+    def _ensure_worker(self, guild: discord.Guild) -> None:
+        state = self._queue(guild.id)
+        if state.worker is None or state.worker.done():
+            state.worker = asyncio.create_task(self._playback_loop(guild, state))
+
+    async def _play_pcm(self, vc: discord.VoiceClient, pcm: bytes) -> None:
+        if not pcm or not vc.is_connected():
+            return
+        loop = asyncio.get_running_loop()
+        done = asyncio.Event()
+        errors: list[Exception] = []
+
+        def after(error: Exception | None) -> None:
+            if error is not None:
+                errors.append(error)
+            loop.call_soon_threadsafe(done.set)
+
+        source = discord.PCMAudio(io.BytesIO(pad_pcm(pcm)))
+        vc.play(source, after=after)
+        await done.wait()
+        if errors:
+            raise errors[0]
+
+    async def _notice(self, ctx: commands.Context[commands.Bot], text: str) -> None:
+        if not can_post(ctx.channel):
+            return
+        with contextlib.suppress(discord.HTTPException):
+            await ctx.reply(view=ui.card(text, ui.CAPY), allowed_mentions=ui.NONE)
+
+    async def _playback_loop(self, guild: discord.Guild, state: GuildQueue) -> None:
+        try:
+            while True:
+                try:
+                    item = await asyncio.wait_for(
+                        state.items.get(), timeout=self.idle_seconds
+                    )
+                except TimeoutError:
+                    if not state.items.empty():
+                        continue
+                    if self.queues.get(guild.id) is state:
+                        self.queues.pop(guild.id, None)
+                    vc = guild_voice_client(guild)
+                    if vc is not None and vc.is_connected():
+                        with contextlib.suppress(Exception):
+                            await vc.disconnect(force=False)
+                    return
+                vc = guild_voice_client(guild)
+                if vc is None or not vc.is_connected():
+                    return
+                try:
+                    pcm = await self.worker.synthesize_pcm(item.text, item.voice)
+                    vc = guild_voice_client(guild)
+                    if vc is None or not vc.is_connected():
+                        return
+                    await self._play_pcm(vc, pcm)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    log.exception("TTS playback failed in guild %s", guild.id)
+                    await self._notice(
+                        item.ctx,
+                        "Speech failed for that message. Try again in a moment.",
+                    )
+        finally:
+            if self.queues.get(guild.id) is state:
+                self.queues.pop(guild.id, None)
+
+    @commands.Cog.listener()
+    async def on_voice_state_update(
+        self,
+        member: discord.Member,
+        before: discord.VoiceState,
+        after: discord.VoiceState,
+    ) -> None:
+        guild = member.guild
+        bot_user = getattr(guild.me, "id", None)
+        if member.id == bot_user and after.channel is None:
+            await self._shutdown_guild(guild, disconnect=False)
+            return
+        vc = guild_voice_client(guild)
+        if vc is None or not vc.is_connected():
+            return
+        if before.channel == vc.channel and after.channel != vc.channel:
+            humans = [m for m in vc.channel.members if not m.bot]
+            if not humans:
+                await self._shutdown_guild(guild, disconnect=True)
+
+    @override
+    async def cog_unload(self) -> None:
+        for state in list(self.queues.values()):
+            if state.worker is not None and not state.worker.done():
+                state.worker.cancel()
+        tasks = [
+            state.worker
+            for state in self.queues.values()
+            if state.worker is not None and not state.worker.done()
+        ]
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self.queues.clear()
+
+    @commands.command(
+        aliases=("say", "speak"),
+        help=(
+            "Speak a message aloud in the voice channel: ?tts hello everyone. "
+            "Capyslop joins your voice channel automatically. "
+            "Use ?voice to switch voices."
+        ),
+    )
+    @commands.guild_only()
+    async def tts(self, ctx: commands.Context[commands.Bot], *, text: str = "") -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
+        if not text.strip():
+            label, _ = self.voice_for(guild.id, ctx.author.id)
+            body = (
+                "🗣️ Type `?tts <message>` to speak in voice.\n"
+                f"Your current voice: **{label}**."
+            )
+            await ui.show(ctx, voice_picker_card(body))
+            return
+        spoken = speech_text(text, names_in(ctx, text))
+        if not spoken:
+            await ui.show(ctx, ui.card("Give me some words to speak.", ui.CAPY))
+            return
+        if len(spoken) > MAX_TTS_CHARS:
+            await ui.show(
+                ctx,
+                ui.card(
+                    f"Keep TTS messages under {MAX_TTS_CHARS} characters.",
+                    ui.CAPY,
+                ),
+            )
+            return
+        channel = target_channel(ctx)
+        if channel is None:
+            await ui.show(
+                ctx,
+                ui.card(
+                    "Join a voice channel first, or use `?tts` in its text chat.",
+                    ui.CAPY,
+                ),
+            )
+            return
+        existing = self.queues.get(guild.id)
+        if existing is not None and existing.items.full():
+            await ui.show(
+                ctx,
+                ui.card("TTS queue is full. Wait a moment and try again.", ui.CAPY),
+            )
+            return
+        vc = await self._ensure_connected(ctx, channel)
+        if vc is None:
+            return
+        state = self._queue(guild.id)
+        _, voice = self.voice_for(guild.id, ctx.author.id)
+        try:
+            state.items.put_nowait(Utterance(spoken, voice, ctx))
+        except asyncio.QueueFull:
+            await ui.show(
+                ctx,
+                ui.card("TTS queue is full. Wait a moment and try again.", ui.CAPY),
+            )
+            return
+        self._ensure_worker(guild)
+        with contextlib.suppress(discord.HTTPException):
+            await ctx.message.add_reaction(SPEAK_EMOJI)
+
+    @commands.command(
+        help="Have capyslop join your voice channel for ?tts.",
+    )
+    @commands.guild_only()
+    async def join(self, ctx: commands.Context[commands.Bot]) -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
+        channel = target_channel(ctx)
+        if channel is None:
+            await ui.show(
+                ctx,
+                ui.card(
+                    "Join a voice channel first, or use `?join` in its text chat.",
+                    ui.CAPY,
+                ),
+            )
+            return
+        vc = await self._ensure_connected(ctx, channel)
+        if vc is None:
+            return
+        self._ensure_worker(guild)
+        label, _ = self.voice_for(guild.id, ctx.author.id)
+        body = (
+            f"🔊 Joined **{channel.name}**. Type `?tts <message>` to talk!\n"
+            f"Your current voice: **{label}**."
+        )
+        await ui.show(ctx, voice_picker_card(body))
+
+    @commands.command(
+        aliases=("dc", "disconnect"),
+        help="Disconnect capyslop from the voice channel and clear the TTS queue.",
+    )
+    @commands.guild_only()
+    async def leave(self, ctx: commands.Context[commands.Bot]) -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
+        left = await self._shutdown_guild(guild, disconnect=True)
+        body = (
+            "👋 Left the voice channel."
+            if left
+            else "I am not in a voice channel right now."
+        )
+        await ui.show(ctx, ui.card(body, ui.CAPY))
+
+    @commands.command(
+        aliases=("ttsvoice",),
+        help=(
+            "Pick your TTS voice: ?voice or ?voice michael. "
+            "Accepts preset names or Kokoro voice IDs like af_heart."
+        ),
+    )
+    @commands.guild_only()
+    async def voice(
+        self, ctx: commands.Context[commands.Bot], *, name: str = ""
+    ) -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
+        if not name.strip():
+            label, _ = self.voice_for(guild.id, ctx.author.id)
+            body = (
+                f"🎙️ Your current TTS voice is **{label}**.\n"
+                "Pick another voice below, or run `?voice <name>`."
+            )
+            await ui.show(ctx, voice_picker_card(body))
+            return
+        found = resolve_voice(name)
+        if found is None:
+            names = ", ".join(f"`{preset.key}`" for preset in PRESETS)
+            body = (
+                f"Unknown voice `{name.strip()}`.\n"
+                f"Try one of {names}, or pick from the menu below."
+            )
+            await ui.show(ctx, voice_picker_card(body))
+            return
+        self.voices[(guild.id, ctx.author.id)] = found
+        label, _ = found
+        await ui.show(
+            ctx,
+            voice_picker_card(f"🎙️ Set your TTS voice to **{label}**."),
+        )

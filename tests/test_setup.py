@@ -6,7 +6,20 @@ from unittest.mock import patch
 
 from friendbot.app import build_bot
 
-COMMANDS = {"art", "ask", "execute", "four", "hanabi", "help", "review", "wyr"}
+COMMANDS = {
+    "art",
+    "ask",
+    "execute",
+    "four",
+    "hanabi",
+    "help",
+    "join",
+    "leave",
+    "review",
+    "tts",
+    "voice",
+    "wyr",
+}
 
 
 class SetupHookTests(unittest.IsolatedAsyncioTestCase):

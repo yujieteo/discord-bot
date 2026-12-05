@@ -187,6 +187,18 @@ class Kokoro:
         )
         return clip
 
+    async def synthesize_pcm(self, text: str, voice: Voice) -> bytes:
+        await self.start()
+        data = await self.request_wav(text, voice.name, voice.speed)
+        wav = base64.b64decode(data["wav_base64"], validate=True)
+        if voice.pitch:
+            wav = await pitch_audio(wav, voice.pitch, self.encoder)
+        return await process_audio(
+            wav,
+            ["-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "s16le"],
+            self.encoder,
+        )
+
     async def synthesize_part(self, part: Part, voice: Voice | None) -> bytes:
         name = self.narrator_voice if part.narrator else self.voice
         speed = self.narrator_speed if part.narrator else self.speed

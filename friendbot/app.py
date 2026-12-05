@@ -31,6 +31,7 @@ from friendbot.review import Review
 from friendbot.speech import Speech
 from friendbot.storage import Store
 from friendbot.tabletop import Tabletop
+from friendbot.tts import TTS
 
 if TYPE_CHECKING:
     from discord.guild import GuildChannel
@@ -80,8 +81,10 @@ class FriendBot(commands.Bot):
     async def setup_hook(self) -> None:
         rng = secrets.SystemRandom()
         await self.add_cog(Awards(self.store))
-        ask = Ask(speech=Speech(Kokoro()), store=self.store, rng=rng)
+        kokoro = Kokoro()
+        ask = Ask(speech=Speech(kokoro), store=self.store, rng=rng)
         await self.add_cog(ask)
+        await self.add_cog(TTS(kokoro))
         draw = Draw(rng=rng)
         await self.add_cog(draw)
         ask.drawing = draw.skill
