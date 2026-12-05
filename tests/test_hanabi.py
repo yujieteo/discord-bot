@@ -552,6 +552,117 @@ class HanabiCharacterizationTests(unittest.TestCase):
             self.assertEqual(len(trace), exp_turns)
             self.assertEqual(digest, exp_sha)
 
+    def test_memory_move_golden_multiseed_traces(self) -> None:
+        expected = [
+            (2, True, 1, 22, 7, 3, 67, "6ffa7a23d4f3e343"),
+            (2, True, 2, 24, 3, 3, 67, "c13695abfb993e52"),
+            (2, True, 3, 17, 1, 3, 75, "ffa841d6afb5fc26"),
+            (2, False, 1, 17, 5, 3, 71, "c7013b04a2bfaeed"),
+            (2, False, 2, 16, 3, 3, 75, "94867771e59b3d8d"),
+            (2, False, 3, 12, 4, 3, 75, "cfd9d8e3c7899f09"),
+            (3, True, 1, 21, 3, 3, 63, "2f30e1add7380f5c"),
+            (3, True, 2, 18, 1, 3, 65, "6dc2e7af82d0581e"),
+            (3, True, 3, 20, 1, 3, 64, "edfdaed060701fc9"),
+            (3, False, 1, 17, 1, 2, 66, "63d09b6dd239fb73"),
+            (3, False, 2, 16, 3, 3, 66, "eb57b2e6ce6be849"),
+            (3, False, 3, 17, 1, 3, 65, "6cef220f87999c15"),
+            (4, True, 1, 22, 5, 3, 61, "19b21c82dc1d4c01"),
+            (4, True, 2, 21, 1, 3, 61, "c1aeaeeabb709ee5"),
+            (4, True, 3, 20, 5, 3, 62, "db627b069dd8d1e8"),
+            (4, False, 1, 15, 1, 2, 69, "feedf7832342aff4"),
+            (4, False, 2, 17, 2, 3, 65, "3bcd28d9e2126a14"),
+            (4, False, 3, 14, 1, 3, 68, "594c20079e7c4f5a"),
+            (5, True, 1, 21, 1, 3, 55, "3f5bd5a30ecf9a6c"),
+            (5, True, 2, 20, 2, 3, 56, "00c8ecebbc8f1dc6"),
+            (5, True, 3, 18, 4, 3, 56, "8fc4c40b721f9fb4"),
+            (5, False, 1, 15, 1, 2, 60, "520618d3b58e9842"),
+            (5, False, 2, 16, 2, 2, 60, "285fba6a41675ed6"),
+            (5, False, 3, 15, 0, 3, 60, "437701b168a08094"),
+        ]
+        for (
+            players,
+            use_signal,
+            seed,
+            exp_score,
+            exp_clues,
+            exp_fuses,
+            exp_turns,
+            exp_sha,
+        ) in expected:
+            rng = random.Random(players * 1000 + int(use_signal) * 100 + seed)
+            seats = tuple(Seat(f"Bot{i}") for i in range(players))
+            st = deal(seats, rng, Rules(use_signal=use_signal))
+            trace: list[tuple[object, str]] = []
+            while not over(st.board):
+                adv = memory_move(st)
+                trace.append((adv.move, adv.reason))
+                st.step(adv.move)
+            digest = hashlib.sha256(repr(trace).encode()).hexdigest()[:16]
+            self.assertEqual(score(st.board), exp_score)
+            self.assertEqual(st.board.k, exp_clues)
+            self.assertEqual(st.board.f, exp_fuses)
+            self.assertEqual(len(trace), exp_turns)
+            self.assertEqual(digest, exp_sha)
+
+    def test_score_clue_candidate_tiebreak_and_5p_endgame_penalty(self) -> None:
+        # 1. Rank-over-color tie-break when both clues score identically for the seat.
+        board_tie = Board(
+            p=0,
+            h=[[1, 2, 3, 6], [0, 7, 12, 17]],
+            d=[0, 8, 9, 13, 14],
+            t=[0, 0, 0, 0, 0],
+            k=4,
+            f=3,
+            last=-1,
+        )
+        possible_tie = [
+            [[1], [2], [3], [6]],
+            [[0, 6], [7], [12], [17]],
+        ]
+        st_tie = HanabiState(
+            seats=(Seat("Bot0"), Seat("Bot1")),
+            board=board_tie,
+            possible=[list(map(list, h)) for h in possible_tie],
+            literal_possible=[list(map(list, h)) for h in possible_tie],
+            discards=_sync_discards(board_tie),
+            rules=Rules(use_signal=False),
+        )
+        self.assertEqual(memory_move(st_tie).move, ("rank", 1, 1))
+
+        # 2. 5p endgame extra_play penalty (-10) deprioritizes cluing a second ready
+        # card to seat 1 (who only has one turn left) in favour of seat 2's first play.
+        board_5p = Board(
+            p=0,
+            h=[
+                [1, 2, 3, 6],
+                [0, 5, 7, 8],
+                [10, 11, 12, 13],
+                [5, 16, 17, 18],
+                [10, 21, 22, 23],
+            ],
+            d=[],
+            t=[0, 0, 0, 0, 0],
+            k=3,
+            f=3,
+            last=4,
+        )
+        possible_5p = [
+            [[1], [2], [3], [6]],
+            [[0], [5, 7], [7], [8]],
+            [[10, 11], [11], [12], [13]],
+            [[5], [16], [17], [18]],
+            [[10], [21], [22], [23]],
+        ]
+        st_5p = HanabiState(
+            seats=tuple(Seat(f"Bot{i}") for i in range(5)),
+            board=board_5p,
+            possible=[list(map(list, h)) for h in possible_5p],
+            literal_possible=[list(map(list, h)) for h in possible_5p],
+            discards=_sync_discards(board_5p),
+            rules=Rules(remember_colour=True),
+        )
+        self.assertEqual(memory_move(st_5p).move, ("rank", 1, 2))
+
     def test_hidden_hand_lines_covers_tags_notes_and_risk_labels(self) -> None:
         safe = SlotRisk(0.0, 0, 0.0, 0.0, "Copy-safe")
         risky = SlotRisk(1.0, 2, 2.0, 0.0, "Last copy!")
