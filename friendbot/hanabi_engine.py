@@ -819,45 +819,120 @@ def _seat_clue_candidates(hand: list[CardId], seat: SeatIndex) -> list[ClueMove]
     return candidates
 
 
-def _clue_reason(
-    new_plays: int,
-    signal: bool,
-    kind: Literal["color", "rank"],
-    memory: bool,
-    save: bool,
-    save_five: bool,
-) -> str:
-    if new_plays > 1:
+@dataclass(frozen=True)
+class TurnContext:
+    """Derived per-turn view of HanabiState shared across memory_move helpers."""
+
+    state: HanabiState
+    remaining: list[int]  # length-25 unplayed/undiscarded copy counts per CardId
+    material: Material  # reachable stack tops, last-copy loss table, score ceiling
+    know: list[list[CardMask]]  # per-seat, per-slot 25-bit knowledge masks
+    copies: list[int]  # length-25 copy counts unseen by the acting player
+    unseen: CardMask  # cards with copies[c] > 0 (unseen by the acting player)
+    live: CardMask  # cards with remaining[c] > 0 (still in hands or deck)
+    ready: CardMask  # currently playable cards
+    spent: CardMask  # already-built or unreachable cards
+    end_odds: list[float] | None  # endgame per-slot play odds when board.last >= 1
+
+    @classmethod
+    def from_state(cls, state: HanabiState) -> TurnContext:
+        board = state.board
+        remaining = state.remaining_copies()
+        stock = material(board.t, remaining)
+        know = state.knowledge_masks()
+        copies = shared_unseen_copies(remaining, board.h, board.p, board.p)
+        ready, spent = _ready_and_spent_masks(board, stock)
+        end_odds = (
+            end_play_odds(copies, know[board.p], ready) if board.last >= 1 else None
+        )
+        return cls(
+            state=state,
+            remaining=remaining,
+            material=stock,
+            know=know,
+            copies=copies,
+            unseen=_live_mask(copies),
+            live=_live_mask(remaining),
+            ready=ready,
+            spent=spent,
+            end_odds=end_odds,
+        )
+
+    @property
+    def board(self) -> Board:
+        return self.state.board
+
+    @property
+    def rules(self) -> Rules:
+        return self.state.rules
+
+    @property
+    def own(self) -> list[CardMask]:
+        return self.know[self.state.board.p]
+
+    @property
+    def loss(self) -> tuple[int, ...]:
+        return self.material.loss
+
+    def common_mask(self, seat: SeatIndex) -> CardMask:
+        """25-bit mask of cards mutually unseen by the acting player and ``seat``."""
+        return _live_mask(
+            shared_unseen_copies(self.remaining, self.board.h, self.board.p, seat)
+        )
+
+
+@dataclass(frozen=True)
+class _SeatClueContext:
+    """Per-target-seat state reused across every candidate clue to that seat."""
+
+    offset: int
+    known: list[CardMask]
+    common: CardMask
+    oldest: Slot
+    already_ready: CardMask
+
+
+@dataclass(frozen=True)
+class _ClueSummary:
+    """Tactical effects of a candidate clue used to select its explanation."""
+
+    kind: ClueKind
+    new_plays: int
+    signal: bool
+    memory: bool
+    save: bool
+    save_five: bool
+
+
+def _clue_reason(summary: _ClueSummary) -> str:
+    if summary.new_plays > 1:
         return "One clue sets up more than one scoring card."
-    if signal:
-        if kind == "rank":
+    if summary.signal:
+        if summary.kind == "rank":
             return (
                 "This number clues a single card outside the oldest slot. "
                 "Your next teammate can play it."
             )
-        if memory:
+        if summary.memory:
             return (
                 "The newest card of this colour matches the next rank on "
                 "its stack. Your teammate can remember that rank."
             )
         return "Your next teammate can play the newest card of this colour."
-    if save or save_five:
+    if summary.save or summary.save_five:
         return "Mark the last copy before its holder might discard it."
     return "This clue lets a teammate identify a scoring card."
 
 
 def _score_clue_candidate(
+    ctx: TurnContext,
     candidate: ClueMove,
-    board: Board,
-    offset: int,
-    known: list[int],
-    common: int,
-    oldest: int,
-    already_ready: int,
-    loss: tuple[int, ...],
-    rules: Rules,
-    ready: int,
+    target: _SeatClueContext,
 ) -> tuple[float, str] | None:
+    board = ctx.board
+    rules = ctx.rules
+    loss = ctx.loss
+    ready = ctx.ready
     kind, value, seat = candidate
     hand = board.h[seat]
     n = len(board.h)
@@ -865,13 +940,13 @@ def _score_clue_candidate(
     newest = -1
     new_plays = 0
     marks = 0
-    counted = already_ready
+    counted = target.already_ready
     for i, c in enumerate(hand):
         cid = 1 << c
         hit = bool(mask & cid)
         if hit:
             newest = i
-        before = known[i] & common
+        before = target.known[i] & target.common
         after = before & (mask if hit else ~mask)
         if before == after:
             continue
@@ -890,18 +965,18 @@ def _score_clue_candidate(
             new_plays += 1
     save = (
         kind == "rank"
-        and oldest >= 0
-        and not already_ready
-        and bool(mask & (1 << hand[oldest]))
-        and loss[hand[oldest]] > 0
+        and target.oldest >= 0
+        and not target.already_ready
+        and bool(mask & (1 << hand[target.oldest]))
+        and loss[hand[target.oldest]] > 0
     )
     save_five = (
         kind == "rank"
         and value == 5
-        and offset == 1
-        and not already_ready
+        and target.offset == 1
+        and not target.already_ready
         and any(
-            rank(c) == 5 and loss[c] > 0 and (known[i] & common & ~mask)
+            rank(c) == 5 and loss[c] > 0 and (target.known[i] & target.common & ~mask)
             for i, c in enumerate(hand)
         )
     )
@@ -920,7 +995,7 @@ def _score_clue_candidate(
         n == 5
         and remembers_colour(rules, n)
         and board.last > 0
-        and already_ready != 0
+        and target.already_ready != 0
         and new_plays > 0
         and not save
         and not save_five
@@ -932,21 +1007,22 @@ def _score_clue_candidate(
         + 3 * int(follows)
         + 4 * int(signal and rank(focus) == 5 and board.k < MAX_CLUES)
         + min(marks, 3)
-        - offset / n
+        - target.offset / n
         - 10 * int(extra_play)
     )
-    reason = _clue_reason(new_plays, signal, kind, memory, save, save_five)
-    return priority, reason
+    summary = _ClueSummary(
+        kind=kind,
+        new_plays=new_plays,
+        signal=signal,
+        memory=memory,
+        save=save,
+        save_five=save_five,
+    )
+    return priority, _clue_reason(summary)
 
 
-def _human_clue(
-    board: Board,
-    know: list[list[int]],
-    remaining: list[int],
-    loss: tuple[int, ...],
-    rules: Rules,
-    ready: int,
-) -> tuple[ClueMove, str] | None:
+def _human_clue(ctx: TurnContext) -> tuple[ClueMove, str] | None:
+    board = ctx.board
     best_move: ClueMove | None = None
     best_value = float("-inf")
     best_reason = ""
@@ -956,23 +1032,17 @@ def _human_clue(
             break
         seat = (board.p + offset) % n
         hand = board.h[seat]
-        known = know[seat]
-        common = _live_mask(shared_unseen_copies(remaining, board.h, board.p, seat))
-        oldest = _oldest_unmarked(known)
-        already_ready = _already_ready_mask(hand, known, common, ready)
+        known = ctx.know[seat]
+        common = ctx.common_mask(seat)
+        target = _SeatClueContext(
+            offset=offset,
+            known=known,
+            common=common,
+            oldest=_oldest_unmarked(known),
+            already_ready=_already_ready_mask(hand, known, common, ctx.ready),
+        )
         for candidate in _seat_clue_candidates(hand, seat):
-            scored = _score_clue_candidate(
-                candidate,
-                board,
-                offset,
-                known,
-                common,
-                oldest,
-                already_ready,
-                loss,
-                rules,
-                ready,
-            )
+            scored = _score_clue_candidate(ctx, candidate, target)
             if scored is None or scored[0] <= best_value:
                 continue
             best_move = candidate
@@ -983,20 +1053,16 @@ def _human_clue(
 
 
 def _final_scoring_clue(
-    board: Board,
-    know: list[list[int]],
-    remaining: list[int],
-    rules: Rules,
-    ready: int,
-    preferred: ClueMove | None,
+    ctx: TurnContext, preferred: ClueMove | None
 ) -> ClueMove | None:
+    board = ctx.board
     seat = (board.p + 1) % len(board.h)
     hand = board.h[seat]
-    common = _live_mask(shared_unseen_copies(remaining, board.h, board.p, seat))
-    known = [m & common for m in know[seat]]
+    common = ctx.common_mask(seat)
+    known = [m & common for m in ctx.know[seat]]
 
-    def certain(mask: int) -> bool:
-        return mask != 0 and not (mask & ~ready)
+    def certain(mask: CardMask) -> bool:
+        return mask != 0 and not (mask & ~ctx.ready)
 
     if any(certain(m) for m in known):
         return None
@@ -1004,7 +1070,7 @@ def _final_scoring_clue(
     def sets_up_play(move: ClueMove) -> bool:
         if move[2] != seat:
             return False
-        requested = convention_slot(move, board, rules)
+        requested = convention_slot(move, board, ctx.rules)
         if requested >= 0:
             return playable(board, hand[requested])
         matching = mask_for(move[0], move[1])
@@ -1023,23 +1089,18 @@ def _final_scoring_clue(
     return None
 
 
-def _discard_choice(
-    board: Board,
-    know: list[list[int]],
-    remaining: list[int],
-    loss: tuple[int, ...],
-    copies: list[int],
-    unseen: int,
-    spent: int,
-) -> tuple[int, bool]:
+def _discard_choice(ctx: TurnContext) -> tuple[Slot, bool]:
+    loss = ctx.loss
+    copies = ctx.copies
+    remaining = ctx.remaining
     best_slot = 0
     lowest_risk = float("inf")
     fewest_needed = float("inf")
-    for i, mask in enumerate(know[board.p]):
+    for i, mask in enumerate(ctx.own):
         total = 0
         risk_sum = 0
         needed = 0
-        bits = mask & unseen
+        bits = mask & ctx.unseen
         while bits:
             bit = bits & -bits
             c = bit_index(bit)
@@ -1047,7 +1108,7 @@ def _discard_choice(
             total += count
             if loss[c]:
                 risk_sum += count * (loss[c] + 1 + (2 if rank(c) == 5 else 0))
-            if not (spent & (1 << c)) and copies[c] == remaining[c]:
+            if not (ctx.spent & (1 << c)) and copies[c] == remaining[c]:
                 needed += count
             bits &= bits - 1
         if total == 0:
@@ -1061,38 +1122,32 @@ def _discard_choice(
     return best_slot, lowest_risk == 0.0
 
 
-def _play_that_sets_up_next(
-    board: Board,
-    know: list[list[int]],
-    remaining: list[int],
-    slots: list[int],
-    unseen: int,
-    ready: int,
-) -> int:
+def _play_that_sets_up_next(ctx: TurnContext, slots: list[Slot]) -> Slot:
+    board = ctx.board
     nxt = (board.p + 1) % len(board.h)
-    common = _live_mask(shared_unseen_copies(remaining, board.h, board.p, nxt))
-    next_hand = [m & common for m in know[nxt]]
+    common = ctx.common_mask(nxt)
+    next_hand = [m & common for m in ctx.know[nxt]]
 
-    def has_sure_play(playable_mask: int) -> bool:
+    def has_sure_play(playable_mask: CardMask) -> bool:
         return any(m != 0 and not (m & ~playable_mask) for m in next_hand)
 
-    own = know[board.p]
+    own = ctx.own
     if board.last == 2 and not board.d:
-        own = _visit_orders(
-            shared_unseen_copies(remaining, board.h, board.p, board.p), own
-        )
-    elif has_sure_play(ready):
+        own = _visit_orders(ctx.copies.copy(), own)
+    elif has_sure_play(ctx.ready):
         return slots[0]
 
     for slot in slots:
-        possible_cards = own[slot] & unseen & ready
+        possible_cards = own[slot] & ctx.unseen & ctx.ready
         if not possible_cards:
             continue
         bits = possible_cards
         while bits:
             bit = bits & -bits
             card = bit_index(bit)
-            after = (ready & ~(1 << card)) | (1 << (card + 1) if rank(card) < 5 else 0)
+            after = (ctx.ready & ~(1 << card)) | (
+                1 << (card + 1) if rank(card) < 5 else 0
+            )
             if not has_sure_play(after):
                 break
             bits &= bits - 1
@@ -1101,22 +1156,16 @@ def _play_that_sets_up_next(
     return slots[0]
 
 
-def _clue_before_last_draw(
-    board: Board,
-    know: list[list[int]],
-    remaining: list[int],
-    rules: Rules,
-    own_play: int,
-    ready: int,
-) -> ClueMove | None:
+def _clue_before_last_draw(ctx: TurnContext, own_play: CardMask) -> ClueMove | None:
+    board = ctx.board
     if len(board.d) != 1 or board.k == 0:
         return None
     partner = (board.p + 1) % len(board.h)
     for seat, hand in enumerate(board.h):
         if seat not in (partner, board.p) and any(own_play & (1 << c) for c in hand):
             return None
-    visible = _live_mask(shared_unseen_copies(remaining, board.h, board.p, partner))
-    if any((m & visible) and not (m & visible & ~ready) for m in know[partner]):
+    visible = ctx.common_mask(partner)
+    if any((m & visible) and not (m & visible & ~ctx.ready) for m in ctx.know[partner]):
         return None
     seen_colours: set[int] = set()
     for card in board.h[partner]:
@@ -1125,7 +1174,7 @@ def _clue_before_last_draw(
             continue
         seen_colours.add(colour)
         clue: ClueMove = ("color", colour, partner)
-        slot = convention_slot(clue, board, rules)
+        slot = convention_slot(clue, board, ctx.rules)
         if slot < 0:
             continue
         target_card = board.h[partner][slot]
@@ -1134,13 +1183,8 @@ def _clue_before_last_draw(
     return None
 
 
-def _finishing_five_clue(
-    board: Board,
-    know: list[list[int]],
-    remaining: list[int],
-    sure_slots: list[int],
-    ready: int,
-) -> ClueMove | None:
+def _finishing_five_clue(ctx: TurnContext, sure_slots: list[Slot]) -> ClueMove | None:
+    board = ctx.board
     if (
         board.k == 0
         or not board.d
@@ -1148,17 +1192,14 @@ def _finishing_five_clue(
         or sum(1 for top in board.t if top == 4) != 2
     ):
         return None
-    live = _live_mask(remaining)
-    if not any(not (know[board.p][s] & live & ~ready) for s in sure_slots):
+    if not any(not (ctx.own[s] & ctx.live & ~ctx.ready) for s in sure_slots):
         return None
     nxt = (board.p + 1) % len(board.h)
     slot = next((i for i, c in enumerate(board.h[nxt]) if rank(c) == 5), -1)
     if slot < 0:
         return None
-    before = know[nxt][slot] & _live_mask(
-        shared_unseen_copies(remaining, board.h, board.p, nxt)
-    )
-    return ("rank", 5, nxt) if (before & ~ready) else None
+    before = ctx.know[nxt][slot] & ctx.common_mask(nxt)
+    return ("rank", 5, nxt) if (before & ~ctx.ready) else None
 
 
 def _ready_and_spent_masks(board: Board, stock: Material) -> tuple[CardMask, CardMask]:
@@ -1172,34 +1213,23 @@ def _ready_and_spent_masks(board: Board, stock: Material) -> tuple[CardMask, Car
     return ready, spent
 
 
-def _signalled_play(
-    state: HanabiState,
-    own: list[int],
-    copies: list[int],
-    end: list[float] | None,
-    ready: int,
-) -> Advice | None:
-    sig = state.last_signal
-    if not state.rules.use_signal or sig is None or not (0 <= sig < len(own)):
+def _signalled_play(ctx: TurnContext) -> Advice | None:
+    sig = ctx.state.last_signal
+    own = ctx.own
+    if not ctx.rules.use_signal or sig is None or not (0 <= sig < len(own)):
         return None
     can_play = (
-        end[sig] > 0.0 if end is not None else _can_match_slot(copies, own, sig, ready)
+        ctx.end_odds[sig] > 0.0
+        if ctx.end_odds is not None
+        else _can_match_slot(ctx.copies, own, sig, ctx.ready)
     )
     if not can_play:
         return None
     return Advice(("play", sig), "The last clue asked you to play this card.")
 
 
-def _sure_slot_advice(
-    board: Board,
-    know: list[list[int]],
-    remaining: list[int],
-    rules: Rules,
-    sure_slots: list[int],
-    unseen: int,
-    ready: int,
-) -> Advice:
-    finish = _finishing_five_clue(board, know, remaining, sure_slots, ready)
+def _sure_slot_advice(ctx: TurnContext, sure_slots: list[Slot]) -> Advice:
+    finish = _finishing_five_clue(ctx, sure_slots)
     if finish is not None:
         return Advice(
             finish,
@@ -1208,13 +1238,11 @@ def _sure_slot_advice(
         )
     first = sure_slots[0]
     slot = (
-        _play_that_sets_up_next(board, know, remaining, sure_slots, unseen, ready)
-        if len(sure_slots) > 1 and board.last != 1
+        _play_that_sets_up_next(ctx, sure_slots)
+        if len(sure_slots) > 1 and ctx.board.last != 1
         else first
     )
-    setup = _clue_before_last_draw(
-        board, know, remaining, rules, know[board.p][slot] & unseen, ready
-    )
+    setup = _clue_before_last_draw(ctx, ctx.own[slot] & ctx.unseen)
     if setup is not None:
         return Advice(
             setup,
@@ -1230,33 +1258,27 @@ def _sure_slot_advice(
     return Advice(("play", slot), reason)
 
 
-def _stall_clue(
-    board: Board,
-    know: list[list[int]],
-    remaining: list[int],
-    loss: tuple[int, ...],
-    rules: Rules,
-) -> ClueMove | None:
+def _stall_clue(ctx: TurnContext) -> ClueMove | None:
+    board = ctx.board
     if not ((board.k >= 3 and board.last != 1) or board.k == MAX_CLUES):
         return None
     n = len(board.h)
     nxt = (board.p + 1) % n
     best_stall: ClueMove = ("rank", rank(board.h[nxt][0]), nxt)
     best_val = -1
-    live = _live_mask(remaining)
     for offset in range(1, n):
         if board.last >= 0 and offset >= board.last:
             break
         seat = (board.p + offset) % n
         for i, c in enumerate(board.h[seat]):
             r = rank(c)
-            if not (know[seat][i] & live & ~RANK_MASKS[r]):
+            if not (ctx.know[seat][i] & ctx.live & ~RANK_MASKS[r]):
                 continue
             cand: ClueMove = ("rank", r, seat)
-            req = convention_slot(cand, board, rules)
+            req = convention_slot(cand, board, ctx.rules)
             if req >= 0 and not playable(board, board.h[seat][req]):
                 continue
-            val = 2 * int(loss[c] > 0) + int(playable(board, c))
+            val = 2 * int(ctx.loss[c] > 0) + int(playable(board, c))
             if val > best_val:
                 best_val = val
                 best_stall = cand
@@ -1267,18 +1289,12 @@ def _stall_clue(
 
 def memory_move(state: HanabiState) -> Advice:
     """Port of hanabi-tutor's human-convention bot & coaching policy."""
-    board = state.board
-    rules = state.rules
-    remaining = state.remaining_copies()
-    stock = material(board.t, remaining)
-    know = state.knowledge_masks()
-    own = know[board.p]
-    copies = shared_unseen_copies(remaining, board.h, board.p, board.p)
-    unseen = _live_mask(copies)
-    ready, spent = _ready_and_spent_masks(board, stock)
-    end = end_play_odds(copies, own, ready) if board.last >= 1 else None
+    ctx = TurnContext.from_state(state)
+    board = ctx.board
+    own = ctx.own
+    end = ctx.end_odds
 
-    signalled = _signalled_play(state, own, copies, end, ready)
+    signalled = _signalled_play(ctx)
     if signalled is not None:
         return signalled
 
@@ -1288,13 +1304,11 @@ def memory_move(state: HanabiState) -> Advice:
         if (
             end[i] >= 1.0 - 1e-10
             if end is not None
-            else bool(mask & unseen) and not (mask & unseen & ~ready)
+            else bool(mask & ctx.unseen) and not (mask & ctx.unseen & ~ctx.ready)
         )
     ]
     if sure_slots:
-        return _sure_slot_advice(
-            board, know, remaining, rules, sure_slots, unseen, ready
-        )
+        return _sure_slot_advice(ctx, sure_slots)
 
     if board.last == 1 and board.f >= 2 and end is not None and max(end) > 0.0:
         best_idx = max(range(len(end)), key=lambda i: end[i])
@@ -1303,21 +1317,10 @@ def memory_move(state: HanabiState) -> Advice:
             "Last turn with a spare fuse. Try the slot most likely to score.",
         )
 
-    clue = (
-        _human_clue(board, know, remaining, stock.loss, rules, ready)
-        if board.k > 0 and board.last != 1
-        else None
-    )
+    clue = _human_clue(ctx) if board.k > 0 and board.last != 1 else None
     if board.last == 2 and board.f > board.last and end is not None and max(end) > 0.0:
         scoring_clue = (
-            _final_scoring_clue(
-                board,
-                know,
-                remaining,
-                rules,
-                ready,
-                clue[0] if clue is not None else None,
-            )
+            _final_scoring_clue(ctx, clue[0] if clue is not None else None)
             if board.k > 0
             else None
         )
@@ -1337,7 +1340,11 @@ def memory_move(state: HanabiState) -> Advice:
         return Advice(clue[0], clue[1])
 
     spare = next(
-        (i for i, m in enumerate(own) if (m & unseen) and not (m & unseen & ~spent)),
+        (
+            i
+            for i, m in enumerate(own)
+            if (m & ctx.unseen) and not (m & ctx.unseen & ~ctx.spent)
+        ),
         -1,
     )
     if board.k < MAX_CLUES and spare >= 0:
@@ -1346,16 +1353,14 @@ def memory_move(state: HanabiState) -> Advice:
             "Every possible card here is played or blocked. Recover a clue token.",
         )
 
-    discard_slot, safe = _discard_choice(
-        board, know, remaining, stock.loss, copies, unseen, spent
-    )
+    discard_slot, safe = _discard_choice(ctx)
     if board.k < MAX_CLUES and safe:
         return Advice(
             ("discard", discard_slot),
             "The remaining copies keep every reachable rank in play.",
         )
 
-    stall = _stall_clue(board, know, remaining, stock.loss, rules)
+    stall = _stall_clue(ctx)
     if stall is not None:
         return Advice(stall, "Use a number clue to keep a card for later.")
 
