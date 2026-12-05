@@ -143,6 +143,10 @@ def legal_move(board: Board, move: Move) -> bool:
 
 
 def _seat_clue_moves(hand: list[CardId], seat: SeatIndex) -> list[ClueMove]:
+    """Enumerate distinct legal clues to ``seat`` in ``("color", "rank")`` order.
+
+    Within each clue kind, values appear in oldest-card-first hand order.
+    """
     moves: list[ClueMove] = []
     for kind in ("color", "rank"):
         seen = 0
@@ -805,20 +809,6 @@ def _already_ready_mask(
     return already_ready
 
 
-def _seat_clue_candidates(hand: list[CardId], seat: SeatIndex) -> list[ClueMove]:
-    candidates: list[ClueMove] = []
-    for kind in ("rank", "color"):
-        visited = 0
-        for card in hand:
-            value = rank(card) if kind == "rank" else suit(card)
-            bit = 1 << value
-            if visited & bit:
-                continue
-            visited |= bit
-            candidates.append((kind, value, seat))
-    return candidates
-
-
 @dataclass(frozen=True)
 class TurnContext:
     """Derived per-turn view of HanabiState shared across memory_move helpers."""
@@ -955,6 +945,8 @@ def _score_clue_candidate(
         if (before & ~ready) and not (after & ~ready) and not (counted & cid):
             counted |= cid
             new_plays += 1
+    if newest < 0:
+        return None
     memory = kind == "color" and remembers_colour(rules, n)
     signal = memory or convention_slot(candidate, board, rules) >= 0
     focus = hand[newest]
@@ -991,6 +983,10 @@ def _score_clue_candidate(
             if other_seat != board.p
         )
     )
+    # In a 5-player endgame (board.last > 0) with remember_colour enabled, each
+    # remaining seat gets at most one turn before the game ends. A play-only clue
+    # to a seat that already holds a ready card gives them a second play they
+    # cannot use in time, so penalize it by 10 to favour cluing another seat.
     extra_play = (
         n == 5
         and remembers_colour(rules, n)
@@ -1024,7 +1020,10 @@ def _score_clue_candidate(
 def _human_clue(ctx: TurnContext) -> tuple[ClueMove, str] | None:
     board = ctx.board
     best_move: ClueMove | None = None
-    best_value = float("-inf")
+    # Explicit tie-break order: higher priority first; on equal priority (which
+    # only happens within one seat because -offset / n separates seats), prefer
+    # "rank" over "color", then keep the first matching card in oldest-first order.
+    best_key: tuple[float, bool] = (float("-inf"), False)
     best_reason = ""
     n = len(board.h)
     for offset in range(1, n):
@@ -1041,12 +1040,16 @@ def _human_clue(ctx: TurnContext) -> tuple[ClueMove, str] | None:
             oldest=_oldest_unmarked(known),
             already_ready=_already_ready_mask(hand, known, common, ctx.ready),
         )
-        for candidate in _seat_clue_candidates(hand, seat):
+        for candidate in _seat_clue_moves(hand, seat):
             scored = _score_clue_candidate(ctx, candidate, target)
-            if scored is None or scored[0] <= best_value:
+            if scored is None:
+                continue
+            key = (scored[0], candidate[0] == "rank")
+            if key <= best_key:
                 continue
             best_move = candidate
-            best_value, best_reason = scored
+            best_key = key
+            best_reason = scored[1]
     if best_move is None:
         return None
     return best_move, best_reason
