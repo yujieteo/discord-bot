@@ -11,7 +11,6 @@ SUIT_LETTERS: tuple[str, ...] = ("R", "Y", "G", "B", "W")
 COUNTS: tuple[int, ...] = (0, 3, 2, 2, 2, 1)
 BOT_NAMES: tuple[str, ...] = ("Alex", "Bea", "Chen", "Dara", "Eli")
 
-ALL_MASK = (1 << 25) - 1
 COLOUR_MASKS: tuple[int, ...] = tuple(31 << (5 * i) for i in range(5))
 RANK_MASKS: tuple[int, ...] = (
     0,
@@ -321,23 +320,16 @@ def distribution(
     return total, [[val / total for val in row] for row in prob]
 
 
-def _visit_orders(
-    counts: list[int], allowed: list[int]
-) -> tuple[int, list[int], list[int]]:
+def _visit_orders(counts: list[int], allowed: list[int]) -> list[int]:
     cards = [c for c, n in enumerate(counts) if n > 0]
     hand_len = len(allowed)
     hand = [0] * hand_len
-    total = 0
     seen_masks = [0] * hand_len
-    card_hits = [[0] * 25 for _ in range(hand_len)]
 
     def fill(i: int) -> None:
-        nonlocal total
         if i == hand_len:
-            total += 1
             for idx, c in enumerate(hand):
                 seen_masks[idx] |= 1 << c
-                card_hits[idx][c] += 1
             return
         mask = allowed[i]
         for c in cards:
@@ -348,7 +340,7 @@ def _visit_orders(
                 counts[c] += 1
 
     fill(0)
-    return total, seen_masks, [sum(row) for row in card_hits]
+    return seen_masks
 
 
 def end_play_odds(available: list[int], masks: list[int], ready: int) -> list[float]:
@@ -980,10 +972,9 @@ def _play_that_sets_up_next(
 
     own = know[board.p]
     if board.last == 2 and not board.d:
-        _, seen_masks, _ = _visit_orders(
+        own = _visit_orders(
             shared_unseen_copies(remaining, board.h, board.p, board.p), own
         )
-        own = seen_masks
     elif has_sure_play(ready):
         return slots[0]
 
@@ -1070,9 +1061,7 @@ def memory_move(state: HanabiState) -> Advice:
     rules = state.rules
     remaining = state.remaining_copies()
     stock = material(board.t, remaining)
-    know = state.knowledge_masks(
-        literal=not rules.use_signal and remembers_colour(rules, state.players)
-    )
+    know = state.knowledge_masks()
     own = know[board.p]
     copies = shared_unseen_copies(remaining, board.h, board.p, board.p)
     unseen = _live_mask(copies)
