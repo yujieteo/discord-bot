@@ -1,5 +1,7 @@
 .env
 .env.*
+*.key
+gemini-api-key
 __pycache__/
 result
 

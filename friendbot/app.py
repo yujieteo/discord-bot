@@ -19,6 +19,7 @@ from friendbot.capy import Capy
 from friendbot.court import Court
 from friendbot.execute import Execute
 from friendbot.fortune import Fortune
+from friendbot.gemini_live import GeminiLive
 from friendbot.hanabi import Hanabi
 from friendbot.help import Help
 from friendbot.imagegen import Draw
@@ -84,7 +85,7 @@ class FriendBot(commands.Bot):
         kokoro = Kokoro()
         ask = Ask(speech=Speech(kokoro), store=self.store, rng=rng)
         await self.add_cog(ask)
-        await self.add_cog(TTS(kokoro))
+        await self.add_cog(TTS(kokoro, gemini=GeminiLive()))
         draw = Draw(rng=rng)
         await self.add_cog(draw)
         ask.drawing = draw.skill

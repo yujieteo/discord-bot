@@ -18,6 +18,7 @@ COMMANDS = {
     "review",
     "sing",
     "skip",
+    "super",
     "tts",
     "voice",
     "wyr",

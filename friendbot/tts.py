@@ -2,8 +2,11 @@ import asyncio
 import contextlib
 import io
 import logging
+import math
+import os
 import re
 import time
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol, override
@@ -13,7 +16,8 @@ from discord.ext import commands
 
 from friendbot import ui
 from friendbot.autotune import SING_STYLES, SingStyle, parse_sing_input
-from friendbot.limits import can_post
+from friendbot.gemini_live import GeminiConfigError, gemini_voice_for
+from friendbot.limits import can_post, can_use_super
 from friendbot.personas import Voice
 from friendbot.speech import names_in, speech_text
 
@@ -25,11 +29,17 @@ MAX_CLAUSE_CHARS = 70
 MIN_CLAUSE_CHARS = 20
 MAX_QUEUE = 8
 IDLE_SECONDS = 900.0
+SUPER_COOLDOWN_SECS = 5.0
+SUPER_DAILY_WINDOW_SECS = 86400.0
+DEFAULT_SUPER_DAILY_LIMIT = 150
 FRAME_BYTES = 3840
 PCM_BYTES_PER_SEC = 48000 * 4
 SPEAK_EMOJI = "🔊"
 SING_EMOJI = "🎵"
+SUPER_EMOJI = "✨"
 SKIP_EMOJI = "⏭️"
+SUPER_SPEAK_PREFIX = re.compile(r"^\??(?:tts|say|speak)\b\s*", re.IGNORECASE)
+SUPER_SING_PREFIX = re.compile(r"^\??(?:sing|autotune)\b\s*", re.IGNORECASE)
 DEFAULT_PRESET = "heart"
 SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 CLAUSE_SPLIT = re.compile(r"(?<=[;:,])\s+")
@@ -130,6 +140,14 @@ class PcmWorker(Protocol):
     ) -> bytes: ...
 
 
+class SuperWorker(Protocol):
+    def available(self) -> bool: ...
+    async def synthesize_pcm(
+        self, text: str, voice: Voice, *, sing: bool = False
+    ) -> bytes: ...
+    async def close(self) -> None: ...
+
+
 @dataclass(frozen=True)
 class Utterance:
     text: str
@@ -138,6 +156,8 @@ class Utterance:
     enqueued_at: float
     sing_style: SingStyle | None = None
     sing_notes: tuple[int, ...] | None = None
+    use_super: bool = False
+    super_sing: bool = False
 
 
 class GuildQueue:
@@ -224,6 +244,51 @@ def dave_telemetry(vc: discord.VoiceClient) -> tuple[int, bool]:
     return version, can_encrypt
 
 
+def parse_super_input(raw: str) -> tuple[bool, str]:
+    stripped = raw.strip()
+    if not stripped:
+        return False, ""
+    if SUPER_SING_PREFIX.match(stripped):
+        return True, SUPER_SING_PREFIX.sub("", stripped, count=1).strip()
+    if SUPER_SPEAK_PREFIX.match(stripped):
+        return False, SUPER_SPEAK_PREFIX.sub("", stripped, count=1).strip()
+    return False, stripped
+
+
+def super_help_card(current_voice: str, gemini_voice: str, *, ready: bool) -> ui.Card:
+    status = (
+        f"Ready (Gemini Live voice: **{gemini_voice}**, "
+        f"mapped from **{current_voice}**)."
+        if ready
+        else "Super voice is not configured on this bot yet."
+    )
+    body = "\n".join(
+        [
+            "✨ **Super Voice (Gemini 4 Live expressive acting & singing)**",
+            "Wrap any voice command or line with `?super`:",
+            "- `?super ?tts (whispering) did you hear that?`",
+            "- `?super (dramatic movie trailer) In a world with no mic...`",
+            "- `?super ?sing (opera) happy birthday to you`",
+            "",
+            status,
+        ]
+    )
+    actions = (
+        ui.Action(
+            "🎭 Super Act",
+            "super ?tts",
+            (ui.Field("Line + mood cue", "(excited) we actually won!", long=True),),
+            main=True,
+        ),
+        ui.Action(
+            "🎤 Super Sing",
+            "super ?sing",
+            (ui.Field("Lyrics + style", "(opera) happy birthday to you", long=True),),
+        ),
+    )
+    return ui.Card([body], ui.CAPY, actions=actions)
+
+
 def sing_help_card(current_voice: str) -> ui.Card:
     lines = [
         "🎵 **Singing mode (DSP pitch-contour autotune)**",
@@ -288,15 +353,50 @@ class TTS(commands.Cog):
         self,
         worker: PcmWorker,
         *,
+        gemini: SuperWorker | None = None,
         idle_seconds: float = IDLE_SECONDS,
+        super_cooldown: float = SUPER_COOLDOWN_SECS,
+        super_daily_limit: int | None = None,
     ) -> None:
         super().__init__()
         self.worker = worker
+        self.gemini = gemini
         self.idle_seconds = idle_seconds
+        self.super_cooldown = super_cooldown
+        env_limit = os.environ.get("SUPER_DAILY_LIMIT", "").strip()
+        default_limit = (
+            int(env_limit) if env_limit.isdigit() else DEFAULT_SUPER_DAILY_LIMIT
+        )
+        self.super_daily_limit = (
+            default_limit if super_daily_limit is None else super_daily_limit
+        )
         self.voices: dict[tuple[int, int], tuple[str, Voice]] = {}
         self.queues: dict[int, GuildQueue] = {}
         self.locks: dict[int, asyncio.Lock] = {}
         self._warmup: asyncio.Task[None] | None = None
+        self._super_user_last: dict[int, float] = {}
+        self._super_day_calls: deque[float] = deque()
+
+    def _check_super_budget(self, user_id: int) -> str | None:
+        now = time.monotonic()
+        last = self._super_user_last.get(user_id)
+        if last is not None and now - last < self.super_cooldown:
+            wait = math.ceil(self.super_cooldown - (now - last))
+            return f"Wait {wait}s before using `?super` again."
+        cutoff = now - SUPER_DAILY_WINDOW_SECS
+        while self._super_day_calls and self._super_day_calls[0] < cutoff:
+            self._super_day_calls.popleft()
+        if len(self._super_day_calls) >= self.super_daily_limit:
+            return (
+                "Daily `?super` budget reached. Use `?tts` or `?sing` (local voice) "
+                "until tomorrow."
+            )
+        return None
+
+    def _record_super_use(self, user_id: int) -> None:
+        now = time.monotonic()
+        self._super_user_last[user_id] = now
+        self._super_day_calls.append(now)
 
     def _warm_worker(self) -> None:
         if self._warmup is not None and not self._warmup.done():
@@ -449,6 +549,34 @@ class TTS(commands.Cog):
         state: GuildQueue,
         item: Utterance,
     ) -> None:
+        if item.use_super:
+            if self.gemini is None:
+                return
+            state.skip_requested = False
+            pcm = await self.gemini.synthesize_pcm(
+                item.text, item.voice, sing=item.super_sing
+            )
+            if state.skip_requested:
+                state.skip_requested = False
+                return
+            vc = guild_voice_client(guild)
+            if vc is None or not vc.is_connected():
+                return
+            ttfa_ms = (time.perf_counter() - item.enqueued_at) * 1000
+            await self._play_pcm(vc, pcm)
+            dave_ver, can_encrypt = dave_telemetry(vc)
+            log.info(
+                "TTS super guild=%s voice=%s sing=%s ttfa_ms=%.1f duration_ms=%.1f "
+                "dave_ver=%d can_encrypt=%s",
+                guild.id,
+                gemini_voice_for(item.voice),
+                item.super_sing,
+                ttfa_ms,
+                (len(pcm) / PCM_BYTES_PER_SEC) * 1000,
+                dave_ver,
+                can_encrypt,
+            )
+            return
         if item.sing_style is not None:
             state.skip_requested = False
             pcm = await self.worker.synthesize_sing_pcm(
@@ -554,6 +682,11 @@ class TTS(commands.Cog):
                     await self._speak_utterance(guild, state, item)
                 except asyncio.CancelledError:
                     raise
+                except GeminiConfigError:
+                    await self._notice(
+                        item.ctx,
+                        "Super voice is not configured on this bot yet.",
+                    )
                 except Exception:
                     log.exception("TTS playback failed in guild %s", guild.id)
                     await self._notice(
@@ -605,6 +738,8 @@ class TTS(commands.Cog):
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self.queues.clear()
+        if self.gemini is not None:
+            await self.gemini.close()
 
     @commands.command(
         aliases=("say", "speak"),
@@ -749,6 +884,106 @@ class TTS(commands.Cog):
         self._ensure_worker(guild)
         with contextlib.suppress(discord.HTTPException):
             await ctx.message.add_reaction(SING_EMOJI)
+
+    @commands.command(
+        name="super",
+        help=(
+            "Use Gemini 4 Live for expressive acting or singing in voice: "
+            "?super ?tts (whispering) hello, ?super (excited) we won!, "
+            "or ?super ?sing (opera) happy birthday to you."
+        ),
+    )
+    @commands.guild_only()
+    async def super_voice(
+        self, ctx: commands.Context[commands.Bot], *, text: str = ""
+    ) -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
+        if not can_use_super(guild.id):
+            is_owner = await ctx.bot.is_owner(ctx.author) if ctx.bot else False
+            if not is_owner:
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        "`?super` is only enabled on private home servers. "
+                        "Use `?tts` or `?sing` here instead.",
+                        ui.CAPY,
+                    ),
+                )
+                return
+        label, voice = self.voice_for(guild.id, ctx.author.id)
+        ready = self.gemini is not None and self.gemini.available()
+        is_sing, body = parse_super_input(text)
+        if not body:
+            await ui.show(
+                ctx,
+                super_help_card(label, gemini_voice_for(voice), ready=ready),
+            )
+            return
+        if self.gemini is None or not ready:
+            await ui.show(
+                ctx,
+                super_help_card(label, gemini_voice_for(voice), ready=False),
+            )
+            return
+        limit_msg = self._check_super_budget(ctx.author.id)
+        if limit_msg is not None:
+            await ui.show(ctx, ui.card(limit_msg, ui.CAPY))
+            return
+        spoken = speech_text(body, names_in(ctx, body))
+        if not spoken:
+            await ui.show(ctx, ui.card("Give me something to perform.", ui.CAPY))
+            return
+        limit = MAX_SING_CHARS if is_sing else MAX_TTS_CHARS
+        if len(spoken) > limit:
+            await ui.show(
+                ctx,
+                ui.card(f"Keep `?super` lines under {limit} characters.", ui.CAPY),
+            )
+            return
+        channel = target_channel(ctx)
+        if channel is None:
+            await ui.show(
+                ctx,
+                ui.card(
+                    "Join a voice channel first, or use `?super` in its text chat.",
+                    ui.CAPY,
+                ),
+            )
+            return
+        existing = self.queues.get(guild.id)
+        if existing is not None and existing.items.full():
+            await ui.show(
+                ctx,
+                ui.card("TTS queue is full. Wait a moment and try again.", ui.CAPY),
+            )
+            return
+        vc = await self._ensure_connected(ctx, channel)
+        if vc is None:
+            return
+        state = self._queue(guild.id)
+        try:
+            state.items.put_nowait(
+                Utterance(
+                    spoken,
+                    voice,
+                    ctx,
+                    time.perf_counter(),
+                    use_super=True,
+                    super_sing=is_sing,
+                )
+            )
+        except asyncio.QueueFull:
+            await ui.show(
+                ctx,
+                ui.card("TTS queue is full. Wait a moment and try again.", ui.CAPY),
+            )
+            return
+        self._record_super_use(ctx.author.id)
+        self._ensure_worker(guild)
+        with contextlib.suppress(discord.HTTPException):
+            await ctx.message.add_reaction(SUPER_EMOJI)
 
     @commands.command(
         aliases=("shush",),

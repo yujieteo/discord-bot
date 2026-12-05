@@ -146,8 +146,7 @@ def level_mono_pcm(raw: bytes, rate: int) -> bytes:
     return out.tobytes()
 
 
-def to_voice_pcm(wav: bytes) -> bytes:
-    rate, raw = pcm(wav)
+def raw_mono_to_voice_pcm(raw: bytes, rate: int) -> bytes:
     if not raw:
         return b""
     leveled = level_mono_pcm(raw, rate)
@@ -161,3 +160,8 @@ def to_voice_pcm(wav: bytes) -> bytes:
     if remainder:
         stereo += b"\x00" * (VOICE_FRAME_BYTES - remainder)
     return stereo
+
+
+def to_voice_pcm(wav: bytes) -> bytes:
+    rate, raw = pcm(wav)
+    return raw_mono_to_voice_pcm(raw, rate)

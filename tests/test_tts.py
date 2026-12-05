@@ -3,15 +3,20 @@ import asyncio
 import base64
 import inspect
 import io
+import json
 import math
+import os
+import tempfile
 import unittest
 import wave
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import davey
 import discord
+from aiohttp import web
 from discord import gateway, voice_state
 from discord.ext import commands
 
@@ -23,6 +28,13 @@ from friendbot.autotune import (
     midi_to_hz,
     parse_sing_input,
 )
+from friendbot.gemini_live import (
+    GeminiLive,
+    build_setup_payload,
+    gemini_voice_for,
+    load_api_key,
+    parse_sample_rate,
+)
 from friendbot.kokoro import Kokoro
 from friendbot.kokoro_audio import LIMITER_CEILING, pcm, to_voice_pcm
 from friendbot.limits import GENERAL_VOICE, TEXACKERS, can_post
@@ -32,6 +44,7 @@ from friendbot.tts import (
     MAX_TTS_CHARS,
     TTS,
     pad_pcm,
+    parse_super_input,
     resolve_voice,
     split_clauses,
 )
@@ -178,6 +191,28 @@ class FakeWorker:
             (text, voice, style.key, tuple(notes) if notes is not None else None)
         )
         return self.pcm
+
+
+class FakeSuperWorker:
+    def __init__(
+        self, pcm_bytes: bytes = b"\x01\x02" * 100, *, ready: bool = True
+    ) -> None:
+        self.pcm_bytes = pcm_bytes
+        self.ready = ready
+        self.calls: list[tuple[str, Voice, bool]] = []
+        self.closed = False
+
+    def available(self) -> bool:
+        return self.ready
+
+    async def synthesize_pcm(
+        self, text: str, voice: Voice, *, sing: bool = False
+    ) -> bytes:
+        self.calls.append((text, voice, sing))
+        return self.pcm_bytes
+
+    async def close(self) -> None:
+        self.closed = True
 
 
 def make_voice_channel(
@@ -597,6 +632,81 @@ class TTSCogTests(unittest.IsolatedAsyncioTestCase):
         ctx_sing.message.add_reaction.assert_awaited_once()
         await cog.cog_unload()
 
+    async def test_super_command_routes_tts_and_sing_to_gemini_live(self) -> None:
+        worker = FakeWorker()
+        gemini = FakeSuperWorker(ready=True)
+        cog = TTS(worker, gemini=gemini, super_cooldown=0.0)
+        guild = self._guild()
+        vc_chan = make_voice_channel(guild, GENERAL_VOICE, "General")
+        ctx1, _ = make_ctx(guild, vc_chan, author_id=10, voice_channel=vc_chan)
+        ctx2, _ = make_ctx(guild, vc_chan, author_id=10, voice_channel=vc_chan)
+
+        await cog.super_voice.callback(cog, ctx1, text="?tts (whispering) hello there")
+        await cog.super_voice.callback(
+            cog, ctx2, text="?sing (opera) happy birthday to you"
+        )
+        await asyncio.sleep(0.05)
+
+        assert gemini.calls == [
+            ("(whispering) hello there", Voice("af_heart", 0, 1.0), False),
+            ("(opera) happy birthday to you", Voice("af_heart", 0, 1.0), True),
+        ]
+        vc = guild.voice_client
+        assert isinstance(vc, FakeVoiceClient)
+        assert len(vc.played) == 2
+        ctx1.message.add_reaction.assert_awaited_once()
+        ctx2.message.add_reaction.assert_awaited_once()
+        await cog.cog_unload()
+        assert gemini.closed is True
+
+    async def test_super_blocks_public_guilds_and_enforces_cooldown_and_budget(
+        self,
+    ) -> None:
+        worker = FakeWorker()
+        gemini = FakeSuperWorker(ready=True)
+        cog = TTS(worker, gemini=gemini, super_cooldown=60.0, super_daily_limit=1)
+
+        # Public guild (not TeXackers) is blocked for non-owner users
+        public_guild = self._guild(guild_id=123456789)
+        public_vc = make_voice_channel(public_guild, 555, "Lobby")
+        ctx_pub, sent_pub = make_ctx(
+            public_guild, public_vc, author_id=10, voice_channel=public_vc
+        )
+        ctx_pub.bot.is_owner = AsyncMock(return_value=False)
+        await cog.super_voice.callback(cog, ctx_pub, text="?tts sneaky")
+        public_vc.connect.assert_not_awaited()
+        assert sent_pub and gemini.calls == []
+
+        # Inside TeXackers: first succeeds, second hits cooldown, other hits daily cap
+        guild = self._guild(TEXACKERS)
+        vc_chan = make_voice_channel(guild, GENERAL_VOICE, "General")
+        ctx_a1, _ = make_ctx(guild, vc_chan, author_id=10, voice_channel=vc_chan)
+        ctx_a2, sent_a2 = make_ctx(guild, vc_chan, author_id=10, voice_channel=vc_chan)
+        ctx_b1, sent_b1 = make_ctx(guild, vc_chan, author_id=11, voice_channel=vc_chan)
+
+        await cog.super_voice.callback(cog, ctx_a1, text="first line")
+        await cog.super_voice.callback(cog, ctx_a2, text="too fast")
+        await cog.super_voice.callback(cog, ctx_b1, text="over daily budget")
+        await asyncio.sleep(0.05)
+
+        assert len(gemini.calls) == 1
+        assert sent_a2 and sent_b1
+        await cog.cog_unload()
+
+    async def test_super_command_shows_setup_card_when_unconfigured(self) -> None:
+        worker = FakeWorker()
+        gemini = FakeSuperWorker(ready=False)
+        cog = TTS(worker, gemini=gemini)
+        guild = self._guild()
+        vc_chan = make_voice_channel(guild, GENERAL_VOICE, "General")
+        ctx, sent = make_ctx(guild, vc_chan, author_id=10, voice_channel=vc_chan)
+
+        await cog.super_voice.callback(cog, ctx, text="?tts hello")
+        vc_chan.connect.assert_not_awaited()
+        assert gemini.calls == []
+        assert sent
+        await cog.cog_unload()
+
 
 class AutotuneDspTests(unittest.TestCase):
     def _harmonic_wav(self, freq: float, seconds: float = 0.5) -> bytes:
@@ -695,6 +805,100 @@ class KokoroPcmTests(unittest.IsolatedAsyncioTestCase):
 
         assert len(pcm_out) == 57600
         rms, peak = pcm_rms_and_peak(pcm_out)
+        assert rms > 2000
+        assert peak <= round(LIMITER_CEILING) + 512
+
+
+class GeminiLiveTests(unittest.IsolatedAsyncioTestCase):
+    def test_super_input_parsing_and_helpers(self) -> None:
+        assert parse_super_input("?tts (excited) hi") == (False, "(excited) hi")
+        assert parse_super_input("say hello") == (False, "hello")
+        assert parse_super_input("?sing (opera) la la") == (True, "(opera) la la")
+        assert parse_super_input("plain line") == (False, "plain line")
+        assert parse_super_input("   ") == (False, "")
+        assert gemini_voice_for(Voice("af_heart", 0, 1.0)) == "Kore"
+        assert gemini_voice_for(Voice("am_fenrir", 0, 1.0)) == "Fenrir"
+        assert parse_sample_rate("audio/pcm;rate=24000") == 24000
+        setup = build_setup_payload("gemini-4-live", "Kore", sing=False)
+        assert setup["setup"]["model"] == "models/gemini-4-live"
+        assert setup["setup"]["generationConfig"]["responseModalities"] == ["AUDIO"]
+
+    def test_load_api_key_reads_env_and_file(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "gemini-api-key"
+            path.write_text("file-secret\n", encoding="utf-8")
+            with patch.dict(
+                os.environ,
+                {"GEMINI_API_KEY": "", "GEMINI_API_KEY_FILE": str(path)},
+                clear=False,
+            ):
+                assert load_api_key() == "file-secret"
+            with patch.dict(
+                os.environ,
+                {"GEMINI_API_KEY": "env-secret", "GEMINI_API_KEY_FILE": str(path)},
+                clear=False,
+            ):
+                assert load_api_key() == "env-secret"
+
+    async def test_gemini_live_websocket_streams_binary_pcm_and_levels(self) -> None:
+        seen_headers: list[str] = []
+        seen_messages: list[dict[str, Any]] = []
+        _, raw_pcm = pcm(make_sine_wav(2000, seconds=0.15, rate=24000, freq=260.0))
+
+        async def handler(request: web.Request) -> web.WebSocketResponse:
+            seen_headers.append(request.headers.get("x-goog-api-key", ""))
+            assert "key" not in request.query
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            setup_msg = await ws.receive_json()
+            seen_messages.append(setup_msg)
+            await ws.send_bytes(json.dumps({"setupComplete": {}}).encode())
+            turn_msg = await ws.receive_json()
+            seen_messages.append(turn_msg)
+            half = len(raw_pcm) // 2
+            for chunk, done in ((raw_pcm[:half], False), (raw_pcm[half:], True)):
+                payload = {
+                    "serverContent": {
+                        "modelTurn": {
+                            "parts": [
+                                {
+                                    "inlineData": {
+                                        "mimeType": "audio/pcm;rate=24000",
+                                        "data": base64.b64encode(chunk).decode("ascii"),
+                                    }
+                                }
+                            ]
+                        },
+                        "turnComplete": done,
+                    }
+                }
+                await ws.send_bytes(json.dumps(payload).encode())
+            await ws.close()
+            return ws
+
+        app = web.Application()
+        app.router.add_get("/ws", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        try:
+            sockets = site._server.sockets  # type: ignore[union-attr]
+            port = sockets[0].getsockname()[1]
+            client = GeminiLive(endpoint=f"ws://127.0.0.1:{port}/ws")
+            with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}, clear=False):
+                out = await client.synthesize_pcm(
+                    "(excited) hello!", Voice("af_heart", 0, 1.0), sing=False
+                )
+            await client.close()
+        finally:
+            await runner.cleanup()
+
+        assert seen_headers == ["test-key"]
+        assert seen_messages[0]["setup"]["model"] == "models/gemini-4-live"
+        assert seen_messages[1]["clientContent"]["turnComplete"] is True
+        assert len(out) > 0 and len(out) % FRAME_BYTES == 0
+        rms, peak = pcm_rms_and_peak(out)
         assert rms > 2000
         assert peak <= round(LIMITER_CEILING) + 512
 
