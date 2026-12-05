@@ -16,6 +16,7 @@ COMMANDS = {
     "join",
     "leave",
     "review",
+    "skip",
     "tts",
     "voice",
     "wyr",

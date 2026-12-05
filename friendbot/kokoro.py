@@ -189,15 +189,22 @@ class Kokoro:
 
     async def synthesize_pcm(self, text: str, voice: Voice) -> bytes:
         await self.start()
+        started = time.perf_counter()
         data = await self.request_wav(text, voice.name, voice.speed)
+        synth_ms = (time.perf_counter() - started) * 1000
         wav = base64.b64decode(data["wav_base64"], validate=True)
         if voice.pitch:
             wav = await pitch_audio(wav, voice.pitch, self.encoder)
-        return await process_audio(
-            wav,
-            ["-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "s16le"],
-            self.encoder,
+        pcm_start = time.perf_counter()
+        out = await asyncio.to_thread(kokoro_audio.to_voice_pcm, wav)
+        log.info(
+            "TTS pcm voice=%s synth_ms=%.1f pcm_ms=%.1f bytes=%d",
+            voice.name,
+            synth_ms,
+            (time.perf_counter() - pcm_start) * 1000,
+            len(out),
         )
+        return out
 
     async def synthesize_part(self, part: Part, voice: Voice | None) -> bytes:
         name = self.narrator_voice if part.narrator else self.voice

@@ -225,7 +225,7 @@ def main() -> None:
         "--assets", type=Path, default=Path.home() / ".local/share/kokoro"
     )
     parser.add_argument(
-        "--threads", type=int, default=2, choices=range(1, MAX_THREADS + 1)
+        "--threads", type=int, default=4, choices=range(1, MAX_THREADS + 1)
     )
     args = parser.parse_args()
     asyncio.run(serve(args.assets, args.threads))

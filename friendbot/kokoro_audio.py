@@ -5,9 +5,20 @@ import wave
 from array import array
 from collections.abc import Sequence
 
+import audioop
+
 from friendbot.speech import MAX_WAVEFORM
 
 PCM_BYTES = 2
+VOICE_RATE = 48000
+VOICE_FRAME_BYTES = 3840
+ACTIVE_GATE_RMS = 184.0
+TARGET_ACTIVE_RMS = 5200.0
+MIN_GAIN = 0.25
+MAX_GAIN = 8.0
+LIMITER_KNEE = 22938.0
+LIMITER_CEILING = 27852.0
+BLOCK_MS = 20
 
 
 def waveform(wav: bytes) -> tuple[float, bytes]:
@@ -93,3 +104,60 @@ def pitch_options(rate: int, filters: list[str]) -> list[str]:
         "-f",
         "wav",
     ]
+
+
+def active_rms(samples: array[int], rate: int) -> float:
+    block = max(1, rate * BLOCK_MS // 1000)
+    energies: list[float] = []
+    for start in range(0, len(samples), block):
+        chunk = samples[start : start + block]
+        if not chunk:
+            continue
+        mean_sq = sum(v * v for v in chunk) / len(chunk)
+        if math.sqrt(mean_sq) >= ACTIVE_GATE_RMS:
+            energies.append(mean_sq)
+    if not energies:
+        return math.sqrt(sum(v * v for v in samples) / max(1, len(samples)))
+    return math.sqrt(sum(energies) / len(energies))
+
+
+def level_mono_pcm(raw: bytes, rate: int) -> bytes:
+    samples = array("h")
+    samples.frombytes(raw)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    if not samples:
+        return raw
+    rms = active_rms(samples, rate)
+    gain = max(MIN_GAIN, min(MAX_GAIN, TARGET_ACTIVE_RMS / rms)) if rms > 0 else 1.0
+    headroom = LIMITER_CEILING - LIMITER_KNEE
+    out = array("h", (0,)) * len(samples)
+    for i, value in enumerate(samples):
+        scaled = value * gain
+        mag = abs(scaled)
+        if mag > LIMITER_KNEE:
+            limited = LIMITER_KNEE + headroom * math.tanh(
+                (mag - LIMITER_KNEE) / headroom
+            )
+            scaled = limited if scaled > 0 else -limited
+        out[i] = max(-32768, min(32767, round(scaled)))
+    if sys.byteorder != "little":
+        out.byteswap()
+    return out.tobytes()
+
+
+def to_voice_pcm(wav: bytes) -> bytes:
+    rate, raw = pcm(wav)
+    if not raw:
+        return b""
+    leveled = level_mono_pcm(raw, rate)
+    resampled, _ = (
+        audioop.ratecv(leveled, PCM_BYTES, 1, rate, VOICE_RATE, None)
+        if rate != VOICE_RATE
+        else (leveled, None)
+    )
+    stereo = audioop.tostereo(resampled, PCM_BYTES, 1, 1)
+    remainder = len(stereo) % VOICE_FRAME_BYTES
+    if remainder:
+        stereo += b"\x00" * (VOICE_FRAME_BYTES - remainder)
+    return stereo

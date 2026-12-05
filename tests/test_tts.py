@@ -1,32 +1,79 @@
+import array
 import asyncio
 import base64
+import inspect
 import io
+import math
 import unittest
 import wave
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import davey
 import discord
+from discord import gateway, voice_state
 from discord.ext import commands
 
 from friendbot.kokoro import Kokoro
+from friendbot.kokoro_audio import LIMITER_CEILING, to_voice_pcm
 from friendbot.limits import GENERAL_VOICE, TEXACKERS, can_post
 from friendbot.personas import Voice
-from friendbot.tts import FRAME_BYTES, MAX_TTS_CHARS, TTS, pad_pcm, resolve_voice
+from friendbot.tts import (
+    FRAME_BYTES,
+    MAX_TTS_CHARS,
+    TTS,
+    pad_pcm,
+    resolve_voice,
+    split_clauses,
+)
+
+
+def make_sine_wav(
+    amplitude: int,
+    *,
+    seconds: float = 0.25,
+    rate: int = 24000,
+    freq: float = 440.0,
+) -> bytes:
+    n = int(rate * seconds)
+    samples = array.array(
+        "h",
+        (round(amplitude * math.sin(2 * math.pi * freq * i / rate)) for i in range(n)),
+    )
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(rate)
+        audio.writeframes(samples.tobytes())
+    return buf.getvalue()
+
+
+def pcm_rms_and_peak(pcm: bytes) -> tuple[float, int]:
+    samples = array.array("h")
+    samples.frombytes(pcm)
+    if not samples:
+        return 0.0, 0
+    peak = max(abs(x) for x in samples)
+    rms = math.sqrt(sum(x * x for x in samples) / len(samples))
+    return rms, peak
 
 
 class FakeVoiceClient(discord.VoiceClient):
     """Minimal VoiceClient subclass for unit tests (passes isinstance checks)."""
 
-    def __init__(self, channel: Any) -> None:
+    def __init__(self, channel: Any, *, hold_play: bool = False) -> None:
         self.channel = channel
         self.connected = True
         self.playing = False
+        self.hold_play = hold_play
         self.played: list[bytes] = []
         self.disconnected = False
         self.moved_to: list[Any] = []
         self.stopped = False
+        self._after: Any = None
+        self.play_started = asyncio.Event()
 
     def is_connected(self) -> bool:
         return self.connected
@@ -40,6 +87,17 @@ class FakeVoiceClient(discord.VoiceClient):
     def stop(self) -> None:
         self.stopped = True
         self.playing = False
+        after = self._after
+        self._after = None
+        if after is not None:
+            after(None)
+
+    def finish_current(self) -> None:
+        self.playing = False
+        after = self._after
+        self._after = None
+        if after is not None:
+            after(None)
 
     def play(
         self,
@@ -59,6 +117,10 @@ class FakeVoiceClient(discord.VoiceClient):
         while frame := source.read():
             chunks.append(frame)
         self.played.append(b"".join(chunks))
+        self.play_started.set()
+        if self.hold_play:
+            self._after = after
+            return
         self.playing = False
         if after is not None:
             after(None)
@@ -71,18 +133,29 @@ class FakeVoiceClient(discord.VoiceClient):
         del force
         self.connected = False
         self.disconnected = True
+        self.finish_current()
 
 
 class FakeWorker:
-    def __init__(self, pcm: bytes = b"\x01\x02" * 100) -> None:
+    def __init__(
+        self,
+        pcm: bytes = b"\x01\x02" * 100,
+        *,
+        fail_on: set[str] | None = None,
+    ) -> None:
         self.pcm = pcm
+        self.fail_on = fail_on or set()
         self.calls: list[tuple[str, Voice]] = []
+        self.started = False
 
     async def start(self) -> None:
-        return
+        self.started = True
 
     async def synthesize_pcm(self, text: str, voice: Voice) -> bytes:
         self.calls.append((text, voice))
+        if text in self.fail_on:
+            msg = f"boom: {text}"
+            raise RuntimeError(msg)
         return self.pcm
 
 
@@ -93,6 +166,7 @@ def make_voice_channel(
     *,
     can_connect: bool = True,
     members: list[Any] | None = None,
+    hold_play: bool = False,
 ) -> MagicMock:
     channel = MagicMock(spec=discord.VoiceChannel)
     channel.id = channel_id
@@ -108,7 +182,7 @@ def make_voice_channel(
 
     async def fake_connect(*, self_deaf: bool = False) -> FakeVoiceClient:
         assert self_deaf is True
-        vc = FakeVoiceClient(channel)
+        vc = FakeVoiceClient(channel, hold_play=hold_play)
         guild.voice_client = vc
         return vc
 
@@ -156,6 +230,67 @@ class LimitsVoiceTests(unittest.TestCase):
         assert not can_post(SimpleNamespace(id=1423913602909470801, guild=guild))
 
 
+class VoiceProtocolContractTests(unittest.TestCase):
+    def test_davey_and_discordpy_transition_contract_matches(self) -> None:
+        assert discord.voice_client.has_nacl is True
+        assert discord.voice_client.has_dave is True
+        discord.opus._load_default()
+        assert discord.opus.is_loaded() is True
+
+        # Guard against davey >=0.2.0 moving ratchet updates into prepare_transition
+        # while discord.py 2.7.x never calls prepare_transition (causing silent audio).
+        if hasattr(davey.DaveSession, "prepare_transition"):
+            src = inspect.getsource(gateway.DiscordVoiceWebSocket) + inspect.getsource(
+                voice_state.VoiceConnectionState
+            )
+            assert "prepare_transition" in src, (
+                f"davey {davey.__version__} requires prepare_transition() on epoch "
+                f"transitions, which discord.py {discord.__version__} does not call"
+            )
+
+        session = davey.DaveSession(1, 1001, GENERAL_VOICE)
+        key_pkg = session.get_serialized_key_package()
+        assert len(key_pkg) > 64
+
+    def test_leveled_pcm_survives_real_opus_encode_decode_roundtrip(self) -> None:
+        discord.opus._load_default()
+        pcm = to_voice_pcm(make_sine_wav(1500, seconds=0.2))
+        assert len(pcm) > 0 and len(pcm) % FRAME_BYTES == 0
+
+        encoder = discord.opus.Encoder(signal_type="voice")
+        decoder = discord.opus.Decoder()
+        decoded_frames: list[bytes] = []
+        for offset in range(0, len(pcm), FRAME_BYTES):
+            frame = pcm[offset : offset + FRAME_BYTES]
+            packet = encoder.encode(frame, encoder.SAMPLES_PER_FRAME)
+            assert len(packet) > 0
+            decoded_frames.append(decoder.decode(packet))
+
+        decoded = b"".join(decoded_frames)
+        assert len(decoded) == len(pcm)
+        rms, peak = pcm_rms_and_peak(decoded)
+        assert rms > 1500, f"decoded Opus RMS unexpectedly quiet: {rms}"
+        assert peak <= 32767
+
+
+class AudioLevelingTests(unittest.TestCase):
+    def test_to_voice_pcm_levels_quiet_and_loud_voices_without_clipping(self) -> None:
+        quiet_pcm = to_voice_pcm(make_sine_wav(1200, seconds=0.25))
+        loud_pcm = to_voice_pcm(make_sine_wav(22000, seconds=0.25))
+
+        quiet_rms, quiet_peak = pcm_rms_and_peak(quiet_pcm)
+        loud_rms, loud_peak = pcm_rms_and_peak(loud_pcm)
+
+        assert len(quiet_pcm) % FRAME_BYTES == 0
+        assert len(loud_pcm) % FRAME_BYTES == 0
+        ratio_db = abs(20 * math.log10(quiet_rms / loud_rms))
+        assert ratio_db < 2.0, (
+            f"expected leveled voices within 2 dB, got {ratio_db:.2f}"
+        )
+        assert quiet_peak <= round(LIMITER_CEILING) + 512
+        assert loud_peak <= round(LIMITER_CEILING) + 512
+
+
 class VoiceHelpersTests(unittest.TestCase):
     def test_resolve_voice_presets_and_raw_kokoro_ids(self) -> None:
         heart = resolve_voice("Heart")
@@ -173,6 +308,17 @@ class VoiceHelpersTests(unittest.TestCase):
         assert len(padded) == FRAME_BYTES
         assert padded[:100] == b"\x01" * 100
         assert padded[100:] == b"\x00" * (FRAME_BYTES - 100)
+
+    def test_split_clauses_keeps_short_whole_and_splits_long_sentences(self) -> None:
+        assert split_clauses("Wait, hold on.") == ("Wait, hold on.",)
+        long_text = (
+            "Hey everyone, give me one second while I grab a glass of water. "
+            "Then we can look at the slides together and decide the next step."
+        )
+        clauses = split_clauses(long_text)
+        assert len(clauses) == 2
+        assert clauses[0].startswith("Hey everyone")
+        assert clauses[1].startswith("Then we can")
 
 
 class TTSCogTests(unittest.IsolatedAsyncioTestCase):
@@ -209,6 +355,85 @@ class TTSCogTests(unittest.IsolatedAsyncioTestCase):
         assert len(vc.played) == 2
         ctx1.message.add_reaction.assert_awaited_once()
         ctx2.message.add_reaction.assert_awaited_once()
+        await cog.cog_unload()
+
+    async def test_clause_pipelining_synthesizes_clause_two_during_clause_one_play(
+        self,
+    ) -> None:
+        worker = FakeWorker()
+        cog = TTS(worker)
+        guild = self._guild()
+        vc_chan = make_voice_channel(guild, GENERAL_VOICE, "General", hold_play=True)
+        ctx, _ = make_ctx(guild, vc_chan, author_id=10, voice_channel=vc_chan)
+        long_text = (
+            "First sentence is long enough to cross the clause threshold easily. "
+            "Second sentence should already synthesize while the first one plays."
+        )
+
+        await cog.tts.callback(cog, ctx, text=long_text)
+        vc = guild.voice_client
+        assert isinstance(vc, FakeVoiceClient)
+        await asyncio.wait_for(vc.play_started.wait(), timeout=1.0)
+        await asyncio.sleep(0.02)
+
+        # Clause 2 was prefetched before clause 1 finished playing
+        assert len(worker.calls) == 2
+        assert len(vc.played) == 1
+        vc.finish_current()
+        await asyncio.sleep(0.02)
+        assert len(vc.played) == 2
+        vc.finish_current()
+        await cog.cog_unload()
+
+    async def test_skip_cuts_current_utterance_and_advances_queue(self) -> None:
+        worker = FakeWorker()
+        cog = TTS(worker)
+        guild = self._guild()
+        vc_chan = make_voice_channel(guild, GENERAL_VOICE, "General", hold_play=True)
+        ctx1, _ = make_ctx(guild, vc_chan, author_id=10, voice_channel=vc_chan)
+        ctx2, _ = make_ctx(guild, vc_chan, author_id=10, voice_channel=vc_chan)
+        ctx_skip, _ = make_ctx(guild, vc_chan, author_id=10, voice_channel=vc_chan)
+        long_first = (
+            "First sentence of a long utterance that will be skipped right away. "
+            "Second clause of that first utterance should never play after skip."
+        )
+
+        await cog.tts.callback(cog, ctx1, text=long_first)
+        await cog.tts.callback(cog, ctx2, text="next message")
+        vc = guild.voice_client
+        assert isinstance(vc, FakeVoiceClient)
+        await asyncio.wait_for(vc.play_started.wait(), timeout=1.0)
+
+        vc.play_started.clear()
+        await cog.skip.callback(cog, ctx_skip)
+        await asyncio.wait_for(vc.play_started.wait(), timeout=1.0)
+
+        # Played clause 1 of utterance 1, skipped clause 2, then played utterance 2
+        assert len(vc.played) == 2
+        assert any(text == "next message" for text, _ in worker.calls)
+        ctx_skip.message.add_reaction.assert_awaited_once()
+        vc.finish_current()
+        await cog.cog_unload()
+
+    async def test_worker_failure_notices_and_recovers_for_next_utterance(self) -> None:
+        worker = FakeWorker(fail_on={"broken message"})
+        cog = TTS(worker)
+        guild = self._guild()
+        vc_chan = make_voice_channel(guild, GENERAL_VOICE, "General")
+        ctx_bad, sent_bad = make_ctx(
+            guild, vc_chan, author_id=10, voice_channel=vc_chan
+        )
+        ctx_ok, _ = make_ctx(guild, vc_chan, author_id=10, voice_channel=vc_chan)
+
+        await cog.tts.callback(cog, ctx_bad, text="broken message")
+        await cog.tts.callback(cog, ctx_ok, text="recovered message")
+        await asyncio.sleep(0.05)
+
+        assert sent_bad
+        vc = guild.voice_client
+        assert isinstance(vc, FakeVoiceClient)
+        assert len(vc.played) == 1
+        assert [t for t, _ in worker.calls] == ["broken message", "recovered message"]
         await cog.cog_unload()
 
     async def test_tts_works_in_voice_text_chat_when_caller_not_in_vc(self) -> None:
@@ -329,14 +554,8 @@ class TTSCogTests(unittest.IsolatedAsyncioTestCase):
 
 
 class KokoroPcmTests(unittest.IsolatedAsyncioTestCase):
-    async def test_synthesize_pcm_resamples_mono_24k_wav_to_48k_stereo(self) -> None:
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as audio:
-            audio.setnchannels(1)
-            audio.setsampwidth(2)
-            audio.setframerate(24000)
-            audio.writeframes(b"\x00\x01" * 2400)  # 0.1s mono 24 kHz
-        wav_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    async def test_synthesize_pcm_levels_and_resamples_without_ffmpeg(self) -> None:
+        wav_b64 = base64.b64encode(make_sine_wav(2000, seconds=0.1)).decode("ascii")
 
         kokoro = Kokoro(command=["true"])
         with (
@@ -347,9 +566,11 @@ class KokoroPcmTests(unittest.IsolatedAsyncioTestCase):
         ):
             pcm = await kokoro.synthesize_pcm("hello", Voice("af_heart", 0, 1.0))
 
-        # 0.1s at 48 kHz stereo s16le = 4800 frames * 4 bytes = 19200 bytes
-        assert 18000 <= len(pcm) <= 20400
-        assert len(pcm) % 4 == 0
+        # 0.1s at 48 kHz stereo s16le = 19200 bytes (exact multiple of 3840)
+        assert len(pcm) == 19200
+        rms, peak = pcm_rms_and_peak(pcm)
+        assert rms > 3000
+        assert peak <= round(LIMITER_CEILING) + 512
 
 
 if __name__ == "__main__":

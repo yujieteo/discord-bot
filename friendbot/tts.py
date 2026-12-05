@@ -2,6 +2,8 @@ import asyncio
 import contextlib
 import io
 import logging
+import re
+import time
 from dataclasses import dataclass
 from typing import Protocol, override
 
@@ -16,11 +18,17 @@ from friendbot.speech import names_in, speech_text
 log = logging.getLogger(__name__)
 
 MAX_TTS_CHARS = 500
+MAX_CLAUSE_CHARS = 110
+MIN_CLAUSE_CHARS = 24
 MAX_QUEUE = 8
 IDLE_SECONDS = 900.0
 FRAME_BYTES = 3840
+PCM_BYTES_PER_SEC = 48000 * 4
 SPEAK_EMOJI = "🔊"
+SKIP_EMOJI = "⏭️"
 DEFAULT_PRESET = "heart"
+SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+CLAUSE_SPLIT = re.compile(r"(?<=[;:,])\s+")
 
 type VoiceTarget = discord.VoiceChannel | discord.StageChannel
 
@@ -116,12 +124,14 @@ class Utterance:
     text: str
     voice: Voice
     ctx: commands.Context[commands.Bot]
+    enqueued_at: float
 
 
 class GuildQueue:
     def __init__(self) -> None:
         self.items: asyncio.Queue[Utterance] = asyncio.Queue(maxsize=MAX_QUEUE)
         self.worker: asyncio.Task[None] | None = None
+        self.skip_requested = False
 
 
 def resolve_voice(name: str) -> tuple[str, Voice] | None:
@@ -139,6 +149,37 @@ def pad_pcm(pcm: bytes) -> bytes:
     if remainder:
         return pcm + b"\x00" * (FRAME_BYTES - remainder)
     return pcm
+
+
+def split_clauses(text: str, *, max_clause: int = MAX_CLAUSE_CHARS) -> tuple[str, ...]:
+    cleaned = " ".join(text.split())
+    if not cleaned:
+        return ()
+    if len(cleaned) <= max_clause:
+        return (cleaned,)
+    raw_parts: list[str] = []
+    for sentence in SENTENCE_SPLIT.split(cleaned):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        if len(sentence) <= max_clause:
+            raw_parts.append(sentence)
+            continue
+        for clause in CLAUSE_SPLIT.split(sentence):
+            clause = clause.strip()
+            if clause:
+                raw_parts.append(clause)
+    merged: list[str] = []
+    for part in raw_parts:
+        if (
+            merged
+            and (len(merged[-1]) < MIN_CLAUSE_CHARS or len(part) < MIN_CLAUSE_CHARS)
+            and len(merged[-1]) + 1 + len(part) <= max_clause
+        ):
+            merged[-1] = f"{merged[-1]} {part}"
+        else:
+            merged.append(part)
+    return tuple(merged) or (cleaned,)
 
 
 def target_channel(ctx: commands.Context[commands.Bot]) -> VoiceTarget | None:
@@ -161,6 +202,15 @@ def guild_voice_client(guild: discord.Guild) -> discord.VoiceClient | None:
     return client if isinstance(client, discord.VoiceClient) else None
 
 
+def dave_telemetry(vc: discord.VoiceClient) -> tuple[int, bool]:
+    conn = getattr(vc, "_connection", None)
+    if conn is None:
+        return 0, False
+    version = int(getattr(conn, "dave_protocol_version", 0) or 0)
+    can_encrypt = bool(getattr(conn, "can_encrypt", False))
+    return version, can_encrypt
+
+
 def voice_picker_card(body: str) -> ui.Card:
     picks = [[ui.Action(preset.label, f"voice {preset.key}") for preset in PRESETS]]
     actions = (
@@ -170,6 +220,7 @@ def voice_picker_card(body: str) -> ui.Card:
             (ui.Field("Message", "hello everyone", long=True),),
             main=True,
         ),
+        ui.Action("⏭️ Skip", "skip"),
         ui.Action("👋 Leave", "leave"),
     )
     return ui.Card(
@@ -201,8 +252,15 @@ class TTS(commands.Cog):
             return
 
         async def run() -> None:
-            with contextlib.suppress(Exception):
+            started = time.perf_counter()
+            try:
                 await self.worker.start()
+                log.info(
+                    "TTS worker pre-warmed in %.1f ms",
+                    (time.perf_counter() - started) * 1000,
+                )
+            except Exception:
+                log.warning("TTS worker pre-warm failed", exc_info=True)
 
         self._warmup = asyncio.create_task(run())
 
@@ -252,7 +310,18 @@ class TTS(commands.Cog):
             vc = guild_voice_client(guild)
             try:
                 if vc is None or not vc.is_connected():
+                    t0 = time.perf_counter()
                     vc = await channel.connect(self_deaf=True)
+                    dave_ver, can_encrypt = dave_telemetry(vc)
+                    log.info(
+                        "TTS connected guild=%s channel=%s connect_ms=%.1f "
+                        "dave_ver=%d can_encrypt=%s",
+                        guild.id,
+                        channel.id,
+                        (time.perf_counter() - t0) * 1000,
+                        dave_ver,
+                        can_encrypt,
+                    )
                 elif vc.channel != channel:
                     await vc.move_to(channel)
             except Exception:
@@ -283,10 +352,12 @@ class TTS(commands.Cog):
     ) -> bool:
         self._clear_queue(guild.id)
         state = self.queues.pop(guild.id, None)
-        if state is not None and state.worker is not None and not state.worker.done():
-            state.worker.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await state.worker
+        if state is not None:
+            state.skip_requested = True
+            if state.worker is not None and not state.worker.done():
+                state.worker.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await state.worker
         vc = guild_voice_client(guild)
         if vc is None:
             return False
@@ -321,6 +392,61 @@ class TTS(commands.Cog):
         if errors:
             raise errors[0]
 
+    async def _speak_utterance(
+        self,
+        guild: discord.Guild,
+        state: GuildQueue,
+        item: Utterance,
+    ) -> None:
+        clauses = split_clauses(item.text)
+        if not clauses:
+            return
+        state.skip_requested = False
+        next_task: asyncio.Task[bytes] | None = asyncio.create_task(
+            self.worker.synthesize_pcm(clauses[0], item.voice)
+        )
+        total_bytes = 0
+        ttfa_ms: float | None = None
+        try:
+            for index, _ in enumerate(clauses):
+                if state.skip_requested:
+                    break
+                assert next_task is not None
+                pcm = await next_task
+                next_task = None
+                if state.skip_requested:
+                    break
+                vc = guild_voice_client(guild)
+                if vc is None or not vc.is_connected():
+                    break
+                if index + 1 < len(clauses):
+                    next_task = asyncio.create_task(
+                        self.worker.synthesize_pcm(clauses[index + 1], item.voice)
+                    )
+                if ttfa_ms is None:
+                    ttfa_ms = (time.perf_counter() - item.enqueued_at) * 1000
+                total_bytes += len(pcm)
+                await self._play_pcm(vc, pcm)
+        finally:
+            if next_task is not None and not next_task.done():
+                next_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await next_task
+            state.skip_requested = False
+        vc = guild_voice_client(guild)
+        dave_ver, can_encrypt = dave_telemetry(vc) if vc is not None else (0, False)
+        log.info(
+            "TTS played guild=%s voice=%s clauses=%d ttfa_ms=%.1f duration_ms=%.1f "
+            "dave_ver=%d can_encrypt=%s",
+            guild.id,
+            item.voice.name,
+            len(clauses),
+            ttfa_ms or 0.0,
+            (total_bytes / PCM_BYTES_PER_SEC) * 1000,
+            dave_ver,
+            can_encrypt,
+        )
+
     async def _notice(self, ctx: commands.Context[commands.Bot], text: str) -> None:
         if not can_post(ctx.channel):
             return
@@ -348,11 +474,7 @@ class TTS(commands.Cog):
                 if vc is None or not vc.is_connected():
                     return
                 try:
-                    pcm = await self.worker.synthesize_pcm(item.text, item.voice)
-                    vc = guild_voice_client(guild)
-                    if vc is None or not vc.is_connected():
-                        return
-                    await self._play_pcm(vc, pcm)
+                    await self._speak_utterance(guild, state, item)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -364,6 +486,10 @@ class TTS(commands.Cog):
         finally:
             if self.queues.get(guild.id) is state:
                 self.queues.pop(guild.id, None)
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        self._warm_worker()
 
     @commands.Cog.listener()
     async def on_voice_state_update(
@@ -408,7 +534,7 @@ class TTS(commands.Cog):
         help=(
             "Speak a message aloud in the voice channel: ?tts hello everyone. "
             "Capyslop joins your voice channel automatically. "
-            "Use ?voice to switch voices."
+            "Use ?voice to switch voices or ?skip to cut off the current line."
         ),
     )
     @commands.guild_only()
@@ -460,7 +586,7 @@ class TTS(commands.Cog):
         state = self._queue(guild.id)
         _, voice = self.voice_for(guild.id, ctx.author.id)
         try:
-            state.items.put_nowait(Utterance(spoken, voice, ctx))
+            state.items.put_nowait(Utterance(spoken, voice, ctx, time.perf_counter()))
         except asyncio.QueueFull:
             await ui.show(
                 ctx,
@@ -470,6 +596,36 @@ class TTS(commands.Cog):
         self._ensure_worker(guild)
         with contextlib.suppress(discord.HTTPException):
             await ctx.message.add_reaction(SPEAK_EMOJI)
+
+    @commands.command(
+        aliases=("shush",),
+        help=(
+            "Cut off the current TTS line immediately. "
+            "Use ?skip all to clear queued lines too."
+        ),
+    )
+    @commands.guild_only()
+    async def skip(self, ctx: commands.Context[commands.Bot], mode: str = "") -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
+        state = self.queues.get(guild.id)
+        vc = guild_voice_client(guild)
+        clear_all = mode.strip().casefold() == "all"
+        if clear_all:
+            self._clear_queue(guild.id)
+        active = False
+        if state is not None:
+            state.skip_requested = True
+            active = True
+        if vc is not None and (vc.is_playing() or vc.is_paused()):
+            vc.stop()
+            active = True
+        if active:
+            with contextlib.suppress(discord.HTTPException):
+                await ctx.message.add_reaction(SKIP_EMOJI)
+            return
+        await ui.show(ctx, ui.card("Nothing is playing right now.", ui.CAPY))
 
     @commands.command(
         help="Have capyslop join your voice channel for ?tts.",
