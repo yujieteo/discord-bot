@@ -137,6 +137,22 @@ def format_turn(record: TurnRecord) -> str:
     return f"• **{record.actor_name}** played #{slot} ({badge}) 💥 miss"
 
 
+def _final_round_note(state: HanabiState) -> str | None:
+    board = state.board
+    if over(board):
+        return None
+    if board.last == 1:
+        return f"⏳ **Last turn:** {state.seats[board.p].name}"
+    if board.last > 1:
+        order = " → ".join(
+            state.seats[(board.p + i) % state.players].name for i in range(board.last)
+        )
+        return f"⏳ **Final {board.last}:** {order}"
+    if len(board.d) == 1:
+        return "⏳ **1 card left** — next draw starts final round."
+    return None
+
+
 def _status_block(state: HanabiState) -> list[str]:
     board = state.board
     stock = state.material()
@@ -148,17 +164,9 @@ def _status_block(state: HanabiState) -> list[str]:
         f"{stacks} — **{pts}/25**{ceiling}",
         f"💡 `{board.k}/{MAX_CLUES}` · {fuses} · 🃏 `{len(board.d)}` left",
     ]
-    if not over(board):
-        if board.last == 1:
-            lines.append(f"⏳ **Last turn:** {state.seats[board.p].name}")
-        elif board.last > 1:
-            order = " → ".join(
-                state.seats[(board.p + i) % state.players].name
-                for i in range(board.last)
-            )
-            lines.append(f"⏳ **Final {board.last}:** {order}")
-        elif len(board.d) == 1:
-            lines.append("⏳ **1 card left** — next draw starts final round.")
+    final_note = _final_round_note(state)
+    if final_note:
+        lines.append(final_note)
     discards = _discards_line(state, stock.tops)
     if discards:
         lines.append(discards)
@@ -228,38 +236,51 @@ def _visible_hand_lines(
     return [f"**{state.seats[seat].name}**{bot_tag}{tag}", " ".join(cards)]
 
 
+def _slot_status_tag(info: SlotInfo) -> str:
+    if info.signalled:
+        return "**▶ Play now!**"
+    if info.ready:
+        return "**✓ Ready**"
+    if info.spent:
+        return "♻️ Built"
+    if info.blocked:
+        return "♻️ Blocked"
+    return ""
+
+
+def _narrowed_note(
+    known: int | None,
+    possible: Sequence[int],
+    domain: Sequence[int],
+    labels: Sequence[str],
+) -> str:
+    if known is not None or len(possible) >= len(domain):
+        return ""
+    if len(possible) <= 3:
+        return "/".join(labels[domain.index(v)] for v in possible)
+    missing = [labels[i] for i, v in enumerate(domain) if v not in possible]
+    return "¬" + ",".join(missing)
+
+
+_SUIT_DOMAIN: tuple[int, ...] = (0, 1, 2, 3, 4)
+_RANK_DOMAIN: tuple[int, ...] = (1, 2, 3, 4, 5)
+_RANK_LABELS: tuple[str, ...] = ("1", "2", "3", "4", "5")
+
+
 def _hidden_hand_lines(infos: Sequence[SlotInfo]) -> list[str]:
     lines = [f"**Your hand** *(oldest #1 → newest #{len(infos)})*"]
     for info in infos:
         badge = hidden_badge(info.known_suit, info.known_rank)
-        tags: list[str] = []
-        if info.signalled:
-            tags.append("**▶ Play now!**")
-        elif info.ready:
-            tags.append("**✓ Ready**")
-        elif info.spent:
-            tags.append("♻️ Built")
-        elif info.blocked:
-            tags.append("♻️ Blocked")
-        notes: list[str] = []
-        if info.known_suit is None and len(info.possible_suits) < 5:
-            if len(info.possible_suits) <= 3:
-                notes.append("/".join(SUIT_LETTERS[s] for s in info.possible_suits))
-            else:
-                missing = [
-                    SUIT_LETTERS[s] for s in range(5) if s not in info.possible_suits
-                ]
-                notes.append("¬" + ",".join(missing))
-        if info.known_rank is None and len(info.possible_ranks) < 5:
-            if len(info.possible_ranks) <= 3:
-                notes.append("/".join(str(r) for r in info.possible_ranks))
-            else:
-                missing_r = [
-                    str(r) for r in range(1, 6) if r not in info.possible_ranks
-                ]
-                notes.append("¬" + ",".join(missing_r))
+        tag = _slot_status_tag(info)
+        suit_note = _narrowed_note(
+            info.known_suit, info.possible_suits, _SUIT_DOMAIN, SUIT_LETTERS
+        )
+        rank_note = _narrowed_note(
+            info.known_rank, info.possible_ranks, _RANK_DOMAIN, _RANK_LABELS
+        )
+        notes = " · ".join(n for n in (suit_note, rank_note) if n)
         risk_txt = "" if (info.signalled or info.ready) else info.risk.label
-        parts = [p for p in (" ".join(tags), " · ".join(notes), risk_txt) if p]
+        parts = [p for p in (tag, notes, risk_txt) if p]
         detail = f" · {' · '.join(parts)}" if parts else ""
         lines.append(f"`{info.slot + 1}` {badge}{detail}")
     return lines
