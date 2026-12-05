@@ -757,6 +757,151 @@ def clue_preview(state: HanabiState, move: ClueMove) -> CluePreview:
     )
 
 
+def _already_ready_mask(
+    hand: list[int], known: list[int], common: int, ready: int
+) -> int:
+    already_ready = 0
+    for i, card in enumerate(hand):
+        before = known[i] & common
+        if before and not (before & ~ready):
+            already_ready |= 1 << card
+    return already_ready
+
+
+def _seat_clue_candidates(hand: list[int], seat: int) -> list[ClueMove]:
+    candidates: list[ClueMove] = []
+    for kind in ("rank", "color"):
+        visited = 0
+        for card in hand:
+            value = rank(card) if kind == "rank" else suit(card)
+            bit = 1 << value
+            if visited & bit:
+                continue
+            visited |= bit
+            candidates.append((kind, value, seat))
+    return candidates
+
+
+def _clue_reason(
+    new_plays: int,
+    signal: bool,
+    kind: Literal["color", "rank"],
+    memory: bool,
+    save: bool,
+    save_five: bool,
+) -> str:
+    if new_plays > 1:
+        return "One clue sets up more than one scoring card."
+    if signal:
+        if kind == "rank":
+            return (
+                "This number clues a single card outside the oldest slot. "
+                "Your next teammate can play it."
+            )
+        if memory:
+            return (
+                "The newest card of this colour matches the next rank on "
+                "its stack. Your teammate can remember that rank."
+            )
+        return "Your next teammate can play the newest card of this colour."
+    if save or save_five:
+        return "Mark the last copy before its holder might discard it."
+    return "This clue lets a teammate identify a scoring card."
+
+
+def _score_clue_candidate(
+    candidate: ClueMove,
+    board: Board,
+    offset: int,
+    known: list[int],
+    common: int,
+    oldest: int,
+    already_ready: int,
+    loss: tuple[int, ...],
+    rules: Rules,
+    ready: int,
+) -> tuple[float, str] | None:
+    kind, value, seat = candidate
+    hand = board.h[seat]
+    n = len(board.h)
+    mask = mask_for(kind, value)
+    newest = -1
+    new_plays = 0
+    marks = 0
+    counted = already_ready
+    for i, c in enumerate(hand):
+        cid = 1 << c
+        hit = bool(mask & cid)
+        if hit:
+            newest = i
+        before = known[i] & common
+        after = before & (mask if hit else ~mask)
+        if before == after:
+            continue
+        if hit:
+            marks += 1
+        if (before & ~ready) and not (after & ~ready) and not (counted & cid):
+            counted |= cid
+            new_plays += 1
+    memory = kind == "color" and remembers_colour(rules, n)
+    signal = memory or convention_slot(candidate, board, rules) >= 0
+    focus = hand[newest]
+    if signal:
+        if not playable(board, focus):
+            return None
+        if not (counted & (1 << focus)):
+            new_plays += 1
+    save = (
+        kind == "rank"
+        and oldest >= 0
+        and not already_ready
+        and bool(mask & (1 << hand[oldest]))
+        and loss[hand[oldest]] > 0
+    )
+    save_five = (
+        kind == "rank"
+        and value == 5
+        and offset == 1
+        and not already_ready
+        and any(
+            rank(c) == 5 and loss[c] > 0 and (known[i] & common & ~mask)
+            for i, c in enumerate(hand)
+        )
+    )
+    if not new_plays and not save and not save_five:
+        return None
+    follows = (
+        signal
+        and rank(focus) < 5
+        and any(
+            (focus + 1) in cards
+            for other_seat, cards in enumerate(board.h)
+            if other_seat != board.p
+        )
+    )
+    extra_play = (
+        n == 5
+        and remembers_colour(rules, n)
+        and board.last > 0
+        and already_ready != 0
+        and new_plays > 0
+        and not save
+        and not save_five
+    )
+    priority = (
+        20 * new_plays
+        + 15 * int(save)
+        + 12 * int(save_five)
+        + 3 * int(follows)
+        + 4 * int(signal and rank(focus) == 5 and board.k < MAX_CLUES)
+        + min(marks, 3)
+        - offset / n
+        - 10 * int(extra_play)
+    )
+    reason = _clue_reason(new_plays, signal, kind, memory, save, save_five)
+    return priority, reason
+
+
 def _human_clue(
     board: Board,
     know: list[list[int]],
@@ -777,124 +922,24 @@ def _human_clue(
         known = know[seat]
         common = _live_mask(shared_unseen_copies(remaining, board.h, board.p, seat))
         oldest = _oldest_unmarked(known)
-        already_ready = 0
-        for i, card in enumerate(hand):
-            before = known[i] & common
-            if before and not (before & ~ready):
-                already_ready |= 1 << card
-        for kind in ("rank", "color"):
-            visited = 0
-            for card in hand:
-                value = rank(card) if kind == "rank" else suit(card)
-                if visited & (1 << value):
-                    continue
-                visited |= 1 << value
-                mask = mask_for(kind, value)
-                newest = -1
-                new_plays = 0
-                marks = 0
-                counted = already_ready
-                for i, c in enumerate(hand):
-                    cid = 1 << c
-                    hit = bool(mask & cid)
-                    if hit:
-                        newest = i
-                    before = known[i] & common
-                    after = before & (mask if hit else ~mask)
-                    if before == after:
-                        continue
-                    if hit:
-                        marks += 1
-                    if (
-                        (before & ~ready)
-                        and not (after & ~ready)
-                        and not (counted & cid)
-                    ):
-                        counted |= cid
-                        new_plays += 1
-                memory = kind == "color" and remembers_colour(rules, n)
-                candidate: ClueMove = (kind, value, seat)
-                signal = memory or convention_slot(candidate, board, rules) >= 0
-                focus = hand[newest]
-                if signal:
-                    if not playable(board, focus):
-                        continue
-                    if not (counted & (1 << focus)):
-                        new_plays += 1
-                save = (
-                    kind == "rank"
-                    and oldest >= 0
-                    and not already_ready
-                    and bool(mask & (1 << hand[oldest]))
-                    and loss[hand[oldest]] > 0
-                )
-                save_five = (
-                    kind == "rank"
-                    and value == 5
-                    and offset == 1
-                    and not already_ready
-                    and any(
-                        rank(c) == 5 and loss[c] > 0 and (known[i] & common & ~mask)
-                        for i, c in enumerate(hand)
-                    )
-                )
-                if not new_plays and not save and not save_five:
-                    continue
-                follows = (
-                    signal
-                    and rank(focus) < 5
-                    and any(
-                        (focus + 1) in cards
-                        for other_seat, cards in enumerate(board.h)
-                        if other_seat != board.p
-                    )
-                )
-                extra_play = (
-                    n == 5
-                    and remembers_colour(rules, n)
-                    and board.last > 0
-                    and already_ready != 0
-                    and new_plays > 0
-                    and not save
-                    and not save_five
-                )
-                priority = (
-                    20 * new_plays
-                    + 15 * int(save)
-                    + 12 * int(save_five)
-                    + 3 * int(follows)
-                    + 4 * int(signal and rank(focus) == 5 and board.k < MAX_CLUES)
-                    + min(marks, 3)
-                    - offset / n
-                    - 10 * int(extra_play)
-                )
-                if priority <= best_value:
-                    continue
-                if new_plays > 1:
-                    reason = "One clue sets up more than one scoring card."
-                elif signal:
-                    if kind == "rank":
-                        reason = (
-                            "This number clues a single card outside the oldest slot. "
-                            "Your next teammate can play it."
-                        )
-                    elif memory:
-                        reason = (
-                            "The newest card of this colour matches the next rank on "
-                            "its stack. Your teammate can remember that rank."
-                        )
-                    else:
-                        reason = (
-                            "Your next teammate can play the newest card "
-                            "of this colour."
-                        )
-                elif save or save_five:
-                    reason = "Mark the last copy before its holder might discard it."
-                else:
-                    reason = "This clue lets a teammate identify a scoring card."
-                best_move = candidate
-                best_value = priority
-                best_reason = reason
+        already_ready = _already_ready_mask(hand, known, common, ready)
+        for candidate in _seat_clue_candidates(hand, seat):
+            scored = _score_clue_candidate(
+                candidate,
+                board,
+                offset,
+                known,
+                common,
+                oldest,
+                already_ready,
+                loss,
+                rules,
+                ready,
+            )
+            if scored is None or scored[0] <= best_value:
+                continue
+            best_move = candidate
+            best_value, best_reason = scored
     if best_move is None:
         return None
     return best_move, best_reason
@@ -1079,6 +1124,110 @@ def _finishing_five_clue(
     return ("rank", 5, nxt) if (before & ~ready) else None
 
 
+def _ready_and_spent_masks(board: Board, stock: Material) -> tuple[int, int]:
+    ready = 0
+    spent = 0
+    for c in range(25):
+        if playable(board, c):
+            ready |= 1 << c
+        if rank(c) <= board.t[suit(c)] or rank(c) > stock.tops[suit(c)]:
+            spent |= 1 << c
+    return ready, spent
+
+
+def _signalled_play(
+    state: HanabiState,
+    own: list[int],
+    copies: list[int],
+    end: list[float] | None,
+    ready: int,
+) -> Advice | None:
+    sig = state.last_signal
+    if not state.rules.use_signal or sig is None or not (0 <= sig < len(own)):
+        return None
+    can_play = (
+        end[sig] > 0.0 if end is not None else _can_match_slot(copies, own, sig, ready)
+    )
+    if not can_play:
+        return None
+    return Advice(("play", sig), "The last clue asked you to play this card.")
+
+
+def _sure_slot_advice(
+    board: Board,
+    know: list[list[int]],
+    remaining: list[int],
+    rules: Rules,
+    sure_slots: list[int],
+    unseen: int,
+    ready: int,
+) -> Advice:
+    finish = _finishing_five_clue(board, know, remaining, sure_slots, ready)
+    if finish is not None:
+        return Advice(
+            finish,
+            "Clue the other five first. Your teammate can score it, and your five "
+            "stays ready for your next turn.",
+        )
+    first = sure_slots[0]
+    slot = (
+        _play_that_sets_up_next(board, know, remaining, sure_slots, unseen, ready)
+        if len(sure_slots) > 1 and board.last != 1
+        else first
+    )
+    setup = _clue_before_last_draw(
+        board, know, remaining, rules, know[board.p][slot] & unseen, ready
+    )
+    if setup is not None:
+        return Advice(
+            setup,
+            "Let your partner score and draw the last card. Your own scoring play "
+            "will still be there.",
+        )
+    reason = (
+        "The clues and visible cards leave only scoring possibilities."
+        if slot == first
+        else "Several cards can score. This one also gives the next player a "
+        "certain play from their clues."
+    )
+    return Advice(("play", slot), reason)
+
+
+def _stall_clue(
+    board: Board,
+    know: list[list[int]],
+    remaining: list[int],
+    loss: tuple[int, ...],
+    rules: Rules,
+) -> ClueMove | None:
+    if not ((board.k >= 3 and board.last != 1) or board.k == MAX_CLUES):
+        return None
+    n = len(board.h)
+    nxt = (board.p + 1) % n
+    best_stall: ClueMove = ("rank", rank(board.h[nxt][0]), nxt)
+    best_val = -1
+    live = _live_mask(remaining)
+    for offset in range(1, n):
+        if board.last >= 0 and offset >= board.last:
+            break
+        seat = (board.p + offset) % n
+        for i, c in enumerate(board.h[seat]):
+            r = rank(c)
+            if not (know[seat][i] & live & ~RANK_MASKS[r]):
+                continue
+            cand: ClueMove = ("rank", r, seat)
+            req = convention_slot(cand, board, rules)
+            if req >= 0 and not playable(board, board.h[seat][req]):
+                continue
+            val = 2 * int(loss[c] > 0) + int(playable(board, c))
+            if val > best_val:
+                best_val = val
+                best_stall = cand
+    if best_val >= 0 or board.k == MAX_CLUES:
+        return best_stall
+    return None
+
+
 def memory_move(state: HanabiState) -> Advice:
     """Port of hanabi-tutor's human-convention bot & coaching policy."""
     board = state.board
@@ -1089,28 +1238,12 @@ def memory_move(state: HanabiState) -> Advice:
     own = know[board.p]
     copies = shared_unseen_copies(remaining, board.h, board.p, board.p)
     unseen = _live_mask(copies)
-    ready = 0
-    spent = 0
-    for c in range(25):
-        if playable(board, c):
-            ready |= 1 << c
-        if rank(c) <= board.t[suit(c)] or rank(c) > stock.tops[suit(c)]:
-            spent |= 1 << c
+    ready, spent = _ready_and_spent_masks(board, stock)
     end = end_play_odds(copies, own, ready) if board.last >= 1 else None
 
-    if (
-        rules.use_signal
-        and state.last_signal is not None
-        and 0 <= state.last_signal < len(own)
-    ):
-        sig = state.last_signal
-        can_play = (
-            end[sig] > 0.0
-            if end is not None
-            else _can_match_slot(copies, own, sig, ready)
-        )
-        if can_play:
-            return Advice(("play", sig), "The last clue asked you to play this card.")
+    signalled = _signalled_play(state, own, copies, end, ready)
+    if signalled is not None:
+        return signalled
 
     sure_slots = [
         i
@@ -1122,35 +1255,9 @@ def memory_move(state: HanabiState) -> Advice:
         )
     ]
     if sure_slots:
-        finish = _finishing_five_clue(board, know, remaining, sure_slots, ready)
-        if finish is not None:
-            return Advice(
-                finish,
-                "Clue the other five first. Your teammate can score it, and your five "
-                "stays ready for your next turn.",
-            )
-        first = sure_slots[0]
-        slot = (
-            _play_that_sets_up_next(board, know, remaining, sure_slots, unseen, ready)
-            if len(sure_slots) > 1 and board.last != 1
-            else first
+        return _sure_slot_advice(
+            board, know, remaining, rules, sure_slots, unseen, ready
         )
-        setup = _clue_before_last_draw(
-            board, know, remaining, rules, own[slot] & unseen, ready
-        )
-        if setup is not None:
-            return Advice(
-                setup,
-                "Let your partner score and draw the last card. Your own scoring play "
-                "will still be there.",
-            )
-        reason = (
-            "The clues and visible cards leave only scoring possibilities."
-            if slot == first
-            else "Several cards can score. This one also gives the next player a "
-            "certain play from their clues."
-        )
-        return Advice(("play", slot), reason)
 
     if board.last == 1 and board.f >= 2 and end is not None and max(end) > 0.0:
         best_idx = max(range(len(end)), key=lambda i: end[i])
@@ -1211,30 +1318,9 @@ def memory_move(state: HanabiState) -> Advice:
             "The remaining copies keep every reachable rank in play.",
         )
 
-    if (board.k >= 3 and board.last != 1) or board.k == MAX_CLUES:
-        n = len(board.h)
-        nxt = (board.p + 1) % n
-        best_stall: ClueMove = ("rank", rank(board.h[nxt][0]), nxt)
-        best_val = -1
-        live = _live_mask(remaining)
-        for offset in range(1, n):
-            if board.last >= 0 and offset >= board.last:
-                break
-            seat = (board.p + offset) % n
-            for i, c in enumerate(board.h[seat]):
-                r = rank(c)
-                if not (know[seat][i] & live & ~RANK_MASKS[r]):
-                    continue
-                cand: ClueMove = ("rank", r, seat)
-                req = convention_slot(cand, board, rules)
-                if req >= 0 and not playable(board, board.h[seat][req]):
-                    continue
-                val = 2 * int(stock.loss[c] > 0) + int(playable(board, c))
-                if val > best_val:
-                    best_val = val
-                    best_stall = cand
-        if best_val >= 0 or board.k == MAX_CLUES:
-            return Advice(best_stall, "Use a number clue to keep a card for later.")
+    stall = _stall_clue(board, know, remaining, stock.loss, rules)
+    if stall is not None:
+        return Advice(stall, "Use a number clue to keep a card for later.")
 
     return Advice(
         ("discard", discard_slot),
