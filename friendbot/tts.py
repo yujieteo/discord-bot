@@ -977,6 +977,9 @@ class TTS(commands.Cog):
             return
         await self._play_pcm(vc, pcm)
 
+    def stop_sfx(self, guild: discord.Guild) -> None:
+        self.hub.mixer_for(guild.id).stop_speech()
+
     async def speak_now(
         self,
         guild: discord.Guild,

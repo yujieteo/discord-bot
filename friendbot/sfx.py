@@ -1,12 +1,21 @@
+import asyncio
+import logging
 import math
+import os
 import random
 import sys
 from array import array
 from collections.abc import Sequence
+from pathlib import Path
 
 from friendbot import kokoro_audio
 
+log = logging.getLogger(__name__)
+
 SFX_RATE = 24000
+DEFAULT_TRIVIA_WAITING_AUDIO = "~/.local/share/discord-bot/trivia_waiting.ogg"
+WAITING_DECODE_TIMEOUT = 20.0
+_WAITING_CACHE: dict[tuple[str, int, float], bytes] = {}
 
 
 def _envelope(index: int, total: int, attack: int, release: int) -> float:
@@ -128,3 +137,130 @@ def victory_fanfare() -> bytes:
             _chord_samples((523.25, 659.25, 783.99, 1046.5), 0.62, wave_kind="sine"),
         ]
     )
+
+
+def trivia_waiting_audio_path() -> Path:
+    raw = os.environ.get("TRIVIA_WAITING_AUDIO", DEFAULT_TRIVIA_WAITING_AUDIO).strip()
+    return Path(raw or DEFAULT_TRIVIA_WAITING_AUDIO).expanduser()
+
+
+def _align_voice_pcm(pcm: bytes) -> bytes:
+    rem = len(pcm) % kokoro_audio.VOICE_FRAME_BYTES
+    if rem:
+        return pcm + b"\x00" * (kokoro_audio.VOICE_FRAME_BYTES - rem)
+    return pcm
+
+
+def _fallback_bitcrushed_waiting(seconds: float) -> bytes:
+    """Pure-Python 8-bit style thinking jingle fallback if audio file is missing."""
+    dur = max(0.5, min(seconds, 30.0))
+    n = int(SFX_RATE * dur)
+    out = array("h", (0,)) * n
+    step_sec = 0.24
+    melody = (
+        523.25,
+        659.25,
+        523.25,
+        392.0,
+        523.25,
+        659.25,
+        523.25,
+        0.0,
+        523.25,
+        659.25,
+        523.25,
+        659.25,
+        783.99,
+        659.25,
+        587.33,
+        493.88,
+    )
+    bass = (130.81, 196.0, 146.83, 196.0)
+    hold = 4  # ~6 kHz sample-and-hold crush
+    held = 0
+    for i in range(n):
+        if i % hold == 0:
+            t = i / SFX_RATE
+            step = int(t / step_sec)
+            pos = (t % step_sec) / step_sec
+            note = melody[step % len(melody)]
+            bnote = bass[(step // 2) % len(bass)]
+            val = 0.0
+            if note > 0.0:
+                env = math.exp(-pos * 6.0)
+                val += (4.0 * abs((t * note) % 1.0 - 0.5) - 1.0) * 5200.0 * env
+            b_env = math.exp(-((t % (step_sec * 2)) / (step_sec * 2)) * 3.5)
+            val += math.sin(2.0 * math.pi * bnote * t) * 2600.0 * b_env
+            # 5-bit staircase quantization
+            quant = round(val / 650.0) * 650
+            fade = min(1.0, (n - i) / max(1, int(SFX_RATE * 0.25)))
+            held = max(-32768, min(32767, round(quant * fade)))
+        out[i] = held
+    return _to_voice_pcm([out])
+
+
+async def trivia_waiting_music(
+    seconds: float = 20.0,
+    *,
+    path: Path | None = None,
+    ffmpeg: str | None = None,
+) -> bytes:
+    target = path if path is not None else trivia_waiting_audio_path()
+    dur = max(0.5, min(seconds, 60.0))
+    if target.is_file():
+        try:
+            mtime = target.stat().st_mtime_ns
+            cache_key = (str(target), mtime, round(dur, 2))
+            cached = _WAITING_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
+            exe = ffmpeg or os.environ.get("KOKORO_FFMPEG", "ffmpeg")
+            fade_start = max(0.0, dur - 0.35)
+            process = await asyncio.create_subprocess_exec(
+                exe,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-stream_loop",
+                "-1",
+                "-t",
+                f"{dur:.2f}",
+                "-i",
+                str(target),
+                "-af",
+                f"afade=t=out:st={fade_start:.2f}:d=0.35",
+                "-f",
+                "s16le",
+                "-ar",
+                str(kokoro_audio.VOICE_RATE),
+                "-ac",
+                "2",
+                "pipe:1",
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                out, err = await asyncio.wait_for(
+                    process.communicate(), WAITING_DECODE_TIMEOUT
+                )
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                    await process.communicate()
+            if process.returncode == 0 and out:
+                pcm = _align_voice_pcm(out)
+                _WAITING_CACHE[cache_key] = pcm
+                return pcm
+            log.warning(
+                "Failed to decode trivia waiting audio %s: %s",
+                target,
+                err.decode("utf-8", errors="replace").strip(),
+            )
+        except Exception:
+            log.warning(
+                "Error loading trivia waiting audio %s; using fallback jingle",
+                target,
+                exc_info=True,
+            )
+    return await asyncio.to_thread(_fallback_bitcrushed_waiting, dur)

@@ -516,22 +516,46 @@ class GameShowTests(unittest.IsolatedAsyncioTestCase):
         )
         show = gameshow.GameShow(tts, ask, random.Random(1))
         ctx = make_ctx()
-        with patch("friendbot.gameshow.asyncio.sleep", new=AsyncMock()):
+        tts.stop_sfx = MagicMock()  # type: ignore[method-assign]
+        with (
+            patch("friendbot.gameshow.asyncio.sleep", new=AsyncMock()),
+            patch(
+                "friendbot.gameshow.sfx.trivia_waiting_music",
+                new=AsyncMock(return_value=b"\x01\x00" * (FRAME_BYTES // 2)),
+            ) as mock_wait_music,
+        ):
             await show.start_show(ctx, "trivia 1", use_super=False)
             task = show.active.get(TEXACKERS)
             if task is not None:
                 await task
+            assert mock_wait_music.await_count == 1
+            assert tts.stop_sfx.call_count >= 1
             assert tts.play_sfx.await_count >= 3
             assert tts.speak_now.await_count >= 3
 
             tts.play_sfx.reset_mock()
             tts.speak_now.reset_mock()
+            mock_wait_music.reset_mock()
             await show.start_show(ctx, "wyr 1", use_super=False)
             task2 = show.active.get(TEXACKERS)
             if task2 is not None:
                 await task2
+            assert mock_wait_music.await_count == 1
             assert tts.play_sfx.await_count >= 3
             assert tts.speak_now.await_count >= 3
+
+        # Verify fallback bitcrushed waiting music & file decode path
+        with tempfile.TemporaryDirectory() as folder:
+            missing = Path(folder) / "nope.ogg"
+            fb = await sfx.trivia_waiting_music(1.0, path=missing)
+            assert len(fb) >= FRAME_BYTES
+            assert len(fb) % FRAME_BYTES == 0
+            if shutil.which("ffmpeg") is not None:
+                wav_path = Path(folder) / "sample.wav"
+                wav_path.write_bytes(make_sine_wav(8000, seconds=0.5, rate=24000))
+                decoded = await sfx.trivia_waiting_music(1.0, path=wav_path)
+                assert len(decoded) >= FRAME_BYTES
+                assert len(decoded) % FRAME_BYTES == 0
 
         await show.cog_unload()
         await ask.cog_unload()

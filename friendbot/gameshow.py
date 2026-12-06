@@ -406,6 +406,27 @@ class GameShow(commands.Cog):
         except LlmError:
             return fallback
 
+    async def _wait_with_music(
+        self,
+        guild: discord.Guild,
+        seconds: float,
+        *,
+        early_done: asyncio.Event | None = None,
+    ) -> None:
+        waiting_pcm = await sfx.trivia_waiting_music(seconds)
+        music_task = asyncio.create_task(self.tts.play_sfx(guild, waiting_pcm))
+        try:
+            if early_done is not None:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(early_done.wait(), timeout=seconds)
+            else:
+                await asyncio.sleep(seconds)
+        finally:
+            music_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await music_task
+            self.tts.stop_sfx(guild)
+
     async def _run_trivia(
         self,
         ctx: commands.Context[commands.Bot],
@@ -429,7 +450,7 @@ class GameShow(commands.Cog):
             q = await self._generate_trivia(topic, used, use_super=use_super)
             used.add(q.question.casefold())
             labels = [f"{LETTERS[i]}. {q.choices[i]}" for i in range(4)]
-            view = ChoiceVoteView(labels, timeout=TRIVIA_SECONDS + 5)
+            view = ChoiceVoteView(labels, timeout=TRIVIA_SECONDS + 15)
             body = "\n".join(
                 [
                     f"## 🧠 Trivia Round {r}/{rounds}",
@@ -448,9 +469,7 @@ class GameShow(commands.Cog):
                 f"Round {r}! {q.question} Is it {spoken_choices}?",
                 use_super=use_super,
             )
-            await asyncio.sleep(max(4.0, TRIVIA_SECONDS - 4.0))
-            await self.tts.play_sfx(guild, sfx.tick_tock())
-            await asyncio.sleep(4.0)
+            await self._wait_with_music(guild, TRIVIA_SECONDS)
             view.stop()
             with contextlib.suppress(discord.HTTPException):
                 await msg.edit(view=None)
@@ -532,7 +551,7 @@ class GameShow(commands.Cog):
         for r in range(1, rounds + 1):
             opt_a, opt_b = pool[(r - 1) % len(pool)]
             view = ChoiceVoteView(
-                (f"A: {opt_a}", f"B: {opt_b}"), timeout=WYR_SECONDS + 5
+                (f"A: {opt_a}", f"B: {opt_b}"), timeout=WYR_SECONDS + 15
             )
             body = (
                 f"## 🤔 Would You Rather — Round {r}/{rounds}\n"
@@ -546,9 +565,7 @@ class GameShow(commands.Cog):
                 f"Round {r}! Would you rather {opt_a}, or {opt_b}?",
                 use_super=use_super,
             )
-            await asyncio.sleep(max(4.0, WYR_SECONDS - 4.0))
-            await self.tts.play_sfx(guild, sfx.tick_tock())
-            await asyncio.sleep(4.0)
+            await self._wait_with_music(guild, WYR_SECONDS)
             view.stop()
             with contextlib.suppress(discord.HTTPException):
                 await msg.edit(view=None)
@@ -600,7 +617,7 @@ class GameShow(commands.Cog):
         )
         for r in range(1, rounds + 1):
             prompt = prompts[(r - 1) % len(prompts)]
-            submit_view = QuipSubmitView(timeout=QUIP_ANSWER_SECONDS + 5)
+            submit_view = QuipSubmitView(timeout=QUIP_ANSWER_SECONDS + 15)
             msg = await ctx.send(
                 f"## 🎭 Live Quiplash — Round {r}/{rounds}\n"
                 f"**{prompt}**\n"
@@ -610,10 +627,9 @@ class GameShow(commands.Cog):
                 allowed_mentions=ui.NONE,
             )
             await self._host_say(guild, f"Round {r}! {prompt}", use_super=use_super)
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(
-                    submit_view.early_done.wait(), timeout=QUIP_ANSWER_SECONDS
-                )
+            await self._wait_with_music(
+                guild, QUIP_ANSWER_SECONDS, early_done=submit_view.early_done
+            )
             submit_view.stop()
             with contextlib.suppress(discord.HTTPException):
                 await msg.edit(view=None)
@@ -632,7 +648,7 @@ class GameShow(commands.Cog):
             self.rng.shuffle(order)
             await self.tts.play_sfx(guild, sfx.drumroll())
             vote_view = QuipVoteView(
-                order, submit_view.answers, timeout=QUIP_VOTE_SECONDS + 10
+                order, submit_view.answers, timeout=QUIP_VOTE_SECONDS + 15
             )
             ballot_lines = [
                 f"## 🗳️ Vote for the funniest answer!\n**{prompt}**",
@@ -650,7 +666,7 @@ class GameShow(commands.Cog):
                     f"Answer number {idx}: {submit_view.answers[uid]}",
                     use_super=use_super,
                 )
-            await asyncio.sleep(QUIP_VOTE_SECONDS)
+            await self._wait_with_music(guild, QUIP_VOTE_SECONDS)
             vote_view.stop()
             with contextlib.suppress(discord.HTTPException):
                 await vote_msg.edit(view=None)
