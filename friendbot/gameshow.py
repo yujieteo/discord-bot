@@ -4,6 +4,7 @@ import logging
 import random
 import re
 import secrets
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import override
@@ -28,6 +29,142 @@ QUIP_ANSWER_SECONDS = 30.0
 QUIP_VOTE_SECONDS = 20.0
 LETTERS = ("A", "B", "C", "D")
 THINK_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL)
+RECENT_HISTORY_SIZE = 40
+TRIVIA_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "called",
+        "did",
+        "do",
+        "does",
+        "earth",
+        "for",
+        "from",
+        "has",
+        "have",
+        "how",
+        "in",
+        "is",
+        "it",
+        "its",
+        "known",
+        "largest",
+        "many",
+        "most",
+        "name",
+        "of",
+        "on",
+        "or",
+        "our",
+        "s",
+        "smallest",
+        "that",
+        "the",
+        "their",
+        "these",
+        "this",
+        "to",
+        "was",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "whose",
+        "with",
+        "world",
+    }
+)
+TRIVIA_CATEGORIES: tuple[str, ...] = (
+    "weird animal biology",
+    "ancient civilizations",
+    "video game history",
+    "food and cooking science",
+    "world geography oddities",
+    "cinema and film history",
+    "musical instruments and acoustics",
+    "space missions and spacecraft",
+    "everyday inventions and inventors",
+    "world mythology and folklore",
+    "sports records and unusual rules",
+    "art history and architecture",
+    "computing and internet history",
+    "chemistry and strange materials",
+    "extreme weather and geology",
+    "classic literature and comics",
+    "board games and puzzles",
+    "flags, borders, and microstates",
+    "deep ocean creatures and exploration",
+    "linguistics and surprising word origins",
+    "animation and cartoon history",
+    "famous mysteries and heists",
+    "dinosaurs and paleontology",
+    "botany and unusual plants",
+    "trains, ships, and aviation",
+    "world cuisines and spices",
+    "Olympics history and trivia",
+    "famous scientists and discoveries",
+    "robotics and engineering marvels",
+    "quirky laws and cultural traditions",
+    "human anatomy and senses",
+    "mountains, rivers, and islands",
+    "photography and optical illusions",
+    "coffee, tea, and fermentation",
+    "pirates and maritime history",
+    "astronomy beyond the solar system",
+    "fashion and textile history",
+    "currency, trade, and economics",
+    "bridges, towers, and megastructures",
+    "insects and arachnids",
+)
+TOPIC_ANGLES: tuple[str, ...] = (
+    "surprising history or origin",
+    "an unusual record or extreme",
+    "how something works under the hood",
+    "a memorable person, creator, or figure",
+    "a weird lesser-known fact",
+    "a cultural milestone or turning point",
+)
+
+
+def _content_words(text: str) -> set[str]:
+    words = set(re.findall(r"[a-z0-9]+", text.casefold()))
+    return words - TRIVIA_STOPWORDS
+
+
+def _norm_answer(text: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9\s]+", "", text.casefold())
+    cleaned = re.sub(r"^(?:the|a|an)\s+", "", cleaned.strip())
+    return " ".join(cleaned.split())
+
+
+def is_duplicate_trivia(
+    candidate: "TriviaQuestion", history: Sequence[tuple[str, str]]
+) -> bool:
+    cand_q = candidate.question.casefold().strip()
+    cand_words = _content_words(candidate.question)
+    cand_ans = _norm_answer(candidate.choices[candidate.answer_index])
+    for prev_q, prev_ans in history:
+        if cand_q == prev_q.casefold().strip():
+            return True
+        if cand_ans and len(cand_ans) >= 3 and cand_ans == _norm_answer(prev_ans):
+            return True
+        prev_words = _content_words(prev_q)
+        if cand_words and prev_words:
+            smaller = min(len(cand_words), len(prev_words))
+            if smaller >= 2:
+                overlap = len(cand_words & prev_words) / smaller
+                if overlap >= 0.55:
+                    return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -328,58 +465,132 @@ class GameShow(commands.Cog):
         self.rng = rng or secrets.SystemRandom()
         self.host_voice = host_voice or PRESETS_BY_KEY["puck"].voice
         self.active: dict[int, asyncio.Task[None]] = {}
+        self.recent_trivia: dict[int, deque[tuple[str, str]]] = {}
+        self.recent_wyr: dict[int, deque[tuple[str, str]]] = {}
+        self.recent_quip: dict[int, deque[str]] = {}
+
+    def _host_cue(self, text: str, *, use_super: bool) -> str:
+        return f"(enthusiastic game show host) {text}" if use_super else text
+
+    def _prepare_host_say(
+        self, text: str, *, use_super: bool
+    ) -> asyncio.Task[bytes | None]:
+        cue = self._host_cue(text, use_super=use_super)
+
+        async def _prep() -> bytes | None:
+            try:
+                pcm = await self.tts.prepare_speech(
+                    cue, voice=self.host_voice, use_super=use_super
+                )
+                return pcm or None
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.warning("Speculative game-show TTS failed", exc_info=True)
+                return None
+
+        return asyncio.create_task(_prep())
 
     async def _host_say(
-        self, guild: discord.Guild, text: str, *, use_super: bool
+        self,
+        guild: discord.Guild,
+        text: str,
+        *,
+        use_super: bool,
+        prepared: asyncio.Task[bytes | None] | None = None,
     ) -> None:
-        cue = f"(enthusiastic game show host) {text}" if use_super else text
-        await self.tts.speak_now(guild, cue, voice=self.host_voice, use_super=use_super)
+        pcm: bytes | None = None
+        if prepared is not None:
+            try:
+                pcm = await prepared
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pcm = None
+        cue = self._host_cue(text, use_super=use_super)
+        await self.tts.speak_now(
+            guild,
+            cue,
+            voice=self.host_voice,
+            use_super=use_super,
+            prepared_pcm=pcm,
+        )
+
+    async def _cancel_pending(self, tasks: Sequence[asyncio.Task[object]]) -> None:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
 
     async def _generate_trivia(
         self,
         topic: str,
-        used: set[str],
+        history: Sequence[tuple[str, str]],
         *,
         use_super: bool,
+        category_hint: str = "",
     ) -> TriviaQuestion:
-        theme = f" about {topic}" if topic else ""
-        chat = [
-            {
-                "role": "system",
-                "content": (
-                    f"Write ONE fun, accurate multiple-choice trivia question{theme}. "
-                    "Keep it safe for work and concise. Never repeat old questions. "
-                    "Reply in EXACTLY this format:\n"
-                    "QUESTION: <question>\n"
-                    "A: <option>\n"
-                    "B: <option>\n"
-                    "C: <option>\n"
-                    "D: <option>\n"
-                    "ANSWER: <A, B, C, or D>\n"
-                    "EXPLANATION: <one short sentence>"
-                ),
-            },
-            {
-                "role": "user",
-                "content": f"Avoid these questions: {list(used)[-4:]}"
-                if used
-                else "Give me a great trivia question.",
-            },
-        ]
-        reply: str | None = None
-        if use_super:
-            reply = await self.ask.request_gemini(chat, max_tokens=220)
-        if reply is None:
-            try:
-                async with self.ask.lock:
-                    reply = await self.ask.request(chat, max_tokens=220)
-            except LlmError:
-                reply = None
-        if reply:
-            parsed = parse_trivia_reply(reply)
-            if parsed is not None and parsed.question.casefold() not in used:
-                return parsed
-        pool = [q for q in TRIVIA_BANK if q.question.casefold() not in used]
+        avoid_items = [f"{q} (answer: {a})" for q, a in list(history)[-14:]]
+        avoid_block = (
+            "Do NOT repeat or paraphrase any of these recent questions or answers:\n"
+            + "\n".join(f"- {item}" for item in avoid_items)
+            if avoid_items
+            else "Give me a fresh, surprising trivia question."
+        )
+        for attempt in range(2):
+            if topic:
+                angle = (
+                    category_hint
+                    if (category_hint and attempt == 0)
+                    else self.rng.choice(TOPIC_ANGLES)
+                )
+                focus = f" about {topic} (specifically focusing on: {angle})"
+            else:
+                cat = (
+                    category_hint
+                    if (category_hint and attempt == 0)
+                    else self.rng.choice(TRIVIA_CATEGORIES)
+                )
+                focus = f" in the category '{cat}'"
+            chat = [
+                {
+                    "role": "system",
+                    "content": (
+                        f"Write ONE fun, accurate multiple-choice trivia question"
+                        f"{focus}. Pick a specific, interesting, lesser-known fact — "
+                        "avoid overused cliché trivia (like Mars, Saturn's moons, "
+                        "octopus hearts, or the capital of Australia). "
+                        "Keep it safe for work and concise. "
+                        "Reply in EXACTLY this format:\n"
+                        "QUESTION: <question>\n"
+                        "A: <option>\n"
+                        "B: <option>\n"
+                        "C: <option>\n"
+                        "D: <option>\n"
+                        "ANSWER: <A, B, C, or D>\n"
+                        "EXPLANATION: <one short sentence>"
+                    ),
+                },
+                {"role": "user", "content": avoid_block},
+            ]
+            reply: str | None = None
+            if use_super:
+                reply = await self.ask.request_gemini(
+                    chat, max_tokens=220, temperature=1.05
+                )
+            if reply is None:
+                try:
+                    async with self.ask.lock:
+                        reply = await self.ask.request(chat, max_tokens=220)
+                except LlmError:
+                    reply = None
+            if reply:
+                parsed = parse_trivia_reply(reply)
+                if parsed is not None and not is_duplicate_trivia(parsed, history):
+                    return parsed
+        pool = [q for q in TRIVIA_BANK if not is_duplicate_trivia(q, history)]
         return self.rng.choice(pool or list(TRIVIA_BANK))
 
     async def _banter(self, prompt: str, fallback: str, *, use_super: bool) -> str:
@@ -427,6 +638,42 @@ class GameShow(commands.Cog):
                 await music_task
             self.tts.stop_sfx(guild)
 
+    def _prepare_trivia_round(
+        self,
+        round_num: int,
+        topic: str,
+        history: deque[tuple[str, str]],
+        *,
+        use_super: bool,
+        category_hint: str = "",
+    ) -> asyncio.Task[tuple[TriviaQuestion, bytes | None]]:
+        async def _build() -> tuple[TriviaQuestion, bytes | None]:
+            q = await self._generate_trivia(
+                topic,
+                list(history),
+                use_super=use_super,
+                category_hint=category_hint,
+            )
+            history.append((q.question, q.choices[q.answer_index]))
+            spoken_choices = ", ".join(
+                f"{LETTERS[i]}, {q.choices[i]}" for i in range(4)
+            )
+            prompt = f"Round {round_num}! {q.question} Is it {spoken_choices}?"
+            cue = self._host_cue(prompt, use_super=use_super)
+            pcm: bytes | None = None
+            try:
+                raw = await self.tts.prepare_speech(
+                    cue, voice=self.host_voice, use_super=use_super
+                )
+                pcm = raw or None
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.warning("Speculative trivia question TTS failed", exc_info=True)
+            return q, pcm
+
+        return asyncio.create_task(_build())
+
     async def _run_trivia(
         self,
         ctx: commands.Context[commands.Bot],
@@ -438,98 +685,133 @@ class GameShow(commands.Cog):
     ) -> None:
         scores: dict[int, int] = {}
         names: dict[int, str] = {}
-        used: set[str] = set()
-        await self.tts.play_sfx(guild, sfx.intro_fanfare())
-        intro = (
-            f"Welcome to Capyslop Live Trivia! {rounds} rounds"
-            + (f" on {topic}" if topic else "")
-            + ". Get your clicking paws ready!"
+        history = self.recent_trivia.setdefault(
+            guild.id, deque(maxlen=RECENT_HISTORY_SIZE)
         )
-        await self._host_say(guild, intro, use_super=use_super)
-        for r in range(1, rounds + 1):
-            q = await self._generate_trivia(topic, used, use_super=use_super)
-            used.add(q.question.casefold())
-            labels = [f"{LETTERS[i]}. {q.choices[i]}" for i in range(4)]
-            view = ChoiceVoteView(labels, timeout=TRIVIA_SECONDS + 15)
-            body = "\n".join(
-                [
-                    f"## 🧠 Trivia Round {r}/{rounds}",
-                    f"**{q.question}**",
-                    "",
-                    *(f"**{LETTERS[i]}.** {q.choices[i]}" for i in range(4)),
-                    f"-# Click your answer within {int(TRIVIA_SECONDS)} seconds!",
-                ]
-            )
-            msg = await ctx.send(body, view=view, allowed_mentions=ui.NONE)
-            spoken_choices = ", ".join(
-                f"{LETTERS[i]}, {q.choices[i]}" for i in range(4)
-            )
-            await self._host_say(
-                guild,
-                f"Round {r}! {q.question} Is it {spoken_choices}?",
+        categories = list(TOPIC_ANGLES if topic else TRIVIA_CATEGORIES)
+        self.rng.shuffle(categories)
+        pending: list[asyncio.Task[object]] = []
+        try:
+            next_round_task = self._prepare_trivia_round(
+                1,
+                topic,
+                history,
                 use_super=use_super,
+                category_hint=categories[0],
             )
-            await self._wait_with_music(guild, TRIVIA_SECONDS)
-            view.stop()
-            with contextlib.suppress(discord.HTTPException):
-                await msg.edit(view=None)
-            winners: list[str] = []
-            for uid, pick in view.picks.items():
-                names[uid] = view.names[uid]
-                if pick == q.answer_index:
-                    scores[uid] = scores.get(uid, 0) + 1
-                    winners.append(names[uid])
-            if winners:
-                await self.tts.play_sfx(guild, sfx.correct_chime())
-                result_voice = (
-                    f"Time is up! The answer is {LETTERS[q.answer_index]}, "
-                    f"{q.choices[q.answer_index]}! {q.explanation} "
-                    f"Point goes to {', '.join(winners[:4])}!"
+            pending.append(next_round_task)
+            await self.tts.play_sfx(guild, sfx.intro_fanfare())
+            intro = (
+                f"Welcome to Capyslop Live Trivia! {rounds} rounds"
+                + (f" on {topic}" if topic else "")
+                + ". Get your clicking paws ready!"
+            )
+            await self._host_say(guild, intro, use_super=use_super)
+            for r in range(1, rounds + 1):
+                q, q_pcm = await next_round_task
+                labels = [f"{LETTERS[i]}. {q.choices[i]}" for i in range(4)]
+                view = ChoiceVoteView(labels, timeout=TRIVIA_SECONDS + 15)
+                body = "\n".join(
+                    [
+                        f"## 🧠 Trivia Round {r}/{rounds}",
+                        f"**{q.question}**",
+                        "",
+                        *(f"**{LETTERS[i]}.** {q.choices[i]}" for i in range(4)),
+                        f"-# Click your answer within {int(TRIVIA_SECONDS)} seconds!",
+                    ]
+                )
+                msg = await ctx.send(body, view=view, allowed_mentions=ui.NONE)
+                spoken_choices = ", ".join(
+                    f"{LETTERS[i]}, {q.choices[i]}" for i in range(4)
+                )
+                question_line = f"Round {r}! {q.question} Is it {spoken_choices}?"
+                await self.tts.speak_now(
+                    guild,
+                    self._host_cue(question_line, use_super=use_super),
+                    voice=self.host_voice,
+                    use_super=use_super,
+                    prepared_pcm=q_pcm,
+                )
+                ans_letter = LETTERS[q.answer_index]
+                ans_text = q.choices[q.answer_index]
+                reveal_line = (
+                    f"Time is up! The answer is {ans_letter}, "
+                    f"{ans_text}! {q.explanation}"
+                )
+                reveal_task = self._prepare_host_say(reveal_line, use_super=use_super)
+                pending.append(reveal_task)
+                if r < rounds:
+                    next_round_task = self._prepare_trivia_round(
+                        r + 1,
+                        topic,
+                        history,
+                        use_super=use_super,
+                        category_hint=categories[r % len(categories)],
+                    )
+                    pending.append(next_round_task)
+                await self._wait_with_music(guild, TRIVIA_SECONDS)
+                view.stop()
+                with contextlib.suppress(discord.HTTPException):
+                    await msg.edit(view=None)
+                winners: list[str] = []
+                for uid, pick in view.picks.items():
+                    names[uid] = view.names[uid]
+                    if pick == q.answer_index:
+                        scores[uid] = scores.get(uid, 0) + 1
+                        winners.append(names[uid])
+                if winners:
+                    await self.tts.play_sfx(guild, sfx.correct_chime())
+                else:
+                    await self.tts.play_sfx(guild, sfx.wrong_buzzer())
+                board = ", ".join(
+                    f"**{names[u]}** ({s})"
+                    for u, s in sorted(scores.items(), key=lambda kv: -kv[1])[:5]
+                )
+                summary = (
+                    f"✅ **Answer:** {ans_letter}. {ans_text}\n"
+                    f"{q.explanation}\n"
+                    f"Correct: {', '.join(winners) if winners else 'nobody!'}"
+                    + (f"\n🏆 **Scores:** {board}" if board else "")
+                )
+                await ui.show(ctx, ui.card(summary, ui.FRIENDS), reply=False)
+                await self._host_say(
+                    guild, reveal_line, use_super=use_super, prepared=reveal_task
+                )
+                if winners:
+                    await self._host_say(
+                        guild,
+                        f"Point goes to {', '.join(winners[:4])}!",
+                        use_super=use_super,
+                    )
+            await self.tts.play_sfx(guild, sfx.victory_fanfare())
+            ranked = sorted(scores.items(), key=lambda kv: -kv[1])
+            if ranked:
+                champ = names[ranked[0][0]]
+                lines = [
+                    f"{i}. **{names[u]}** — {s} pts"
+                    for i, (u, s) in enumerate(ranked[:8], start=1)
+                ]
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        "## 🏆 Final Trivia Standings\n" + "\n".join(lines), ui.FRIENDS
+                    ),
+                    reply=False,
+                )
+                await self._host_say(
+                    guild,
+                    f"And that wraps up Trivia! Congratulations to our champion, "
+                    f"{champ}!",
+                    use_super=use_super,
                 )
             else:
-                await self.tts.play_sfx(guild, sfx.wrong_buzzer())
-                result_voice = (
-                    f"Ooh, tough one! The answer was {LETTERS[q.answer_index]}, "
-                    f"{q.choices[q.answer_index]}. {q.explanation}"
+                await self._host_say(
+                    guild,
+                    "That wraps up Trivia! Thanks for playing!",
+                    use_super=use_super,
                 )
-            board = ", ".join(
-                f"**{names[u]}** ({s})"
-                for u, s in sorted(scores.items(), key=lambda kv: -kv[1])[:5]
-            )
-            ans_letter = LETTERS[q.answer_index]
-            ans_text = q.choices[q.answer_index]
-            summary = (
-                f"✅ **Answer:** {ans_letter}. {ans_text}\n"
-                f"{q.explanation}\n"
-                f"Correct: {', '.join(winners) if winners else 'nobody!'}"
-                + (f"\n🏆 **Scores:** {board}" if board else "")
-            )
-            await ui.show(ctx, ui.card(summary, ui.FRIENDS), reply=False)
-            await self._host_say(guild, result_voice, use_super=use_super)
-        await self.tts.play_sfx(guild, sfx.victory_fanfare())
-        ranked = sorted(scores.items(), key=lambda kv: -kv[1])
-        if ranked:
-            champ = names[ranked[0][0]]
-            lines = [
-                f"{i}. **{names[u]}** — {s} pts"
-                for i, (u, s) in enumerate(ranked[:8], start=1)
-            ]
-            await ui.show(
-                ctx,
-                ui.card(
-                    "## 🏆 Final Trivia Standings\n" + "\n".join(lines), ui.FRIENDS
-                ),
-                reply=False,
-            )
-            await self._host_say(
-                guild,
-                f"And that wraps up Trivia! Congratulations to our champion, {champ}!",
-                use_super=use_super,
-            )
-        else:
-            await self._host_say(
-                guild, "That wraps up Trivia! Thanks for playing!", use_super=use_super
-            )
+        finally:
+            await self._cancel_pending(pending)
 
     async def _run_wyr(
         self,
@@ -539,62 +821,84 @@ class GameShow(commands.Cog):
         *,
         use_super: bool,
     ) -> None:
-        pool = list(party_text.WYR_QUESTIONS)
+        recent = self.recent_wyr.setdefault(guild.id, deque(maxlen=RECENT_HISTORY_SIZE))
+        fresh = [pair for pair in party_text.WYR_QUESTIONS if pair not in recent]
+        pool = fresh if len(fresh) >= rounds else list(party_text.WYR_QUESTIONS)
         self.rng.shuffle(pool)
-        await self.tts.play_sfx(guild, sfx.intro_fanfare())
-        await self._host_say(
-            guild,
-            f"Welcome to Capyslop Live Would You Rather! {rounds} rounds of "
-            "impossible choices!",
-            use_super=use_super,
-        )
-        for r in range(1, rounds + 1):
-            opt_a, opt_b = pool[(r - 1) % len(pool)]
-            view = ChoiceVoteView(
-                (f"A: {opt_a}", f"B: {opt_b}"), timeout=WYR_SECONDS + 15
+        pending: list[asyncio.Task[object]] = []
+        try:
+            first_a, first_b = pool[0]
+            recent.extend(pool[:rounds])
+            next_q_task = self._prepare_host_say(
+                f"Round 1! Would you rather {first_a}, or {first_b}?",
+                use_super=use_super,
             )
-            body = (
-                f"## 🤔 Would You Rather — Round {r}/{rounds}\n"
-                f"🅰️ **{opt_a}**\n"
-                f"🅱️ **{opt_b}**\n"
-                f"-# Vote within {int(WYR_SECONDS)} seconds!"
-            )
-            msg = await ctx.send(body, view=view, allowed_mentions=ui.NONE)
+            pending.append(next_q_task)
+            await self.tts.play_sfx(guild, sfx.intro_fanfare())
             await self._host_say(
                 guild,
-                f"Round {r}! Would you rather {opt_a}, or {opt_b}?",
+                f"Welcome to Capyslop Live Would You Rather! {rounds} rounds of "
+                "impossible choices!",
                 use_super=use_super,
             )
-            await self._wait_with_music(guild, WYR_SECONDS)
-            view.stop()
-            with contextlib.suppress(discord.HTTPException):
-                await msg.edit(view=None)
-            side_a = [view.names[u] for u, p in view.picks.items() if p == 0]
-            side_b = [view.names[u] for u, p in view.picks.items() if p == 1]
-            banter = await self._banter(
-                f"Would you rather '{opt_a}' ({len(side_a)} votes) or "
-                f"'{opt_b}' ({len(side_b)} votes). Roast the vote split!",
-                self.rng.choice(party_text.WYR_LINES),
-                use_super=use_super,
-            )
-            result = (
-                f"🅰️ **{opt_a}** — {len(side_a)}: {', '.join(side_a) or 'no one'}\n"
-                f"🅱️ **{opt_b}** — {len(side_b)}: {', '.join(side_b) or 'no one'}\n\n"
-                f"🦫 {banter}"
-            )
-            await ui.show(ctx, ui.card(result, ui.FRIENDS), reply=False)
-            await self.tts.play_sfx(guild, sfx.correct_chime())
+            for r in range(1, rounds + 1):
+                opt_a, opt_b = pool[(r - 1) % len(pool)]
+                view = ChoiceVoteView(
+                    (f"A: {opt_a}", f"B: {opt_b}"), timeout=WYR_SECONDS + 15
+                )
+                body = (
+                    f"## 🤔 Would You Rather — Round {r}/{rounds}\n"
+                    f"🅰️ **{opt_a}**\n"
+                    f"🅱️ **{opt_b}**\n"
+                    f"-# Vote within {int(WYR_SECONDS)} seconds!"
+                )
+                msg = await ctx.send(body, view=view, allowed_mentions=ui.NONE)
+                q_line = f"Round {r}! Would you rather {opt_a}, or {opt_b}?"
+                await self._host_say(
+                    guild, q_line, use_super=use_super, prepared=next_q_task
+                )
+                if r < rounds:
+                    next_a, next_b = pool[r % len(pool)]
+                    next_q_task = self._prepare_host_say(
+                        f"Round {r + 1}! Would you rather {next_a}, or {next_b}?",
+                        use_super=use_super,
+                    )
+                    pending.append(next_q_task)
+                await self._wait_with_music(guild, WYR_SECONDS)
+                view.stop()
+                with contextlib.suppress(discord.HTTPException):
+                    await msg.edit(view=None)
+                side_a = [view.names[u] for u, p in view.picks.items() if p == 0]
+                side_b = [view.names[u] for u, p in view.picks.items() if p == 1]
+                banter = await self._banter(
+                    f"Would you rather '{opt_a}' ({len(side_a)} votes) or "
+                    f"'{opt_b}' ({len(side_b)} votes). Roast the vote split!",
+                    self.rng.choice(party_text.WYR_LINES),
+                    use_super=use_super,
+                )
+                banter_line = (
+                    f"{len(side_a)} picked A, {len(side_b)} picked B! {banter}"
+                )
+                banter_task = self._prepare_host_say(banter_line, use_super=use_super)
+                pending.append(banter_task)
+                result = (
+                    f"🅰️ **{opt_a}** — {len(side_a)}: {', '.join(side_a) or 'no one'}\n"
+                    f"🅱️ **{opt_b}** — {len(side_b)}: {', '.join(side_b) or 'no one'}"
+                    f"\n\n🦫 {banter}"
+                )
+                await ui.show(ctx, ui.card(result, ui.FRIENDS), reply=False)
+                await self.tts.play_sfx(guild, sfx.correct_chime())
+                await self._host_say(
+                    guild, banter_line, use_super=use_super, prepared=banter_task
+                )
+            await self.tts.play_sfx(guild, sfx.victory_fanfare())
             await self._host_say(
                 guild,
-                f"{len(side_a)} picked A, {len(side_b)} picked B! {banter}",
+                "That concludes Would You Rather! My knees need the hot spring now.",
                 use_super=use_super,
             )
-        await self.tts.play_sfx(guild, sfx.victory_fanfare())
-        await self._host_say(
-            guild,
-            "That concludes Would You Rather! My knees need the hot spring now.",
-            use_super=use_super,
-        )
+        finally:
+            await self._cancel_pending(pending)
 
     async def _run_quip(
         self,
@@ -604,123 +908,160 @@ class GameShow(commands.Cog):
         *,
         use_super: bool,
     ) -> None:
-        prompts = list(quip_text.QUIP_PROMPTS)
+        recent = self.recent_quip.setdefault(
+            guild.id, deque(maxlen=RECENT_HISTORY_SIZE)
+        )
+        fresh = [p for p in quip_text.QUIP_PROMPTS if p not in recent]
+        prompts = fresh if len(fresh) >= rounds else list(quip_text.QUIP_PROMPTS)
         self.rng.shuffle(prompts)
+        recent.extend(prompts[:rounds])
         scores: dict[int, int] = {}
         all_names: dict[int, str] = {}
-        await self.tts.play_sfx(guild, sfx.intro_fanfare())
-        await self._host_say(
-            guild,
-            f"Welcome to Capyslop Live Quiplash! {rounds} rounds. Submit your "
-            "funniest answers secretly, and I will perform every single one aloud!",
-            use_super=use_super,
-        )
-        for r in range(1, rounds + 1):
-            prompt = prompts[(r - 1) % len(prompts)]
-            submit_view = QuipSubmitView(timeout=QUIP_ANSWER_SECONDS + 15)
-            msg = await ctx.send(
-                f"## 🎭 Live Quiplash — Round {r}/{rounds}\n"
-                f"**{prompt}**\n"
-                "-# Click below to submit your secret quip "
-                f"({int(QUIP_ANSWER_SECONDS)}s)!",
-                view=submit_view,
-                allowed_mentions=ui.NONE,
+        pending: list[asyncio.Task[object]] = []
+        try:
+            next_prompt_task = self._prepare_host_say(
+                f"Round 1! {prompts[0]}", use_super=use_super
             )
-            await self._host_say(guild, f"Round {r}! {prompt}", use_super=use_super)
-            await self._wait_with_music(
-                guild, QUIP_ANSWER_SECONDS, early_done=submit_view.early_done
+            pending.append(next_prompt_task)
+            await self.tts.play_sfx(guild, sfx.intro_fanfare())
+            await self._host_say(
+                guild,
+                f"Welcome to Capyslop Live Quiplash! {rounds} rounds. Submit your "
+                "funniest answers secretly, and I will perform every single one aloud!",
+                use_super=use_super,
             )
-            submit_view.stop()
-            with contextlib.suppress(discord.HTTPException):
-                await msg.edit(view=None)
-            if not submit_view.answers:
-                await ui.show(
-                    ctx,
-                    ui.card("🎭 Nobody submitted a quip — skipping round!", ui.FRIENDS),
-                    reply=False,
+            for r in range(1, rounds + 1):
+                prompt = prompts[(r - 1) % len(prompts)]
+                submit_view = QuipSubmitView(timeout=QUIP_ANSWER_SECONDS + 15)
+                msg = await ctx.send(
+                    f"## 🎭 Live Quiplash — Round {r}/{rounds}\n"
+                    f"**{prompt}**\n"
+                    "-# Click below to submit your secret quip "
+                    f"({int(QUIP_ANSWER_SECONDS)}s)!",
+                    view=submit_view,
+                    allowed_mentions=ui.NONE,
                 )
-                continue
-            if len(submit_view.answers) == 1:
-                submit_view.answers[0] = self.rng.choice(quip_text.RIVAL_ANSWERS)
-                submit_view.names[0] = "Capyslop"
-            all_names.update(submit_view.names)
-            order = list(submit_view.answers)
-            self.rng.shuffle(order)
-            await self.tts.play_sfx(guild, sfx.drumroll())
-            vote_view = QuipVoteView(
-                order, submit_view.answers, timeout=QUIP_VOTE_SECONDS + 15
-            )
-            ballot_lines = [
-                f"## 🗳️ Vote for the funniest answer!\n**{prompt}**",
-                *(
-                    f"**{idx}.** {submit_view.answers[uid]}"
-                    for idx, uid in enumerate(order, start=1)
-                ),
-            ]
-            vote_msg = await ctx.send(
-                "\n".join(ballot_lines), view=vote_view, allowed_mentions=ui.NONE
-            )
-            for idx, uid in enumerate(order, start=1):
                 await self._host_say(
                     guild,
-                    f"Answer number {idx}: {submit_view.answers[uid]}",
+                    f"Round {r}! {prompt}",
+                    use_super=use_super,
+                    prepared=next_prompt_task,
+                )
+                if r < rounds:
+                    next_prompt_task = self._prepare_host_say(
+                        f"Round {r + 1}! {prompts[r % len(prompts)]}",
+                        use_super=use_super,
+                    )
+                    pending.append(next_prompt_task)
+                await self._wait_with_music(
+                    guild, QUIP_ANSWER_SECONDS, early_done=submit_view.early_done
+                )
+                submit_view.stop()
+                with contextlib.suppress(discord.HTTPException):
+                    await msg.edit(view=None)
+                if not submit_view.answers:
+                    await ui.show(
+                        ctx,
+                        ui.card(
+                            "🎭 Nobody submitted a quip — skipping round!", ui.FRIENDS
+                        ),
+                        reply=False,
+                    )
+                    continue
+                if len(submit_view.answers) == 1:
+                    submit_view.answers[0] = self.rng.choice(quip_text.RIVAL_ANSWERS)
+                    submit_view.names[0] = "Capyslop"
+                all_names.update(submit_view.names)
+                order = list(submit_view.answers)
+                self.rng.shuffle(order)
+                answer_lines = [
+                    f"Answer number {idx}: {submit_view.answers[uid]}"
+                    for idx, uid in enumerate(order, start=1)
+                ]
+                answer_tasks = [
+                    self._prepare_host_say(line, use_super=use_super)
+                    for line in answer_lines
+                ]
+                pending.extend(answer_tasks)
+                await self.tts.play_sfx(guild, sfx.drumroll())
+                vote_view = QuipVoteView(
+                    order, submit_view.answers, timeout=QUIP_VOTE_SECONDS + 15
+                )
+                ballot_lines = [
+                    f"## 🗳️ Vote for the funniest answer!\n**{prompt}**",
+                    *(
+                        f"**{idx}.** {submit_view.answers[uid]}"
+                        for idx, uid in enumerate(order, start=1)
+                    ),
+                ]
+                vote_msg = await ctx.send(
+                    "\n".join(ballot_lines), view=vote_view, allowed_mentions=ui.NONE
+                )
+                for line, task in zip(answer_lines, answer_tasks, strict=True):
+                    await self._host_say(
+                        guild, line, use_super=use_super, prepared=task
+                    )
+                await self._wait_with_music(guild, QUIP_VOTE_SECONDS)
+                vote_view.stop()
+                with contextlib.suppress(discord.HTTPException):
+                    await vote_msg.edit(view=None)
+                tally: dict[int, int] = dict.fromkeys(order, 0)
+                for target_uid in vote_view.votes.values():
+                    tally[target_uid] = tally.get(target_uid, 0) + 1
+                ranked = sorted(tally.items(), key=lambda kv: -kv[1])
+                winner_uid = ranked[0][0]
+                scores[winner_uid] = scores.get(winner_uid, 0) + max(1, ranked[0][1])
+                rows = [
+                    f'**{i}.** "{submit_view.answers[u]}" — **{all_names[u]}** '
+                    f"({v} votes)"
+                    for i, (u, v) in enumerate(ranked, start=1)
+                ]
+                comment = await self._banter(
+                    f"The winning Quiplash answer to '{prompt}' was "
+                    f"'{submit_view.answers[winner_uid]}'. React!",
+                    self.rng.choice(quip_text.QUIP_LINES),
                     use_super=use_super,
                 )
-            await self._wait_with_music(guild, QUIP_VOTE_SECONDS)
-            vote_view.stop()
-            with contextlib.suppress(discord.HTTPException):
-                await vote_msg.edit(view=None)
-            tally: dict[int, int] = dict.fromkeys(order, 0)
-            for target_uid in vote_view.votes.values():
-                tally[target_uid] = tally.get(target_uid, 0) + 1
-            ranked = sorted(tally.items(), key=lambda kv: -kv[1])
-            winner_uid = ranked[0][0]
-            scores[winner_uid] = scores.get(winner_uid, 0) + max(1, ranked[0][1])
-            rows = [
-                f'**{i}.** "{submit_view.answers[u]}" — **{all_names[u]}** ({v} votes)'
-                for i, (u, v) in enumerate(ranked, start=1)
-            ]
-            comment = await self._banter(
-                f"The winning Quiplash answer to '{prompt}' was "
-                f"'{submit_view.answers[winner_uid]}'. React!",
-                self.rng.choice(quip_text.QUIP_LINES),
-                use_super=use_super,
-            )
-            await ui.show(
-                ctx,
-                ui.card(
-                    f"## 🏆 Round {r} Results\n"
-                    + "\n".join(rows)
-                    + f"\n\n🦫 {comment}",
-                    ui.FRIENDS,
-                ),
-                reply=False,
-            )
-            await self.tts.play_sfx(guild, sfx.correct_chime())
-            await self._host_say(
-                guild,
-                f"The winner is {all_names[winner_uid]} with: "
-                f"{submit_view.answers[winner_uid]}! {comment}",
-                use_super=use_super,
-            )
-        await self.tts.play_sfx(guild, sfx.victory_fanfare())
-        final = sorted(scores.items(), key=lambda kv: -kv[1])
-        if final:
-            champ = all_names.get(final[0][0], "a mystery capybara")
-            board = "\n".join(
-                f"{i}. **{all_names.get(u, 'Friend')}** — {s} pts"
-                for i, (u, s) in enumerate(final[:8], start=1)
-            )
-            await ui.show(
-                ctx,
-                ui.card("## 🏆 Final Quiplash Standings\n" + board, ui.FRIENDS),
-                reply=False,
-            )
-            await self._host_say(
-                guild,
-                f"And our Quiplash champion is {champ}! Take a bow!",
-                use_super=use_super,
-            )
+                win_line = (
+                    f"The winner is {all_names[winner_uid]} with: "
+                    f"{submit_view.answers[winner_uid]}! {comment}"
+                )
+                win_task = self._prepare_host_say(win_line, use_super=use_super)
+                pending.append(win_task)
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        f"## 🏆 Round {r} Results\n"
+                        + "\n".join(rows)
+                        + f"\n\n🦫 {comment}",
+                        ui.FRIENDS,
+                    ),
+                    reply=False,
+                )
+                await self.tts.play_sfx(guild, sfx.correct_chime())
+                await self._host_say(
+                    guild, win_line, use_super=use_super, prepared=win_task
+                )
+            await self.tts.play_sfx(guild, sfx.victory_fanfare())
+            final = sorted(scores.items(), key=lambda kv: -kv[1])
+            if final:
+                champ = all_names.get(final[0][0], "a mystery capybara")
+                board = "\n".join(
+                    f"{i}. **{all_names.get(u, 'Friend')}** — {s} pts"
+                    for i, (u, s) in enumerate(final[:8], start=1)
+                )
+                await ui.show(
+                    ctx,
+                    ui.card("## 🏆 Final Quiplash Standings\n" + board, ui.FRIENDS),
+                    reply=False,
+                )
+                await self._host_say(
+                    guild,
+                    f"And our Quiplash champion is {champ}! Take a bow!",
+                    use_super=use_super,
+                )
+        finally:
+            await self._cancel_pending(pending)
 
     async def start_show(
         self,

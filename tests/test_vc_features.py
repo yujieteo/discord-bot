@@ -162,6 +162,61 @@ class VoiceMixerTests(unittest.TestCase):
         assert music_done == [True]
         assert mixer.read() == b""
 
+    def test_hub_on_after_does_not_skip_newly_queued_music_or_speech(self) -> None:
+        hub = GuildAudioHub()
+        frame = (b"\x00\x15") * (FRAME_BYTES // 2)
+        started_calls: list[object] = []
+
+        class RacingVC:
+            def __init__(self) -> None:
+                self._playing = False
+                self.last_after: object = None
+
+            def is_connected(self) -> bool:
+                return True
+
+            def is_playing(self) -> bool:
+                return self._playing
+
+            def is_paused(self) -> bool:
+                return False
+
+            def play(
+                self, source: object, *, after: object = None, **_kw: object
+            ) -> None:
+                started_calls.append(source)
+                self._playing = True
+                self.last_after = after
+
+        vc = RacingVC()
+        mixer = hub.mixer_for(TEXACKERS)
+        mixer.set_speech(FakeFrameSource([frame]))
+        hub.ensure_playing(TEXACKERS, cast(discord.VoiceClient, vc))
+        assert len(started_calls) == 1
+
+        # Simulate old AudioPlayer finishing while a brand-new song just attached
+        old_after = vc.last_after
+        assert callable(old_after)
+        vc._playing = False
+        done_flag: list[bool] = []
+        mixer.set_music(
+            FakeFrameSource([frame]), on_done=lambda: done_flag.append(True)
+        )
+        old_after(None)
+
+        # Old on_after MUST NOT stop the new song — it restarts playback instead!
+        assert done_flag == []
+        assert mixer.has_music is True
+        assert len(started_calls) == 2
+
+        # Grace period keeps mixer alive across brief back-to-back clip gaps
+        grace_mixer = VoiceMixer(idle_grace_frames=2)
+        grace_mixer.set_speech(FakeFrameSource([frame]))
+        assert grace_mixer.read() == frame
+        assert grace_mixer.read() == SILENCE_FRAME
+        assert grace_mixer.read() == SILENCE_FRAME
+        assert grace_mixer.read() == b""
+
 
 class StorageAndSkitTests(unittest.TestCase):
     def test_vc_intro_crud(self) -> None:
@@ -498,6 +553,32 @@ class GameShowTests(unittest.IsolatedAsyncioTestCase):
         assert parsed.answer_index == 1
         assert parsed.choices[1] == "4"
 
+        # Fuzzy duplicate detector catches exact, paraphrased, and same-answer repeats
+        history = [
+            ("Which planet in our solar system has the most known moons?", "Saturn")
+        ]
+        paraphrase = gameshow.TriviaQuestion(
+            "What planet in the solar system has the most moons?",
+            ("Jupiter", "Saturn", "Mars", "Venus"),
+            1,
+            "Saturn leads.",
+        )
+        same_answer = gameshow.TriviaQuestion(
+            "Which ringed gas giant is famous for its hexagonal storm?",
+            ("Uranus", "The Saturn", "Neptune", "Jupiter"),
+            1,
+            "Saturn has a polar hexagon.",
+        )
+        fresh = gameshow.TriviaQuestion(
+            "Which country invented the modern crossword puzzle?",
+            ("France", "United States", "Japan", "Brazil"),
+            1,
+            "Arthur Wynne published it in 1913.",
+        )
+        assert gameshow.is_duplicate_trivia(paraphrase, history) is True
+        assert gameshow.is_duplicate_trivia(same_answer, history) is True
+        assert gameshow.is_duplicate_trivia(fresh, history) is False
+
     async def test_trivia_and_wyr_live_rounds(self) -> None:
         worker = MagicMock()
         worker.start = AsyncMock()
@@ -505,6 +586,8 @@ class GameShowTests(unittest.IsolatedAsyncioTestCase):
         tts.ensure_voice = AsyncMock(return_value=MagicMock())  # type: ignore[method-assign]
         tts.play_sfx = AsyncMock()  # type: ignore[method-assign]
         tts.speak_now = AsyncMock()  # type: ignore[method-assign]
+        prefetched_pcm = b"\x02\x00" * (FRAME_BYTES // 2)
+        tts.prepare_speech = AsyncMock(return_value=prefetched_pcm)  # type: ignore[method-assign]
 
         ask = Ask(rng=random.Random(1))
         ask.request = AsyncMock(  # type: ignore[method-assign]
@@ -532,6 +615,13 @@ class GameShowTests(unittest.IsolatedAsyncioTestCase):
             assert tts.stop_sfx.call_count >= 1
             assert tts.play_sfx.await_count >= 3
             assert tts.speak_now.await_count >= 3
+            # Speculative TTS prepared both question and answer reveal ahead of time
+            assert tts.prepare_speech.await_count >= 2
+            assert any(
+                call.kwargs.get("prepared_pcm") == prefetched_pcm
+                for call in tts.speak_now.call_args_list
+            )
+            assert len(show.recent_trivia.get(TEXACKERS, ())) == 1
 
             tts.play_sfx.reset_mock()
             tts.speak_now.reset_mock()

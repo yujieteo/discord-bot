@@ -764,6 +764,41 @@ class GeminiLive:
             raise GeminiLiveError(msg)
         return bytes(raw_chunks), sample_rate, "".join(transcript_parts).strip()
 
+    async def synthesize_pcm(
+        self,
+        text: str,
+        voice: Voice,
+        *,
+        filter_name: str = "",
+    ) -> bytes:
+        started = time.perf_counter()
+        voice_name = gemini_voice_for(voice)
+        raw, sample_rate = await self._collect_mono_pcm(text, voice_name)
+        leveled = await asyncio.to_thread(kokoro_audio.level_mono_pcm, raw, sample_rate)
+        if filter_name:
+            wav = await asyncio.to_thread(pcm_to_wav, leveled, sample_rate)
+            try:
+                wav = await voice_filters.apply_filter_wav(wav, filter_name)
+            except Exception:
+                log.warning(
+                    "Voice filter %s failed on speculative TTS; using dry audio",
+                    filter_name,
+                )
+            pcm48 = await asyncio.to_thread(kokoro_audio.to_voice_pcm, wav)
+        else:
+            pcm48 = await asyncio.to_thread(
+                kokoro_audio.raw_mono_to_voice_pcm, leveled, sample_rate
+            )
+        log.info(
+            "TTS gemini prefetch model=%s voice=%s filter=%s total_ms=%.1f bytes=%d",
+            self.model,
+            voice_name,
+            filter_name or "-",
+            (time.perf_counter() - started) * 1000,
+            len(pcm48),
+        )
+        return pcm48
+
     async def synthesize_ogg(
         self,
         text: str,

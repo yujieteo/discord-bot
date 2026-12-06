@@ -980,6 +980,40 @@ class TTS(commands.Cog):
     def stop_sfx(self, guild: discord.Guild) -> None:
         self.hub.mixer_for(guild.id).stop_speech()
 
+    async def prepare_speech(
+        self,
+        text: str,
+        *,
+        voice: Voice | None = None,
+        use_super: bool = False,
+        filter_name: str = "",
+    ) -> bytes:
+        cleaned = text.strip()[:900]
+        if not cleaned:
+            return b""
+        chosen = voice or PRESETS_BY_KEY["grandpa"].voice
+        if use_super and self.gemini is not None and self.gemini.available():
+            synth_pcm = cast(
+                Callable[..., Awaitable[bytes]] | None,
+                getattr(self.gemini, "synthesize_pcm", None),
+            )
+            if synth_pcm is not None:
+                try:
+                    return await synth_pcm(cleaned, chosen, filter_name=filter_name)
+                except (GeminiConfigError, GeminiQuotaError, GeminiLiveError):
+                    log.warning(
+                        "Speculative Gemini TTS failed; falling back to local Kokoro",
+                        exc_info=True,
+                    )
+        clauses = split_clauses(cleaned)
+        if not clauses:
+            return b""
+        chunks = [
+            await self._synth_pcm_with_filter(clause, chosen, filter_name)
+            for clause in clauses
+        ]
+        return b"".join(chunks)
+
     async def speak_now(
         self,
         guild: discord.Guild,
@@ -988,9 +1022,15 @@ class TTS(commands.Cog):
         voice: Voice | None = None,
         use_super: bool = False,
         filter_name: str = "",
+        prepared_pcm: bytes | None = None,
     ) -> None:
         vc = guild_voice_client(guild)
-        if vc is None or not vc.is_connected() or not text.strip():
+        if vc is None or not vc.is_connected():
+            return
+        if prepared_pcm:
+            await self._play_pcm(vc, prepared_pcm)
+            return
+        if not text.strip():
             return
         chosen = voice or PRESETS_BY_KEY["grandpa"].voice
         state = self._queue(guild.id)

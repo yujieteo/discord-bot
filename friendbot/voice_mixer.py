@@ -13,6 +13,7 @@ FRAME_BYTES = kokoro_audio.VOICE_FRAME_BYTES
 SILENCE_FRAME = b"\x00" * FRAME_BYTES
 DEFAULT_MUSIC_VOLUME = 0.75
 DUCK_MUSIC_VOLUME = 0.20
+HUB_IDLE_GRACE_FRAMES = 25  # 500 ms seamless handoff between back-to-back clips
 
 
 def _pad_frame(chunk: bytes) -> bytes:
@@ -26,7 +27,7 @@ def _pad_frame(chunk: bytes) -> bytes:
 class VoiceMixer(discord.AudioSource):
     """Dual-channel PCM48 stereo mixer that ducks music smoothly under TTS/SFX."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, idle_grace_frames: int = 0) -> None:
         self._lock = threading.Lock()
         self._music: discord.AudioSource | None = None
         self._music_done: Callable[[], object] | None = None
@@ -35,6 +36,8 @@ class VoiceMixer(discord.AudioSource):
         self._speech: discord.AudioSource | None = None
         self._speech_done: Callable[[], object] | None = None
         self._closed = False
+        self._idle_grace_frames = max(0, idle_grace_frames)
+        self._idle_remaining = 0
 
     def set_speech(
         self,
@@ -48,6 +51,7 @@ class VoiceMixer(discord.AudioSource):
             self._speech = source
             self._speech_done = on_done
             self._closed = False
+            self._idle_remaining = self._idle_grace_frames
         if old is not None:
             with contextlib.suppress(Exception):
                 old.cleanup()
@@ -85,6 +89,7 @@ class VoiceMixer(discord.AudioSource):
             self._music_done = on_done
             self._music_paused = False
             self._closed = False
+            self._idle_remaining = self._idle_grace_frames
         if old is not None:
             with contextlib.suppress(Exception):
                 old.cleanup()
@@ -155,6 +160,15 @@ class VoiceMixer(discord.AudioSource):
             paused = self._music_paused
             vol = self._music_volume
         if speech is None and music is None:
+            with self._lock:
+                if (
+                    not self._closed
+                    and self._speech is None
+                    and self._music is None
+                    and self._idle_remaining > 0
+                ):
+                    self._idle_remaining -= 1
+                    return SILENCE_FRAME
             return b""
         speech_frame = b""
         if speech is not None:
@@ -172,6 +186,9 @@ class VoiceMixer(discord.AudioSource):
                 music_frame = b""
             if not music_frame:
                 self._finish_music(music)
+        if speech_frame or music_frame:
+            with self._lock:
+                self._idle_remaining = self._idle_grace_frames
         if speech_frame and music_frame:
             ducked = audioop.mul(_pad_frame(music_frame), 2, DUCK_MUSIC_VOLUME)
             return audioop.add(ducked, _pad_frame(speech_frame), 2)
@@ -181,8 +198,12 @@ class VoiceMixer(discord.AudioSource):
             return audioop.mul(_pad_frame(music_frame), 2, vol)
         with self._lock:
             still_alive = not self._closed and (
-                self._speech is not None or self._music is not None
+                self._speech is not None
+                or self._music is not None
+                or self._idle_remaining > 0
             )
+            if still_alive and self._speech is None and self._music is None:
+                self._idle_remaining -= 1
         return SILENCE_FRAME if still_alive else b""
 
     def _finish_speech(self, expected: discord.AudioSource) -> None:
@@ -232,18 +253,31 @@ class GuildAudioHub:
     def mixer_for(self, guild_id: int) -> VoiceMixer:
         mixer = self._mixers.get(guild_id)
         if mixer is None:
-            mixer = VoiceMixer()
+            mixer = VoiceMixer(idle_grace_frames=HUB_IDLE_GRACE_FRAMES)
             self._mixers[guild_id] = mixer
         return mixer
 
     def ensure_playing(self, guild_id: int, vc: discord.VoiceClient) -> VoiceMixer:
         mixer = self.mixer_for(guild_id)
         if vc.is_connected() and not vc.is_playing() and not vc.is_paused():
+            try:
+                loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+
+            def _recover() -> None:
+                if not vc.is_connected():
+                    mixer.stop_speech()
+                    mixer.stop_music()
+                    return
+                if mixer.has_speech or (mixer.has_music and not mixer.music_paused):
+                    self.ensure_playing(guild_id, vc)
 
             def on_after(_error: Exception | None) -> None:
-                mixer.stop_speech()
-                if not mixer.music_paused:
-                    mixer.stop_music()
+                if loop is not None and not loop.is_closed():
+                    loop.call_soon_threadsafe(_recover)
+                else:
+                    _recover()
 
             vc.play(
                 mixer,
