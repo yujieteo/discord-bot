@@ -15,6 +15,7 @@ from discord.ext import commands
 from friendbot import ui
 from friendbot.limits import can_post
 from friendbot.tts import TTS, guild_voice_client
+from friendbot.vc_stage import VCStageHub
 from friendbot.voice_mixer import GuildAudioHub, VoiceMixer
 
 log = logging.getLogger(__name__)
@@ -497,12 +498,58 @@ class MusicPlayerView(discord.ui.View):
 
 
 class Music(commands.Cog):
-    def __init__(self, tts: TTS, hub: GuildAudioHub) -> None:
+    def __init__(
+        self,
+        tts: TTS,
+        hub: GuildAudioHub,
+        *,
+        stage: VCStageHub | None = None,
+    ) -> None:
         super().__init__()
         self.tts = tts
         self.hub = hub
+        self.stage = stage
         self.guilds: dict[int, GuildMusic] = {}
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
+
+    def _publish_stage(self, guild_id: int) -> None:
+        if self.stage is None:
+            return
+        state = self.guilds.get(guild_id)
+        if state is None or state.current is None:
+            self.stage.publish(
+                guild_id,
+                activity="music",
+                phase="idle",
+                title="Music Player",
+                subtitle="Queue empty — use ?play <song> to start listening!",
+                payload={
+                    "track": "",
+                    "requester": "",
+                    "elapsed": 0.0,
+                    "duration": 0,
+                    "paused": False,
+                    "queue": [],
+                },
+            )
+            return
+        mixer = self.hub.mixer_for(guild_id)
+        paused = mixer.music_paused
+        self.stage.publish(
+            guild_id,
+            activity="music",
+            phase="paused" if paused else "playing",
+            title="Music Player",
+            subtitle=state.last_notice or ("Paused" if paused else "Live in VC"),
+            payload={
+                "track": state.current.title,
+                "requester": state.current.requester,
+                "elapsed": round(mixer.music_elapsed_seconds, 2),
+                "duration": state.current.duration,
+                "paused": paused,
+                "queue": [t.title for t in list(state.queue)[:8]],
+            },
+        )
 
     def _state(self, guild_id: int) -> GuildMusic:
         state = self.guilds.get(guild_id)
@@ -565,6 +612,7 @@ class Music(commands.Cog):
                 await old_msg.edit(view=None)
 
     async def refresh_controller(self, guild: discord.Guild) -> None:
+        self._publish_stage(guild.id)
         state = self.guilds.get(guild.id)
         if state is None or state.controller_msg is None:
             return
@@ -586,6 +634,7 @@ class Music(commands.Cog):
     async def edit_controller_interaction(
         self, interaction: discord.Interaction, guild: discord.Guild
     ) -> None:
+        self._publish_stage(guild.id)
         state = self._state(guild.id)
         mixer = self.hub.mixer_for(guild.id)
         view = state.controller_view or MusicPlayerView(self, guild)
@@ -622,6 +671,7 @@ class Music(commands.Cog):
         )
         state.controller_msg = msg
         state.controller_view = view
+        self._publish_stage(guild.id)
 
     def remove_queued_track(self, guild: discord.Guild, index: int) -> Track | None:
         state = self.guilds.get(guild.id)
