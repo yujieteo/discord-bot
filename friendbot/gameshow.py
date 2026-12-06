@@ -5,18 +5,19 @@ import random
 import re
 import secrets
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import override
 
 import discord
 from discord.ext import commands
 
-from friendbot import party_text, quip_text, sfx, ui
+from friendbot import party_text, quip_engine, quip_text, sfx, ui
 from friendbot.ask import Ask
 from friendbot.ask_errors import LlmError
 from friendbot.limits import can_post
 from friendbot.personas import Voice
+from friendbot.quip_judge import RIVAL_PROMPT, Judge, clean_answer, clean_rival
 from friendbot.tts import PRESETS_BY_KEY, TTS
 
 log = logging.getLogger(__name__)
@@ -25,11 +26,16 @@ DEFAULT_ROUNDS = 3
 MAX_ROUNDS = 20
 TRIVIA_SECONDS = 20.0
 WYR_SECONDS = 18.0
-QUIP_ANSWER_SECONDS = 30.0
+QUIP_LOBBY_SECONDS = 15.0
+QUIP_ANSWER_SECONDS = 45.0
+QUIP_LAST_LASH_SECONDS = 35.0
 QUIP_VOTE_SECONDS = 20.0
+QUIP_LAST_LASH_VOTE_SECONDS = 28.0
 LETTERS = ("A", "B", "C", "D")
+MEDAL_ICONS = ("🥇", "🥈", "🥉")
+MEDAL_NAMES = ("Gold", "Silver", "Bronze")
 THINK_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL)
-RECENT_HISTORY_SIZE = 40
+RECENT_HISTORY_SIZE = 50
 TRIVIA_STOPWORDS: frozenset[str] = frozenset(
     {
         "a",
@@ -340,101 +346,572 @@ class ChoiceVoteView(discord.ui.View):
         return callback
 
 
-class QuipModal(discord.ui.Modal, title="Submit your secret quip"):
-    answer: discord.ui.TextInput["QuipModal"] = discord.ui.TextInput(
-        label="Your funniest answer",
-        placeholder="Keep it punchy and safe for work!",
-        max_length=120,
-    )
+def _vote_bar(votes: int, total: int, width: int = 8) -> str:
+    if total <= 0:
+        return "░" * width + " 0%"
+    pct = round(100 * votes / total)
+    filled = round(width * votes / total)
+    return "█" * filled + "░" * (width - filled) + f" {pct}%"
 
-    def __init__(self, parent: "QuipSubmitView") -> None:
-        super().__init__()
-        self.parent_view = parent
+
+class QuipLobbyView(discord.ui.View):
+    def __init__(
+        self,
+        *,
+        host_id: int,
+        host_name: str,
+        vc_human_ids: set[int],
+        rounds: int,
+        timeout: float,
+    ) -> None:
+        super().__init__(timeout=timeout)
+        self.host_id = host_id
+        self.vc_human_ids = set(vc_human_ids)
+        self.rounds = rounds
+        self.players: dict[int, str] = {host_id: host_name}
+        self.ready = asyncio.Event()
+        self.message: discord.Message | None = None
+
+    def render_text(self) -> str:
+        names = ", ".join(f"**{n}**" for n in self.players.values())
+        vc_note = (
+            f" ({len(self.players)}/{len(self.vc_human_ids)} in VC)"
+            if len(self.vc_human_ids) > 1
+            else ""
+        )
+        return (
+            f"## 🎭 Live Quiplash — Join the Stage! ({self.rounds} rounds)\n"
+            f"Players in{vc_note}: {names}\n"
+            "-# Click **Join** to write quips — everyone else in VC "
+            "votes as the Live Audience!"
+        )
+
+    @discord.ui.button(label="🎭 Join", style=discord.ButtonStyle.primary)
+    async def join_btn(
+        self,
+        interaction: discord.Interaction,
+        _button: discord.ui.Button["QuipLobbyView"],
+    ) -> None:
+        if not can_post(interaction.channel):
+            return
+        uid = interaction.user.id
+        self.players[uid] = clean_answer(interaction.user.display_name) or "Friend"
+        if (
+            len(self.vc_human_ids) >= 2
+            and self.vc_human_ids <= set(self.players)
+        ):
+            self.ready.set()
+        await interaction.response.edit_message(content=self.render_text(), view=self)
+
+    @discord.ui.button(label="🚪 Leave", style=discord.ButtonStyle.secondary)
+    async def leave_btn(
+        self,
+        interaction: discord.Interaction,
+        _button: discord.ui.Button["QuipLobbyView"],
+    ) -> None:
+        if not can_post(interaction.channel):
+            return
+        uid = interaction.user.id
+        if uid == self.host_id:
+            await interaction.response.send_message(
+                "You started the show — click **Start Now** or `?gameshow stop`!",
+                ephemeral=True,
+            )
+            return
+        self.players.pop(uid, None)
+        await interaction.response.edit_message(content=self.render_text(), view=self)
+
+    @discord.ui.button(label="🚀 Start Now", style=discord.ButtonStyle.success)
+    async def start_btn(
+        self,
+        interaction: discord.Interaction,
+        _button: discord.ui.Button["QuipLobbyView"],
+    ) -> None:
+        if not can_post(interaction.channel):
+            return
+        if interaction.user.id != self.host_id:
+            await interaction.response.send_message(
+                "Only the host who started the show can launch early!",
+                ephemeral=True,
+            )
+            return
+        self.ready.set()
+        await interaction.response.edit_message(
+            content=self.render_text() + "\n✅ **Stage locked — starting now!**",
+            view=None,
+        )
+
+
+class QuipAnswerModal(discord.ui.Modal):
+    def __init__(
+        self,
+        *,
+        title: str,
+        prompt: str,
+        existing: str,
+        on_save: Callable[[int, str, str], Awaitable[str]],
+    ) -> None:
+        super().__init__(title=_trim_clean(title, 45))
+        self.on_save = on_save
+        self.answer: discord.ui.TextInput[QuipAnswerModal] = discord.ui.TextInput(
+            label=_trim_clean(prompt, 45) or "Your funniest answer",
+            placeholder=_trim_clean(prompt, 100) or "Keep it punchy and safe for work!",
+            default=existing[:100] if existing else None,
+            max_length=100,
+        )
+        self.add_item(self.answer)
 
     @override
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        text = " ".join(self.answer.value.split()).strip()
-        if not text:
+        cleaned = clean_answer(self.answer.value)
+        if not cleaned:
             await interaction.response.send_message(
                 "Give me an answer with words!", ephemeral=True
             )
             return
-        self.parent_view.answers[interaction.user.id] = text
-        self.parent_view.names[interaction.user.id] = interaction.user.display_name
-        await interaction.response.send_message(
-            f"Locked in secretly ({len(self.parent_view.answers)} submitted)!",
-            ephemeral=True,
-        )
+        name = clean_answer(interaction.user.display_name) or "Friend"
+        reply = await self.on_save(interaction.user.id, name, cleaned)
+        await interaction.response.send_message(reply, ephemeral=True)
+
+
+class QuipPromptSheetView(discord.ui.View):
+    """Ephemeral private sheet showing a player's full untruncated duel prompts."""
+
+    def __init__(
+        self,
+        parent: "QuipSubmitView",
+        user_id: int,
+        prompts: Sequence[tuple[int, str]],
+        *,
+        timeout: float,
+    ) -> None:
+        super().__init__(timeout=timeout)
+        self.parent = parent
+        self.user_id = user_id
+        self.prompts = list(prompts)
+        for idx, (matchup_id, prompt) in enumerate(self.prompts, start=1):
+            answered = (matchup_id, user_id) in parent.answers
+            btn: discord.ui.Button[QuipPromptSheetView] = discord.ui.Button(
+                label=(
+                    f"✅ Edit Prompt {idx}" if answered else f"✍️ Answer Prompt {idx}"
+                ),
+                style=(
+                    discord.ButtonStyle.success
+                    if answered
+                    else discord.ButtonStyle.primary
+                ),
+            )
+            btn.callback = self._make_cb(idx, matchup_id, prompt)
+            self.add_item(btn)
+
+    def _make_cb(self, idx: int, matchup_id: int, prompt: str):
+        async def callback(interaction: discord.Interaction) -> None:
+            if not can_post(interaction.channel):
+                return
+            if self.parent.closed:
+                await interaction.response.send_message(
+                    "Time's up — answers for this round are already locked!",
+                    ephemeral=True,
+                )
+                return
+            existing = self.parent.answers.get((matchup_id, self.user_id), "")
+
+            async def _save(uid: int, name: str, text: str) -> str:
+                return await self.parent.record_answer(matchup_id, uid, name, text)
+
+            await interaction.response.send_modal(
+                QuipAnswerModal(
+                    title=f"Secret Quip — Prompt {idx}/{len(self.prompts)}",
+                    prompt=prompt,
+                    existing=existing,
+                    on_save=_save,
+                )
+            )
+
+        return callback
 
 
 class QuipSubmitView(discord.ui.View):
-    def __init__(self, *, timeout: float) -> None:
-        super().__init__(timeout=timeout)
-        self.answers: dict[int, str] = {}
-        self.names: dict[int, str] = {}
-        self.early_done = asyncio.Event()
-
-    @discord.ui.button(label="✍️ Submit Secret Quip", style=discord.ButtonStyle.primary)
-    async def submit_btn(
+    def __init__(
         self,
-        interaction: discord.Interaction,
-        _button: discord.ui.Button["QuipSubmitView"],
+        *,
+        assignments: dict[int, list[tuple[int, str]]],
+        host_id: int,
+        header: str,
+        seconds: float,
+        shared_prompt: str | None = None,
+        timeout: float,
     ) -> None:
+        super().__init__(timeout=timeout)
+        self.assignments = {uid: list(items) for uid, items in assignments.items()}
+        self.host_id = host_id
+        self.header = header
+        self.seconds = seconds
+        self.shared_prompt = shared_prompt
+        self.answers: dict[tuple[int, int], str] = {}
+        self.names: dict[int, str] = {}
+        self.skip_votes: set[int] = set()
+        self.early_done = asyncio.Event()
+        self.closed = False
+        self.message: discord.Message | None = None
+
+        main_label = (
+            "✍️ Submit Final Quip"
+            if shared_prompt is not None
+            else "✍️ Get My Secret Prompts"
+        )
+        main_btn: discord.ui.Button[QuipSubmitView] = discord.ui.Button(
+            label=main_label, style=discord.ButtonStyle.primary
+        )
+        main_btn.callback = self._open_prompts
+        self.add_item(main_btn)
+
+        skip_btn: discord.ui.Button[QuipSubmitView] = discord.ui.Button(
+            label="⏭️ Skip Timer", style=discord.ButtonStyle.secondary
+        )
+        skip_btn.callback = self._skip_timer
+        self.add_item(skip_btn)
+
+    def finished_players(self) -> set[int]:
+        done: set[int] = set()
+        for uid, items in self.assignments.items():
+            if items and all((mid, uid) in self.answers for mid, _ in items):
+                done.add(uid)
+        return done
+
+    def render_text(self) -> str:
+        done = len(self.finished_players())
+        total_players = len(self.assignments)
+        total_slots = sum(len(items) for items in self.assignments.values())
+        filled_slots = len(self.answers)
+        lines = [self.header]
+        if self.shared_prompt is not None:
+            lines.append(f"**{self.shared_prompt}**")
+        else:
+            per_player = (
+                len(next(iter(self.assignments.values()))) if self.assignments else 0
+            )
+            lines.append(
+                f"Each player has **{per_player} secret matchup"
+                f"{'s' if per_player != 1 else ''}** — click below to see yours!"
+            )
+        lines.append(
+            f"Progress: **{done}/{total_players} players locked in** "
+            f"({filled_slots}/{total_slots} answers)"
+        )
+        if self.skip_votes:
+            needed = quip_engine.skip_votes_needed(total_players)
+            lines.append(
+                f"-# Skip votes: {len(self.skip_votes)}/{needed} needed"
+            )
+        lines.append(
+            f"-# {int(self.seconds)}s to write • Auto-advances when everyone finishes"
+        )
+        return "\n".join(lines)
+
+    async def _refresh_card(self) -> None:
+        if self.message is None or self.closed:
+            return
+        with contextlib.suppress(discord.HTTPException):
+            await self.message.edit(content=self.render_text(), view=self)
+
+    async def record_answer(
+        self, matchup_id: int, uid: int, name: str, text: str
+    ) -> str:
+        if self.closed:
+            return "Time's up — answers for this round are already locked!"
+        self.answers[(matchup_id, uid)] = text
+        self.names[uid] = name
+        assigned = self.assignments.get(uid, [])
+        user_done = sum(1 for mid, _ in assigned if (mid, uid) in self.answers)
+        all_players = set(self.assignments)
+        if all_players and self.finished_players() >= all_players:
+            self.early_done.set()
+        await self._refresh_card()
+        if user_done >= len(assigned):
+            return (
+                f"Locked in secretly! All **{user_done}/{len(assigned)}** of your "
+                "prompts are ready."
+            )
+        return (
+            f"Locked in secretly (**{user_done}/{len(assigned)}** done) — "
+            "don't forget your other prompt!"
+        )
+
+    async def _open_prompts(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
             return
-        await interaction.response.send_modal(QuipModal(self))
-
-    @discord.ui.button(label="⚡ Ready to Vote", style=discord.ButtonStyle.secondary)
-    async def ready_btn(
-        self,
-        interaction: discord.Interaction,
-        _button: discord.ui.Button["QuipSubmitView"],
-    ) -> None:
-        if interaction.user.id not in self.answers:
+        if self.closed:
             await interaction.response.send_message(
-                "Submit an answer first!", ephemeral=True
+                "Submissions for this round are already closed!", ephemeral=True
             )
             return
-        self.early_done.set()
+        uid = interaction.user.id
+        assigned = self.assignments.get(uid)
+        if not assigned:
+            if self.shared_prompt is not None:
+                # Allow a VC audience member to jump into The Last Lash too!
+                self.assignments[uid] = [(0, self.shared_prompt)]
+                assigned = self.assignments[uid]
+            else:
+                await interaction.response.send_message(
+                    "You're in the **Live Audience** for this round — sit tight and "
+                    "get ready to vote on every 1v1 matchup!",
+                    ephemeral=True,
+                )
+                return
+        if self.shared_prompt is not None:
+            mid, prompt = assigned[0]
+            existing = self.answers.get((mid, uid), "")
+
+            async def _save(u: int, name: str, text: str) -> str:
+                return await self.record_answer(mid, u, name, text)
+
+            await interaction.response.send_modal(
+                QuipAnswerModal(
+                    title="The Last Lash — Final Quip",
+                    prompt=prompt,
+                    existing=existing,
+                    on_save=_save,
+                )
+            )
+            return
+
+        sheet = QuipPromptSheetView(
+            self, uid, assigned, timeout=max(30.0, self.seconds + 15)
+        )
+        prompt_lines = [
+            f"🔒 **Your Secret Prompts** ({self.header.lstrip('# ')})",
+            *(f"**{idx}.** {p}" for idx, (_, p) in enumerate(assigned, start=1)),
+            "-# Only you can see this message. "
+            "You can edit answers until time runs out!",
+        ]
         await interaction.response.send_message(
-            "Moving straight to the voice readings!", ephemeral=True
+            "\n".join(prompt_lines), view=sheet, ephemeral=True
+        )
+
+    async def _skip_timer(self, interaction: discord.Interaction) -> None:
+        if not can_post(interaction.channel):
+            return
+        uid = interaction.user.id
+        accepted, advance = quip_engine.can_skip_early(
+            user_id=uid,
+            host_id=self.host_id,
+            joined_players=self.assignments,
+            finished_players=self.finished_players(),
+            skip_votes=self.skip_votes,
+        )
+        if not accepted:
+            await interaction.response.send_message(
+                "Finish all your own prompts first before voting to skip the timer!",
+                ephemeral=True,
+            )
+            return
+        if advance:
+            self.early_done.set()
+            await self._refresh_card()
+            await interaction.response.send_message(
+                "Timer skipped — moving straight to the voice readings!",
+                ephemeral=True,
+            )
+            return
+        needed = quip_engine.skip_votes_needed(len(self.assignments))
+        await self._refresh_card()
+        await interaction.response.send_message(
+            f"Skip vote recorded (**{len(self.skip_votes)}/{needed}** "
+            "needed to advance early).",
+            ephemeral=True,
         )
 
 
 class QuipVoteView(discord.ui.View):
     def __init__(
         self,
+        matchup: quip_engine.DuelMatchup,
+        answers: tuple[str, str],
+        *,
+        expected_voters: frozenset[int],
+        base_content: str,
+        timeout: float,
+    ) -> None:
+        super().__init__(timeout=timeout)
+        self.matchup = matchup
+        self.answers = answers
+        self.expected_voters = frozenset(expected_voters)
+        self.base_content = base_content
+        self.votes: dict[int, int] = {}
+        self.all_voted = asyncio.Event()
+        self.message: discord.Message | None = None
+
+        for label_prefix, author_id, ans in (
+            ("🅰️", matchup.author_a, answers[0]),
+            ("🅱️", matchup.author_b, answers[1]),
+        ):
+            btn: discord.ui.Button[QuipVoteView] = discord.ui.Button(
+                label=_trim_clean(f"{label_prefix} {ans}", 80),
+                style=discord.ButtonStyle.primary
+                if label_prefix == "🅰️"
+                else discord.ButtonStyle.secondary,
+            )
+            btn.callback = self._make_cb(label_prefix, author_id)
+            self.add_item(btn)
+
+    def render_text(self) -> str:
+        if self.expected_voters:
+            done = len(self.expected_voters & set(self.votes))
+            extra = len(set(self.votes) - self.expected_voters)
+            aud = f" (+{extra} audience)" if extra else ""
+            status = f"🗳️ Votes locked in: **{done}/{len(self.expected_voters)}**{aud}"
+        else:
+            status = f"🗳️ Audience votes so far: **{len(self.votes)}**"
+        return f"{self.base_content}\n{status}"
+
+    def _make_cb(self, tag: str, author_id: int):
+        async def callback(interaction: discord.Interaction) -> None:
+            if not can_post(interaction.channel):
+                return
+            uid = interaction.user.id
+            if not self.matchup.can_vote(uid):
+                await interaction.response.send_message(
+                    "Sit tight — you're in this matchup! Let the room decide.",
+                    ephemeral=True,
+                )
+                return
+            self.votes[uid] = author_id
+            if self.expected_voters and self.expected_voters <= set(self.votes):
+                self.all_voted.set()
+            if self.message is not None:
+                with contextlib.suppress(discord.HTTPException):
+                    await self.message.edit(content=self.render_text(), view=self)
+            await interaction.response.send_message(
+                f"Locked in your vote for **{tag}**!", ephemeral=True
+            )
+
+        return callback
+
+
+class QuipLastLashVoteView(discord.ui.View):
+    """Ranked medal voting (🥇 Gold, 🥈 Silver, 🥉 Bronze) for The Last Lash."""
+
+    def __init__(
+        self,
         order: Sequence[int],
         answers: dict[int, str],
         *,
+        expected_voters: frozenset[int],
+        base_content: str,
         timeout: float,
     ) -> None:
         super().__init__(timeout=timeout)
         self.order = list(order)
-        self.votes: dict[int, int] = {}
-        for idx, author_id in enumerate(self.order, start=1):
-            label = f"{idx}. {answers[author_id]}"[:80]
-            btn: discord.ui.Button[QuipVoteView] = discord.ui.Button(
-                label=label, style=discord.ButtonStyle.secondary
+        self.answers = dict(answers)
+        self.expected_voters = frozenset(expected_voters)
+        self.base_content = base_content
+        self.ballots: dict[int, list[int]] = {}
+        self.all_voted = asyncio.Event()
+        self.message: discord.Message | None = None
+
+        for idx, author_id in enumerate(self.order[:20], start=1):
+            btn: discord.ui.Button[QuipLastLashVoteView] = discord.ui.Button(
+                label=_trim_clean(f"{idx}. {self.answers[author_id]}", 80),
+                style=discord.ButtonStyle.secondary,
             )
-            btn.callback = self._make_cb(idx, author_id)
+            btn.callback = self._make_pick_cb(idx, author_id)
             self.add_item(btn)
 
-    def _make_cb(self, num: int, author_id: int):
+        reset_btn: discord.ui.Button[QuipLastLashVoteView] = discord.ui.Button(
+            label="🔄 Reset My Medals", style=discord.ButtonStyle.danger
+        )
+        reset_btn.callback = self._reset_cb
+        self.add_item(reset_btn)
+
+    def _medals_needed_for(self, voter_id: int) -> int:
+        eligible = sum(1 for u in self.order if u != voter_id)
+        return len(quip_engine.last_lash_medal_weights(eligible))
+
+    def _is_complete(self, voter_id: int) -> bool:
+        need = self._medals_needed_for(voter_id)
+        return need > 0 and len(self.ballots.get(voter_id, ())) >= need
+
+    def render_text(self) -> str:
+        if self.expected_voters:
+            done = sum(1 for u in self.expected_voters if self._is_complete(u))
+            status = (
+                f"🏅 Medal ballots locked in: **{done}/{len(self.expected_voters)}** "
+                "(click answers in order for 🥇 🥈 🥉)"
+            )
+        else:
+            status = f"🏅 Medal ballots cast: **{len(self.ballots)}**"
+        return f"{self.base_content}\n{status}"
+
+    def _make_pick_cb(self, num: int, author_id: int):
         async def callback(interaction: discord.Interaction) -> None:
             if not can_post(interaction.channel):
                 return
-            if interaction.user.id == author_id:
+            uid = interaction.user.id
+            if uid == author_id:
                 await interaction.response.send_message(
-                    "Nice try — you cannot vote for your own quip!", ephemeral=True
+                    "Nice try — you cannot award a medal to your own quip!",
+                    ephemeral=True,
                 )
                 return
-            self.votes[interaction.user.id] = author_id
-            await interaction.response.send_message(
-                f"Voted for **#{num}**!", ephemeral=True
-            )
+            need = self._medals_needed_for(uid)
+            picks = self.ballots.setdefault(uid, [])
+            if author_id in picks:
+                await interaction.response.send_message(
+                    f"You already gave a medal to **#{num}**! "
+                    "Click **Reset My Medals** to redo.",
+                    ephemeral=True,
+                )
+                return
+            if len(picks) >= need:
+                await interaction.response.send_message(
+                    "All your medals are already placed! "
+                    "Click **Reset My Medals** to change them.",
+                    ephemeral=True,
+                )
+                return
+            rank = len(picks)
+            picks.append(author_id)
+            if self.expected_voters and all(
+                self._is_complete(u) for u in self.expected_voters
+            ):
+                self.all_voted.set()
+            if self.message is not None:
+                with contextlib.suppress(discord.HTTPException):
+                    await self.message.edit(content=self.render_text(), view=self)
+            icon = MEDAL_ICONS[rank]
+            medal_name = MEDAL_NAMES[rank]
+            if len(picks) < need:
+                next_icon = MEDAL_ICONS[len(picks)]
+                next_name = MEDAL_NAMES[len(picks)]
+                msg = (
+                    f"Awarded {icon} **{medal_name}** to **#{num}**! "
+                    f"Now pick your {next_icon} **{next_name}**."
+                )
+            else:
+                summary = ", ".join(
+                    f"{MEDAL_ICONS[i]} #{self.order.index(u) + 1}"
+                    for i, u in enumerate(picks)
+                )
+                msg = (
+                    f"Awarded {icon} **{medal_name}** to **#{num}**! "
+                    f"Ballot locked: {summary}"
+                )
+            await interaction.response.send_message(msg, ephemeral=True)
 
         return callback
+
+    async def _reset_cb(self, interaction: discord.Interaction) -> None:
+        if not can_post(interaction.channel):
+            return
+        self.ballots.pop(interaction.user.id, None)
+        if self.message is not None:
+            with contextlib.suppress(discord.HTTPException):
+                await self.message.edit(content=self.render_text(), view=self)
+        await interaction.response.send_message(
+            "Cleared your medals — pick your 🥇 **Gold** first!", ephemeral=True
+        )
 
 
 def gameshow_lobby_card() -> ui.Card:
@@ -506,6 +983,7 @@ class GameShow(commands.Cog):
         *,
         use_super: bool,
         prepared: asyncio.Task[bytes | None] | None = None,
+        on_speak_start: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         pcm: bytes | None = None
         if prepared is not None:
@@ -516,13 +994,34 @@ class GameShow(commands.Cog):
             except Exception:
                 pcm = None
         cue = self._host_cue(text, use_super=use_super)
-        await self.tts.speak_now(
-            guild,
-            cue,
-            voice=self.host_voice,
-            use_super=use_super,
-            prepared_pcm=pcm,
+        if on_speak_start is None:
+            await self.tts.speak_now(
+                guild,
+                cue,
+                voice=self.host_voice,
+                use_super=use_super,
+                prepared_pcm=pcm,
+            )
+            return
+        speak_task = asyncio.create_task(
+            self.tts.speak_now(
+                guild,
+                cue,
+                voice=self.host_voice,
+                use_super=use_super,
+                prepared_pcm=pcm,
+            )
         )
+        try:
+            await asyncio.sleep(0)
+            await on_speak_start()
+            await speak_task
+        except BaseException:
+            if not speak_task.done():
+                speak_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await speak_task
+            raise
 
     async def _cancel_pending(self, tasks: Sequence[asyncio.Task[object]]) -> None:
         for task in tasks:
@@ -907,6 +1406,627 @@ class GameShow(commands.Cog):
         finally:
             await self._cancel_pending(pending)
 
+    def _vc_human_members(self, guild: discord.Guild) -> dict[int, str]:
+        vc = getattr(guild, "voice_client", None)
+        channel = getattr(vc, "channel", None)
+        members = getattr(channel, "members", None) or ()
+        humans: dict[int, str] = {}
+        for m in members:
+            if getattr(m, "bot", False):
+                continue
+            uid = getattr(m, "id", None)
+            if isinstance(uid, int):
+                humans[uid] = (
+                    clean_answer(getattr(m, "display_name", "") or "") or "Friend"
+                )
+        return humans
+
+    async def _rival_answer(
+        self,
+        prompt: str,
+        *,
+        avoid: set[str],
+        use_super: bool,
+    ) -> str:
+        taken = {quip_engine.normalize_for_jinx(a) for a in avoid if a}
+        candidate = ""
+        if use_super:
+            chat = [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are capyslop playing Quiplash. Reply with ONE punchy, "
+                        "funny, SFW answer in at most 8 words, with no quotes."
+                    ),
+                },
+                {"role": "user", "content": RIVAL_PROMPT.format(prompt=prompt)},
+            ]
+            reply = await self.ask.request_gemini(
+                chat, max_tokens=40, temperature=1.0
+            )
+            if reply:
+                candidate = clean_rival(reply)
+        if not candidate:
+            judge = Judge(self.ask, self.rng)
+            candidate = await judge.rival(prompt)
+        if candidate and quip_engine.normalize_for_jinx(candidate) not in taken:
+            return candidate
+        free = [
+            a
+            for a in quip_text.RIVAL_ANSWERS
+            if quip_engine.normalize_for_jinx(a) not in taken
+        ]
+        return self.rng.choice(free or list(quip_text.RIVAL_ANSWERS))
+
+    async def _judge_choose(
+        self, prompt: str, answers: Sequence[str]
+    ) -> tuple[int, str]:
+        judge = Judge(self.ask, self.rng)
+        ruling = await judge.rule(prompt, answers)
+        return ruling.winner, ruling.reason
+
+    async def _reveal_beats(
+        self,
+        ctx: commands.Context[commands.Bot],
+        guild: discord.Guild,
+        *,
+        header_lines: Sequence[str],
+        beats: Sequence[tuple[str, str]],
+        use_super: bool,
+        pending: list[asyncio.Task[object]],
+    ) -> tuple[discord.Message, str]:
+        """Reveal answers one beat at a time locked strictly to TTS playback.
+
+        ``beats`` is a sequence of ``(spoken_line, display_line)``.
+        The initial message shows only ``header_lines``; each ``display_line``
+        is edited into the message inside ``on_speak_start`` of its TTS beat
+        so text never spoils a punchline before the voice host delivers it.
+        """
+        tasks = [
+            self._prepare_host_say(spoken, use_super=use_super)
+            for spoken, _ in beats
+        ]
+        pending.extend(tasks)
+
+        shown: list[str] = list(header_lines)
+        initial_content = "\n".join(
+            [*shown, "-# 🎤 Listen up — Capy is reading the answers..."]
+        )
+        msg = await ctx.send(initial_content, allowed_mentions=ui.NONE)
+        await self.tts.play_sfx(guild, sfx.drumroll())
+
+        for (spoken, display_line), task in zip(beats, tasks, strict=True):
+            async def _on_start(line: str = display_line) -> None:
+                shown.append(line)
+                with contextlib.suppress(discord.HTTPException):
+                    await msg.edit(
+                        content="\n".join(
+                            [*shown, "-# 🎤 Capy is reading..."]
+                        )
+                    )
+
+            await self._host_say(
+                guild,
+                spoken,
+                use_super=use_super,
+                prepared=task,
+                on_speak_start=_on_start,
+            )
+
+        return msg, "\n".join(shown)
+
+    async def _run_quip_duel_round(
+        self,
+        ctx: commands.Context[commands.Bot],
+        guild: discord.Guild,
+        *,
+        spec: quip_engine.RoundSpec,
+        players: list[int],
+        audience: list[int],
+        host_id: int,
+        all_names: dict[int, str],
+        scores: dict[int, int],
+        recent: deque[str],
+        previous_pairs: set[frozenset[int]],
+        winning_quips: list[str],
+        use_super: bool,
+        pending: list[asyncio.Task[object]],
+    ) -> None:
+        prompt_count = 1 if len(players) <= 2 else len(players)
+        prompts = quip_engine.select_fresh_prompts(
+            quip_text.QUIP_PROMPTS, prompt_count, recent, self.rng
+        )
+        matchups = quip_engine.schedule_round_matchups(
+            players,
+            prompts,
+            audience=audience,
+            previous_pairs=previous_pairs,
+            rng=self.rng,
+        )
+        for m in matchups:
+            if quip_engine.CAPY_ID not in m.authors:
+                previous_pairs.add(frozenset(m.authors))
+        assignments = quip_engine.player_prompt_assignments(matchups)
+
+        header = (
+            f"## 🎭 Live Quiplash — Round {spec.round_num}/{spec.total_rounds} "
+            f"({spec.label})"
+        )
+        submit_view = QuipSubmitView(
+            assignments=assignments,
+            host_id=host_id,
+            header=header,
+            seconds=QUIP_ANSWER_SECONDS,
+            timeout=QUIP_ANSWER_SECONDS + 15,
+        )
+        intro_line = (
+            f"Round {spec.round_num}, {spec.label}! "
+            "Check your secret prompts and lock in your sharpest punchlines!"
+        )
+        intro_task = self._prepare_host_say(intro_line, use_super=use_super)
+        pending.append(intro_task)
+        submit_msg = await ctx.send(
+            submit_view.render_text(), view=submit_view, allowed_mentions=ui.NONE
+        )
+        submit_view.message = submit_msg
+        await self._host_say(
+            guild, intro_line, use_super=use_super, prepared=intro_task
+        )
+        await self._wait_with_music(
+            guild, QUIP_ANSWER_SECONDS, early_done=submit_view.early_done
+        )
+        submit_view.closed = True
+        submit_view.stop()
+        with contextlib.suppress(discord.HTTPException):
+            await submit_msg.edit(
+                content=submit_view.render_text() + "\n🔒 **Answers locked!**",
+                view=None,
+            )
+        all_names.update(submit_view.names)
+        all_names.setdefault(quip_engine.CAPY_ID, "Capyslop")
+
+        if not submit_view.answers:
+            await ui.show(
+                ctx,
+                ui.card(
+                    "🎭 Nobody submitted a quip this round — skipping ahead!",
+                    ui.FRIENDS,
+                ),
+                reply=False,
+            )
+            return
+
+        player_set = frozenset(players)
+        for idx, matchup in enumerate(matchups, start=1):
+            raw_a = submit_view.answers.get((matchup.matchup_id, matchup.author_a), "")
+            raw_b = submit_view.answers.get((matchup.matchup_id, matchup.author_b), "")
+            if not raw_a and not raw_b:
+                continue
+
+            pinch_hits: set[int] = set()
+            ans_a, ans_b = raw_a, raw_b
+            if not ans_a:
+                ans_a = await self._rival_answer(
+                    matchup.prompt, avoid={ans_b}, use_super=use_super
+                )
+                if matchup.author_a != quip_engine.CAPY_ID:
+                    pinch_hits.add(matchup.author_a)
+            if not ans_b:
+                ans_b = await self._rival_answer(
+                    matchup.prompt, avoid={ans_a}, use_super=use_super
+                )
+                if matchup.author_b != quip_engine.CAPY_ID:
+                    pinch_hits.add(matchup.author_b)
+
+            if quip_engine.is_jinx(ans_a, ans_b):
+                jinx_line = self.rng.choice(quip_text.JINX_LINES)
+                jinx_task = self._prepare_host_say(
+                    f"Matchup {idx}! Both players wrote {ans_a}! {jinx_line}",
+                    use_super=use_super,
+                )
+                pending.append(jinx_task)
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        f"## ⚡ JINX! — Matchup {idx}/{len(matchups)}\n"
+                        f"**{matchup.prompt}**\n\n"
+                        f'**{all_names.get(matchup.author_a, "Friend")}** and '
+                        f'**{all_names.get(matchup.author_b, "Friend")}** both wrote: '
+                        f'"{ans_a}"\n'
+                        f"🦫 {jinx_line}",
+                        ui.FRIENDS,
+                    ),
+                    reply=False,
+                )
+                await self.tts.play_sfx(guild, sfx.wrong_buzzer())
+                await self._host_say(
+                    guild,
+                    f"Matchup {idx}! Both players wrote {ans_a}! {jinx_line}",
+                    use_super=use_super,
+                    prepared=jinx_task,
+                )
+                continue
+
+            header_lines = [
+                f"## ⚔️ Matchup {idx}/{len(matchups)} — "
+                f"Round {spec.round_num} ({spec.multiplier}x)",
+                f"**{matchup.prompt}**",
+            ]
+            beats = [
+                (f"Prompt: {matchup.prompt} Answer A: {ans_a}", f"🅰️ **{ans_a}**"),
+                (f"Answer B: {ans_b}", f"🅱️ **{ans_b}**"),
+            ]
+            vote_msg, revealed_content = await self._reveal_beats(
+                ctx,
+                guild,
+                header_lines=header_lines,
+                beats=beats,
+                use_super=use_super,
+                pending=pending,
+            )
+
+            expected_voters = player_set - frozenset(matchup.authors)
+            vote_view = QuipVoteView(
+                matchup,
+                (ans_a, ans_b),
+                expected_voters=expected_voters,
+                base_content=revealed_content,
+                timeout=QUIP_VOTE_SECONDS + 10,
+            )
+            vote_view.message = vote_msg
+            with contextlib.suppress(discord.HTTPException):
+                await vote_msg.edit(content=vote_view.render_text(), view=vote_view)
+
+            vote_window = (
+                QUIP_VOTE_SECONDS
+                if (expected_voters or audience)
+                else min(6.0, QUIP_VOTE_SECONDS)
+            )
+            if expected_voters or audience:
+                await self._wait_with_music(
+                    guild, vote_window, early_done=vote_view.all_voted
+                )
+            vote_view.stop()
+            with contextlib.suppress(discord.HTTPException):
+                await vote_msg.edit(view=None)
+
+            judge_winner: int | None = None
+            judge_reason = ""
+            if not vote_view.votes:
+                win_idx, judge_reason = await self._judge_choose(
+                    matchup.prompt, [ans_a, ans_b]
+                )
+                judge_winner = matchup.author_a if win_idx == 0 else matchup.author_b
+
+            outcome = quip_engine.score_duel(
+                matchup,
+                ans_a,
+                ans_b,
+                vote_view.votes,
+                multiplier=spec.multiplier,
+                judge_winner=judge_winner,
+                pinch_hit_authors=pinch_hits,
+            )
+            if outcome.author_a != quip_engine.CAPY_ID:
+                scores[outcome.author_a] = (
+                    scores.get(outcome.author_a, 0) + outcome.points_a
+                )
+            if outcome.author_b != quip_engine.CAPY_ID:
+                scores[outcome.author_b] = (
+                    scores.get(outcome.author_b, 0) + outcome.points_b
+                )
+
+            total_votes = outcome.votes_a + outcome.votes_b
+            name_a = (
+                f"{all_names.get(outcome.author_a, 'Friend')} *(Capy sub)*"
+                if outcome.author_a in pinch_hits
+                else all_names.get(outcome.author_a, "Friend")
+            )
+            name_b = (
+                f"{all_names.get(outcome.author_b, 'Friend')} *(Capy sub)*"
+                if outcome.author_b in pinch_hits
+                else all_names.get(outcome.author_b, "Friend")
+            )
+
+            if outcome.kind == "quiplash":
+                w_uid = outcome.winner_ids[0]
+                w_ans = ans_a if w_uid == outcome.author_a else ans_b
+                winning_quips.append(w_ans)
+                comment = self.rng.choice(quip_text.QUIPLASH_LINES)
+                banner = f"⚡ **QUIPLASH! (+{outcome.sweep_bonus} sweep bonus!)**"
+                spoken_win = (
+                    f"QUIPLASH! {all_names.get(w_uid, 'Friend')} sweeps the room "
+                    f"with: {w_ans}! {comment}"
+                )
+                chime = sfx.victory_fanfare()
+            elif outcome.kind == "tie":
+                comment = await self._banter(
+                    f"A dead-even tie on '{matchup.prompt}' between "
+                    f"'{ans_a}' and '{ans_b}'. React!",
+                    "Split down the middle! Both halves of the hot spring win.",
+                    use_super=use_super,
+                )
+                banner = "⚖️ **DEAD TIE — Points split evenly!**"
+                spoken_win = (
+                    f"It's a tie! {name_a} and {name_b} split the points! {comment}"
+                )
+                chime = sfx.correct_chime()
+            elif outcome.kind == "judge":
+                w_uid = outcome.winner_ids[0]
+                w_ans = ans_a if w_uid == outcome.author_a else ans_b
+                if w_uid != quip_engine.CAPY_ID:
+                    winning_quips.append(w_ans)
+                comment = judge_reason or self.rng.choice(quip_text.JUDGE_LINES)
+                banner = "⚖️ **Judge Capy Decides!**"
+                spoken_win = (
+                    f"Judge Capy picks {all_names.get(w_uid, 'Capyslop')} with: "
+                    f"{w_ans}! {comment}"
+                )
+                chime = sfx.correct_chime()
+            elif outcome.winner_ids:
+                w_uid = outcome.winner_ids[0]
+                w_ans = ans_a if w_uid == outcome.author_a else ans_b
+                if w_uid != quip_engine.CAPY_ID:
+                    winning_quips.append(w_ans)
+                comment = await self._banter(
+                    f"The winning Quiplash answer to '{matchup.prompt}' "
+                    f"was '{w_ans}'. React!",
+                    self.rng.choice(quip_text.QUIP_LINES),
+                    use_super=use_super,
+                )
+                banner = f"🏆 **Winner: {all_names.get(w_uid, 'Friend')}**"
+                spoken_win = (
+                    f"{all_names.get(w_uid, 'Friend')} takes it with: "
+                    f"{w_ans}! {comment}"
+                )
+                chime = sfx.correct_chime()
+            else:
+                comment = "Silence in the hot spring."
+                banner = "🎭 **No points scored**"
+                spoken_win = comment
+                chime = sfx.correct_chime()
+
+            win_task = self._prepare_host_say(spoken_win, use_super=use_super)
+            pending.append(win_task)
+
+            bar_a = _vote_bar(outcome.votes_a, total_votes)
+            bar_b = _vote_bar(outcome.votes_b, total_votes)
+            vote_line_a = (
+                f"🅰️ **{ans_a}** — **{name_a}**\n"
+                f"   `{bar_a}` ({outcome.votes_a}v) • **+{outcome.points_a} pts**"
+            )
+            vote_line_b = (
+                f"🅱️ **{ans_b}** — **{name_b}**\n"
+                f"   `{bar_b}` ({outcome.votes_b}v) • **+{outcome.points_b} pts**"
+            )
+            with contextlib.suppress(discord.HTTPException):
+                await vote_msg.edit(
+                    content=(
+                        f"{banner}\n"
+                        f"**{matchup.prompt}**\n\n"
+                        f"{vote_line_a}\n"
+                        f"{vote_line_b}\n\n"
+                        f"🦫 {comment}"
+                    ),
+                    view=None,
+                )
+            await self.tts.play_sfx(guild, chime)
+            await self._host_say(
+                guild, spoken_win, use_super=use_super, prepared=win_task
+            )
+
+    async def _run_quip_last_lash(
+        self,
+        ctx: commands.Context[commands.Bot],
+        guild: discord.Guild,
+        *,
+        spec: quip_engine.RoundSpec,
+        players: list[int],
+        audience: list[int],
+        host_id: int,
+        all_names: dict[int, str],
+        scores: dict[int, int],
+        winning_quips: list[str],
+        use_super: bool,
+        pending: list[asyncio.Task[object]],
+    ) -> None:
+        prompt = quip_engine.build_callback_prompt(
+            winning_quips,
+            quip_text.LAST_LASH_CALLBACK_TEMPLATES,
+            quip_text.LAST_LASH_FALLBACK_PROMPTS,
+            self.rng,
+        )
+        assignments = {uid: [(0, prompt)] for uid in players}
+        header = f"## ⚡ Round {spec.round_num}/{spec.total_rounds} — {spec.label}"
+        submit_view = QuipSubmitView(
+            assignments=assignments,
+            host_id=host_id,
+            header=header,
+            seconds=QUIP_LAST_LASH_SECONDS,
+            shared_prompt=prompt,
+            timeout=QUIP_LAST_LASH_SECONDS + 15,
+        )
+        intro_line = (
+            "It is time for THE LAST LASH! Triple stakes, everyone answers the same "
+            f"final prompt, and awards Gold, Silver, and Bronze medals! {prompt}"
+        )
+        intro_task = self._prepare_host_say(intro_line, use_super=use_super)
+        pending.append(intro_task)
+        submit_msg = await ctx.send(
+            submit_view.render_text(), view=submit_view, allowed_mentions=ui.NONE
+        )
+        submit_view.message = submit_msg
+        await self._host_say(
+            guild, intro_line, use_super=use_super, prepared=intro_task
+        )
+        await self._wait_with_music(
+            guild, QUIP_LAST_LASH_SECONDS, early_done=submit_view.early_done
+        )
+        submit_view.closed = True
+        submit_view.stop()
+        with contextlib.suppress(discord.HTTPException):
+            await submit_msg.edit(
+                content=submit_view.render_text() + "\n🔒 **Final answers locked!**",
+                view=None,
+            )
+        all_names.update(submit_view.names)
+        all_names.setdefault(quip_engine.CAPY_ID, "Capyslop")
+
+        answers: dict[int, str] = {
+            uid: ans for (_, uid), ans in submit_view.answers.items()
+        }
+        if not answers:
+            await ui.show(
+                ctx,
+                ui.card("🎭 Nobody answered The Last Lash!", ui.FRIENDS),
+                reply=False,
+            )
+            return
+        if len(answers) == 1:
+            solo_ans = next(iter(answers.values()))
+            answers[quip_engine.CAPY_ID] = await self._rival_answer(
+                prompt, avoid={solo_ans}, use_super=use_super
+            )
+
+        # Separate Jinx duplicates before reveal so ballot never shows identical buttons
+        by_norm: dict[str, list[int]] = {}
+        for uid, ans in answers.items():
+            norm = quip_engine.normalize_for_jinx(ans)
+            if norm:
+                by_norm.setdefault(norm, []).append(uid)
+        jinx_uids = {u for uids in by_norm.values() if len(uids) >= 2 for u in uids}
+        order = [u for u in answers if u not in jinx_uids]
+        self.rng.shuffle(order)
+
+        if not order:
+            jinx_line = self.rng.choice(quip_text.JINX_LINES)
+            await ui.show(
+                ctx,
+                ui.card(
+                    f"## ⚡ MASSIVE LAST LASH JINX!\n**{prompt}**\n\n🦫 {jinx_line}",
+                    ui.FRIENDS,
+                ),
+                reply=False,
+            )
+            await self.tts.play_sfx(guild, sfx.wrong_buzzer())
+            await self._host_say(guild, jinx_line, use_super=use_super)
+            return
+
+        header_lines = [
+            "## ⚡ THE LAST LASH — Vote with 🥇 🥈 🥉 Medals!",
+            f"**{prompt}**",
+        ]
+        if jinx_uids:
+            header_lines.append(
+                "-# ⚡ Duplicate Jinx answers were eliminated (0 pts)!"
+            )
+        beats = [
+            (f"Answer number {i}: {answers[u]}", f"**{i}.** {answers[u]}")
+            for i, u in enumerate(order, start=1)
+        ]
+        vote_msg, revealed_content = await self._reveal_beats(
+            ctx,
+            guild,
+            header_lines=header_lines,
+            beats=beats,
+            use_super=use_super,
+            pending=pending,
+        )
+
+        expected_voters = frozenset(
+            u
+            for u in players
+            if sum(1 for target in order if target != u) > 0
+        )
+        vote_view = QuipLastLashVoteView(
+            order,
+            answers,
+            expected_voters=expected_voters,
+            base_content=revealed_content,
+            timeout=QUIP_LAST_LASH_VOTE_SECONDS + 10,
+        )
+        vote_view.message = vote_msg
+        with contextlib.suppress(discord.HTTPException):
+            await vote_msg.edit(content=vote_view.render_text(), view=vote_view)
+
+        if expected_voters or audience:
+            await self._wait_with_music(
+                guild, QUIP_LAST_LASH_VOTE_SECONDS, early_done=vote_view.all_voted
+            )
+        vote_view.stop()
+        with contextlib.suppress(discord.HTTPException):
+            await vote_msg.edit(view=None)
+
+        judge_winner: int | None = None
+        judge_reason = ""
+        if not vote_view.ballots:
+            win_idx, judge_reason = await self._judge_choose(
+                prompt, [answers[u] for u in order]
+            )
+            judge_winner = order[win_idx]
+
+        outcome = quip_engine.score_last_lash(
+            prompt, answers, vote_view.ballots, judge_winner=judge_winner
+        )
+        for uid, pts in outcome.points_by_author.items():
+            if uid != quip_engine.CAPY_ID:
+                scores[uid] = scores.get(uid, 0) + pts
+
+        rows: list[str] = []
+        for idx, entry in enumerate(outcome.entries, start=1):
+            author_name = all_names.get(entry.author_id, "Friend")
+            if entry.is_jinx:
+                rows.append(
+                    f'⚡ "{entry.answer}" — **{author_name}** *(JINX! +0 pts)*'
+                )
+            else:
+                medals = "".join(
+                    [
+                        "🥇" * entry.gold_count,
+                        "🥈" * entry.silver_count,
+                        "🥉" * entry.bronze_count,
+                    ]
+                )
+                sweep_tag = " ⚡ **GOLD SWEEP!**" if entry.is_gold_sweep else ""
+                rows.append(
+                    f'**{idx}.** "{entry.answer}" — **{author_name}** '
+                    f"{medals} • **+{entry.points} pts**{sweep_tag}"
+                )
+
+        if outcome.winner_ids:
+            top_ans = answers[outcome.winner_ids[0]]
+            top_names = " & ".join(
+                all_names.get(u, "Friend") for u in outcome.winner_ids
+            )
+            comment = judge_reason or await self._banter(
+                f"The Last Lash winning answer to '{prompt}' was '{top_ans}'. React!",
+                self.rng.choice(quip_text.QUIP_LINES),
+                use_super=use_super,
+            )
+            win_line = (
+                f"The Last Lash winner is {top_names} with: {top_ans}! {comment}"
+            )
+        else:
+            comment = self.rng.choice(quip_text.QUIP_LINES)
+            win_line = f"That wraps up The Last Lash! {comment}"
+
+        win_task = self._prepare_host_say(win_line, use_super=use_super)
+        pending.append(win_task)
+        with contextlib.suppress(discord.HTTPException):
+            await vote_msg.edit(
+                content=(
+                    f"## 🏆 The Last Lash Results\n"
+                    f"**{prompt}**\n\n"
+                    + "\n".join(rows)
+                    + f"\n\n🦫 {comment}"
+                ),
+                view=None,
+            )
+        await self.tts.play_sfx(guild, sfx.correct_chime())
+        await self._host_say(
+            guild, win_line, use_super=use_super, prepared=win_task
+        )
+
     async def _run_quip(
         self,
         ctx: commands.Context[commands.Bot],
@@ -918,143 +2038,123 @@ class GameShow(commands.Cog):
         recent = self.recent_quip.setdefault(
             guild.id, deque(maxlen=RECENT_HISTORY_SIZE)
         )
-        fresh = [p for p in quip_text.QUIP_PROMPTS if p not in recent]
-        prompts = fresh if len(fresh) >= rounds else list(quip_text.QUIP_PROMPTS)
-        self.rng.shuffle(prompts)
-        recent.extend(prompts[:rounds])
+        host_id = ctx.author.id
+        host_name = clean_answer(ctx.author.display_name) or "Host"
+        vc_humans = self._vc_human_members(guild)
+        all_names: dict[int, str] = {
+            **vc_humans,
+            host_id: host_name,
+            quip_engine.CAPY_ID: "Capyslop",
+        }
         scores: dict[int, int] = {}
-        all_names: dict[int, str] = {}
+        previous_pairs: set[frozenset[int]] = set()
+        winning_quips: list[str] = []
         pending: list[asyncio.Task[object]] = []
         try:
-            next_prompt_task = self._prepare_host_say(
-                f"Round 1! {prompts[0]}", use_super=use_super
+            intro_line = (
+                f"Welcome to Capyslop Live Quiplash! {rounds} rounds of head-to-head "
+                "comedy with escalating stakes!"
             )
-            pending.append(next_prompt_task)
+            intro_task = self._prepare_host_say(intro_line, use_super=use_super)
+            pending.append(intro_task)
             await self.tts.play_sfx(guild, sfx.intro_fanfare())
-            await self._host_say(
-                guild,
-                f"Welcome to Capyslop Live Quiplash! {rounds} rounds. Submit your "
-                "funniest answers secretly, and I will perform every single one aloud!",
-                use_super=use_super,
-            )
-            for r in range(1, rounds + 1):
-                prompt = prompts[(r - 1) % len(prompts)]
-                submit_view = QuipSubmitView(timeout=QUIP_ANSWER_SECONDS + 15)
-                msg = await ctx.send(
-                    f"## 🎭 Live Quiplash — Round {r}/{rounds}\n"
-                    f"**{prompt}**\n"
-                    "-# Click below to submit your secret quip "
-                    f"({int(QUIP_ANSWER_SECONDS)}s)!",
-                    view=submit_view,
-                    allowed_mentions=ui.NONE,
+
+            # Quick Join lobby for multi-human VCs so AFK lurkers skip 1v1 brackets
+            if len(vc_humans) > 1:
+                lobby = QuipLobbyView(
+                    host_id=host_id,
+                    host_name=host_name,
+                    vc_human_ids=set(vc_humans),
+                    rounds=rounds,
+                    timeout=QUIP_LOBBY_SECONDS + 10,
                 )
+                lobby_msg = await ctx.send(
+                    lobby.render_text(), view=lobby, allowed_mentions=ui.NONE
+                )
+                lobby.message = lobby_msg
                 await self._host_say(
-                    guild,
-                    f"Round {r}! {prompt}",
-                    use_super=use_super,
-                    prepared=next_prompt_task,
+                    guild, intro_line, use_super=use_super, prepared=intro_task
                 )
-                if r < rounds:
-                    next_prompt_task = self._prepare_host_say(
-                        f"Round {r + 1}! {prompts[r % len(prompts)]}",
-                        use_super=use_super,
-                    )
-                    pending.append(next_prompt_task)
                 await self._wait_with_music(
-                    guild, QUIP_ANSWER_SECONDS, early_done=submit_view.early_done
+                    guild, QUIP_LOBBY_SECONDS, early_done=lobby.ready
                 )
-                submit_view.stop()
+                lobby.stop()
                 with contextlib.suppress(discord.HTTPException):
-                    await msg.edit(view=None)
-                if not submit_view.answers:
+                    await lobby_msg.edit(
+                        content=lobby.render_text()
+                        + f"\n✅ **Stage locked with {len(lobby.players)} player(s)!**",
+                        view=None,
+                    )
+                players = list(lobby.players)
+                all_names.update(lobby.players)
+            else:
+                await self._host_say(
+                    guild, intro_line, use_super=use_super, prepared=intro_task
+                )
+                players = [host_id]
+
+            audience = [u for u in vc_humans if u not in set(players)]
+            for uid in players:
+                scores.setdefault(uid, 0)
+
+            for r in range(1, rounds + 1):
+                spec = quip_engine.round_spec(r, rounds)
+                if spec.stage == "duel":
+                    await self._run_quip_duel_round(
+                        ctx,
+                        guild,
+                        spec=spec,
+                        players=players,
+                        audience=audience,
+                        host_id=host_id,
+                        all_names=all_names,
+                        scores=scores,
+                        recent=recent,
+                        previous_pairs=previous_pairs,
+                        winning_quips=winning_quips,
+                        use_super=use_super,
+                        pending=pending,
+                    )
+                else:
+                    await self._run_quip_last_lash(
+                        ctx,
+                        guild,
+                        spec=spec,
+                        players=players,
+                        audience=audience,
+                        host_id=host_id,
+                        all_names=all_names,
+                        scores=scores,
+                        winning_quips=winning_quips,
+                        use_super=use_super,
+                        pending=pending,
+                    )
+                if r < rounds and scores:
+                    mid_board = sorted(scores.items(), key=lambda kv: -kv[1])
+                    lines = [
+                        f"{i}. **{all_names.get(u, 'Friend')}** — {s:,} pts"
+                        for i, (u, s) in enumerate(mid_board[:8], start=1)
+                    ]
                     await ui.show(
                         ctx,
                         ui.card(
-                            "🎭 Nobody submitted a quip — skipping round!", ui.FRIENDS
+                            f"## 📊 Standings after Round {r}/{rounds}\n"
+                            + "\n".join(lines),
+                            ui.FRIENDS,
                         ),
                         reply=False,
                     )
-                    continue
-                if len(submit_view.answers) == 1:
-                    submit_view.answers[0] = self.rng.choice(quip_text.RIVAL_ANSWERS)
-                    submit_view.names[0] = "Capyslop"
-                all_names.update(submit_view.names)
-                order = list(submit_view.answers)
-                self.rng.shuffle(order)
-                answer_lines = [
-                    f"Answer number {idx}: {submit_view.answers[uid]}"
-                    for idx, uid in enumerate(order, start=1)
-                ]
-                answer_tasks = [
-                    self._prepare_host_say(line, use_super=use_super)
-                    for line in answer_lines
-                ]
-                pending.extend(answer_tasks)
-                await self.tts.play_sfx(guild, sfx.drumroll())
-                vote_view = QuipVoteView(
-                    order, submit_view.answers, timeout=QUIP_VOTE_SECONDS + 15
-                )
-                ballot_lines = [
-                    f"## 🗳️ Vote for the funniest answer!\n**{prompt}**",
-                    *(
-                        f"**{idx}.** {submit_view.answers[uid]}"
-                        for idx, uid in enumerate(order, start=1)
-                    ),
-                ]
-                vote_msg = await ctx.send(
-                    "\n".join(ballot_lines), view=vote_view, allowed_mentions=ui.NONE
-                )
-                for line, task in zip(answer_lines, answer_tasks, strict=True):
-                    await self._host_say(
-                        guild, line, use_super=use_super, prepared=task
-                    )
-                await self._wait_with_music(guild, QUIP_VOTE_SECONDS)
-                vote_view.stop()
-                with contextlib.suppress(discord.HTTPException):
-                    await vote_msg.edit(view=None)
-                tally: dict[int, int] = dict.fromkeys(order, 0)
-                for target_uid in vote_view.votes.values():
-                    tally[target_uid] = tally.get(target_uid, 0) + 1
-                ranked = sorted(tally.items(), key=lambda kv: -kv[1])
-                winner_uid = ranked[0][0]
-                scores[winner_uid] = scores.get(winner_uid, 0) + max(1, ranked[0][1])
-                rows = [
-                    f'**{i}.** "{submit_view.answers[u]}" — **{all_names[u]}** '
-                    f"({v} votes)"
-                    for i, (u, v) in enumerate(ranked, start=1)
-                ]
-                comment = await self._banter(
-                    f"The winning Quiplash answer to '{prompt}' was "
-                    f"'{submit_view.answers[winner_uid]}'. React!",
-                    self.rng.choice(quip_text.QUIP_LINES),
-                    use_super=use_super,
-                )
-                win_line = (
-                    f"The winner is {all_names[winner_uid]} with: "
-                    f"{submit_view.answers[winner_uid]}! {comment}"
-                )
-                win_task = self._prepare_host_say(win_line, use_super=use_super)
-                pending.append(win_task)
-                await ui.show(
-                    ctx,
-                    ui.card(
-                        f"## 🏆 Round {r} Results\n"
-                        + "\n".join(rows)
-                        + f"\n\n🦫 {comment}",
-                        ui.FRIENDS,
-                    ),
-                    reply=False,
-                )
-                await self.tts.play_sfx(guild, sfx.correct_chime())
-                await self._host_say(
-                    guild, win_line, use_super=use_super, prepared=win_task
-                )
+
             await self.tts.play_sfx(guild, sfx.victory_fanfare())
             final = sorted(scores.items(), key=lambda kv: -kv[1])
             if final:
-                champ = all_names.get(final[0][0], "a mystery capybara")
+                top_score = final[0][1]
+                champs = [u for u, s in final if s == top_score]
+                champ_names = " and ".join(
+                    all_names.get(u, "a mystery capybara") for u in champs
+                )
                 board = "\n".join(
-                    f"{i}. **{all_names.get(u, 'Friend')}** — {s} pts"
+                    f"{i}. **{all_names.get(u, 'Friend')}** — {s:,} pts"
                     for i, (u, s) in enumerate(final[:8], start=1)
                 )
                 await ui.show(
@@ -1062,11 +2162,11 @@ class GameShow(commands.Cog):
                     ui.card("## 🏆 Final Quiplash Standings\n" + board, ui.FRIENDS),
                     reply=False,
                 )
-                await self._host_say(
-                    guild,
-                    f"And our Quiplash champion is {champ}! Take a bow!",
-                    use_super=use_super,
-                )
+                if len(champs) > 1:
+                    outro = f"It is a tie at the top! Co-champions {champ_names}!"
+                else:
+                    outro = f"And our Quiplash champion is {champ_names}! Take a bow!"
+                await self._host_say(guild, outro, use_super=use_super)
         finally:
             await self._cancel_pending(pending)
 

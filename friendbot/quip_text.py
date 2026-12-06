@@ -52,6 +52,39 @@ QUIP_LINES = (
     "capy puts the answer under the orange for safe keeping.",
 )
 
+QUIPLASH_LINES = (
+    "UNANIMOUS QUIPLASH! Every single paw went up for that one!",
+    "A CLEAN SWEEP QUIPLASH! The opponent may need a warm towel.",
+    "QUIPLASH! Not a single mercy vote in the room!",
+    "TOTAL QUIPLASH! Put that one straight into the Hall of Hot Springs!",
+)
+
+JINX_LINES = (
+    "JINX! Shared brain cell detected — zero points for both of you!",
+    "JINX! Exact same joke! Capy confiscates all points for cloning.",
+    "JINX! Great minds think alike, and tonight they both score zero!",
+)
+
+LAST_LASH_CALLBACK_TEMPLATES = (
+    'Pitch a movie sequel to "{prev_winner}" in 6 words or fewer:',
+    'Someone tattooed "{prev_winner}" on their forehead — what is their excuse?',
+    'The official FDA warning label required for "{prev_winner}":',
+    'How "{prev_winner}" accidentally ruined Thanksgiving dinner:',
+    'The breaking-news headline after "{prev_winner}" went viral:',
+    'What a museum tour guide says about "{prev_winner}" in the year 3000:',
+    'The 1-star Yelp review left for "{prev_winner}":',
+    'Why "{prev_winner}" is now banned from the Olympics:',
+)
+
+LAST_LASH_FALLBACK_PROMPTS = (
+    "Pitch the worst possible reality TV show in 6 words or fewer:",
+    "The final message humanity beams into deep space:",
+    "A terrible three-word slogan for a time-travel agency:",
+    "What you really should not whisper during a tense chess match:",
+    "The secret clause buried on page 400 of the group chat terms of service:",
+    "The worst possible thing to write on a birthday cake for your boss:",
+)
+
 QUIP_PROMPTS = (
     "The worst thing to say when you meet a capybara:",
     "A bad name for a hot spring:",
@@ -93,6 +126,30 @@ QUIP_PROMPTS = (
     "A film that needs more ducks:",
     "What the last brain cell does at 3 a.m.:",
     "A bad thing to whisper to a watermelon:",
+    "The worst thing for a surgeon to say right before anesthesia kicks in:",
+    "An unhinged feature to add to a smart toaster:",
+    "What aliens report back after spying on this voice call for 5 minutes:",
+    "The worst possible prize inside a cereal box:",
+    "A terrible last-minute excuse to cancel a first date:",
+    "The real reason your neighbor owns 14 traffic cones:",
+    "A brutally honest tagline for an airline:",
+    "The worst thing to accidentally screen-share during a job interview:",
+    "What a raccoon puts on its LinkedIn profile:",
+    "A rejected side effect on a prescription medicine commercial:",
+    "The worst sound to hear coming from your car engine:",
+    "A suspiciously specific sign to put on your front lawn:",
+    "What ghosts complain about in their group chat:",
+    "The worst possible name for a haunted house attraction:",
+    "A red flag on an Airbnb listing:",
+    "What a medieval knight would buy first at Costco:",
+    "The worst item to win in a high-stakes poker game:",
+    "An insult that sounds polite until three hours later:",
+    "What dogs think you actually do at work all day:",
+    "The worst possible icebreaker at a corporate retreat:",
+    "A cursed flavor of sparkling water:",
+    "What the Wi-Fi router does when nobody is home:",
+    "The worst thing to yell while jumping out of a plane:",
+    "A terrible name for a luxury perfume:",
 )
 
 

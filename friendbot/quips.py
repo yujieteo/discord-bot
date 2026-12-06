@@ -1,11 +1,12 @@
 import asyncio
 import random
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 from discord.ext import commands
 
-from friendbot import menus, say, ui
+from friendbot import menus, quip_engine, say, ui
 from friendbot import quip_text as text
 from friendbot.ask import Ask
 from friendbot.frames import Sleep
@@ -107,6 +108,7 @@ class Quips(commands.Cog):
         self.judge = Judge(ask, rng)
         self.sleep = sleep
         self.rounds: dict[int, Round] = {}
+        self.recent: dict[int, deque[str]] = {}
 
     @commands.command(
         help="Start a party round: ?quip. Capy gives a prompt, friends answer in "
@@ -144,7 +146,12 @@ class Quips(commands.Cog):
         if channel in self.rounds:
             await self.say(ctx, text.QUIP_BUSY)
             return
-        game = Round(self.rng.choice(text.QUIP_PROMPTS))
+        guild_id = ctx.guild.id if ctx.guild else channel
+        history = self.recent.setdefault(guild_id, deque(maxlen=50))
+        prompt = quip_engine.select_fresh_prompts(
+            text.QUIP_PROMPTS, 1, history, self.rng
+        )[0]
+        game = Round(prompt)
         self.rounds[channel] = game
         try:
             await self.play(ctx, game)
