@@ -101,13 +101,14 @@ def sanitize_query(raw: str) -> str:
     return f"ytsearch1:{cleaned}"
 
 
-def pick_playable_search_url(raw_json: str) -> str | None:
+def pick_playable_search_urls(raw_json: str) -> list[str]:
     data: Any = json.loads(raw_json)
     if not isinstance(data, dict):
-        return None
+        return []
     entries = data.get("entries")
     if not isinstance(entries, list):
-        return None
+        return []
+    found: list[str] = []
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -119,9 +120,15 @@ def pick_playable_search_url(raw_json: str) -> str | None:
         url = str(entry.get("webpage_url") or entry.get("url") or "").strip()
         if url:
             if "://" not in url and entry.get("id"):
-                return f"https://www.youtube.com/watch?v={entry['id']}"
-            return url
-    return None
+                found.append(f"https://www.youtube.com/watch?v={entry['id']}")
+            else:
+                found.append(url)
+    return found
+
+
+def pick_playable_search_url(raw_json: str) -> str | None:
+    urls = pick_playable_search_urls(raw_json)
+    return urls[0] if urls else None
 
 
 def parse_ytdlp_json(raw_json: str, requester: str) -> Track:
@@ -211,6 +218,7 @@ async def extract_track(
     query: str, requester: str, *, ytdlp: str | None = None
 ) -> Track:
     target = sanitize_query(query)
+    candidates: list[str] = [target]
     if target.startswith("ytsearch1:"):
         search_terms = target.removeprefix("ytsearch1:")
         with contextlib.suppress(MusicError, ValueError, KeyError, TypeError):
@@ -225,27 +233,35 @@ async def extract_track(
                 ],
                 ytdlp=ytdlp,
             )
-            picked = pick_playable_search_url(flat.decode("utf-8", "replace"))
+            picked = pick_playable_search_urls(flat.decode("utf-8", "replace"))
             if picked:
-                target = picked
-    stdout = await _run_ytdlp(
-        [
-            "--no-playlist",
-            "--no-warnings",
-            "--ignore-config",
-            "-f",
-            "bestaudio/best",
-            "--dump-single-json",
-            "--",
-            target,
-        ],
-        ytdlp=ytdlp,
-    )
-    try:
-        return parse_ytdlp_json(stdout.decode("utf-8", "replace"), requester)
-    except (ValueError, KeyError, TypeError) as exc:
-        msg = "Could not parse track details from yt-dlp."
-        raise MusicError(msg) from exc
+                candidates = picked[:3]
+    last_err: MusicError | None = None
+    for candidate in candidates:
+        try:
+            stdout = await _run_ytdlp(
+                [
+                    "--no-playlist",
+                    "--no-warnings",
+                    "--ignore-config",
+                    "-f",
+                    "bestaudio/best",
+                    "--dump-single-json",
+                    "--",
+                    candidate,
+                ],
+                ytdlp=ytdlp,
+            )
+            return parse_ytdlp_json(stdout.decode("utf-8", "replace"), requester)
+        except MusicError as exc:
+            last_err = exc
+        except (ValueError, KeyError, TypeError) as exc:
+            last_err = MusicError("Could not parse track details from yt-dlp.")
+            log.debug("yt-dlp JSON parse error for %s: %s", candidate, exc)
+    if last_err is not None:
+        raise last_err
+    msg = "Could not load audio for that track."
+    raise MusicError(msg)
 
 
 async def refresh_track(track: Track, *, ytdlp: str | None = None) -> Track:
