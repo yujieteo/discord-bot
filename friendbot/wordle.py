@@ -1,0 +1,773 @@
+import asyncio
+from dataclasses import dataclass, field
+from typing import override
+
+import discord
+from discord.ext import commands
+
+from friendbot import ui
+from friendbot.limits import can_post
+from friendbot.wordle_engine import (
+    ADVERSARY_HYPOTHESES,
+    ALL_GREEN,
+    ALL_GUESSES_DICT,
+    DEFAULT_DICT,
+    BayesBelief,
+    CompactTree,
+    LiveStrategy,
+    LiveSuggestion,
+    SubtreeStats,
+    TreeMeta,
+    WordleBank,
+    bayes_posterior,
+    compute_subtree_stats,
+    create_bayes_belief,
+    default_bank,
+    filter_candidates,
+    filter_hard_allowed,
+    format_pattern_emoji,
+    hard_compatible,
+    parse_pattern,
+    rank_live_guesses,
+    tree_guess,
+    tree_step,
+    update_bayes_belief,
+)
+
+MAX_SESSIONS = 128
+MAX_INLINE_WORDS = 16
+VIEW_TIMEOUT = 900.0
+
+STRATEGY_ALIASES: dict[str, LiveStrategy] = {
+    "avg": "avg",
+    "average": "avg",
+    "fast": "avg",
+    "adv": "minimax",
+    "minimax": "minimax",
+    "worst": "minimax",
+    "greedy": "greedy",
+    "absurdle": "greedy",
+    "weighted": "weighted",
+    "top3": "top3",
+    "uniform": "uniform",
+    "p3": "p3",
+    "bayes": "bayes",
+}
+DICT_ALIASES: dict[str, str] = {
+    "nyt": "nyt-3209",
+    "3209": "nyt-3209",
+    "nyt-3209": "nyt-3209",
+    "expanded": "nyt-3209",
+    "core": "nyt-2983",
+    "2983": "nyt-2983",
+    "nyt-2983": "nyt-2983",
+    "all": ALL_GUESSES_DICT,
+    "14855": ALL_GUESSES_DICT,
+    "all-14855": ALL_GUESSES_DICT,
+}
+STRATEGY_LABELS: dict[LiveStrategy, str] = {
+    "avg": "Fastest avg",
+    "minimax": "Strict minimax",
+    "greedy": "Greedy (Absurdle)",
+    "weighted": "Luck (weighted)",
+    "top3": "Luck (top-3)",
+    "uniform": "Luck (uniform)",
+    "p3": "Luck (P≤3)",
+    "bayes": "Bayes opponent",
+}
+PRESET_OPTIONS: tuple[tuple[str, str, str, LiveStrategy, bool], ...] = (
+    ("avg-3209", "⚡ Fastest Avg (NYT 3,209 · TARSE)", "nyt-3209", "avg", False),
+    ("adv-3209", "🛡️ Minimax ≤5 (NYT 3,209 · RATED)", "nyt-3209", "minimax", False),
+    ("hard-3209", "🔥 Hard Mode Avg (NYT 3,209 · TARSE)", "nyt-3209", "avg", True),
+    (
+        "adv-hard-3209",
+        "🛡️🔥 Hard Minimax ≤6 (NYT 3,209 · CLAMP)",
+        "nyt-3209",
+        "minimax",
+        True,
+    ),
+    (
+        "greedy-3209",
+        "😈 Absurdle Greedy ≤4 (NYT 3,209 · LAYER)",
+        "nyt-3209",
+        "greedy",
+        False,
+    ),
+    ("bayes-3209", "🧠 Bayes Opponent Tracker (NYT 3,209)", "nyt-3209", "bayes", False),
+    ("avg-2983", "📚 NYT Core 2,983 (no -ED · TARSE)", "nyt-2983", "avg", False),
+    ("avg-all", "📖 All 14,855 NYT Words (SALET)", ALL_GUESSES_DICT, "avg", False),
+)
+PRESETS_BY_KEY: dict[str, tuple[str, LiveStrategy, bool]] = {
+    key: (dict_id, strat, hard) for key, _, dict_id, strat, hard in PRESET_OPTIONS
+}
+
+
+@dataclass
+class WordleSession:
+    dict_id: str = DEFAULT_DICT
+    strategy: LiveStrategy = "avg"
+    hard: bool = False
+    starter: str = ""
+    tree_meta: TreeMeta | None = None
+    history: list[tuple[str, str]] = field(default_factory=list)
+    belief: BayesBelief = field(default_factory=create_bayes_belief)
+
+
+@dataclass(frozen=True)
+class EvaluatedBoard:
+    candidates: tuple[str, ...]
+    on_tree: bool
+    recommended: str
+    subtree_stats: SubtreeStats | None
+    live_suggestions: tuple[LiveSuggestion, ...]
+    solved: bool
+
+
+def evaluate_session(bank: WordleBank, session: WordleSession) -> EvaluatedBoard:
+    candidates: list[str] = list(bank.words_for(session.dict_id))
+    node: CompactTree | None = None
+    if session.tree_meta is not None:
+        node = bank.load_tree(session.tree_meta.file)
+    for guess, pat in session.history:
+        candidates = filter_candidates(candidates, guess, pat)
+        if node is not None:
+            if tree_guess(node) == guess:
+                node = None if pat == ALL_GREEN else tree_step(node, pat)
+            else:
+                node = None
+    solved = bool(session.history and session.history[-1][1] == ALL_GREEN)
+    if solved or not candidates:
+        return EvaluatedBoard(
+            candidates=tuple(candidates),
+            on_tree=node is not None,
+            recommended="",
+            subtree_stats=None,
+            live_suggestions=(),
+            solved=solved,
+        )
+    if len(candidates) == 1:
+        only = candidates[0]
+        return EvaluatedBoard(
+            candidates=(only,),
+            on_tree=node is not None,
+            recommended=only,
+            subtree_stats=SubtreeStats(
+                words=1,
+                total=1,
+                avg=1.0,
+                max_depth=1,
+                worst_count=1,
+                colorings=1,
+                worst_patterns=frozenset({ALL_GREEN}),
+            ),
+            live_suggestions=(
+                LiveSuggestion(
+                    guess=only,
+                    entropy=0.0,
+                    expected_remaining=1.0,
+                    buckets=1,
+                    max_bucket=1,
+                    in_candidates=True,
+                ),
+            ),
+            solved=False,
+        )
+    if node is not None:
+        rec = tree_guess(node)
+        stats = compute_subtree_stats(node, candidates)
+        live: list[LiveSuggestion] = []
+        if len(candidates) <= 25:
+            allowed = (
+                filter_hard_allowed(bank.valid_guesses(), session.history)
+                if session.hard
+                else bank.valid_guesses()
+            )
+            live = rank_live_guesses(
+                candidates,
+                allowed,
+                limit=5,
+                strategy=session.strategy,
+                bayes_weights=bayes_posterior(session.belief),
+                remaining_guesses=max(1, 6 - len(session.history)),
+            )
+        return EvaluatedBoard(
+            candidates=tuple(candidates),
+            on_tree=True,
+            recommended=rec,
+            subtree_stats=stats,
+            live_suggestions=tuple(live),
+            solved=False,
+        )
+    allowed = (
+        filter_hard_allowed(bank.valid_guesses(), session.history)
+        if session.hard
+        else bank.valid_guesses()
+    )
+    live = rank_live_guesses(
+        candidates,
+        allowed,
+        limit=5,
+        strategy=session.strategy,
+        bayes_weights=bayes_posterior(session.belief),
+        remaining_guesses=max(1, 6 - len(session.history)),
+    )
+    rec = live[0].guess if live else candidates[0]
+    return EvaluatedBoard(
+        candidates=tuple(candidates),
+        on_tree=False,
+        recommended=rec,
+        subtree_stats=None,
+        live_suggestions=tuple(live),
+        solved=False,
+    )
+
+
+def apply_step(
+    bank: WordleBank,
+    session: WordleSession,
+    guess: str,
+    pattern: str,
+) -> str | None:
+    word = guess.strip().lower()
+    if len(word) != 5 or not word.isalpha():
+        return "Guess must be a 5-letter English word."
+    if not bank.is_valid_guess(word):
+        return f"`{word.upper()}` is not in the NYT 14,855 valid guess list."
+    if session.hard:
+        for prev_g, prev_p in session.history:
+            if not hard_compatible(word, prev_g, prev_p):
+                tiles = format_pattern_emoji(prev_p)
+                return (
+                    f"`{word.upper()}` breaks NYT Hard Mode "
+                    f"(conflicts with `{prev_g.upper()}` {tiles})."
+                )
+    if session.strategy == "bayes":
+        cur_cands: list[str] = list(bank.words_for(session.dict_id))
+        for g, p in session.history:
+            cur_cands = filter_candidates(cur_cands, g, p)
+        session.belief = update_bayes_belief(session.belief, cur_cands, word, pattern)
+    session.history.append((word, pattern))
+    return None
+
+
+def render_board_text(
+    bank: WordleBank, session: WordleSession, board: EvaluatedBoard
+) -> str:
+    dict_meta = bank.dictionaries[session.dict_id]
+    strat_name = STRATEGY_LABELS[session.strategy]
+    hard_tag = " · Hard Mode" if session.hard else ""
+    engine_tag = "🌲 Optimal tree" if board.on_tree else "⚡ Live solver"
+    lines: list[str] = [
+        f"## 🟩 Wordle Solver · {strat_name}{hard_tag}",
+        f"-# {dict_meta.label} ({dict_meta.words:,} words) · {engine_tag}",
+    ]
+    if session.history:
+        lines.append("")
+        running: list[str] = list(bank.words_for(session.dict_id))
+        for idx, (g, p) in enumerate(session.history, start=1):
+            running = filter_candidates(running, g, p)
+            suffix = "🎉" if p == ALL_GREEN else f"→ `{len(running):,}` left"
+            lines.append(
+                f"`{idx}.` **`{g.upper()}`** {format_pattern_emoji(p)} {suffix}"
+            )
+    lines.append("")
+    if board.solved:
+        win_word = session.history[-1][0].upper()
+        lines.append(
+            f"🎉 **Solved in {len(session.history)}!** Answer: **`{win_word}`**"
+        )
+    elif not board.candidates:
+        lines.append(
+            "⚠️ **0 matching words** in this dictionary. Double-check your tiles, "
+            "hit **Undo**, or switch to **All 14,855 NYT Words**."
+        )
+    elif len(board.candidates) == 1:
+        lines.append(
+            f"✅ **Only 1 candidate left:** **`{board.candidates[0].upper()}`**"
+        )
+    else:
+        lines.append(
+            f"👉 **Best next guess:** **`{board.recommended.upper()}`** "
+            f"(`{len(board.candidates):,}` candidates left)"
+        )
+        if board.subtree_stats is not None:
+            st = board.subtree_stats
+            lines.append(
+                f"-# Exact subtree: avg **{st.avg:.3f}** · max **{st.max_depth}** · "
+                f"worst-case **{st.worst_count}** in {st.max_depth}"
+            )
+        elif board.live_suggestions:
+            top = board.live_suggestions[0]
+            lines.append(
+                f"-# Live score: entropy **{top.entropy:.2f}** bits · "
+                f"E[rem] **{top.expected_remaining:.2f}** · "
+                f"max bucket **{top.max_bucket}**"
+            )
+        alts = [s for s in board.live_suggestions if s.guess != board.recommended][:4]
+        if alts:
+            alt_text = ", ".join(
+                f"`{s.guess.upper()}`{'*' if s.in_candidates else ''} "
+                f"(H={s.entropy:.2f}, max={s.max_bucket})"
+                for s in alts
+            )
+            lines.append(f"**Alternatives:** {alt_text}")
+        if len(board.candidates) <= MAX_INLINE_WORDS:
+            words_list = ", ".join(f"`{w.upper()}`" for w in board.candidates)
+            lines.append(f"**Candidates:** {words_list}")
+    if session.strategy == "bayes":
+        post = bayes_posterior(session.belief)
+        parts = [f"{h} `{post[h] * 100:.0f}%`" for h in ADVERSARY_HYPOTHESES]
+        lines.append(
+            f"-# 🧠 Opponent posterior ({session.belief.turns} turns): "
+            + " · ".join(parts)
+        )
+    if not board.solved and board.candidates:
+        lines.append(
+            "-# Reply `?wordle 01200` / `?wordle bygyb` / `?wordle ⬛🟨🟩⬛⬛` "
+            "or click **Enter Feedback** below."
+        )
+    return "\n".join(lines)
+
+
+def parse_wordle_args(
+    bank: WordleBank,
+    raw: str,
+    existing: WordleSession | None,
+) -> tuple[str, dict[str, object]]:
+    """Parse `?wordle ...` into an action ('show'|'trees'|'undo'|'reset'|'step')."""
+    tokens = raw.strip().split()
+    if not tokens:
+        return "show", {}
+    first = tokens[0].casefold()
+    if first == "trees":
+        return "trees", {}
+    if first == "undo":
+        return "undo", {}
+    if first in {"reset", "new", "clear"}:
+        return "reset", {}
+
+    # Pure feedback pattern on active session: `?wordle 01200` / `⬛🟨🟩⬛⬛`
+    joined = "".join(tokens)
+    single_pat = parse_pattern(joined)
+    if single_pat is not None:
+        return "step", {"steps": [(None, single_pat)]}
+
+    dict_id: str | None = None
+    strategy: LiveStrategy | None = None
+    hard: bool | None = None
+    starter = ""
+    steps: list[tuple[str | None, str]] = []
+
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        low = tok.casefold()
+        if low in {"hard", "hardmode"}:
+            hard = True
+            i += 1
+            continue
+        if low in {"normal", "easy"}:
+            hard = False
+            i += 1
+            continue
+        if low in STRATEGY_ALIASES:
+            strategy = STRATEGY_ALIASES[low]
+            i += 1
+            continue
+        if low in DICT_ALIASES:
+            dict_id = DICT_ALIASES[low]
+            i += 1
+            continue
+        pat_here = parse_pattern(tok)
+        if pat_here is not None:
+            steps.append((None, pat_here))
+            i += 1
+            continue
+        if len(low) == 5 and low.isalpha():
+            if i + 1 < len(tokens):
+                next_pat = parse_pattern(tokens[i + 1])
+                if next_pat is not None:
+                    steps.append((low, next_pat))
+                    i += 2
+                    continue
+            if bank.is_valid_guess(low):
+                starter = low
+                i += 1
+                continue
+        return "error", {
+            "message": (
+                f"Could not understand `{tok}`.\n"
+                "Examples: `?wordle`, `?wordle 01200`, `?wordle tarse bygyb`, "
+                "`?wordle adv hard`, `?wordle greedy`, `?wordle trees`."
+            )
+        }
+    return "run", {
+        "dict_id": dict_id,
+        "strategy": strategy,
+        "hard": hard,
+        "starter": starter,
+        "steps": steps,
+        "has_config": any(x is not None for x in (dict_id, strategy, hard))
+        or bool(starter),
+        "had_existing": existing is not None,
+    }
+
+
+class WordleFeedbackModal(discord.ui.Modal, title="Wordle Feedback"):
+    guess_input: discord.ui.TextInput["WordleFeedbackModal"] = discord.ui.TextInput(
+        label="5-letter guess",
+        placeholder="TARSE",
+        min_length=5,
+        max_length=5,
+    )
+    pattern_input: discord.ui.TextInput["WordleFeedbackModal"] = discord.ui.TextInput(
+        label="Feedback (01200, bygyb, or ⬛🟨🟩⬛⬛)",
+        placeholder="0=grey  1=yellow  2=green  (e.g. 01200 or bygyb)",
+        min_length=5,
+        max_length=20,
+    )
+
+    def __init__(
+        self,
+        cog: "Wordle",
+        key: tuple[int, int],
+        recommended: str,
+    ) -> None:
+        super().__init__()
+        self.cog = cog
+        self.key = key
+        if recommended:
+            self.guess_input.default = recommended.upper()
+
+    @override
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        if not can_post(interaction.channel):
+            return
+        pat = parse_pattern(self.pattern_input.value)
+        if pat is None:
+            await interaction.response.send_message(
+                "Feedback must be 5 tiles using `0/1/2`, `b/y/g`, or `⬛/🟨/🟩`.",
+                ephemeral=True,
+            )
+            return
+        session = self.cog.sessions.get(self.key)
+        if session is None:
+            await interaction.response.send_message(
+                "Session expired — start a new one with `?wordle`.", ephemeral=True
+            )
+            return
+        err = apply_step(self.cog.bank, session, self.guess_input.value, pat)
+        if err is not None:
+            await interaction.response.send_message(err, ephemeral=True)
+            return
+        board = await asyncio.to_thread(evaluate_session, self.cog.bank, session)
+        content = render_board_text(self.cog.bank, session, board)
+        view = WordleView(self.cog, self.key, interaction.user.id, board.recommended)
+        await interaction.response.edit_message(
+            content=content, view=view, allowed_mentions=ui.NONE
+        )
+
+
+class WordlePresetSelect(discord.ui.Select["WordleView"]):
+    def __init__(self, cog: "Wordle", key: tuple[int, int], owner_id: int) -> None:
+        options = [
+            discord.SelectOption(label=label[:100], value=pkey)
+            for pkey, label, _, _, _ in PRESET_OPTIONS
+        ]
+        super().__init__(placeholder="Switch mode / dictionary…", options=options)
+        self.cog = cog
+        self.key = key
+        self.owner_id = owner_id
+
+    @override
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not can_post(interaction.channel):
+            return
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message(
+                "Start your own solver board with `?wordle`!", ephemeral=True
+            )
+            return
+        chosen = PRESETS_BY_KEY.get(self.values[0])
+        if chosen is None:
+            return
+        dict_id, strategy, hard = chosen
+        session = self.cog.new_session(dict_id=dict_id, strategy=strategy, hard=hard)
+        self.cog.save_session(self.key, session)
+        board = await asyncio.to_thread(evaluate_session, self.cog.bank, session)
+        content = render_board_text(self.cog.bank, session, board)
+        view = WordleView(self.cog, self.key, self.owner_id, board.recommended)
+        await interaction.response.edit_message(
+            content=content, view=view, allowed_mentions=ui.NONE
+        )
+
+
+class WordleView(discord.ui.View):
+    def __init__(
+        self,
+        cog: "Wordle",
+        key: tuple[int, int],
+        owner_id: int,
+        recommended: str,
+    ) -> None:
+        super().__init__(timeout=VIEW_TIMEOUT)
+        self.cog = cog
+        self.key = key
+        self.owner_id = owner_id
+        self.recommended = recommended
+        self.add_item(WordlePresetSelect(cog, key, owner_id))
+
+    @discord.ui.button(label="🟩 Enter Feedback", style=discord.ButtonStyle.primary)
+    async def feedback_btn(
+        self, interaction: discord.Interaction, _button: discord.ui.Button["WordleView"]
+    ) -> None:
+        if not can_post(interaction.channel):
+            return
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message(
+                "Start your own solver board with `?wordle`!", ephemeral=True
+            )
+            return
+        await interaction.response.send_modal(
+            WordleFeedbackModal(self.cog, self.key, self.recommended)
+        )
+
+    @discord.ui.button(label="↩️ Undo", style=discord.ButtonStyle.secondary)
+    async def undo_btn(
+        self, interaction: discord.Interaction, _button: discord.ui.Button["WordleView"]
+    ) -> None:
+        if not can_post(interaction.channel):
+            return
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message(
+                "Start your own solver board with `?wordle`!", ephemeral=True
+            )
+            return
+        session = self.cog.sessions.get(self.key)
+        if session is None or not session.history:
+            await interaction.response.send_message(
+                "Nothing to undo yet.", ephemeral=True
+            )
+            return
+        session.history.pop()
+        board = await asyncio.to_thread(evaluate_session, self.cog.bank, session)
+        content = render_board_text(self.cog.bank, session, board)
+        view = WordleView(self.cog, self.key, self.owner_id, board.recommended)
+        await interaction.response.edit_message(
+            content=content, view=view, allowed_mentions=ui.NONE
+        )
+
+    @discord.ui.button(label="🔄 New Game", style=discord.ButtonStyle.secondary)
+    async def reset_btn(
+        self, interaction: discord.Interaction, _button: discord.ui.Button["WordleView"]
+    ) -> None:
+        if not can_post(interaction.channel):
+            return
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message(
+                "Start your own solver board with `?wordle`!", ephemeral=True
+            )
+            return
+        old = self.cog.sessions.get(self.key)
+        session = self.cog.reset_session(old)
+        self.cog.save_session(self.key, session)
+        board = await asyncio.to_thread(evaluate_session, self.cog.bank, session)
+        content = render_board_text(self.cog.bank, session, board)
+        view = WordleView(self.cog, self.key, self.owner_id, board.recommended)
+        await interaction.response.edit_message(
+            content=content, view=view, allowed_mentions=ui.NONE
+        )
+
+
+class Wordle(commands.Cog):
+    def __init__(self, bank: WordleBank | None = None) -> None:
+        super().__init__()
+        self.bank = bank or default_bank()
+        self.sessions: dict[tuple[int, int], WordleSession] = {}
+
+    def new_session(
+        self,
+        *,
+        dict_id: str = DEFAULT_DICT,
+        strategy: LiveStrategy = "avg",
+        hard: bool = False,
+        starter: str = "",
+        belief: BayesBelief | None = None,
+    ) -> WordleSession:
+        meta = self.bank.pick_tree(dict_id, strategy, hard=hard, starter=starter)
+        return WordleSession(
+            dict_id=dict_id,
+            strategy=strategy,
+            hard=hard,
+            starter=starter,
+            tree_meta=meta,
+            belief=belief or create_bayes_belief(),
+        )
+
+    def reset_session(self, old: WordleSession | None) -> WordleSession:
+        if old is None:
+            return self.new_session()
+        next_belief = (
+            BayesBelief(
+                log_l=dict(old.belief.log_l),
+                turns=old.belief.turns,
+                games=old.belief.games + 1,
+            )
+            if old.strategy == "bayes"
+            else create_bayes_belief()
+        )
+        return self.new_session(
+            dict_id=old.dict_id,
+            strategy=old.strategy,
+            hard=old.hard,
+            starter=old.starter,
+            belief=next_belief,
+        )
+
+    def save_session(self, key: tuple[int, int], session: WordleSession) -> None:
+        self.sessions[key] = session
+        if len(self.sessions) > MAX_SESSIONS:
+            del self.sessions[next(iter(self.sessions))]
+
+    def _trees_summary(self, dict_id: str) -> str:
+        dict_meta = self.bank.dictionaries[dict_id]
+        lines = [
+            f"## 🌲 Verified Optimal Trees · {dict_meta.label}",
+            f"-# Snapshot `{self.bank.as_of}` · {len(self.bank.trees)} total trees",
+        ]
+        groups: tuple[tuple[LiveStrategy, bool, str], ...] = (
+            ("avg", False, "Fastest Average (Normal)"),
+            ("minimax", False, "Strict Minimax (Normal)"),
+            ("avg", True, "Fastest Average (Hard Mode)"),
+            ("minimax", True, "Strict Minimax (Hard Mode)"),
+            ("greedy", False, "Greedy 4-Guess Absurdle"),
+        )
+        for strat, hard, heading in groups:
+            trees = self.bank.trees_matching(dict_id, strat, hard=hard)
+            if not trees:
+                continue
+            items = ", ".join(
+                f"`{t.word.upper()}` ({t.avg:.3f} avg / max {t.max_depth})"
+                for t in trees[:5]
+            )
+            lines.append(f"**{heading}:** {items}")
+        lines.append(
+            "-# Start any tree with `?wordle [avg|adv|hard|greedy|bayes] "
+            "[core|all] [starter]`."
+        )
+        return "\n".join(lines)
+
+    @commands.command(
+        aliases=("ws", "wsolve"),
+        help=(
+            "Optimal NYT 2026 Wordle & Absurdle solver (97 verified Bellman trees + "
+            "live solver + Bayesian opponent tracker). Try `?wordle`, "
+            "`?wordle tarse 01200`, `?wordle adv hard`, `?wordle greedy`, or "
+            "`?wordle trees`."
+        ),
+    )
+    async def wordle(
+        self, ctx: commands.Context[commands.Bot], *, args: str = ""
+    ) -> None:
+        key = (ctx.channel.id, ctx.author.id)
+        existing = self.sessions.get(key)
+        action, data = parse_wordle_args(self.bank, args, existing)
+        if action == "error":
+            await ui.show(ctx, ui.card(str(data["message"]), ui.ART))
+            return
+        if action == "trees":
+            dict_id = existing.dict_id if existing is not None else DEFAULT_DICT
+            await ui.show(ctx, ui.card(self._trees_summary(dict_id), ui.ART))
+            return
+        if action == "undo":
+            if existing is None or not existing.history:
+                await ui.show(ctx, ui.card("No Wordle turns to undo yet.", ui.ART))
+                return
+            existing.history.pop()
+            session = existing
+        elif action == "reset":
+            session = self.reset_session(existing)
+            self.save_session(key, session)
+        elif action == "show":
+            session = existing or self.new_session()
+            self.save_session(key, session)
+        elif action == "step":
+            session = existing or self.new_session()
+            self.save_session(key, session)
+            steps = data["steps"]
+            assert isinstance(steps, list)
+            for maybe_word, pat in steps:
+                board_now = await asyncio.to_thread(
+                    evaluate_session, self.bank, session
+                )
+                guess = maybe_word or board_now.recommended
+                if not guess:
+                    await ui.show(
+                        ctx,
+                        ui.card("Start a new game with `?wordle reset` first!", ui.ART),
+                    )
+                    return
+                err = apply_step(self.bank, session, guess, pat)
+                if err is not None:
+                    await ui.show(ctx, ui.card(err, ui.ART))
+                    return
+        else:
+            has_config = bool(data["has_config"])
+            steps = data["steps"]
+            assert isinstance(steps, list)
+            if has_config or existing is None:
+                dict_id = str(
+                    data["dict_id"]
+                    or (existing.dict_id if existing is not None else DEFAULT_DICT)
+                )
+                strategy_val = data["strategy"]
+                strategy: LiveStrategy = (
+                    strategy_val  # type: ignore[assignment]
+                    if strategy_val is not None
+                    else (existing.strategy if existing is not None else "avg")
+                )
+                hard_val = data["hard"]
+                hard = (
+                    bool(hard_val)
+                    if hard_val is not None
+                    else (existing.hard if existing is not None else False)
+                )
+                starter = str(data["starter"] or "")
+                session = self.new_session(
+                    dict_id=dict_id,
+                    strategy=strategy,
+                    hard=hard,
+                    starter=starter,
+                )
+                if not starter and steps and steps[0][0]:
+                    # Auto-pick verified tree matching the user's opening guess!
+                    matched = self.bank.pick_tree(
+                        dict_id, strategy, hard=hard, starter=steps[0][0]
+                    )
+                    if matched is not None:
+                        session.tree_meta = matched
+                        session.starter = steps[0][0]
+                self.save_session(key, session)
+            else:
+                session = existing
+            for maybe_word, pat in steps:
+                board_now = await asyncio.to_thread(
+                    evaluate_session, self.bank, session
+                )
+                guess = maybe_word or board_now.recommended
+                if not guess:
+                    await ui.show(
+                        ctx,
+                        ui.card("Start a new game with `?wordle reset` first!", ui.ART),
+                    )
+                    return
+                err = apply_step(self.bank, session, guess, pat)
+                if err is not None:
+                    await ui.show(ctx, ui.card(err, ui.ART))
+                    return
+
+        async with ctx.typing():
+            board = await asyncio.to_thread(evaluate_session, self.bank, session)
+        content = render_board_text(self.bank, session, board)
+        view = WordleView(self, key, ctx.author.id, board.recommended)
+        await ctx.reply(content=content, view=view, allowed_mentions=ui.NONE)

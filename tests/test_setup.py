@@ -31,6 +31,7 @@ COMMANDS = {
     "translate",
     "tts",
     "voice",
+    "wordle",
     "wyr",
 }
 

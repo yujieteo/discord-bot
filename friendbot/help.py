@@ -38,6 +38,7 @@ TOPICS: dict[str, tuple[str, ...]] = {
         "ducks",
         "four",
         "hanabi",
+        "wordle",
         "nibble",
         "splash",
         "pond",
