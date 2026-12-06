@@ -458,13 +458,13 @@ class Slash(commands.Cog):
     )
     @app_commands.describe(
         mode="Game mode to start (or stop)",
-        rounds="Number of rounds (1 to 5)",
+        rounds="Number of rounds (1 to 20)",
     )
     async def slash_gameshow(
         self,
         interaction: discord.Interaction,
         mode: Literal["trivia", "wyr", "quip", "stop", "menu"] = "menu",
-        rounds: app_commands.Range[int, 1, 5] = 3,
+        rounds: app_commands.Range[int, 1, 20] = 3,
     ) -> None:
         if mode == "menu":
             args = ""

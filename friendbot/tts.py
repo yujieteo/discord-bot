@@ -980,6 +980,31 @@ class TTS(commands.Cog):
     def stop_sfx(self, guild: discord.Guild) -> None:
         self.hub.mixer_for(guild.id).stop_speech()
 
+    def start_background_pcm(
+        self, guild: discord.Guild, pcm: bytes
+    ) -> Callable[[], object]:
+        vc = guild_voice_client(guild)
+        if vc is None or not vc.is_connected() or not pcm:
+            return lambda: None
+        mixer = self.hub.mixer_for(guild.id)
+        source = discord.PCMAudio(io.BytesIO(pad_pcm(pcm)))
+        if not mixer.has_music:
+            self.hub.play_music(guild.id, vc, source)
+            log.info(
+                "Background PCM started guild=%s channel=music bytes=%d",
+                guild.id,
+                len(pcm),
+            )
+            return lambda: bool(mixer.stop_music_if(source))
+        mixer.set_speech(source)
+        self.hub.ensure_playing(guild.id, vc)
+        log.info(
+            "Background PCM started guild=%s channel=speech bytes=%d",
+            guild.id,
+            len(pcm),
+        )
+        return lambda: bool(mixer.stop_speech_if(source))
+
     async def prepare_speech(
         self,
         text: str,

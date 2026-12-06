@@ -25,7 +25,9 @@ LIVE_ENDPOINT = (
     "wss://generativelanguage.googleapis.com/ws/"
     "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 )
+REST_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_MODEL = "models/gemini-4-live"
+DEFAULT_REST_TTS_MODEL = "models/gemini-3.8-flash-lite-tts"
 DEFAULT_KEY_FILE = "~/.config/discord-bot/gemini-api-key"
 DEFAULT_RATE = 24000
 MAX_SPEECH_SECONDS = 60
@@ -78,6 +80,9 @@ META_LEAK_HINTS = (
     "provided by the user",
     "exact lyrics",
     "<line>",
+    "based on the user",
+    "conversational filler",
+    "within the tags",
 )
 TRANSLATE_INSTRUCTION = (
     "You are a live voice translator in a Discord voice call. "
@@ -433,11 +438,18 @@ class GeminiLive:
         *,
         endpoint: str = LIVE_ENDPOINT,
         model: str | None = None,
+        rest_tts_model: str | None = None,
     ) -> None:
         self.endpoint = endpoint
         self.model = normalize_model(
             model or os.environ.get("GEMINI_LIVE_MODEL", DEFAULT_MODEL)
         )
+        raw_rest = (
+            os.environ.get("GEMINI_REST_TTS_MODEL", DEFAULT_REST_TTS_MODEL)
+            if rest_tts_model is None
+            else rest_tts_model
+        )
+        self.rest_tts_model = normalize_model(raw_rest) if raw_rest.strip() else ""
         self.session: aiohttp.ClientSession | None = None
 
     def available(self) -> bool:
@@ -764,6 +776,72 @@ class GeminiLive:
             raise GeminiLiveError(msg)
         return bytes(raw_chunks), sample_rate, "".join(transcript_parts).strip()
 
+    async def _synthesize_rest_mono_pcm(
+        self, text: str, voice_name: str
+    ) -> tuple[bytes, int]:
+        api_key = load_api_key()
+        if not api_key:
+            msg = "Gemini API key is not configured"
+            raise GeminiConfigError(msg)
+        if not self.rest_tts_model:
+            msg = "REST TTS model is disabled"
+            raise GeminiLiveError(msg)
+        cue, body = extract_style_cue(text, default="")
+        prompt = f"Speak in a {cue} tone: {body}" if cue else text
+        url = f"{REST_API_BASE}/{self.rest_tts_model}:generateContent"
+        payload: dict[str, Any] = {
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}
+                },
+            },
+        }
+        session = self._client()
+        async with session.post(
+            url,
+            headers={"x-goog-api-key": api_key},
+            json=payload,
+            timeout=aiohttp.ClientTimeout(total=25.0),
+        ) as resp:
+            if resp.status == 429:
+                msg = "Gemini REST TTS quota exceeded (HTTP 429)"
+                raise GeminiQuotaError(msg)
+            data: Any = await resp.json(content_type=None)
+            if resp.status != 200:
+                detail = str(data)[:200]
+                msg = f"Gemini REST TTS HTTP {resp.status}: {detail}"
+                if is_quota_reason(resp.status, detail):
+                    raise GeminiQuotaError(msg)
+                raise GeminiLiveError(msg)
+        candidates = data.get("candidates") if isinstance(data, dict) else None
+        if not isinstance(candidates, list) or not candidates:
+            msg = "Gemini REST TTS returned no candidates"
+            raise GeminiLiveError(msg)
+        parts = candidates[0].get("content", {}).get("parts") or []
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            inline = part.get("inlineData")
+            if not isinstance(inline, dict):
+                continue
+            raw_b64 = inline.get("data")
+            mime = str(inline.get("mimeType", ""))
+            if not isinstance(raw_b64, str):
+                continue
+            decoded = base64.b64decode(raw_b64)
+            if decoded.startswith(b"RIFF"):
+                with wave.open(io.BytesIO(decoded), "rb") as audio:
+                    rate = audio.getframerate()
+                    pcm = audio.readframes(audio.getnframes())
+                if pcm:
+                    return pcm, rate
+            if decoded:
+                return decoded, parse_sample_rate(mime)
+        msg = "Gemini REST TTS returned no audio data"
+        raise GeminiLiveError(msg)
+
     async def synthesize_pcm(
         self,
         text: str,
@@ -773,7 +851,24 @@ class GeminiLive:
     ) -> bytes:
         started = time.perf_counter()
         voice_name = gemini_voice_for(voice)
-        raw, sample_rate = await self._collect_mono_pcm(text, voice_name)
+        used_model = self.model
+        raw: bytes
+        sample_rate: int
+        if self.rest_tts_model:
+            try:
+                raw, sample_rate = await self._synthesize_rest_mono_pcm(
+                    text, voice_name
+                )
+                used_model = self.rest_tts_model
+            except (GeminiQuotaError, GeminiLiveError) as exc:
+                log.info(
+                    "Fast REST TTS unavailable (%s); falling back to %s",
+                    exc,
+                    self.model,
+                )
+                raw, sample_rate = await self._collect_mono_pcm(text, voice_name)
+        else:
+            raw, sample_rate = await self._collect_mono_pcm(text, voice_name)
         leveled = await asyncio.to_thread(kokoro_audio.level_mono_pcm, raw, sample_rate)
         if filter_name:
             wav = await asyncio.to_thread(pcm_to_wav, leveled, sample_rate)
@@ -791,7 +886,7 @@ class GeminiLive:
             )
         log.info(
             "TTS gemini prefetch model=%s voice=%s filter=%s total_ms=%.1f bytes=%d",
-            self.model,
+            used_model,
             voice_name,
             filter_name or "-",
             (time.perf_counter() - started) * 1000,

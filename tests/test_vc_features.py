@@ -217,6 +217,26 @@ class VoiceMixerTests(unittest.TestCase):
         assert grace_mixer.read() == SILENCE_FRAME
         assert grace_mixer.read() == b""
 
+        # stop_music_if / stop_speech_if never clobber a different active source
+        src_a = FakeFrameSource([frame])
+        src_b = FakeFrameSource([frame])
+        mixer.set_music(src_a)
+        assert mixer.stop_music_if(src_b) is False
+        assert mixer.has_music is True
+        assert mixer.stop_music_if(src_a) is True
+        assert mixer.has_music is False
+
+        # Never spawns a second AudioPlayer while old _player thread is still alive
+        vc._playing = False
+        vc._player = SimpleNamespace(is_alive=lambda: True)  # type: ignore[attr-defined]
+        before = len(started_calls)
+        mixer.set_music(FakeFrameSource([frame]))
+        hub.ensure_playing(TEXACKERS, cast(discord.VoiceClient, vc))
+        assert len(started_calls) == before
+        vc._player = SimpleNamespace(is_alive=lambda: False)  # type: ignore[attr-defined]
+        hub.ensure_playing(TEXACKERS, cast(discord.VoiceClient, vc))
+        assert len(started_calls) == before + 1
+
 
 class StorageAndSkitTests(unittest.TestCase):
     def test_vc_intro_crud(self) -> None:
@@ -537,11 +557,12 @@ class TextChatVoiceNotesIntroAutoTtsTests(unittest.IsolatedAsyncioTestCase):
 class GameShowTests(unittest.IsolatedAsyncioTestCase):
     def test_parsers(self) -> None:
         assert gameshow.parse_gameshow_args("") == ("menu", 3, "")
-        assert gameshow.parse_gameshow_args("trivia 4 space") == (
+        assert gameshow.parse_gameshow_args("trivia 12 space") == (
             "trivia",
-            4,
+            12,
             "space",
         )
+        assert gameshow.parse_gameshow_args("trivia 99") == ("trivia", 20, "")
         assert gameshow.parse_gameshow_args("quiplash 2") == ("quip", 2, "")
         assert gameshow.parse_gameshow_args("stop") == ("stop", 0, "")
         parsed = gameshow.parse_trivia_reply(
@@ -599,7 +620,10 @@ class GameShowTests(unittest.IsolatedAsyncioTestCase):
         )
         show = gameshow.GameShow(tts, ask, random.Random(1))
         ctx = make_ctx()
-        tts.stop_sfx = MagicMock()  # type: ignore[method-assign]
+        bg_stops: list[bool] = []
+        tts.start_background_pcm = MagicMock(  # type: ignore[method-assign]
+            side_effect=lambda _g, _pcm: lambda: bg_stops.append(True)
+        )
         with (
             patch("friendbot.gameshow.asyncio.sleep", new=AsyncMock()),
             patch(
@@ -612,7 +636,8 @@ class GameShowTests(unittest.IsolatedAsyncioTestCase):
             if task is not None:
                 await task
             assert mock_wait_music.await_count == 1
-            assert tts.stop_sfx.call_count >= 1
+            assert tts.start_background_pcm.call_count == 1
+            assert len(bg_stops) == 1
             assert tts.play_sfx.await_count >= 3
             assert tts.speak_now.await_count >= 3
             # Speculative TTS prepared both question and answer reveal ahead of time

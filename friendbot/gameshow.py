@@ -22,7 +22,7 @@ from friendbot.tts import PRESETS_BY_KEY, TTS
 log = logging.getLogger(__name__)
 
 DEFAULT_ROUNDS = 3
-MAX_ROUNDS = 5
+MAX_ROUNDS = 20
 TRIVIA_SECONDS = 20.0
 WYR_SECONDS = 18.0
 QUIP_ANSWER_SECONDS = 30.0
@@ -625,7 +625,7 @@ class GameShow(commands.Cog):
         early_done: asyncio.Event | None = None,
     ) -> None:
         waiting_pcm = await sfx.trivia_waiting_music(seconds)
-        music_task = asyncio.create_task(self.tts.play_sfx(guild, waiting_pcm))
+        stop_bg = self.tts.start_background_pcm(guild, waiting_pcm)
         try:
             if early_done is not None:
                 with contextlib.suppress(TimeoutError):
@@ -633,10 +633,7 @@ class GameShow(commands.Cog):
             else:
                 await asyncio.sleep(seconds)
         finally:
-            music_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await music_task
-            self.tts.stop_sfx(guild)
+            stop_bg()
 
     def _prepare_trivia_round(
         self,

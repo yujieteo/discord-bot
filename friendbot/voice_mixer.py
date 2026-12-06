@@ -13,7 +13,7 @@ FRAME_BYTES = kokoro_audio.VOICE_FRAME_BYTES
 SILENCE_FRAME = b"\x00" * FRAME_BYTES
 DEFAULT_MUSIC_VOLUME = 0.75
 DUCK_MUSIC_VOLUME = 0.20
-HUB_IDLE_GRACE_FRAMES = 25  # 500 ms seamless handoff between back-to-back clips
+HUB_IDLE_GRACE_FRAMES = 250  # 5 s seamless handoff across rounds and songs
 
 
 def _pad_frame(chunk: bytes) -> bytes:
@@ -97,11 +97,46 @@ class VoiceMixer(discord.AudioSource):
             with contextlib.suppress(Exception):
                 old_done()
 
+    def stop_speech_if(self, expected: discord.AudioSource) -> bool:
+        old: discord.AudioSource | None = None
+        old_done: Callable[[], object] | None = None
+        with self._lock:
+            if self._speech is not expected:
+                return False
+            old, old_done = self._speech, self._speech_done
+            self._speech = None
+            self._speech_done = None
+        if old is not None:
+            with contextlib.suppress(Exception):
+                old.cleanup()
+        if old_done is not None:
+            with contextlib.suppress(Exception):
+                old_done()
+        return True
+
     def stop_music(self) -> bool:
         old: discord.AudioSource | None = None
         old_done: Callable[[], object] | None = None
         with self._lock:
             if self._music is None:
+                return False
+            old, old_done = self._music, self._music_done
+            self._music = None
+            self._music_done = None
+            self._music_paused = False
+        if old is not None:
+            with contextlib.suppress(Exception):
+                old.cleanup()
+        if old_done is not None:
+            with contextlib.suppress(Exception):
+                old_done()
+        return True
+
+    def stop_music_if(self, expected: discord.AudioSource) -> bool:
+        old: discord.AudioSource | None = None
+        old_done: Callable[[], object] | None = None
+        with self._lock:
+            if self._music is not expected:
                 return False
             old, old_done = self._music, self._music_done
             self._music = None
@@ -259,31 +294,39 @@ class GuildAudioHub:
 
     def ensure_playing(self, guild_id: int, vc: discord.VoiceClient) -> VoiceMixer:
         mixer = self.mixer_for(guild_id)
-        if vc.is_connected() and not vc.is_playing() and not vc.is_paused():
-            try:
-                loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
-            except RuntimeError:
-                loop = None
+        if not vc.is_connected() or vc.is_playing() or vc.is_paused():
+            return mixer
+        # If the previous AudioPlayer thread is still inside send_silence()/cleanup,
+        # let its on_after callback restart playback once teardown completes instead
+        # of spawning a second concurrent AudioPlayer on the same VoiceClient.
+        prev = getattr(vc, "_player", None)
+        is_alive = getattr(prev, "is_alive", None)
+        if callable(is_alive) and is_alive():
+            return mixer
+        try:
+            loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
 
-            def _recover() -> None:
-                if not vc.is_connected():
-                    mixer.stop_speech()
-                    mixer.stop_music()
-                    return
-                if mixer.has_speech or (mixer.has_music and not mixer.music_paused):
-                    self.ensure_playing(guild_id, vc)
+        def _recover() -> None:
+            if not vc.is_connected():
+                mixer.stop_speech()
+                mixer.stop_music()
+                return
+            if mixer.has_speech or (mixer.has_music and not mixer.music_paused):
+                self.ensure_playing(guild_id, vc)
 
-            def on_after(_error: Exception | None) -> None:
-                if loop is not None and not loop.is_closed():
-                    loop.call_soon_threadsafe(_recover)
-                else:
-                    _recover()
+        def on_after(_error: Exception | None) -> None:
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(_recover)
+            else:
+                _recover()
 
-            vc.play(
-                mixer,
-                after=on_after,
-                signal_type="music" if mixer.has_music else "voice",
-            )
+        vc.play(
+            mixer,
+            after=on_after,
+            signal_type="music" if mixer.has_music else "voice",
+        )
         return mixer
 
     async def play_speech(
