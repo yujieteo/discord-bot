@@ -251,6 +251,14 @@ TRIVIA_BANK: tuple[TriviaQuestion, ...] = (
 )
 
 
+def _trim_clean(text: str, limit: int) -> str:
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= limit:
+        return cleaned
+    cut = cleaned[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return (cut or cleaned[: limit - 1]).rstrip() + "…"
+
+
 def parse_trivia_reply(reply: str) -> TriviaQuestion | None:
     cleaned = THINK_PATTERN.sub("", reply)
     q_match = re.search(
@@ -269,18 +277,18 @@ def parse_trivia_reply(reply: str) -> TriviaQuestion | None:
     if not (q_match and a_match and b_match and c_match and d_match and ans_match):
         return None
     choices = (
-        a_match.group(1).strip()[:80],
-        b_match.group(1).strip()[:80],
-        c_match.group(1).strip()[:80],
-        d_match.group(1).strip()[:80],
+        _trim_clean(a_match.group(1), 120),
+        _trim_clean(b_match.group(1), 120),
+        _trim_clean(c_match.group(1), 120),
+        _trim_clean(d_match.group(1), 120),
     )
     idx = LETTERS.index(ans_match.group(1).upper())
     explanation = (
-        exp_match.group(1).strip()[:160]
+        _trim_clean(exp_match.group(1), 350)
         if exp_match
         else f"The answer is {LETTERS[idx]}: {choices[idx]}."
     )
-    return TriviaQuestion(q_match.group(1).strip()[:200], choices, idx, explanation)
+    return TriviaQuestion(_trim_clean(q_match.group(1), 300), choices, idx, explanation)
 
 
 def parse_gameshow_args(raw: str) -> tuple[str, int, str]:
@@ -310,7 +318,7 @@ class ChoiceVoteView(discord.ui.View):
         self.names: dict[int, str] = {}
         for idx, label in enumerate(labels):
             btn: discord.ui.Button[ChoiceVoteView] = discord.ui.Button(
-                label=label[:80],
+                label=_trim_clean(label, 80),
                 style=discord.ButtonStyle.primary
                 if idx % 2 == 0
                 else discord.ButtonStyle.secondary,
@@ -562,7 +570,9 @@ class GameShow(commands.Cog):
                         f"{focus}. Pick a specific, interesting, lesser-known fact — "
                         "avoid overused cliché trivia (like Mars, Saturn's moons, "
                         "octopus hearts, or the capital of Australia). "
-                        "Keep it safe for work and concise. "
+                        "Keep it safe for work and concise (short answer options "
+                        "under 60 characters each, and one complete sentence for "
+                        "the explanation). "
                         "Reply in EXACTLY this format:\n"
                         "QUESTION: <question>\n"
                         "A: <option>\n"
@@ -578,12 +588,12 @@ class GameShow(commands.Cog):
             reply: str | None = None
             if use_super:
                 reply = await self.ask.request_gemini(
-                    chat, max_tokens=220, temperature=1.05
+                    chat, max_tokens=420, temperature=1.05
                 )
             if reply is None:
                 try:
                     async with self.ask.lock:
-                        reply = await self.ask.request(chat, max_tokens=220)
+                        reply = await self.ask.request(chat, max_tokens=420)
                 except LlmError:
                     reply = None
             if reply:
