@@ -237,6 +237,79 @@ class VoiceMixerTests(unittest.TestCase):
         hub.ensure_playing(TEXACKERS, cast(discord.VoiceClient, vc))
         assert len(started_calls) == before + 1
 
+    def test_smooth_ducking_holds_between_clauses_and_recovers(self) -> None:
+        mixer = VoiceMixer()
+        music_frame = (b"\x00\x20") * (FRAME_BYTES // 2)
+        speech_frame = (b"\x00\x10") * (FRAME_BYTES // 2)
+        mixer.set_music(FakeFrameSource([music_frame] * 40))
+        mixer.set_speech(FakeFrameSource([speech_frame] * 4))
+
+        # Speech ducks music smoothly down to DUCK_MUSIC_VOLUME
+        for _ in range(4):
+            _ = mixer.read()
+        assert mixer._current_music_gain <= 0.20
+
+        # Next frame (speech finished) stays ducked during hold — no pumping!
+        _ = mixer.read()
+        assert mixer._current_music_gain <= 0.20
+
+        # After hold + release frames, music smoothly returns to full volume
+        for _ in range(30):
+            _ = mixer.read()
+        assert mixer._current_music_gain == 0.75
+        assert mixer.has_music is True
+
+    def test_concurrent_play_speech_serializes_without_cutting_off_reading(
+        self,
+    ) -> None:
+        async def run() -> None:
+            hub = GuildAudioHub()
+            frame = (b"\x00\x10") * (FRAME_BYTES // 2)
+            music_frame = (b"\x00\x20") * (FRAME_BYTES // 2)
+            vc = SimpleNamespace(
+                is_connected=lambda: True,
+                is_playing=lambda: True,
+                is_paused=lambda: False,
+            )
+            mixer = hub.mixer_for(TEXACKERS)
+            mixer.set_music(FakeFrameSource([music_frame] * 20))
+
+            s1 = FakeFrameSource([frame, frame])
+            s2 = FakeFrameSource([frame])
+            order: list[str] = []
+
+            async def play1() -> None:
+                await hub.play_speech(TEXACKERS, cast(discord.VoiceClient, vc), s1)
+                order.append("first")
+
+            async def play2() -> None:
+                await hub.play_speech(TEXACKERS, cast(discord.VoiceClient, vc), s2)
+                order.append("second")
+
+            t1 = asyncio.create_task(play1())
+            await asyncio.sleep(0)
+            t2 = asyncio.create_task(play2())
+            await asyncio.sleep(0)
+
+            # While t1 is reading, t2 MUST NOT overwrite s1
+            assert mixer._speech is s1
+            # Drain s1 (2 frames + EOF) -> t1 finishes, then t2 acquires lock
+            for _ in range(3):
+                _ = mixer.read()
+                await asyncio.sleep(0)
+            await asyncio.wait_for(t1, timeout=1.0)
+            await asyncio.sleep(0)
+            assert mixer._speech is s2
+            for _ in range(3):
+                _ = mixer.read()
+                await asyncio.sleep(0)
+            await asyncio.wait_for(t2, timeout=1.0)
+            assert order == ["first", "second"]
+            # Music kept playing untouched the entire time!
+            assert mixer.has_music is True
+
+        asyncio.run(run())
+
 
 class StorageAndSkitTests(unittest.TestCase):
     def test_vc_intro_crud(self) -> None:

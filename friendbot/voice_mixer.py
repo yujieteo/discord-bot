@@ -12,7 +12,10 @@ from friendbot import kokoro_audio
 FRAME_BYTES = kokoro_audio.VOICE_FRAME_BYTES
 SILENCE_FRAME = b"\x00" * FRAME_BYTES
 DEFAULT_MUSIC_VOLUME = 0.75
-DUCK_MUSIC_VOLUME = 0.20
+DUCK_MUSIC_VOLUME = 0.18
+DUCK_ATTACK_STEP = 0.25  # smooth ~60 ms duck down per 20 ms frame
+DUCK_RELEASE_STEP = 0.05  # smooth ~240 ms swell back up per 20 ms frame
+DUCK_HOLD_FRAMES = 15  # 300 ms hold so music never pumps between TTS clauses
 HUB_IDLE_GRACE_FRAMES = 250  # 5 s seamless handoff across rounds and songs
 
 
@@ -33,6 +36,8 @@ class VoiceMixer(discord.AudioSource):
         self._music_done: Callable[[], object] | None = None
         self._music_paused = False
         self._music_volume = DEFAULT_MUSIC_VOLUME
+        self._current_music_gain = DEFAULT_MUSIC_VOLUME
+        self._duck_hold_frames = 0
         self._speech: discord.AudioSource | None = None
         self._speech_done: Callable[[], object] | None = None
         self._closed = False
@@ -224,13 +229,31 @@ class VoiceMixer(discord.AudioSource):
         if speech_frame or music_frame:
             with self._lock:
                 self._idle_remaining = self._idle_grace_frames
+        if speech_frame:
+            self._duck_hold_frames = DUCK_HOLD_FRAMES
+            self._current_music_gain = max(
+                DUCK_MUSIC_VOLUME,
+                self._current_music_gain - DUCK_ATTACK_STEP,
+            )
+        elif self._duck_hold_frames > 0:
+            self._duck_hold_frames -= 1
+            self._current_music_gain = max(
+                DUCK_MUSIC_VOLUME,
+                self._current_music_gain - DUCK_ATTACK_STEP,
+            )
+        else:
+            self._current_music_gain = min(
+                vol,
+                self._current_music_gain + DUCK_RELEASE_STEP,
+            )
         if speech_frame and music_frame:
-            ducked = audioop.mul(_pad_frame(music_frame), 2, DUCK_MUSIC_VOLUME)
-            return audioop.add(ducked, _pad_frame(speech_frame), 2)
+            ducked = audioop.mul(_pad_frame(music_frame), 2, self._current_music_gain)
+            voice = audioop.mul(_pad_frame(speech_frame), 2, 0.92)
+            return audioop.add(ducked, voice, 2)
         if speech_frame:
             return _pad_frame(speech_frame)
         if music_frame:
-            return audioop.mul(_pad_frame(music_frame), 2, vol)
+            return audioop.mul(_pad_frame(music_frame), 2, self._current_music_gain)
         with self._lock:
             still_alive = not self._closed and (
                 self._speech is not None
@@ -284,6 +307,14 @@ class GuildAudioHub:
 
     def __init__(self) -> None:
         self._mixers: dict[int, VoiceMixer] = {}
+        self._speech_locks: dict[int, asyncio.Lock] = {}
+
+    def _speech_lock(self, guild_id: int) -> asyncio.Lock:
+        lock = self._speech_locks.get(guild_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._speech_locks[guild_id] = lock
+        return lock
 
     def mixer_for(self, guild_id: int) -> VoiceMixer:
         mixer = self._mixers.get(guild_id)
@@ -334,12 +365,20 @@ class GuildAudioHub:
     ) -> None:
         if not vc.is_connected():
             return
-        loop = asyncio.get_running_loop()
-        done = asyncio.Event()
-        mixer = self.mixer_for(guild_id)
-        mixer.set_speech(source, on_done=lambda: loop.call_soon_threadsafe(done.set))
-        self.ensure_playing(guild_id, vc)
-        await done.wait()
+        async with self._speech_lock(guild_id):
+            if not vc.is_connected():
+                return
+            loop = asyncio.get_running_loop()
+            done = asyncio.Event()
+            mixer = self.mixer_for(guild_id)
+            mixer.set_speech(
+                source, on_done=lambda: loop.call_soon_threadsafe(done.set)
+            )
+            self.ensure_playing(guild_id, vc)
+            try:
+                await done.wait()
+            finally:
+                mixer.stop_speech_if(source)
 
     def play_music(
         self,
@@ -358,5 +397,6 @@ class GuildAudioHub:
 
     def shutdown_guild(self, guild_id: int) -> None:
         mixer = self._mixers.pop(guild_id, None)
+        self._speech_locks.pop(guild_id, None)
         if mixer is not None:
             mixer.close()
