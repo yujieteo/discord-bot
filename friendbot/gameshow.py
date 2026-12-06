@@ -992,7 +992,7 @@ def gameshow_lobby_card() -> ui.Card:
             "- `?gameshow trivia [rounds] [bots=N] [topic]` — spoken trivia + A/B/C/D",
             "- `?gameshow wyr [rounds] [bots=N]` — Would You Rather + capy hot-takes",
             "- `?gameshow quip [rounds] [bots=N]` — 1v1 Quiplash + The Last Lash",
-            "- `?stage` — open the live VC Stage Display & TV screenshare link",
+            "- `?stage` — pin a live-updating VC Stage card in this chat",
             "- Prefix with `?super` (`?super ?gameshow trivia`) for Gemini Live!",
             "- Use `?gameshow stop` to end an active show.",
         ]
@@ -2906,10 +2906,7 @@ class GameShow(commands.Cog):
 
     @commands.command(
         aliases=("tv", "screen"),
-        help=(
-            "Open Capyslop's live VC Stage Display in this channel + show the "
-            "60fps browser TV URL for 1-click Go Live screensharing."
-        ),
+        help="Open Capyslop's live-updating VC Stage Display card in this channel.",
     )
     @commands.guild_only()
     async def stage(self, ctx: commands.Context[commands.Bot]) -> None:
@@ -2923,9 +2920,8 @@ class GameShow(commands.Cog):
             )
             return
         snap = self.stage.current(guild.id)
-        url = self.stage.stage_url(guild.id)
         msg = await ctx.send(
-            render_discord_stage(snap, stage_url=url),
+            render_discord_stage(snap),
             allowed_mentions=ui.NONE,
             suppress_embeds=True,
         )

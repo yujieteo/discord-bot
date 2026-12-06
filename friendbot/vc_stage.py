@@ -4,22 +4,14 @@ import asyncio
 import contextlib
 import copy
 import json
-import logging
-import os
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Literal
 
 import discord
-from aiohttp import web
-
-log = logging.getLogger(__name__)
 
 StageActivity = Literal["idle", "music", "trivia", "wyr", "quip"]
 
-DEFAULT_STAGE_HOST = "127.0.0.1"
-DEFAULT_STAGE_PORT = 8765
 DEFAULT_DISCORD_EDIT_INTERVAL = 1.5
 
 
@@ -64,11 +56,7 @@ def _fmt_mmss(seconds: float) -> str:
     return f"{mins}:{secs:02d}"
 
 
-def render_discord_stage(
-    snap: StageSnapshot,
-    *,
-    stage_url: str | None = None,
-) -> str:
+def render_discord_stage(snap: StageSnapshot) -> str:
     """Render any ``StageSnapshot`` into a single-message Discord VC stage card."""
     p = snap.payload
     lines: list[str] = [f"## 📺 {snap.title}"]
@@ -171,10 +159,7 @@ def render_discord_stage(
             )
             lines.append(f"🏆 {top}")
 
-    if stage_url:
-        lines.append(f"-# 📺 Live TV Stage (1-click Go Live screenshare): {stage_url}")
-    else:
-        lines.append(f"-# Stage #{snap.seq} • {snap.activity.upper()} ({snap.phase})")
+    lines.append(f"-# Stage #{snap.seq} • {snap.activity.upper()} ({snap.phase})")
     return "\n".join(lines)[:1950]
 
 
@@ -186,11 +171,9 @@ class _DiscordStageSlot:
         message: discord.Message,
         *,
         min_edit_interval: float,
-        stage_url_fn: Any,
     ) -> None:
         self.message = message
         self.min_edit_interval = max(0.0, min_edit_interval)
-        self.stage_url_fn = stage_url_fn
         self.last_edit = 0.0
         self.pending: StageSnapshot | None = None
         self.task: asyncio.Task[None] | None = None
@@ -218,9 +201,7 @@ class _DiscordStageSlot:
                 self.pending = None
                 if snap is None or self.closed:
                     break
-                content = render_discord_stage(
-                    snap, stage_url=self.stage_url_fn(snap.guild_id)
-                )
+                content = render_discord_stage(snap)
                 self.last_edit = time.monotonic()
                 with contextlib.suppress(discord.HTTPException):
                     await self.message.edit(content=content)
@@ -235,37 +216,18 @@ class _DiscordStageSlot:
 
 
 class VCStageHub:
-    """Central event-sourced live visual stage hub for all VC activities."""
+    """Central event-sourced live Discord stage hub for all VC activities."""
 
     def __init__(
         self,
         *,
-        public_url: str | None = None,
         discord_edit_interval: float = DEFAULT_DISCORD_EDIT_INTERVAL,
     ) -> None:
-        self.public_url = (
-            public_url
-            if public_url is not None
-            else os.environ.get("STAGE_PUBLIC_URL", "").strip().rstrip("/")
-        )
         self.discord_edit_interval = discord_edit_interval
         self._seq: dict[int, int] = {}
         self._snapshots: dict[int, StageSnapshot] = {}
         self._subscribers: dict[int, set[asyncio.Queue[StageSnapshot]]] = {}
         self._discord_slots: dict[int, _DiscordStageSlot] = {}
-        self._local_base_url: str | None = None
-
-    def set_local_base_url(self, base_url: str | None) -> None:
-        self._local_base_url = base_url.rstrip("/") if base_url else None
-
-    def stage_url(self, guild_id: int) -> str | None:
-        base = self.public_url or self._local_base_url
-        if not base:
-            return None
-        return f"{base}/stage/{guild_id}"
-
-    def active_guilds(self) -> list[StageSnapshot]:
-        return list(self._snapshots.values())
 
     def current(self, guild_id: int) -> StageSnapshot:
         snap = self._snapshots.get(guild_id)
@@ -348,7 +310,7 @@ class VCStageHub:
             else min_edit_interval
         )
         self._discord_slots[guild_id] = _DiscordStageSlot(
-            message, min_edit_interval=interval, stage_url_fn=self.stage_url
+            message, min_edit_interval=interval
         )
 
     def detach_discord_stage(self, guild_id: int) -> None:
@@ -361,126 +323,3 @@ class VCStageHub:
             slot.close()
         self._discord_slots.clear()
         self._subscribers.clear()
-
-
-STAGE_HTML_PATH = Path(__file__).with_name("vc_stage.html")
-STAGE_HTML_TEMPLATE = STAGE_HTML_PATH.read_text(encoding="utf-8")
-
-
-class StageWebServer:
-    """Lightweight aiohttp HTTP + WebSocket live TV stage server."""
-
-    def __init__(
-        self,
-        hub: VCStageHub,
-        *,
-        host: str = DEFAULT_STAGE_HOST,
-        port: int = DEFAULT_STAGE_PORT,
-    ) -> None:
-        self.hub = hub
-        self.host = host
-        self.port = port
-        self._app = web.Application()
-        self._app.router.add_get("/", self._index)
-        self._app.router.add_get("/stage/{guild_id}", self._stage_page)
-        self._app.router.add_get("/api/stage/{guild_id}", self._stage_api)
-        self._app.router.add_get("/ws/{guild_id}", self._stage_ws)
-        self._runner: web.AppRunner | None = None
-        self._site: web.TCPSite | None = None
-        self.bound_port: int | None = None
-        self._sockets: set[web.WebSocketResponse] = set()
-
-    @property
-    def base_url(self) -> str | None:
-        if self.bound_port is None:
-            return None
-        return f"http://{self.host}:{self.bound_port}"
-
-    async def start(self) -> None:
-        if self._runner is not None:
-            return
-        runner = web.AppRunner(self._app, access_log=None)
-        await runner.setup()
-        site = web.TCPSite(runner, self.host, self.port)
-        await site.start()
-        self._runner = runner
-        self._site = site
-        server = getattr(site, "_server", None)
-        sockets = getattr(server, "sockets", None) or ()
-        if sockets:
-            self.bound_port = int(sockets[0].getsockname()[1])
-        else:
-            self.bound_port = self.port
-        self.hub.set_local_base_url(self.base_url)
-        log.info("VC Live Stage listening on %s", self.base_url)
-
-    async def stop(self) -> None:
-        for ws in list(self._sockets):
-            with contextlib.suppress(Exception):
-                await ws.close()
-        self._sockets.clear()
-        if self._runner is not None:
-            await self._runner.cleanup()
-        self._runner = None
-        self._site = None
-        self.bound_port = None
-        self.hub.set_local_base_url(None)
-
-    def _parse_guild(self, request: web.Request) -> int:
-        raw = request.match_info.get("guild_id", "")
-        if not raw.isdigit():
-            raise web.HTTPBadRequest(text="Invalid guild_id")
-        return int(raw)
-
-    async def _index(self, _request: web.Request) -> web.Response:
-        items = "".join(
-            f'<li><a href="/stage/{s.guild_id}">Guild {s.guild_id} — '
-            f"{s.activity} ({s.phase})</a></li>"
-            for s in self.hub.active_guilds()
-        )
-        empty = "<li>No active VC stages yet — open /stage/&lt;guild_id&gt;</li>"
-        body = (
-            "<!doctype html><html><body style='font-family:sans-serif;"
-            "background:#12101a;color:#f7f4ee;padding:32px'>"
-            "<h1>📺 Capyslop Live VC Stages</h1>"
-            f"<ul>{items or empty}</ul>"
-            "</body></html>"
-        )
-        return web.Response(text=body, content_type="text/html")
-
-    async def _stage_page(self, request: web.Request) -> web.Response:
-        guild_id = self._parse_guild(request)
-        html = STAGE_HTML_TEMPLATE.replace("__GUILD_ID__", str(guild_id))
-        return web.Response(text=html, content_type="text/html")
-
-    async def _stage_api(self, request: web.Request) -> web.Response:
-        guild_id = self._parse_guild(request)
-        snap = self.hub.current(guild_id)
-        return web.Response(text=snap.to_json(), content_type="application/json")
-
-    async def _stage_ws(self, request: web.Request) -> web.WebSocketResponse:
-        guild_id = self._parse_guild(request)
-        ws = web.WebSocketResponse(heartbeat=25.0)
-        await ws.prepare(request)
-        self._sockets.add(ws)
-        queue = self.hub.subscribe(guild_id)
-
-        async def _sender() -> None:
-            try:
-                while not ws.closed:
-                    snap = await queue.get()
-                    await ws.send_str(snap.to_json())
-            except (asyncio.CancelledError, ConnectionResetError, RuntimeError):
-                pass
-
-        sender_task = asyncio.create_task(_sender())
-        try:
-            async for _msg in ws:
-                pass
-        finally:
-            sender_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await sender_task
-            self.hub.unsubscribe(guild_id, queue)
-            self._sockets.discard(ws)
-        return ws

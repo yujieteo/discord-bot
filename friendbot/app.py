@@ -38,12 +38,7 @@ from friendbot.speech import Speech
 from friendbot.storage import Store
 from friendbot.tabletop import Tabletop
 from friendbot.tts import TTS
-from friendbot.vc_stage import (
-    DEFAULT_STAGE_HOST,
-    DEFAULT_STAGE_PORT,
-    StageWebServer,
-    VCStageHub,
-)
+from friendbot.vc_stage import VCStageHub
 from friendbot.voice_mixer import GuildAudioHub
 from friendbot.wordle import Wordle
 
@@ -92,7 +87,6 @@ class FriendBot(commands.Bot):
         self.store = store
         self._synced_commands = False
         self.vc_stage = VCStageHub()
-        self._stage_server: StageWebServer | None = None
 
     @override
     async def setup_hook(self) -> None:
@@ -119,26 +113,6 @@ class FriendBot(commands.Bot):
             rng=rng,
         )
         await self.add_cog(tts)
-        if os.environ.get("STAGE_ENABLED", "1").strip() != "0":
-            host = os.environ.get("STAGE_HOST", DEFAULT_STAGE_HOST).strip() or (
-                DEFAULT_STAGE_HOST
-            )
-            try:
-                port = int(os.environ.get("STAGE_PORT", str(DEFAULT_STAGE_PORT)))
-            except ValueError:
-                port = DEFAULT_STAGE_PORT
-            server = StageWebServer(self.vc_stage, host=host, port=port)
-            try:
-                await server.start()
-                self._stage_server = server
-            except OSError:
-                log.warning(
-                    "VC Live Stage server could not bind %s:%s; "
-                    "continuing without web stage",
-                    host,
-                    port,
-                    exc_info=True,
-                )
         music = Music(tts, hub, stage=self.vc_stage)
         await self.add_cog(music)
         gameshow = GameShow(tts, ask, rng, stage=self.vc_stage)
@@ -212,9 +186,6 @@ class FriendBot(commands.Bot):
     async def close(self) -> None:
         if self.maintenance_loop.is_running():
             self.maintenance_loop.cancel()
-        if self._stage_server is not None:
-            await self._stage_server.stop()
-            self._stage_server = None
         self.vc_stage.close()
         try:
             await super().close()

@@ -1,17 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import random
 import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import aiohttp
-
 from friendbot import bot_players, gameshow, music, quip_engine
-from friendbot.vc_stage import StageWebServer, VCStageHub, render_discord_stage
+from friendbot.vc_stage import VCStageHub, render_discord_stage
 from friendbot.voice_mixer import GuildAudioHub
 
 
@@ -220,103 +217,78 @@ class TestBotCalibrationAndBlindness(unittest.IsolatedAsyncioTestCase):
         )
 
 
-class TestVCStageWebSocketAndSpoilerLock(unittest.IsolatedAsyncioTestCase):
-    async def test_live_websocket_stage_broadcasts_all_vc_activities_under_50ms(
+class TestVCStageAndSpoilerLock(unittest.IsolatedAsyncioTestCase):
+    async def test_stage_hub_broadcasts_all_vc_activities_monotonically(
         self,
     ) -> None:
         hub = VCStageHub()
-        server = StageWebServer(hub, host="127.0.0.1", port=0)
-        await server.start()
+        guild_id = 777123
+        queue = hub.subscribe(guild_id)
         try:
-            self.assertIsNotNone(server.base_url)
-            guild_id = 777123
-            base = server.base_url
-            assert base is not None
+            initial = await queue.get()
+            self.assertEqual(initial.activity, "idle")
+            self.assertEqual(initial.seq, 0)
 
-            async with aiohttp.ClientSession() as session:
-                # HTML stage page & JSON API respond 200
-                async with session.get(f"{base}/stage/{guild_id}") as resp:
-                    self.assertEqual(resp.status, 200)
-                    html = await resp.text()
-                    self.assertIn(str(guild_id), html)
-                    self.assertIn("/ws/", html)
-
-                async with session.get(f"{base}/api/stage/{guild_id}") as resp:
-                    self.assertEqual(resp.status, 200)
-                    data = await resp.json()
-                    self.assertEqual(data["activity"], "idle")
-                    self.assertEqual(data["seq"], 0)
-
-                # Connect live WebSocket and test all 4 VC activities
-                async with session.ws_connect(f"{base}/ws/{guild_id}") as ws:
-                    initial = json.loads(await ws.receive_str(timeout=1.0))
-                    self.assertEqual(initial["seq"], 0)
-
-                    events = [
-                        (
-                            "music",
-                            "playing",
-                            "Music Player",
-                            {"track": "Capy Lo-Fi", "elapsed": 12.5, "duration": 180},
-                        ),
-                        (
-                            "trivia",
-                            "question",
-                            "Trivia — Round 1/3",
-                            {
-                                "question": "Capital of Peru?",
-                                "choices": ["Lima", "A", "B", "C"],
-                            },
-                        ),
-                        (
-                            "wyr",
-                            "results",
-                            "WYR Split",
-                            {
-                                "opt_a": "Fly",
-                                "opt_b": "Nap",
-                                "count_a": 1,
-                                "count_b": 3,
-                            },
-                        ),
-                        (
-                            "quip",
-                            "voting",
-                            "Matchup 1/3",
-                            {
-                                "prompt": "Worst candle smell:",
-                                "revealed": [
-                                    {"tag": "🅰️", "text": "Wet dog"},
-                                    {"tag": "🅱️", "text": "Hot printer"},
-                                ],
-                            },
-                        ),
-                    ]
-                    prev_seq = initial["seq"]
-                    for act, phase, title, payload in events:
-                        t0 = time.perf_counter()
-                        hub.publish(
-                            guild_id,
-                            activity=act,  # type: ignore[arg-type]
-                            phase=phase,
-                            title=title,
-                            payload=payload,
-                        )
-                        raw = await ws.receive_str(timeout=1.0)
-                        latency_ms = (time.perf_counter() - t0) * 1000
-                        msg = json.loads(raw)
-                        self.assertLess(
-                            latency_ms,
-                            50.0,
-                            f"WebSocket broadcast latency {latency_ms:.1f}ms >= 50ms",
-                        )
-                        self.assertGreater(msg["seq"], prev_seq)
-                        self.assertEqual(msg["activity"], act)
-                        self.assertEqual(msg["phase"], phase)
-                        self.assertEqual(msg["payload"], payload)
-                        prev_seq = msg["seq"]
+            events = [
+                (
+                    "music",
+                    "playing",
+                    "Music Player",
+                    {"track": "Capy Lo-Fi", "elapsed": 12.5, "duration": 180},
+                ),
+                (
+                    "trivia",
+                    "question",
+                    "Trivia — Round 1/3",
+                    {
+                        "question": "Capital of Peru?",
+                        "choices": ["Lima", "A", "B", "C"],
+                    },
+                ),
+                (
+                    "wyr",
+                    "results",
+                    "WYR Split",
+                    {
+                        "opt_a": "Fly",
+                        "opt_b": "Nap",
+                        "count_a": 1,
+                        "count_b": 3,
+                    },
+                ),
+                (
+                    "quip",
+                    "voting",
+                    "Matchup 1/3",
+                    {
+                        "prompt": "Worst candle smell:",
+                        "revealed": [
+                            {"tag": "🅰️", "text": "Wet dog"},
+                            {"tag": "🅱️", "text": "Hot printer"},
+                        ],
+                    },
+                ),
+            ]
+            prev_seq = initial.seq
+            for act, phase, title, payload in events:
+                hub.publish(
+                    guild_id,
+                    activity=act,  # type: ignore[arg-type]
+                    phase=phase,
+                    title=title,
+                    payload=payload,
+                )
+                snap = await asyncio.wait_for(queue.get(), timeout=0.5)
+                self.assertGreater(snap.seq, prev_seq)
+                self.assertEqual(snap.activity, act)
+                self.assertEqual(snap.phase, phase)
+                self.assertEqual(snap.payload, payload)
+                rendered = render_discord_stage(snap)
+                self.assertIn(title, rendered)
+                self.assertNotIn("127.0.0.1", rendered)
+                prev_seq = snap.seq
         finally:
-            await server.stop()
+            hub.unsubscribe(guild_id, queue)
             hub.close()
 
     async def test_discord_stage_coalesces_rapid_edits_and_music_publishes(
