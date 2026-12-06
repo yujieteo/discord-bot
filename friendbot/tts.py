@@ -995,7 +995,7 @@ class TTS(commands.Cog):
         chosen = voice or PRESETS_BY_KEY["grandpa"].voice
         state = self._queue(guild.id)
         item = Utterance(
-            text.strip()[:MAX_TTS_CHARS],
+            text.strip()[:900],
             chosen,
             None,
             time.perf_counter(),

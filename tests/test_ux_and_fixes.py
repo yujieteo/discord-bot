@@ -124,7 +124,7 @@ class ChoirPromptLeakTests(unittest.IsolatedAsyncioTestCase):
             "A pirate's life for me yohoho",
         )
         assert sing_max_seconds("hello") <= 12
-        assert sing_max_seconds("one " * 40) == 30
+        assert sing_max_seconds("one " * 40) == 40
 
     async def test_collect_mono_pcm_raises_when_both_choir_attempts_leak(self) -> None:
         live = GeminiLive()

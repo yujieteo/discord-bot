@@ -28,10 +28,10 @@ LIVE_ENDPOINT = (
 DEFAULT_MODEL = "models/gemini-4-live"
 DEFAULT_KEY_FILE = "~/.config/discord-bot/gemini-api-key"
 DEFAULT_RATE = 24000
-MAX_SPEECH_SECONDS = 20
-MAX_SING_SECONDS = 30
+MAX_SPEECH_SECONDS = 60
+MAX_SING_SECONDS = 40
 CONNECT_TIMEOUT = 15.0
-TURN_TIMEOUT = 30.0
+TURN_TIMEOUT = 75.0
 # Gemini 4 Live outputs mastered audio around -15.4 LUFS; -2.6 dB aligns it to -18 LUFS
 # while keeping whisper-to-shout dynamics without first-chunk gain pumping.
 GEMINI_STREAM_GAIN = 0.74
