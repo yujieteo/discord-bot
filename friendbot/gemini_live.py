@@ -3,11 +3,14 @@ import base64
 import io
 import json
 import logging
+import math
 import os
 import re
+import sys
 import threading
 import time
 import wave
+from array import array
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, override
@@ -38,6 +41,7 @@ TURN_TIMEOUT = 75.0
 # while keeping whisper-to-shout dynamics without first-chunk gain pumping.
 GEMINI_STREAM_GAIN = 0.74
 PREROLL_BYTES = 48000 * 4 * 240 // 1000  # 240 ms jitter buffer (48 kHz stereo)
+LEAK_GUARD_BYTES = 48000 * 4 * 360 // 1000  # 360 ms prefix verification window
 STREAM_READ_WAIT = 0.45
 STREAM_MAX_STALLS = 25
 SILENCE_FRAME = b"\x00" * kokoro_audio.VOICE_FRAME_BYTES
@@ -67,7 +71,11 @@ META_LEAK_HINTS = (
     "choir arrangement",
     "here is your",
     "sure, i will",
+    "sure, i'll",
     "i'll sing",
+    "i'd be happy to",
+    "let me sing",
+    "let me read",
     "adjusting vocal",
     "no lyrics",
     "system instruction",
@@ -233,6 +241,34 @@ def looks_like_meta_leak(transcript: str, expected_text: str) -> bool:
     return len(expected_words) >= 3 and recall < 0.25
 
 
+def looks_like_streaming_meta_leak(
+    transcript: str, expected_text: str, *, complete: bool = False
+) -> bool:
+    """Prefix-safe meta-leak detector for live streaming before VC release."""
+    if not transcript.strip():
+        return False
+    if complete:
+        return looks_like_meta_leak(transcript, expected_text)
+    lower = transcript.casefold()
+    expected_lower = expected_text.casefold()
+    cleaned = STAGE_CUE_PATTERN.sub(" ", lower)
+    expected_words = set(re.findall(r"[a-z0-9']+", expected_lower))
+    spoken_list = re.findall(r"[a-z0-9']+", cleaned)
+    spoken_words = set(spoken_list)
+    if any(hint in lower and hint not in expected_lower for hint in META_LEAK_HINTS):
+        if not expected_words:
+            return True
+        overlap = len(expected_words & spoken_words) / len(expected_words)
+        if overlap < 0.6:
+            return True
+    # 5+ spoken words with zero overlap against expected dialogue is off-script chatter
+    return (
+        len(spoken_list) >= 5
+        and bool(expected_words)
+        and not (expected_words & spoken_words)
+    )
+
+
 def parse_sample_rate(mime_type: str) -> int:
     match = RATE_PATTERN.search(mime_type)
     if match is None:
@@ -388,6 +424,22 @@ class StreamingPCMSource(discord.AudioSource):
 
     def finish(self) -> None:
         with self._cond:
+            if not self._aborted and len(self._buf) >= 16:
+                # Apply 6 ms raised-cosine fade-out on tail of buffered stereo PCM48
+                tail_pairs = min(288, len(self._buf) // 4)
+                tail_bytes = tail_pairs * 4
+                start = len(self._buf) - tail_bytes
+                samps = array("h")
+                samps.frombytes(self._buf[start:])
+                if sys.byteorder != "little":
+                    samps.byteswap()
+                for s in range(tail_pairs):
+                    g = 0.5 * (1.0 + math.cos(math.pi * (s + 1) / tail_pairs))
+                    samps[2 * s] = round(samps[2 * s] * g)
+                    samps[2 * s + 1] = round(samps[2 * s + 1] * g)
+                if sys.byteorder != "little":
+                    samps.byteswap()
+                self._buf[start:] = samps.tobytes()
             self._eof = True
             self._cond.notify_all()
         if not self.ready.is_set():
@@ -401,6 +453,30 @@ class StreamingPCMSource(discord.AudioSource):
             self._cond.notify_all()
         if not self.ready.is_set():
             self._loop.call_soon_threadsafe(self.ready.set)
+
+    def read_nowait(self) -> tuple[bytes, bool]:
+        """Non-blocking frame pull for VoiceMixer: returns ``(frame, is_eof)``."""
+        frame = kokoro_audio.VOICE_FRAME_BYTES
+        with self._cond:
+            if self._aborted:
+                return b"", True
+            if len(self._buf) >= frame:
+                out = bytes(self._buf[:frame])
+                del self._buf[:frame]
+                self._stalls = 0
+                return out, False
+            if self._eof:
+                if not self._buf:
+                    return b"", True
+                tail = bytes(self._buf)
+                self._buf.clear()
+                return tail + b"\x00" * (frame - len(tail)), False
+            self._stalls += 1
+            self.underruns += 1
+            # ~12 s tolerance at 20 ms cadence (600 frames) for a dead WS
+            if self._stalls >= STREAM_MAX_STALLS * 24:
+                return b"", True
+            return b"", False
 
     @override
     def read(self) -> bytes:
@@ -458,7 +534,8 @@ class GeminiLive:
     def _client(self) -> aiohttp.ClientSession:
         if self.session is None or self.session.closed:
             timeout = aiohttp.ClientTimeout(total=TURN_TIMEOUT + CONNECT_TIMEOUT)
-            self.session = aiohttp.ClientSession(timeout=timeout)
+            connector = aiohttp.TCPConnector(limit=8, keepalive_timeout=60.0)
+            self.session = aiohttp.ClientSession(timeout=timeout, connector=connector)
         return self.session
 
     async def stream_into(
@@ -563,6 +640,10 @@ class GeminiLive:
                     )
                 )
                 deadline = time.perf_counter() + TURN_TIMEOUT
+                transcript_parts: list[str] = []
+                prefix_buf = bytearray()
+                guard_active = not translate_to
+                released = not guard_active
                 while True:
                     remaining = deadline - time.perf_counter()
                     if remaining <= 0:
@@ -576,6 +657,18 @@ class GeminiLive:
                     server = payload.get("serverContent")
                     if not isinstance(server, dict):
                         continue
+                    ot = server.get("outputTranscription")
+                    if isinstance(ot, dict) and isinstance(ot.get("text"), str):
+                        transcript_parts.append(ot["text"])
+                        if guard_active and looks_like_streaming_meta_leak(
+                            "".join(transcript_parts), body, complete=False
+                        ):
+                            log.warning(
+                                "Blocked Gemini Live streaming meta-leak (%r)",
+                                "".join(transcript_parts)[:120],
+                            )
+                            leak_msg = "Gemini Live produced off-script streaming audio"
+                            raise GeminiLiveError(leak_msg)
                     turn = server.get("modelTurn")
                     if isinstance(turn, dict):
                         for part in turn.get("parts") or ():
@@ -603,8 +696,30 @@ class GeminiLive:
                             pcm_chunk = await asyncio.to_thread(
                                 converter.convert_chunk, decoded, rate
                             )
-                            source.push(pcm_chunk)
+                            if released:
+                                source.push(pcm_chunk)
+                            else:
+                                prefix_buf.extend(pcm_chunk)
+                                if len(prefix_buf) >= LEAK_GUARD_BYTES:
+                                    released = True
+                                    source.push(bytes(prefix_buf))
+                                    prefix_buf.clear()
                     if raw_total >= max_bytes or server.get("turnComplete") is True:
+                        if not released and prefix_buf:
+                            if guard_active and looks_like_streaming_meta_leak(
+                                "".join(transcript_parts), body, complete=True
+                            ):
+                                log.warning(
+                                    "Blocked Gemini Live short meta-leak (%r)",
+                                    "".join(transcript_parts)[:120],
+                                )
+                                leak_msg = (
+                                    "Gemini Live produced off-script streaming audio"
+                                )
+                                raise GeminiLiveError(leak_msg)
+                            released = True
+                            source.push(bytes(prefix_buf))
+                            prefix_buf.clear()
                         break
             finally:
                 await ws_ctx.__aexit__(None, None, None)
@@ -940,7 +1055,12 @@ class GeminiLive:
                 log.warning(
                     "Voice filter %s failed; encoding dry audio", effective_filter
                 )
-        clip = await kokoro.encode(wav, ffmpeg)
+        clip = await kokoro.encode(
+            wav,
+            ffmpeg,
+            application="audio" if (sing or choir) else "voip",
+            bitrate="64k" if (sing or choir) else "48k",
+        )
         log.info(
             "VoiceNote gemini model=%s voice=%s sing=%s choir=%s translate=%s "
             "filter=%s total_ms=%.1f duration=%.2fs",

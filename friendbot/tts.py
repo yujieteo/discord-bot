@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Protocol, cast, override
 import discord
 from discord.ext import commands
 
-from friendbot import skit, ui, voice_filters
+from friendbot import kokoro, skit, ui, voice_filters
 from friendbot.ask_errors import LlmError
 from friendbot.autotune import (
     DEFAULT_STYLE,
@@ -100,7 +100,10 @@ SUPER_SUBCOMMANDS: dict[str, str] = {
     "status": "status",
 }
 DEFAULT_PRESET = "heart"
-SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+SENTENCE_SPLIT = re.compile(
+    r"(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bSt\.)(?<!\bvs\.)(?<!\bMrs\.)"
+    r"(?<!\bProf\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<=[.!?])\s+"
+)
 CLAUSE_SPLIT = re.compile(r"(?<=[;:,])\s+")
 THINK_TAG = re.compile(r"<think>.*?</think>", re.DOTALL)
 
@@ -1261,7 +1264,10 @@ class TTS(commands.Cog):
             )
         except (GeminiQuotaError, GeminiLiveError) as exc:
             if isinstance(exc, GeminiLiveError) and not (
-                isinstance(exc, GeminiQuotaError) or item.choir or item.super_sing
+                isinstance(exc, GeminiQuotaError)
+                or item.choir
+                or item.super_sing
+                or source.total_bytes == 0
             ):
                 raise
             log.warning(
@@ -1276,8 +1282,10 @@ class TTS(commands.Cog):
                     await producer
             state.active_stream = None
             fb_text = item.text
+            fb_voice = item.voice
             if item.translate_to:
                 fb_text = await self._translate_local(item.translate_to, item.text)
+                fb_voice = kokoro.voice_for_language(item.translate_to, item.voice)
             sing_style = (
                 STYLES_BY_KEY["opera"]
                 if item.choir
@@ -1285,7 +1293,7 @@ class TTS(commands.Cog):
             )
             fallback = Utterance(
                 fb_text,
-                item.voice,
+                fb_voice,
                 item.ctx,
                 item.enqueued_at,
                 sing_style=sing_style,
@@ -1340,7 +1348,11 @@ class TTS(commands.Cog):
                 can_encrypt,
             )
             return
-        clauses = split_clauses(item.text)
+        clauses = (
+            (item.text.strip(),)
+            if item.text.strip() and voice_filters.is_temporal_filter(item.filter_name)
+            else split_clauses(item.text)
+        )
         if not clauses:
             return
         state.skip_requested = False
@@ -1818,6 +1830,7 @@ class TTS(commands.Cog):
             )
             return
         local_translated: str | None = None
+        local_voice = kokoro.voice_for_language(lang, voice)
         if not use_super:
             async with ctx.typing():
                 local_translated = await self._translate_local(lang, spoken)
@@ -1828,7 +1841,7 @@ class TTS(commands.Cog):
                 [
                     Utterance(
                         spoken if use_super else (local_translated or spoken),
-                        voice,
+                        voice if use_super else local_voice,
                         ctx,
                         time.perf_counter(),
                         use_super=use_super,
@@ -1847,7 +1860,9 @@ class TTS(commands.Cog):
             async def local_note() -> Clip:
                 text_out = local_translated or await self._translate_local(lang, spoken)
                 if kokoro_ogg is not None:
-                    return await kokoro_ogg(text_out, voice, filter_name=active_filter)
+                    return await kokoro_ogg(
+                        text_out, local_voice, filter_name=active_filter
+                    )
                 msg = "Local voice-note encoder is unavailable"
                 raise RuntimeError(msg)
 

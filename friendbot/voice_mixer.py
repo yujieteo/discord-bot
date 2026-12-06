@@ -1,22 +1,35 @@
+from __future__ import annotations
+
 import asyncio
 import contextlib
+import math
+import sys
 import threading
+import time
+from array import array
+from collections import deque
 from collections.abc import Callable
 from typing import override
 
-import audioop
 import discord
 
 from friendbot import kokoro_audio
 
 FRAME_BYTES = kokoro_audio.VOICE_FRAME_BYTES
+SAMPLES_PER_CHANNEL = FRAME_BYTES // 4  # 960 stereo sample pairs (20 ms @ 48 kHz)
 SILENCE_FRAME = b"\x00" * FRAME_BYTES
 DEFAULT_MUSIC_VOLUME = 0.75
 DUCK_MUSIC_VOLUME = 0.18
-DUCK_ATTACK_STEP = 0.25  # smooth ~60 ms duck down per 20 ms frame
-DUCK_RELEASE_STEP = 0.05  # smooth ~240 ms swell back up per 20 ms frame
+DUCK_ATTACK_STEP = (
+    0.25  # smooth ~60 ms duck down (per-sample interpolated across frame)
+)
+DUCK_RELEASE_STEP = 0.05  # smooth ~240 ms swell back up (per-sample interpolated)
 DUCK_HOLD_FRAMES = 15  # 300 ms hold so music never pumps between TTS clauses
 HUB_IDLE_GRACE_FRAMES = 250  # 5 s seamless handoff across rounds and songs
+SPEECH_MIX_GAIN = 0.92
+MASTER_CEILING = kokoro_audio.LIMITER_CEILING  # -1.41 dBFS -> <= -1.0 dBTP
+FADE_TAIL_SAMPLES = 288  # 6 ms raised-cosine de-click tail on mid-speech skip/cut
+NONBLOCKING_BUFFER_FRAMES = 25  # 500 ms producer ring buffer for blocking sources
 
 
 def _pad_frame(chunk: bytes) -> bytes:
@@ -27,8 +40,206 @@ def _pad_frame(chunk: bytes) -> bytes:
     return chunk + b"\x00" * (FRAME_BYTES - len(chunk))
 
 
+def _bytes_to_pcm16(chunk: bytes) -> array[int]:
+    samps = array("h")
+    samps.frombytes(_pad_frame(chunk))
+    if sys.byteorder != "little":
+        samps.byteswap()
+    return samps
+
+
+def _pcm16_to_bytes(samps: array[int]) -> bytes:
+    if sys.byteorder != "little":
+        out = array("h", samps)
+        out.byteswap()
+        return out.tobytes()
+    return samps.tobytes()
+
+
+class _MasterStereoLimiter:
+    """Zero-allocation per-frame stereo peak/envelope limiter for the VoiceMixer bus."""
+
+    def __init__(self, ceiling: float = MASTER_CEILING) -> None:
+        self.ceiling = ceiling
+        self._gain = 1.0
+        self._attack = math.exp(-1.0 / (48000 * 0.0005))  # 0.5 ms fast attack
+        self._release = math.exp(-1.0 / (48000 * 0.045))  # 45 ms transparent release
+        self.engaged_frames = 0
+
+    def process_stereo_floats(self, buf: list[float]) -> array[int]:
+        ceiling = self.ceiling
+        g = self._gain
+        att = self._attack
+        rel = self._release
+        out = array("h", (0,)) * len(buf)
+        engaged = False
+        # Stereo-linked peak detection (keeps L/R image centered)
+        for i in range(0, len(buf), 2):
+            l_val = buf[i]
+            r_val = buf[i + 1]
+            peak = abs(l_val)
+            ar = abs(r_val)
+            if ar > peak:
+                peak = ar
+            desired = ceiling / peak if peak > ceiling else 1.0
+            if desired < g:
+                engaged = True
+                g = att * g + (1.0 - att) * desired
+            else:
+                g = rel * g + (1.0 - rel) * desired
+            sl = l_val * g
+            sr = r_val * g
+            if sl > ceiling:
+                sl = ceiling
+            elif sl < -ceiling:
+                sl = -ceiling
+            if sr > ceiling:
+                sr = ceiling
+            elif sr < -ceiling:
+                sr = -ceiling
+            out[i] = round(sl)
+            out[i + 1] = round(sr)
+        self._gain = g
+        if engaged:
+            self.engaged_frames += 1
+        return out
+
+
+class NonBlockingAudioSource(discord.AudioSource):
+    """Decouples a blocking AudioSource into a non-blocking ring buffer.
+
+    A background daemon thread reads 20 ms PCM frames from ``inner`` into a bounded
+    deque so ``VoiceMixer.read()`` never stalls the 20 ms AudioPlayer thread.
+    """
+
+    def __init__(
+        self,
+        inner: discord.AudioSource,
+        *,
+        max_frames: int = NONBLOCKING_BUFFER_FRAMES,
+    ) -> None:
+        self.inner = inner
+        self._cond = threading.Condition()
+        self._buf: deque[bytes] = deque()
+        self._max_frames = max(2, max_frames)
+        self._eof = False
+        self._closed = False
+        self.underruns = 0
+        self._thread = threading.Thread(
+            target=self._pump, name="voice-mixer-reader", daemon=True
+        )
+        self._thread.start()
+
+    def _pump(self) -> None:
+        try:
+            while True:
+                with self._cond:
+                    while len(self._buf) >= self._max_frames and not self._closed:
+                        self._cond.wait(timeout=0.05)
+                    if self._closed:
+                        return
+                try:
+                    frame = self.inner.read()
+                except Exception:
+                    frame = b""
+                if not frame:
+                    with self._cond:
+                        self._eof = True
+                        self._cond.notify_all()
+                    return
+                with self._cond:
+                    if self._closed:
+                        return
+                    self._buf.append(_pad_frame(frame))
+                    self._cond.notify_all()
+        finally:
+            with contextlib.suppress(Exception):
+                self.inner.cleanup()
+
+    def read_nowait(self) -> tuple[bytes, bool]:
+        """Return ``(frame, is_eof)`` immediately without blocking."""
+        with self._cond:
+            if self._buf:
+                frame = self._buf.popleft()
+                self._cond.notify()
+                return frame, False
+            if self._eof or self._closed:
+                return b"", True
+            self.underruns += 1
+            return b"", False
+
+    @override
+    def read(self) -> bytes:
+        with self._cond:
+            while not self._buf and not self._eof and not self._closed:
+                self._cond.wait(timeout=0.1)
+            if self._buf:
+                frame = self._buf.popleft()
+                self._cond.notify()
+                return frame
+            return b""
+
+    @override
+    def is_opus(self) -> bool:
+        return False
+
+    @override
+    def cleanup(self) -> None:
+        with self._cond:
+            self._closed = True
+            self._eof = True
+            self._buf.clear()
+            self._cond.notify_all()
+        with contextlib.suppress(Exception):
+            self.inner.cleanup()
+
+
+def _cleanup_async(
+    source: discord.AudioSource | None,
+    on_done: Callable[[], object] | None,
+    *,
+    async_cleanup: bool,
+) -> None:
+    if source is not None:
+        if async_cleanup:
+            threading.Thread(
+                target=_safe_cleanup,
+                args=(source,),
+                name="voice-mixer-cleanup",
+                daemon=True,
+            ).start()
+        else:
+            _safe_cleanup(source)
+    if on_done is not None:
+        with contextlib.suppress(Exception):
+            on_done()
+
+
+def _safe_cleanup(source: discord.AudioSource) -> None:
+    with contextlib.suppress(Exception):
+        source.cleanup()
+
+
+def _is_blocking_source(source: discord.AudioSource) -> bool:
+    return isinstance(source, (NonBlockingAudioSource, discord.FFmpegAudio))
+
+
+def _pull_frame(source: discord.AudioSource) -> tuple[bytes, bool]:
+    """Read one frame cleanly using ``read_nowait()`` when available."""
+    nowait = getattr(source, "read_nowait", None)
+    if callable(nowait):
+        result = nowait()
+        if isinstance(result, tuple) and len(result) == 2:
+            return result[0], bool(result[1])
+    try:
+        frame = source.read()
+    except Exception:
+        return b"", True
+    return (frame, False) if frame else (b"", True)
+
+
 class VoiceMixer(discord.AudioSource):
-    """Dual-channel PCM48 stereo mixer that ducks music smoothly under TTS/SFX."""
+    """Non-blocking dual-channel float32 PCM48 stereo mixer with smooth ducking."""
 
     def __init__(self, *, idle_grace_frames: int = 0) -> None:
         self._lock = threading.Lock()
@@ -45,6 +256,21 @@ class VoiceMixer(discord.AudioSource):
         self._idle_grace_frames = max(0, idle_grace_frames)
         self._idle_remaining = 0
 
+        # Smooth de-click fade-out state when active speech is cut (skip or stall)
+        self._last_speech_l: float = 0.0
+        self._last_speech_r: float = 0.0
+        self._speech_fade_tail: tuple[float, float] | None = None
+        self._speech_fade_in_needed = False
+
+        # Master bus stereo true-peak limiter
+        self._limiter = _MasterStereoLimiter(ceiling=MASTER_CEILING)
+
+        # Real-time telemetry
+        self.read_count = 0
+        self.speech_underruns = 0
+        self.music_underruns = 0
+        self.max_read_ms = 0.0
+
     def set_speech(
         self,
         source: discord.AudioSource,
@@ -54,16 +280,18 @@ class VoiceMixer(discord.AudioSource):
         old_done: Callable[[], object] | None = None
         with self._lock:
             old, old_done = self._speech, self._speech_done
+            if old is not None and (
+                abs(self._last_speech_l) > 64.0 or abs(self._last_speech_r) > 64.0
+            ):
+                self._speech_fade_tail = (self._last_speech_l, self._last_speech_r)
             self._speech = source
             self._speech_done = on_done
+            self._speech_fade_in_needed = True
             self._closed = False
             self._idle_remaining = self._idle_grace_frames
-        if old is not None:
-            with contextlib.suppress(Exception):
-                old.cleanup()
-        if old_done is not None:
-            with contextlib.suppress(Exception):
-                old_done()
+        _cleanup_async(
+            old, old_done, async_cleanup=old is not None and _is_blocking_source(old)
+        )
 
     def stop_speech(self) -> bool:
         old: discord.AudioSource | None = None
@@ -72,14 +300,15 @@ class VoiceMixer(discord.AudioSource):
             if self._speech is None:
                 return False
             old, old_done = self._speech, self._speech_done
+            if abs(self._last_speech_l) > 64.0 or abs(self._last_speech_r) > 64.0:
+                self._speech_fade_tail = (self._last_speech_l, self._last_speech_r)
+            self._last_speech_l = 0.0
+            self._last_speech_r = 0.0
             self._speech = None
             self._speech_done = None
-        if old is not None:
-            with contextlib.suppress(Exception):
-                old.cleanup()
-        if old_done is not None:
-            with contextlib.suppress(Exception):
-                old_done()
+        _cleanup_async(
+            old, old_done, async_cleanup=old is not None and _is_blocking_source(old)
+        )
         return True
 
     def set_music(
@@ -97,12 +326,9 @@ class VoiceMixer(discord.AudioSource):
             self._music_frames = 0
             self._closed = False
             self._idle_remaining = self._idle_grace_frames
-        if old is not None:
-            with contextlib.suppress(Exception):
-                old.cleanup()
-        if old_done is not None:
-            with contextlib.suppress(Exception):
-                old_done()
+        _cleanup_async(
+            old, old_done, async_cleanup=old is not None and _is_blocking_source(old)
+        )
 
     def stop_speech_if(self, expected: discord.AudioSource) -> bool:
         old: discord.AudioSource | None = None
@@ -111,14 +337,15 @@ class VoiceMixer(discord.AudioSource):
             if self._speech is not expected:
                 return False
             old, old_done = self._speech, self._speech_done
+            if abs(self._last_speech_l) > 64.0 or abs(self._last_speech_r) > 64.0:
+                self._speech_fade_tail = (self._last_speech_l, self._last_speech_r)
+            self._last_speech_l = 0.0
+            self._last_speech_r = 0.0
             self._speech = None
             self._speech_done = None
-        if old is not None:
-            with contextlib.suppress(Exception):
-                old.cleanup()
-        if old_done is not None:
-            with contextlib.suppress(Exception):
-                old_done()
+        _cleanup_async(
+            old, old_done, async_cleanup=old is not None and _is_blocking_source(old)
+        )
         return True
 
     def stop_music(self) -> bool:
@@ -131,12 +358,9 @@ class VoiceMixer(discord.AudioSource):
             self._music = None
             self._music_done = None
             self._music_paused = False
-        if old is not None:
-            with contextlib.suppress(Exception):
-                old.cleanup()
-        if old_done is not None:
-            with contextlib.suppress(Exception):
-                old_done()
+        _cleanup_async(
+            old, old_done, async_cleanup=old is not None and _is_blocking_source(old)
+        )
         return True
 
     def stop_music_if(self, expected: discord.AudioSource) -> bool:
@@ -149,12 +373,9 @@ class VoiceMixer(discord.AudioSource):
             self._music = None
             self._music_done = None
             self._music_paused = False
-        if old is not None:
-            with contextlib.suppress(Exception):
-                old.cleanup()
-        if old_done is not None:
-            with contextlib.suppress(Exception):
-                old_done()
+        _cleanup_async(
+            old, old_done, async_cleanup=old is not None and _is_blocking_source(old)
+        )
         return True
 
     def toggle_music_pause(self) -> bool | None:
@@ -195,88 +416,191 @@ class VoiceMixer(discord.AudioSource):
     def music_elapsed_seconds(self) -> float:
         return self.music_frames * 0.02
 
+    @property
+    def limiter_engaged_frames(self) -> int:
+        return self._limiter.engaged_frames
+
     def close(self) -> None:
         with self._lock:
             self._closed = True
+            self._speech_fade_tail = None
         self.stop_speech()
         self.stop_music()
 
+    def _mix_frame(
+        self,
+        speech_frame: bytes,
+        music_frame: bytes,
+        start_gain: float,
+        end_gain: float,
+        fade_tail: tuple[float, float] | None,
+    ) -> bytes:
+        # Fast passthrough when clean, unclipped speech plays with no fade tail
+        if speech_frame and not music_frame and fade_tail is None:
+            padded = _pad_frame(speech_frame)
+            samps = _bytes_to_pcm16(padded)
+            self._last_speech_l = float(samps[-2])
+            self._last_speech_r = float(samps[-1])
+            peak = max(abs(min(samps)), abs(max(samps)))
+            if peak <= MASTER_CEILING:
+                return padded
+            floats = [float(v) for v in samps]
+            return _pcm16_to_bytes(self._limiter.process_stereo_floats(floats))
+
+        sp_samps = _bytes_to_pcm16(speech_frame) if speech_frame else None
+        mu_samps = _bytes_to_pcm16(music_frame) if music_frame else None
+
+        if sp_samps is not None:
+            self._last_speech_l = float(sp_samps[-2])
+            self._last_speech_r = float(sp_samps[-1])
+        else:
+            self._last_speech_l = 0.0
+            self._last_speech_r = 0.0
+
+        n_pairs = SAMPLES_PER_CHANNEL
+        mixed = [0.0] * (n_pairs * 2)
+        gain_delta = end_gain - start_gain
+        inv_n = 1.0 / n_pairs
+        sp_gain = (
+            SPEECH_MIX_GAIN if (sp_samps is not None and mu_samps is not None) else 1.0
+        )
+
+        if mu_samps is not None and sp_samps is not None:
+            fade_in_n = 96 if self._speech_fade_in_needed else 0  # 2 ms onset ramp
+            self._speech_fade_in_needed = False
+            for s in range(n_pairs):
+                # Smooth raised-cosine per-sample gain transition (zero staircase click)
+                frac = 0.5 * (1.0 - math.cos(math.pi * s * inv_n))
+                mg = start_gain + gain_delta * frac
+                sg = (
+                    sp_gain * 0.5 * (1.0 - math.cos(math.pi * s / fade_in_n))
+                    if s < fade_in_n
+                    else sp_gain
+                )
+                idx = s * 2
+                mixed[idx] = mu_samps[idx] * mg + sp_samps[idx] * sg
+                mixed[idx + 1] = mu_samps[idx + 1] * mg + sp_samps[idx + 1] * sg
+        elif mu_samps is not None:
+            for s in range(n_pairs):
+                frac = 0.5 * (1.0 - math.cos(math.pi * s * inv_n))
+                mg = start_gain + gain_delta * frac
+                idx = s * 2
+                mixed[idx] = mu_samps[idx] * mg
+                mixed[idx + 1] = mu_samps[idx + 1] * mg
+        elif sp_samps is not None:
+            for i in range(n_pairs * 2):
+                mixed[i] = float(sp_samps[i])
+
+        # Add smooth 6 ms raised-cosine decay from any interrupted speech sample
+        if fade_tail is not None:
+            tl, tr = fade_tail
+            tail_n = min(FADE_TAIL_SAMPLES, n_pairs)
+            inv_tail = 1.0 / tail_n
+            for s in range(tail_n):
+                decay = 0.5 * (1.0 + math.cos(math.pi * (s + 1) * inv_tail))
+                idx = s * 2
+                mixed[idx] += tl * decay
+                mixed[idx + 1] += tr * decay
+
+        return _pcm16_to_bytes(self._limiter.process_stereo_floats(mixed))
+
     @override
     def read(self) -> bytes:
-        with self._lock:
-            if self._closed:
+        t0 = time.perf_counter()
+        try:
+            with self._lock:
+                if self._closed:
+                    return b""
+                speech = self._speech
+                music = self._music
+                paused = self._music_paused
+                vol = self._music_volume
+                fade_tail = self._speech_fade_tail
+                self._speech_fade_tail = None
+            if speech is None and music is None and fade_tail is None:
+                with self._lock:
+                    if (
+                        not self._closed
+                        and self._speech is None
+                        and self._music is None
+                        and self._idle_remaining > 0
+                    ):
+                        self._idle_remaining -= 1
+                        return SILENCE_FRAME
                 return b""
-            speech = self._speech
-            music = self._music
-            paused = self._music_paused
-            vol = self._music_volume
-        if speech is None and music is None:
+
+            speech_frame = b""
+            speech_stalled = False
+            if speech is not None:
+                speech_frame, speech_eof = _pull_frame(speech)
+                if speech_eof:
+                    self._finish_speech(speech)
+                elif not speech_frame:
+                    speech_stalled = True
+                    self.speech_underruns += 1
+                    if fade_tail is None and (
+                        abs(self._last_speech_l) > 64.0
+                        or abs(self._last_speech_r) > 64.0
+                    ):
+                        fade_tail = (self._last_speech_l, self._last_speech_r)
+                        self._last_speech_l = 0.0
+                        self._last_speech_r = 0.0
+                        self._speech_fade_in_needed = True
+
+            music_frame = b""
+            if music is not None and not paused:
+                music_frame, music_eof = _pull_frame(music)
+                if music_eof:
+                    self._finish_music(music)
+                elif not music_frame:
+                    self.music_underruns += 1
+
+            if music_frame:
+                with self._lock:
+                    self._music_frames += 1
+            if speech_frame or music_frame:
+                with self._lock:
+                    self._idle_remaining = self._idle_grace_frames
+
+            start_gain = self._current_music_gain
+            if speech_frame or speech_stalled:
+                self._duck_hold_frames = DUCK_HOLD_FRAMES
+                self._current_music_gain = max(
+                    DUCK_MUSIC_VOLUME,
+                    self._current_music_gain - DUCK_ATTACK_STEP,
+                )
+            elif self._duck_hold_frames > 0:
+                self._duck_hold_frames -= 1
+                self._current_music_gain = max(
+                    DUCK_MUSIC_VOLUME,
+                    self._current_music_gain - DUCK_ATTACK_STEP,
+                )
+            else:
+                self._current_music_gain = min(
+                    vol,
+                    self._current_music_gain + DUCK_RELEASE_STEP,
+                )
+            end_gain = self._current_music_gain
+
+            if speech_frame or music_frame or fade_tail is not None:
+                return self._mix_frame(
+                    speech_frame, music_frame, start_gain, end_gain, fade_tail
+                )
+
             with self._lock:
-                if (
-                    not self._closed
-                    and self._speech is None
-                    and self._music is None
-                    and self._idle_remaining > 0
-                ):
+                still_alive = not self._closed and (
+                    self._speech is not None
+                    or self._music is not None
+                    or self._idle_remaining > 0
+                )
+                if still_alive and self._speech is None and self._music is None:
                     self._idle_remaining -= 1
-                    return SILENCE_FRAME
-            return b""
-        speech_frame = b""
-        if speech is not None:
-            try:
-                speech_frame = speech.read()
-            except Exception:
-                speech_frame = b""
-            if not speech_frame:
-                self._finish_speech(speech)
-        music_frame = b""
-        if music is not None and not paused:
-            try:
-                music_frame = music.read()
-            except Exception:
-                music_frame = b""
-            if not music_frame:
-                self._finish_music(music)
-        if music_frame:
-            with self._lock:
-                self._music_frames += 1
-        if speech_frame or music_frame:
-            with self._lock:
-                self._idle_remaining = self._idle_grace_frames
-        if speech_frame:
-            self._duck_hold_frames = DUCK_HOLD_FRAMES
-            self._current_music_gain = max(
-                DUCK_MUSIC_VOLUME,
-                self._current_music_gain - DUCK_ATTACK_STEP,
-            )
-        elif self._duck_hold_frames > 0:
-            self._duck_hold_frames -= 1
-            self._current_music_gain = max(
-                DUCK_MUSIC_VOLUME,
-                self._current_music_gain - DUCK_ATTACK_STEP,
-            )
-        else:
-            self._current_music_gain = min(
-                vol,
-                self._current_music_gain + DUCK_RELEASE_STEP,
-            )
-        if speech_frame and music_frame:
-            ducked = audioop.mul(_pad_frame(music_frame), 2, self._current_music_gain)
-            voice = audioop.mul(_pad_frame(speech_frame), 2, 0.92)
-            return audioop.add(ducked, voice, 2)
-        if speech_frame:
-            return _pad_frame(speech_frame)
-        if music_frame:
-            return audioop.mul(_pad_frame(music_frame), 2, self._current_music_gain)
-        with self._lock:
-            still_alive = not self._closed and (
-                self._speech is not None
-                or self._music is not None
-                or self._idle_remaining > 0
-            )
-            if still_alive and self._speech is None and self._music is None:
-                self._idle_remaining -= 1
-        return SILENCE_FRAME if still_alive else b""
+            return SILENCE_FRAME if still_alive else b""
+        finally:
+            self.read_count += 1
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            if dt_ms > self.max_read_ms:
+                self.max_read_ms = dt_ms
 
     def _finish_speech(self, expected: discord.AudioSource) -> None:
         done: Callable[[], object] | None = None
@@ -286,11 +610,7 @@ class VoiceMixer(discord.AudioSource):
             self._speech = None
             done = self._speech_done
             self._speech_done = None
-        with contextlib.suppress(Exception):
-            expected.cleanup()
-        if done is not None:
-            with contextlib.suppress(Exception):
-                done()
+        _cleanup_async(expected, done, async_cleanup=_is_blocking_source(expected))
 
     def _finish_music(self, expected: discord.AudioSource) -> None:
         done: Callable[[], object] | None = None
@@ -301,11 +621,7 @@ class VoiceMixer(discord.AudioSource):
             done = self._music_done
             self._music_done = None
             self._music_paused = False
-        with contextlib.suppress(Exception):
-            expected.cleanup()
-        if done is not None:
-            with contextlib.suppress(Exception):
-                done()
+        _cleanup_async(expected, done, async_cleanup=_is_blocking_source(expected))
 
     @override
     def is_opus(self) -> bool:
@@ -314,6 +630,15 @@ class VoiceMixer(discord.AudioSource):
     @override
     def cleanup(self) -> None:
         return None
+
+
+def _sync_opus_signal_type(vc: discord.VoiceClient, *, music_active: bool) -> None:
+    """Dynamically switch Opus encoder signal_type between music and voice."""
+    encoder = getattr(vc, "encoder", None)
+    setter = getattr(encoder, "set_signal_type", None)
+    if callable(setter):
+        with contextlib.suppress(Exception):
+            setter("music" if music_active else "voice")
 
 
 class GuildAudioHub:
@@ -339,7 +664,10 @@ class GuildAudioHub:
 
     def ensure_playing(self, guild_id: int, vc: discord.VoiceClient) -> VoiceMixer:
         mixer = self.mixer_for(guild_id)
-        if not vc.is_connected() or vc.is_playing() or vc.is_paused():
+        if not vc.is_connected():
+            return mixer
+        if vc.is_playing() or vc.is_paused():
+            _sync_opus_signal_type(vc, music_active=mixer.has_music)
             return mixer
         # If the previous AudioPlayer thread is still inside send_silence()/cleanup,
         # let its on_after callback restart playback once teardown completes instead
@@ -393,6 +721,8 @@ class GuildAudioHub:
                 await done.wait()
             finally:
                 mixer.stop_speech_if(source)
+                if vc.is_connected():
+                    _sync_opus_signal_type(vc, music_active=mixer.has_music)
 
     def play_music(
         self,
@@ -406,8 +736,15 @@ class GuildAudioHub:
                 on_done()
             return
         mixer = self.mixer_for(guild_id)
-        mixer.set_music(source, on_done=on_done)
+        # Wrap blocking FFmpeg sources so pipe stalls never freeze VoiceMixer.read()
+        wrapped: discord.AudioSource = (
+            NonBlockingAudioSource(source)
+            if isinstance(source, discord.FFmpegAudio)
+            else source
+        )
+        mixer.set_music(wrapped, on_done=on_done)
         self.ensure_playing(guild_id, vc)
+        _sync_opus_signal_type(vc, music_active=True)
 
     def shutdown_guild(self, guild_id: int) -> None:
         mixer = self._mixers.pop(guild_id, None)

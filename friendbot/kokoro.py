@@ -36,6 +36,67 @@ DEFAULT_VOICE = "am_onyx"
 DEFAULT_PITCH = "-2"
 DEFAULT_SPEED = "0.8"
 
+VOICE_LANG_BY_PREFIX: dict[str, str] = {
+    "a": "en-us",
+    "b": "en-gb",
+    "e": "es",
+    "f": "fr-fr",
+    "h": "hi",
+    "i": "it",
+    "j": "ja",
+    "p": "pt-br",
+    "z": "cmn",
+}
+LANGUAGE_TO_KOKORO_VOICE: dict[str, tuple[str, str]] = {
+    "english": ("af_heart", "en-us"),
+    "en": ("af_heart", "en-us"),
+    "en-us": ("af_heart", "en-us"),
+    "british": ("bf_emma", "en-gb"),
+    "uk": ("bf_emma", "en-gb"),
+    "en-gb": ("bf_emma", "en-gb"),
+    "spanish": ("ef_dora", "es"),
+    "espanol": ("ef_dora", "es"),
+    "es": ("ef_dora", "es"),
+    "french": ("ff_siwis", "fr-fr"),
+    "francais": ("ff_siwis", "fr-fr"),
+    "fr": ("ff_siwis", "fr-fr"),
+    "fr-fr": ("ff_siwis", "fr-fr"),
+    "hindi": ("hf_alpha", "hi"),
+    "hi": ("hf_alpha", "hi"),
+    "italian": ("if_sara", "it"),
+    "italiano": ("if_sara", "it"),
+    "it": ("if_sara", "it"),
+    "japanese": ("jf_alpha", "ja"),
+    "jp": ("jf_alpha", "ja"),
+    "ja": ("jf_alpha", "ja"),
+    "portuguese": ("pf_dora", "pt-br"),
+    "pt": ("pf_dora", "pt-br"),
+    "pt-br": ("pf_dora", "pt-br"),
+    "chinese": ("zf_xiaobei", "cmn"),
+    "mandarin": ("zf_xiaobei", "cmn"),
+    "zh": ("zf_xiaobei", "cmn"),
+    "cmn": ("zf_xiaobei", "cmn"),
+}
+
+
+def lang_for_voice(voice_name: str) -> str:
+    if len(voice_name) >= 2 and voice_name[0].lower() in VOICE_LANG_BY_PREFIX:
+        return VOICE_LANG_BY_PREFIX[voice_name[0].lower()]
+    return "en-us"
+
+
+def voice_for_language(language: str, fallback: Voice) -> Voice:
+    """Select a native Kokoro voice matching target language when available."""
+    key = language.strip().casefold().replace("_", "-")
+    found = LANGUAGE_TO_KOKORO_VOICE.get(key)
+    if found is None:
+        return fallback
+    voice_name, _ = found
+    # Keep user's voice if it already matches the target language family
+    if lang_for_voice(fallback.name) == lang_for_voice(voice_name):
+        return fallback
+    return Voice(voice_name, 0, fallback.speed)
+
 
 async def process_audio(wav: bytes, options: Sequence[str], executable: str) -> bytes:
     process = await asyncio.create_subprocess_exec(
@@ -65,11 +126,33 @@ async def process_audio(wav: bytes, options: Sequence[str], executable: str) -> 
             await process.communicate()
 
 
-async def encode(wav: bytes, executable: str = "ffmpeg") -> Clip:
-    duration, levels = await asyncio.to_thread(waveform, wav)
+async def encode(
+    wav: bytes,
+    executable: str = "ffmpeg",
+    *,
+    application: str = "voip",
+    bitrate: str = "48k",
+) -> Clip:
+    leveled = await asyncio.to_thread(kokoro_audio.level_wav_for_voice_note, wav)
+    duration, levels = await asyncio.to_thread(waveform, leveled)
     data = await process_audio(
-        wav,
-        ["-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "32k", "-f", "ogg"],
+        leveled,
+        [
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-c:a",
+            "libopus",
+            "-vbr",
+            "on",
+            "-application",
+            application,
+            "-b:a",
+            bitrate,
+            "-f",
+            "ogg",
+        ],
         executable,
     )
     if not data.startswith(b"OggS"):
@@ -189,11 +272,19 @@ class Kokoro:
         return clip
 
     async def synthesize_pcm(
-        self, text: str, voice: Voice, *, filter_name: str = ""
+        self,
+        text: str,
+        voice: Voice,
+        *,
+        filter_name: str = "",
+        lang: str | None = None,
+        fixed_gain: float | None = None,
     ) -> bytes:
         await self.start()
         started = time.perf_counter()
-        data = await self.request_wav(text, voice.name, voice.speed)
+        data = await self.request_wav(
+            text, voice.name, voice.speed, lang=lang or lang_for_voice(voice.name)
+        )
         synth_ms = (time.perf_counter() - started) * 1000
         wav = base64.b64decode(data["wav_base64"], validate=True)
         if voice.pitch:
@@ -201,10 +292,13 @@ class Kokoro:
         if filter_name:
             wav = await voice_filters.apply_filter_wav(wav, filter_name, self.encoder)
         pcm_start = time.perf_counter()
-        out = await asyncio.to_thread(kokoro_audio.to_voice_pcm, wav)
+        out = await asyncio.to_thread(
+            kokoro_audio.to_voice_pcm, wav, fixed_gain=fixed_gain
+        )
         log.info(
-            "TTS pcm voice=%s filter=%s synth_ms=%.1f pcm_ms=%.1f bytes=%d",
+            "TTS pcm voice=%s lang=%s filter=%s synth_ms=%.1f pcm_ms=%.1f bytes=%d",
             voice.name,
+            lang or lang_for_voice(voice.name),
             filter_name or "-",
             synth_ms,
             (time.perf_counter() - pcm_start) * 1000,
@@ -228,7 +322,10 @@ class Kokoro:
         synth_ms = (time.perf_counter() - started) * 1000
         wav = base64.b64decode(data["wav_base64"], validate=True)
         dsp_start = time.perf_counter()
-        tuned = await asyncio.to_thread(autotune.autotune_wav, wav, style, notes)
+        weights = autotune.estimate_note_weights(text, len(notes)) if notes else None
+        tuned = await asyncio.to_thread(
+            autotune.autotune_wav, wav, style, notes, note_weights=weights
+        )
         if filter_name:
             tuned = await voice_filters.apply_filter_wav(
                 tuned, filter_name, self.encoder
@@ -270,12 +367,15 @@ class Kokoro:
         sing_speed = max(0.5, min(2.0, voice.speed * 0.88))
         data = await self.request_wav(text, voice.name, sing_speed)
         wav = base64.b64decode(data["wav_base64"], validate=True)
-        tuned = await asyncio.to_thread(autotune.autotune_wav, wav, style, notes)
+        weights = autotune.estimate_note_weights(text, len(notes)) if notes else None
+        tuned = await asyncio.to_thread(
+            autotune.autotune_wav, wav, style, notes, note_weights=weights
+        )
         if filter_name:
             tuned = await voice_filters.apply_filter_wav(
                 tuned, filter_name, self.encoder
             )
-        return await encode(tuned, self.encoder)
+        return await encode(tuned, self.encoder, application="audio", bitrate="64k")
 
     async def synthesize_multi_ogg(
         self,
@@ -320,7 +420,12 @@ class Kokoro:
         return wav
 
     async def request_wav(
-        self, text: str, voice: str, speed: float = 1
+        self,
+        text: str,
+        voice: str,
+        speed: float = 1,
+        *,
+        lang: str | None = None,
     ) -> dict[str, Any]:
         if not text.strip() or len(text) > MAX_TEXT:
             msg = f"Speech text must contain 1 to {MAX_TEXT} characters"
@@ -337,11 +442,12 @@ class Kokoro:
         )
         self.pending[key] = future
         try:
-            request = {
+            request: dict[str, Any] = {
                 "id": key,
                 "text": text,
                 "voice": voice,
                 "speed": speed,
+                "lang": lang or lang_for_voice(voice),
             }
             process.stdin.write((json.dumps(request) + "\n").encode())
             await process.stdin.drain()

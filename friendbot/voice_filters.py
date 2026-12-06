@@ -126,51 +126,83 @@ def parse_voice_flags(raw: str) -> ParsedVoiceFlags:
     )
 
 
+FILTER_LIMITER = "alimiter=limit=0.85:attack=5:release=50:level=false:latency=true"
+TEMPORAL_FILTER_TAILS: dict[str, float] = {
+    "reverb": 0.45,
+    "cavern": 0.75,
+    "choir": 0.45,
+    "underwater": 0.20,
+    "darth": 0.12,
+}
+
+
+def is_temporal_filter(filter_name: str) -> bool:
+    """Return True for echo/reverb filters whose tails should not split mid-sentence."""
+    return resolve_filter_name(filter_name) in TEMPORAL_FILTER_TAILS
+
+
 def build_filter_chain(filter_name: str, sample_rate: int = 24000) -> str:
     key = resolve_filter_name(filter_name)
+    tail = TEMPORAL_FILTER_TAILS.get(key, 0.0)
+    pad = f"apad=pad_dur={tail:.2f}," if tail > 0.0 else ""
     if key == "megaphone":
         return (
             "highpass=f=600,lowpass=f=2800,"
             "acrusher=bits=8:mode=log:aa=1,"
-            "acompressor=threshold=-20dB:ratio=6:attack=5:release=60,volume=1.35"
+            "acompressor=threshold=-20dB:ratio=6:attack=5:release=60,"
+            f"volume=1.35,{FILTER_LIMITER}"
         )
     if key == "walkie":
         return (
             "highpass=f=500,lowpass=f=2300,"
             "acrusher=bits=6:mode=log:aa=1,"
-            "acompressor=threshold=-18dB:ratio=8,volume=1.3"
+            "acompressor=threshold=-18dB:ratio=8,"
+            f"volume=1.3,{FILTER_LIMITER}"
         )
     if key == "telephone":
         return (
             "highpass=f=320,lowpass=f=3100,"
-            "acompressor=threshold=-18dB:ratio=4,volume=1.15"
+            "acompressor=threshold=-18dB:ratio=4,"
+            f"volume=1.15,{FILTER_LIMITER}"
         )
     if key == "underwater":
-        return "lowpass=f=440,aecho=0.8:0.75:45:0.45,tremolo=f=3.5:d=0.45,volume=1.25"
+        return (
+            f"{pad}lowpass=f=440,aecho=0.8:0.75:45:0.45,"
+            f"tremolo=f=3.5:d=0.45,volume=1.25,{FILTER_LIMITER}"
+        )
     if key == "reverb":
-        return "aecho=0.8:0.88:55|95:0.45|0.3"
+        return f"{pad}aecho=0.8:0.88:55|95:0.45|0.3,{FILTER_LIMITER}"
     if key == "cavern":
-        return "aecho=0.8:0.9:110|220|330:0.55|0.4|0.25,lowpass=f=3800"
+        return (
+            f"{pad}aecho=0.8:0.9:110|220|330:0.55|0.4|0.25,"
+            f"lowpass=f=3800,{FILTER_LIMITER}"
+        )
     if key == "chipmunk":
         shifted = round(sample_rate * 1.38)
-        return f"asetrate={shifted},aresample={sample_rate},atempo=0.84"
+        return (
+            f"asetrate={shifted},aresample={sample_rate}:resampler=soxr:precision=28,"
+            f"atempo=0.84,{FILTER_LIMITER}"
+        )
     if key == "darth":
         shifted = round(sample_rate * 0.74)
         return (
-            f"asetrate={shifted},aresample={sample_rate},atempo=1.18,"
-            "aecho=0.8:0.8:28:0.25"
+            f"{pad}asetrate={shifted},aresample={sample_rate}:resampler=soxr:precision=28,"
+            f"atempo=1.18,aecho=0.8:0.8:28:0.25,{FILTER_LIMITER}"
         )
     if key == "8bit":
         return (
-            f"aresample=8000,acrusher=bits=5:mode=lin:aa=0,aresample={sample_rate},"
-            "volume=1.15"
+            f"aresample=8000:resampler=soxr,acrusher=bits=5:mode=lin:aa=0,"
+            f"aresample={sample_rate}:resampler=soxr,volume=1.15,{FILTER_LIMITER}"
         )
     if key == "whisper":
-        return "highpass=f=900,lowpass=f=4800,tremolo=f=9:d=0.35,volume=1.25"
+        return (
+            f"highpass=f=900,lowpass=f=4800,tremolo=f=9:d=0.35,"
+            f"volume=1.25,{FILTER_LIMITER}"
+        )
     if key == "choir":
         return (
-            "chorus=0.55:0.9:42|55|68:0.35|0.3|0.25:0.25|0.35|0.2:1.6|2.1|1.4,"
-            "aecho=0.8:0.88:55|95:0.32|0.2"
+            f"{pad}chorus=0.55:0.9:42|55|68:0.35|0.3|0.25:0.25|0.35|0.2:1.6|2.1|1.4,"
+            f"aecho=0.8:0.88:55|95:0.32|0.2,{FILTER_LIMITER}"
         )
     return ""
 

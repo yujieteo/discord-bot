@@ -228,7 +228,11 @@ async def trivia_waiting_music(
                 "-i",
                 str(target),
                 "-af",
-                f"afade=t=out:st={fade_start:.2f}:d=0.35",
+                (
+                    f"loudnorm=I=-20:TP=-1.5:LRA=11,"
+                    f"alimiter=limit=0.85:attack=5:release=50:level=false:latency=true,"
+                    f"afade=t=out:st={fade_start:.2f}:d=0.35"
+                ),
                 "-f",
                 "s16le",
                 "-ar",

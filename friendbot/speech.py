@@ -46,6 +46,129 @@ class Worker(Protocol):
     async def close(self) -> None: ...
 
 
+_CURRENCY_MAP: dict[str, tuple[str, str, str, str]] = {
+    "$": ("dollar", "dollars", "cent", "cents"),
+    "€": ("euro", "euros", "cent", "cents"),
+    "£": ("pound", "pounds", "penny", "pence"),
+    "¥": ("yen", "yen", "", ""),
+}
+_ORDINALS: dict[str, str] = {
+    "1st": "first",
+    "2nd": "second",
+    "3rd": "third",
+    "4th": "fourth",
+    "5th": "fifth",
+    "6th": "sixth",
+    "7th": "seventh",
+    "8th": "eighth",
+    "9th": "ninth",
+    "10th": "tenth",
+    "11th": "eleventh",
+    "12th": "twelfth",
+}
+_ABBREV_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\be\.g\.(?=\s|$)", re.IGNORECASE), "for example"),
+    (re.compile(r"\bi\.e\.(?=\s|$)", re.IGNORECASE), "that is"),
+    (re.compile(r"\betc\.(?=\s|$)", re.IGNORECASE), "et cetera"),
+    (re.compile(r"\bvs\.?(?=\s|$)", re.IGNORECASE), "versus"),
+    (re.compile(r"\bDr\.(?=\s+[A-Z])"), "Doctor"),
+    (re.compile(r"\bMr\.(?=\s+[A-Z])"), "Mister"),
+    (re.compile(r"\bMrs\.(?=\s+[A-Z])"), "Missus"),
+    (re.compile(r"\bMs\.(?=\s+[A-Z])"), "Miz"),
+    (re.compile(r"\bProf\.(?=\s+[A-Z])"), "Professor"),
+    (re.compile(r"\bSt\.(?=\s+[A-Z])"), "Saint"),
+)
+_UNIT_PATTERN = re.compile(
+    r"\b(\d+(?:\.\d+)?)\s*(ms|fps|km|kg|mb|gb|tb|khz|hz)\b", re.IGNORECASE
+)
+_UNIT_NAMES: dict[str, tuple[str, str]] = {
+    "ms": ("millisecond", "milliseconds"),
+    "fps": ("frame per second", "frames per second"),
+    "km": ("kilometer", "kilometers"),
+    "kg": ("kilogram", "kilograms"),
+    "mb": ("megabyte", "megabytes"),
+    "gb": ("gigabyte", "gigabytes"),
+    "tb": ("terabyte", "terabytes"),
+    "khz": ("kilohertz", "kilohertz"),
+    "hz": ("hertz", "hertz"),
+}
+
+
+def _replace_currency(match: re.Match[str]) -> str:
+    sym = match.group(1)
+    whole_str = match.group(2).replace(",", "")
+    frac_str = match.group(3)
+    sing, plur, sub_sing, sub_plur = _CURRENCY_MAP[sym]
+    whole = int(whole_str)
+    unit = sing if whole == 1 else plur
+    if frac_str and sub_sing:
+        cents = int(frac_str)
+        if cents > 0:
+            sub = sub_sing if cents == 1 else sub_plur
+            return f"{whole} {unit} and {cents} {sub}"
+    return f"{whole} {unit}"
+
+
+def _replace_time(match: re.Match[str]) -> str:
+    hour = int(match.group(1))
+    minute = int(match.group(2))
+    meridiem = "a m" if match.group(3).lower() == "am" else "p m"
+    if minute == 0:
+        return f"{hour} {meridiem}"
+    if minute < 10:
+        return f"{hour} oh {minute} {meridiem}"
+    return f"{hour} {minute} {meridiem}"
+
+
+def _replace_unit(match: re.Match[str]) -> str:
+    num = match.group(1)
+    unit = match.group(2).lower()
+    sing, plur = _UNIT_NAMES[unit]
+    return f"{num} {sing if num == '1' else plur}"
+
+
+def normalize_for_speech(text: str) -> str:
+    """Normalize currency, times, percentages, units, ordinals, and titles for TTS."""
+    # Currency ($42.50, €10, £5.20, ¥500)
+    text = re.sub(
+        r"([$€£¥])(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d{2}))?\b",
+        _replace_currency,
+        text,
+    )
+    # Temperatures (24°C, 72°F)
+    text = re.sub(
+        r"(-?\d+(?:\.\d+)?)\s*°\s*([CF])\b",
+        lambda m: (
+            f"{m.group(1)} degrees {'Celsius' if m.group(2) == 'C' else 'Fahrenheit'}"
+        ),
+        text,
+    )
+    # Percentages (95%, 12.5%)
+    text = re.sub(r"(\d+(?:\.\d+)?)%", r"\1 percent", text)
+    # 12-hour times (3:30pm, 9:05 AM)
+    text = re.sub(
+        r"\b(1[0-2]|0?[1-9]):([0-5]\d)\s*(am|pm)\b",
+        _replace_time,
+        text,
+        flags=re.IGNORECASE,
+    )
+    # Units (120ms, 60fps, 5km, 16GB)
+    text = _UNIT_PATTERN.sub(_replace_unit, text)
+    # Common ordinals (1st..12th)
+    text = re.sub(
+        r"\b(1st|2nd|3rd|[4-9]th|1[0-2]th)\b",
+        lambda m: _ORDINALS[m.group(1).lower()],
+        text,
+        flags=re.IGNORECASE,
+    )
+    # Common abbreviations & titles (Dr., Mr., vs., e.g., etc.)
+    for pattern, repl in _ABBREV_RULES:
+        text = pattern.sub(repl, text)
+    # Spoken ampersand between words
+    text = re.sub(r"(?<=\w)\s*&\s*(?=\w)", " and ", text)
+    return " ".join(text.split())
+
+
 def speech_source(text: str) -> str:
     text = re.sub(r"(`+)[\s\S]*?(?:\1|$)", " ", text)
     text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
@@ -59,7 +182,7 @@ def speech_text(text: str, names: dict[str, str]) -> str:
     text = re.sub(r"<[^>]*>", " ", text)
     text = re.sub(r"(?m)^\s*(?:#{1,6}|>|-#|[-+])\s*", "", text)
     text = re.sub(r"[*_~|]", "", text)
-    text = " ".join(text.split())
+    text = normalize_for_speech(text)
     return text if any(char.isalnum() for char in text) else ""
 
 

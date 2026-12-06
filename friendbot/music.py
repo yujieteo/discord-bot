@@ -27,7 +27,10 @@ STREAM_URL_TTL = 20 * 60.0
 PREFETCH_LEAD_SECONDS = 25.0
 CONTROLLER_TIMEOUT = 3600.0
 PROGRESS_WIDTH = 12
-MUSIC_LOUDNORM_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=11"
+MUSIC_LOUDNORM_FILTER = (
+    "loudnorm=I=-16:TP=-1.5:LRA=11,"
+    "alimiter=limit=0.85:attack=5:release=50:level=false:latency=true"
+)
 BLOCKED_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 
 

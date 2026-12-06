@@ -38,6 +38,29 @@ MIN_SPEED = 0.5
 MAX_SPEED = 2
 MAX_PENDING = 4
 REQUEST_ID_PATTERN = re.compile(r'"id"\s*:\s*(?:"([^"\\]*)"|(-?\d+))')
+LANG_PATTERN = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$")
+VOICE_LANG_BY_PREFIX: dict[str, str] = {
+    "a": "en-us",
+    "b": "en-gb",
+    "e": "es",
+    "f": "fr-fr",
+    "h": "hi",
+    "i": "it",
+    "j": "ja",
+    "p": "pt-br",
+    "z": "cmn",
+}
+
+
+def lang_for_voice(voice: str, explicit_lang: str | None = None) -> str:
+    """Resolve kokoro-onnx language code from explicit lang or voice prefix."""
+    if explicit_lang:
+        cleaned = explicit_lang.strip().lower()
+        if LANG_PATTERN.fullmatch(cleaned):
+            return cleaned
+    if len(voice) >= 2 and voice[0].lower() in VOICE_LANG_BY_PREFIX:
+        return VOICE_LANG_BY_PREFIX[voice[0].lower()]
+    return "en-us"
 
 
 class BusyError(Exception):
@@ -58,14 +81,30 @@ class Worker:
         self._engine = await loop.run_in_executor(self._executor, self._loader)
         return time.perf_counter() - started
 
-    def _synthesize(self, text: str, voice: str, speed: float) -> dict[str, object]:
+    def _synthesize(
+        self, text: str, voice: str, speed: float, lang: str | None = None
+    ) -> dict[str, object]:
         if self._engine is None:
             msg = "worker is not ready"
             raise RuntimeError(msg)
+        resolved_lang = lang_for_voice(voice, lang)
         started = time.perf_counter()
-        samples, rate = self._engine.create(
-            text, voice=voice, speed=speed, lang="en-us"
-        )
+        try:
+            samples, rate = self._engine.create(
+                text, voice=voice, speed=speed, lang=resolved_lang
+            )
+        except Exception:
+            if resolved_lang == "en-us":
+                raise
+            LOGGER.warning(
+                "Kokoro lang=%s failed for voice=%s; retrying with en-us",
+                resolved_lang,
+                voice,
+            )
+            resolved_lang = "en-us"
+            samples, rate = self._engine.create(
+                text, voice=voice, speed=speed, lang=resolved_lang
+            )
         synthesis = time.perf_counter() - started
         pcm = (samples.clip(-1, 1) * 32767).astype("<i2").tobytes()
         output = io.BytesIO()
@@ -77,13 +116,18 @@ class Worker:
         return {
             "wav_base64": base64.b64encode(output.getvalue()).decode("ascii"),
             "sample_rate": rate,
+            "lang": resolved_lang,
             "duration_secs": len(samples) / rate,
             "synthesis_secs": synthesis,
             "wav_encoding_secs": time.perf_counter() - started - synthesis,
         }
 
     async def synthesize(
-        self, text: str, voice: str = "af_heart", speed: float = 1
+        self,
+        text: str,
+        voice: str = "af_heart",
+        speed: float = 1,
+        lang: str | None = None,
     ) -> dict[str, object]:
         if self._closed or self._engine is None:
             msg = "worker is not ready"
@@ -100,7 +144,7 @@ class Worker:
         queued = time.perf_counter()
         loop = asyncio.get_running_loop()
         future = loop.run_in_executor(
-            self._executor, self._timed_synthesize, text, voice, speed, queued
+            self._executor, self._timed_synthesize, text, voice, speed, lang, queued
         )
         future.add_done_callback(self._finished)
         return await asyncio.shield(future)
@@ -111,10 +155,15 @@ class Worker:
             future.exception()
 
     def _timed_synthesize(
-        self, text: str, voice: str, speed: float, queued: float
+        self,
+        text: str,
+        voice: str,
+        speed: float,
+        lang: str | None,
+        queued: float,
     ) -> dict[str, object]:
         queue_secs = time.perf_counter() - queued
-        result = self._synthesize(text, voice, speed)
+        result = self._synthesize(text, voice, speed, lang)
         result["queue_secs"] = queue_secs
         return result
 
@@ -130,7 +179,7 @@ def emit(message: dict[str, object]) -> None:
     sys.stdout.flush()
 
 
-def parse_request(line: str) -> tuple[str | int, str, str, float]:
+def parse_request(line: str) -> tuple[str | int, str, str, float, str | None]:
     raw: Any = json.loads(line)
     if not isinstance(raw, dict):
         raise TypeError
@@ -140,21 +189,23 @@ def parse_request(line: str) -> tuple[str | int, str, str, float]:
     text = raw.get("text")
     voice = raw.get("voice", "af_heart")
     speed = raw.get("speed", 1)
+    lang = raw.get("lang")
     if (
         not isinstance(text, str)
         or not isinstance(voice, str)
         or not isinstance(speed, (int, float))
         or isinstance(speed, bool)
+        or (lang is not None and not isinstance(lang, str))
     ):
         raise TypeError
-    return candidate, text, voice, speed
+    return candidate, text, voice, speed, lang
 
 
 async def respond(worker: Worker, line: str) -> None:
     request_id: str | int | None = None
     try:
-        request_id, text, voice, speed = parse_request(line)
-        result = await worker.synthesize(text, voice, speed)
+        request_id, text, voice, speed, lang = parse_request(line)
+        result = await worker.synthesize(text, voice, speed, lang)
         emit({"id": request_id, "ok": True, **result})
     except BusyError:
         emit({"id": request_id, "ok": False, "error": "busy"})
