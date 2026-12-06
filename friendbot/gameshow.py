@@ -788,7 +788,10 @@ class GameShow(commands.Cog):
     async def gameshow(
         self, ctx: commands.Context[commands.Bot], *, args: str = ""
     ) -> None:
-        await self.start_show(ctx, args, use_super=False)
+        use_super = ctx.guild is not None and self.tts.super_default_for(
+            ctx.guild.id, ctx.author.id
+        )
+        await self.start_show(ctx, args, use_super=use_super)
 
     async def super_gameshow(
         self, ctx: commands.Context[commands.Bot], args: str = ""

@@ -9,6 +9,7 @@ from friendbot.ui import Card, colour_of, show
 
 TOPICS: dict[str, tuple[str, ...]] = {
     "🦫 Capy": (
+        "menu",
         "capy",
         "ask",
         "capys",
@@ -53,6 +54,7 @@ TOPICS: dict[str, tuple[str, ...]] = {
     "🔊 Voice": (
         "tts",
         "sing",
+        "choir",
         "translate",
         "skit",
         "super",
@@ -72,7 +74,10 @@ TOPICS: dict[str, tuple[str, ...]] = {
 }
 OTHER = "💬 Other"
 OVERVIEW = "📖 All commands"
-FOOTER = "-# Pick a topic below for the full help, or type `?help <command>`."
+FOOTER = (
+    "-# Tip: Run `?menu` (or `/menu`) for clickable buttons, or type `/` for "
+    "slash commands with pickers! Pick a topic below for full help."
+)
 SENTENCE = re.compile(r"(?<=[.!?])\s")
 USAGE = re.compile(r":\s*\?.*$")
 

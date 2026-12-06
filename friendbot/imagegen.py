@@ -84,6 +84,9 @@ class Draw(commands.Cog):
             Callable[[commands.Context[commands.Bot], discord.Message, Turn], None]
             | None
         ) = None
+        self.super_default: Callable[[commands.Context[commands.Bot]], bool] | None = (
+            None
+        )
 
     @override
     async def cog_unload(self) -> None:
@@ -115,7 +118,11 @@ class Draw(commands.Cog):
                 )
         chosen = None if persona is None else persona_of(persona)
         style = image_prompts.STYLE if chosen is None else chosen.drawing
-        appearance = "" if chosen is None else chosen.appearance
+        appearance = (
+            chosen.appearance
+            if chosen is not None and image_prompts.SELF_PORTRAIT.search(text)
+            else ""
+        )
         prompt = base_prompt
         enhanced_ok = False
         try:
@@ -232,7 +239,8 @@ class Draw(commands.Cog):
     async def draw(
         self, ctx: commands.Context[commands.Bot], *, text: str = ""
     ) -> None:
-        await self.run_draw(ctx, text=text, use_super=False)
+        use_super = self.super_default(ctx) if self.super_default is not None else False
+        await self.run_draw(ctx, text=text, use_super=use_super)
 
     async def super_draw(
         self, ctx: commands.Context[commands.Bot], text: str = ""
@@ -247,7 +255,36 @@ class Draw(commands.Cog):
         use_super: bool = False,
     ) -> None:
         if not text.strip():
-            await ui.show(ctx, ui.card(messages.DRAW_USAGE, ui.CAPY))
+            prefix = "super ?draw" if use_super else "draw"
+            actions = (
+                ui.Action(
+                    "🎨 Draw (Grandpa)",
+                    prefix,
+                    (ui.Field("What to draw", "a cozy red lighthouse", long=True),),
+                    main=True,
+                ),
+                ui.Action(
+                    "🔧 Pip Sketch",
+                    f"{prefix} Pip,",
+                    (ui.Field("What to draw", "a steam-powered teapot", long=True),),
+                ),
+                ui.Action(
+                    "🌿 Mabel Watercolor",
+                    f"{prefix} Mabel,",
+                    (ui.Field("What to draw", "pressed autumn leaves", long=True),),
+                ),
+                ui.Action(
+                    "🖍️ Pebble Fingerpaint",
+                    f"{prefix} Pebble,",
+                    (ui.Field("What to draw", "a sunny yellow duck", long=True),),
+                ),
+                ui.Action(
+                    "📋 Karen Diagram",
+                    f"{prefix} Karen,",
+                    (ui.Field("What to draw", "a wobbly cafe chair", long=True),),
+                ),
+            )
+            await ui.show(ctx, ui.card(messages.DRAW_USAGE, ui.CAPY, actions=actions))
             return
         turn = await self.turn(ctx, [(False, text)]) if self.turn else None
         inherited = (

@@ -211,7 +211,9 @@ class Court(commands.Cog):
         *,
         claim: str = "",
     ) -> None:
-        await self.run_court(ctx, defendant, claim, use_super=False)
+        check = getattr(self.ask, "use_super_default", None)
+        use_super = bool(check(ctx)) if callable(check) else False
+        await self.run_court(ctx, defendant, claim, use_super=use_super)
 
     async def super_court(
         self, ctx: commands.Context[commands.Bot], raw: str = ""

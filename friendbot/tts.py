@@ -34,9 +34,12 @@ from friendbot.personas import Voice, persona_of
 from friendbot.speech import Clip, names_in, permitted, speech_text, upload
 from friendbot.storage import Store
 from friendbot.voice_filters import (
+    VOICE_FILTERS,
     OutputMode,
+    ParsedVoiceFlags,
     filter_help_text,
     parse_voice_flags,
+    resolve_filter_name,
 )
 from friendbot.voice_mixer import GuildAudioHub
 
@@ -89,6 +92,12 @@ SUPER_SUBCOMMANDS: dict[str, str] = {
     "tts": "tts",
     "say": "tts",
     "speak": "tts",
+    "on": "on",
+    "enable": "on",
+    "off": "off",
+    "disable": "off",
+    "toggle": "toggle",
+    "status": "status",
 }
 DEFAULT_PRESET = "heart"
 SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
@@ -357,7 +366,21 @@ def parse_translate_input(raw: str) -> tuple[str, str]:
     return parts[0], parts[1].strip()
 
 
-def super_help_card(current_voice: str, gemini_voice: str, *, ready: bool) -> ui.Card:
+def super_help_card(
+    current_voice: str,
+    gemini_voice: str,
+    *,
+    ready: bool,
+    sticky: bool = False,
+) -> ui.Card:
+    toggle_line = (
+        "✨ **Your Super Mode is ON** — normal commands (`?ask`, `?draw`, `?tts`, "
+        "`?choir`, `?translate`, `?skit`, `?gameshow`) automatically use Gemini! "
+        "Run `?super off` to switch back to local."
+        if sticky
+        else "💡 Tip: Run **`?super on`** (or click below) so normal commands "
+        "automatically use Gemini without typing `?super` every time!"
+    )
     status = (
         f"Ready (Gemini Free tier · voice: **{gemini_voice}**, "
         f"mapped from **{current_voice}**, auto-falls back to local models)."
@@ -367,32 +390,34 @@ def super_help_card(current_voice: str, gemini_voice: str, *, ready: bool) -> ui
     body = "\n".join(
         [
             "✨ **Super Mode (Gemini Free tier + local fallback)**",
-            "Prefix commands with `?super` (works in VC and text chat as voice notes):",
+            toggle_line,
+            "",
+            "Or prefix any single command with `?super`:",
             "- `?super ?ask <question>` — smarter reply + vision + voice note",
             "- `?super ?review` — reply to a message or screenshot/meme to grade it",
             "- `?super ?court @friend <claim>` — Gemini-judged comedy court",
             "- `?super ?draw <prompt>` / `?super ?givecapy <gift>` — "
             "art-directed HQ art",
             "- `?super ?tts` / `?super ?sing` / `?super ?translate <lang> <text>`",
-            "- `?super ?choir <lyrics>` — rich Gemini 4 Live choral singing",
+            "- `?choir <lyrics>` — rich choral singing (VC & text chat)",
             "- `?super ?skit <topic>` — multi-capybara voice-acted comedy skit",
             "- `?super ?intro <line>` / `?super ?autotts` / `?super ?gameshow`",
             "",
-            "Tip: add `--note`, `--both`, or `--megaphone`/`--cavern`/`--underwater` "
-            "(`?filters` for all).",
             status,
         ]
     )
+    toggle_label = "🌙 Turn Super OFF" if sticky else "✨ Turn Super ON"
+    toggle_cmd = "super off" if sticky else "super on"
     actions = (
+        ui.Action(toggle_label, toggle_cmd, main=True),
         ui.Action(
             "💬 Super Ask",
             "super ?ask",
             (ui.Field("Question", "Pip, explain quantum tunneling", long=True),),
-            main=True,
         ),
         ui.Action(
-            "🎼 Super Choir",
-            "super ?choir",
+            "🎼 Choir",
+            "choir",
             (ui.Field("Lyrics", "capybara in the warm spring", long=True),),
         ),
         ui.Action(
@@ -405,30 +430,25 @@ def super_help_card(current_voice: str, gemini_voice: str, *, ready: bool) -> ui
             "super ?translate",
             (ui.Field("Language + text", "japanese hello everyone!", long=True),),
         ),
-        ui.Action(
-            "🎤 Super Sing",
-            "super ?sing",
-            (ui.Field("Lyrics + style", "(opera) happy birthday to you", long=True),),
-        ),
     )
     return ui.Card([body], ui.CAPY, actions=actions)
 
 
 def choir_help_card(*, ready: bool) -> ui.Card:
     status = (
-        "Ready — defaults to a majestic cathedral/gospel choir. "
+        "Ready — uses Gemini choral singing by default (with local chorus fallback). "
         "Add a style cue like `(barbershop)`, `(gospel)`, `(sea shanty)`, "
         "or a filter like `--cavern`."
         if ready
-        else "Super choir needs the Gemini Free-tier key configured."
+        else "Using local choral singing + chorus reverb."
     )
     body = "\n".join(
         [
-            "🎼 **Super Choir (Gemini 4 Live choral singing)**",
+            "🎼 **Choir Singing**",
             "Works in **VC** and **normal text channels** (sends a `.ogg` voice note):",
-            "- `?super ?choir happy birthday to you` (default cathedral choir)",
-            "- `?super ?choir (gospel) we finally fixed the bug`",
-            "- `?super ?choir --cavern (barbershop) pass the watermelon`",
+            "- `?choir happy birthday to you` (default cathedral choir)",
+            "- `?choir (gospel) we finally fixed the bug`",
+            "- `?choir (sea shanty) soon may the capybara come`",
             "",
             status,
         ]
@@ -436,27 +456,123 @@ def choir_help_card(*, ready: bool) -> ui.Card:
     actions = (
         ui.Action(
             "⛪ Cathedral",
-            "super ?choir",
+            "choir",
             (ui.Field("Lyrics", "capybara of the warm hot spring", long=True),),
             main=True,
         ),
         ui.Action(
             "🙌 Gospel",
-            "super ?choir (gospel)",
+            "choir (gospel)",
             (ui.Field("Lyrics", "hallelujah the build finally passed", long=True),),
         ),
         ui.Action(
             "💈 Barbershop",
-            "super ?choir (barbershop)",
+            "choir (barbershop)",
             (ui.Field("Lyrics", "good evening friends in voice chat", long=True),),
         ),
         ui.Action(
             "⚓ Sea Shanty",
-            "super ?choir (sea shanty)",
+            "choir (sea shanty)",
             (ui.Field("Lyrics", "soon may the capybara come", long=True),),
         ),
     )
     return ui.Card([body], ui.CAPY, actions=actions)
+
+
+def translate_help_card(*, use_super: bool = False) -> ui.Card:
+    prefix = "super ?translate" if use_super else "translate"
+    body = (
+        "🌐 **Voice Translator**\n"
+        "Pick a language button below, or type `?translate <language> <text>` "
+        "(e.g. `?translate japanese hello everyone!`).\n"
+        "Plays in VC if you're in one, or posts a `.ogg` voice note in text chat."
+    )
+    actions = (
+        ui.Action(
+            "🇯🇵 Japanese",
+            f"{prefix} japanese",
+            (ui.Field("Text to translate", "hello everyone!", long=True),),
+            main=True,
+        ),
+        ui.Action(
+            "🇪🇸 Spanish",
+            f"{prefix} spanish",
+            (ui.Field("Text to translate", "good morning friends!", long=True),),
+        ),
+        ui.Action(
+            "🇫🇷 French",
+            f"{prefix} french",
+            (ui.Field("Text to translate", "this tea is wonderful", long=True),),
+        ),
+        ui.Action(
+            "🇰🇷 Korean",
+            f"{prefix} korean",
+            (ui.Field("Text to translate", "let's play a game!", long=True),),
+        ),
+        ui.Action(
+            "🇮🇹 Italian",
+            f"{prefix} italian",
+            (ui.Field("Text to translate", "what a lovely day", long=True),),
+        ),
+    )
+    return ui.Card([body], ui.CAPY, actions=actions)
+
+
+def skit_help_card(*, use_super: bool = False) -> ui.Card:
+    prefix = "super ?skit" if use_super else "skit"
+    body = (
+        "🎭 **Capybara Voice Skit**\n"
+        "Pick a quick skit below or write your own topic!\n"
+        "Works in VC and text chat (posts a multi-voice `.ogg` voice note)."
+    )
+    actions = (
+        ui.Action(
+            "✏️ Custom Skit",
+            prefix,
+            (ui.Field("Topic", "Karen inspecting Pip's toaster", long=True),),
+            main=True,
+        ),
+        ui.Action("🔥 Karen vs Toaster", f"{prefix} Karen inspecting Pip's toaster"),
+        ui.Action(
+            "💰 Grandpa & Bitcoin", f"{prefix} Grandpa explaining Bitcoin to Pebble"
+        ),
+        ui.Action("🦆 Mabel's Duck Heist", f"{prefix} Mabel finding a suspicious duck"),
+    )
+    return ui.Card([body], ui.CAPY, actions=actions)
+
+
+def filter_picker_card(current_filter: str = "") -> ui.Card:
+    active = f"**`--{current_filter}`**" if current_filter else "**None (clean)**"
+    body = (
+        f"{filter_help_text()}\n\n"
+        f"**Your saved default filter:** {active}\n"
+        "Pick a filter from the dropdown below to apply it automatically "
+        "(use `--clean` on any message to skip it once)."
+    )
+    choices = [
+        ui.Action("✨ None (clean voice)", "filters off"),
+        *(
+            ui.Action(f"🎛️ {f.label} — {f.description}", f"filters {f.key}")
+            for f in VOICE_FILTERS
+        ),
+    ]
+    actions = (
+        ui.Action(
+            "🗣️ Test Speak",
+            "tts",
+            (ui.Field("Message", "testing my voice filter!", long=True),),
+            main=True,
+        ),
+        ui.Action("🎙️ Voices", "voice"),
+        ui.Action("🔇 Clear Filter", "filters off"),
+    )
+    return ui.Card(
+        [body],
+        ui.CAPY,
+        actions=actions,
+        picks=[choices],
+        pick="Choose a default voice filter",
+    )
 
 
 def sing_help_card(current_voice: str) -> ui.Card:
@@ -499,9 +615,14 @@ def sing_help_card(current_voice: str) -> ui.Card:
     return ui.Card(["\n".join(lines)], ui.CAPY, actions=actions)
 
 
-def voice_picker_card(body: str) -> ui.Card:
+def voice_picker_card(
+    body: str,
+    *,
+    show_super: bool = False,
+    super_on: bool = False,
+) -> ui.Card:
     picks = [[ui.Action(preset.label, f"voice {preset.key}") for preset in PRESETS]]
-    actions = (
+    actions: list[ui.Action] = [
         ui.Action(
             "🗣️ Speak",
             "tts",
@@ -509,9 +630,15 @@ def voice_picker_card(body: str) -> ui.Card:
             main=True,
         ),
         ui.Action("🎛️ Filters", "filters"),
-        ui.Action("⏭️ Skip", "skip"),
-        ui.Action("👋 Leave", "leave"),
-    )
+    ]
+    if show_super:
+        actions.append(
+            ui.Action(
+                "✨ Super: ON" if super_on else "✨ Super: OFF",
+                "super toggle",
+            )
+        )
+    actions.extend([ui.Action("⏭️ Skip", "skip"), ui.Action("👋 Leave", "leave")])
     return ui.Card(
         [body],
         ui.CAPY,
@@ -542,6 +669,8 @@ class TTS(commands.Cog):
         self.hub = hub or GuildAudioHub()
         self.rng = rng or secrets.SystemRandom()
         self.voices: dict[tuple[int, int], tuple[str, Voice]] = {}
+        self.user_filters: dict[tuple[int, int], str] = {}
+        self.super_defaults: dict[tuple[int, int], bool] = {}
         self.queues: dict[int, GuildQueue] = {}
         self.locks: dict[int, asyncio.Lock] = {}
         self.autotts_users: dict[tuple[int, int], bool] = {}
@@ -603,11 +732,76 @@ class TTS(commands.Cog):
         return queue
 
     def voice_for(self, guild_id: int, user_id: int) -> tuple[str, Voice]:
-        chosen = self.voices.get((guild_id, user_id))
+        key = (guild_id, user_id)
+        chosen = self.voices.get(key)
         if chosen is not None:
             return chosen
+        if self.store is not None:
+            saved_key = self.store.voice_prefs(guild_id, user_id).voice_key
+            if saved_key:
+                resolved = resolve_voice(saved_key)
+                if resolved is not None:
+                    self.voices[key] = resolved
+                    return resolved
         default = PRESETS_BY_KEY[DEFAULT_PRESET]
         return default.label, default.voice
+
+    def filter_for(self, guild_id: int, user_id: int) -> str:
+        key = (guild_id, user_id)
+        if key in self.user_filters:
+            return self.user_filters[key]
+        if self.store is not None:
+            saved = resolve_filter_name(
+                self.store.voice_prefs(guild_id, user_id).filter_name
+            )
+            self.user_filters[key] = saved
+            return saved
+        return ""
+
+    def set_filter_pref(self, guild_id: int, user_id: int, filter_name: str) -> None:
+        cleaned = resolve_filter_name(filter_name) if filter_name else ""
+        self.user_filters[(guild_id, user_id)] = cleaned
+        if self.store is not None:
+            self.store.set_voice_filter(guild_id, user_id, cleaned)
+
+    def super_default_for(self, guild_id: int, user_id: int) -> bool:
+        if not can_use_super(guild_id):
+            return False
+        key = (guild_id, user_id)
+        if key in self.super_defaults:
+            return self.super_defaults[key]
+        if self.store is not None:
+            saved = self.store.voice_prefs(guild_id, user_id).super_default
+            self.super_defaults[key] = saved
+            return saved
+        return False
+
+    def set_super_pref(self, guild_id: int, user_id: int, *, enabled: bool) -> None:
+        self.super_defaults[(guild_id, user_id)] = enabled
+        if self.store is not None:
+            self.store.set_super_default(guild_id, user_id, enabled=enabled)
+
+    def _effective_filter(
+        self, guild_id: int, user_id: int, flags: ParsedVoiceFlags
+    ) -> str:
+        if flags.filter_name:
+            return flags.filter_name
+        if flags.clear_filter:
+            return ""
+        return self.filter_for(guild_id, user_id)
+
+    def _effective_super(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        explicit: bool,
+    ) -> bool:
+        if explicit:
+            return True
+        return self.super_default_for(guild_id, user_id) and (
+            self.gemini is not None and self.gemini.available()
+        )
 
     async def _check_super_allowed(
         self, ctx: commands.Context[commands.Bot], guild: discord.Guild
@@ -997,10 +1191,15 @@ class TTS(commands.Cog):
                 dave_ver,
                 can_encrypt,
             )
-        except GeminiQuotaError:
+        except (GeminiQuotaError, GeminiLiveError) as exc:
+            if isinstance(exc, GeminiLiveError) and not (
+                isinstance(exc, GeminiQuotaError) or item.choir or item.super_sing
+            ):
+                raise
             log.warning(
-                "Gemini Live quota reached in guild %s; falling back to local Kokoro",
+                "Gemini Live unavailable in guild %s (%s); using local Kokoro",
                 guild.id,
+                exc,
             )
             source.abort()
             if not producer.done():
@@ -1022,7 +1221,7 @@ class TTS(commands.Cog):
                 item.ctx,
                 item.enqueued_at,
                 sing_style=sing_style,
-                filter_name=item.filter_name,
+                filter_name=item.filter_name or ("choir" if item.choir else ""),
             )
             await self._speak_utterance(guild, state, fallback)
         finally:
@@ -1227,26 +1426,51 @@ class TTS(commands.Cog):
             if not await self._check_super_allowed(ctx, guild):
                 return
             use_super = True
+        use_super = self._effective_super(guild.id, ctx.author.id, explicit=use_super)
+        active_filter = self._effective_filter(guild.id, ctx.author.id, flags)
         label, voice = self.voice_for(guild.id, ctx.author.id)
         if not flags.text:
-            if use_super:
+            if use_super and flags.force_super:
                 ready = self.gemini is not None and self.gemini.available()
                 await ui.show(
-                    ctx, super_help_card(label, gemini_voice_for(voice), ready=ready)
+                    ctx,
+                    super_help_card(
+                        label,
+                        gemini_voice_for(voice),
+                        ready=ready,
+                        sticky=self.super_default_for(guild.id, ctx.author.id),
+                    ),
                 )
             else:
+                flt_line = (
+                    f"\nDefault filter: **`--{active_filter}`** (use `--clean` to skip)"
+                    if active_filter
+                    else ""
+                )
                 body = (
                     "🗣️ Type `?tts <message>` to speak in voice (or post a voice note "
                     "in text chat).\n"
-                    f"Your current voice: **{label}**.\n"
-                    "Try `--megaphone`, `--underwater`, `--cavern`, `--note`, "
-                    "or `--both`."
+                    f"Your current voice: **{label}**.{flt_line}\n"
+                    "Try `?filters` to pick an effect, or `?menu` for all features."
                 )
-                await ui.show(ctx, voice_picker_card(body))
+                await ui.show(
+                    ctx,
+                    voice_picker_card(
+                        body,
+                        show_super=can_use_super(guild.id),
+                        super_on=self.super_default_for(guild.id, ctx.author.id),
+                    ),
+                )
             return
         if use_super and (self.gemini is None or not self.gemini.available()):
             await ui.show(
-                ctx, super_help_card(label, gemini_voice_for(voice), ready=False)
+                ctx,
+                super_help_card(
+                    label,
+                    gemini_voice_for(voice),
+                    ready=False,
+                    sticky=self.super_default_for(guild.id, ctx.author.id),
+                ),
             )
             return
         spoken = speech_text(flags.text, names_in(ctx, flags.text))
@@ -1284,7 +1508,7 @@ class TTS(commands.Cog):
                         ctx,
                         time.perf_counter(),
                         use_super=use_super,
-                        filter_name=flags.filter_name,
+                        filter_name=active_filter,
                     )
                 ],
                 SUPER_EMOJI if use_super else SPEAK_EMOJI,
@@ -1297,9 +1521,7 @@ class TTS(commands.Cog):
 
             async def local_synth() -> Clip:
                 if kokoro_ogg is not None:
-                    return await kokoro_ogg(
-                        spoken, voice, filter_name=flags.filter_name
-                    )
+                    return await kokoro_ogg(spoken, voice, filter_name=active_filter)
                 msg = "Local voice-note encoder is unavailable"
                 raise RuntimeError(msg)
 
@@ -1312,7 +1534,7 @@ class TTS(commands.Cog):
 
                     async def super_synth() -> Clip:
                         return await gem_ogg(
-                            spoken, voice=voice, filter_name=flags.filter_name
+                            spoken, voice=voice, filter_name=active_filter
                         )
 
                     await self._send_voice_note(ctx, super_synth, fallback=local_synth)
@@ -1337,33 +1559,52 @@ class TTS(commands.Cog):
             if not await self._check_super_allowed(ctx, guild):
                 return
             use_super = True
+        use_super = self._effective_super(guild.id, ctx.author.id, explicit=use_super)
+        active_filter = self._effective_filter(guild.id, ctx.author.id, flags)
         label, voice = self.voice_for(guild.id, ctx.author.id)
+        gemini_ready = self.gemini is not None and self.gemini.available()
         if not flags.text:
             if choir:
-                ready = self.gemini is not None and self.gemini.available()
-                await ui.show(ctx, choir_help_card(ready=ready))
-            elif use_super:
-                ready = self.gemini is not None and self.gemini.available()
                 await ui.show(
-                    ctx, super_help_card(label, gemini_voice_for(voice), ready=ready)
+                    ctx,
+                    choir_help_card(
+                        ready=gemini_ready and (use_super or can_use_super(guild.id))
+                    ),
+                )
+            elif use_super and flags.force_super:
+                await ui.show(
+                    ctx,
+                    super_help_card(
+                        label,
+                        gemini_voice_for(voice),
+                        ready=gemini_ready,
+                        sticky=self.super_default_for(guild.id, ctx.author.id),
+                    ),
                 )
             else:
                 await ui.show(ctx, sing_help_card(label))
             return
-        if (use_super or choir) and (
-            self.gemini is None or not self.gemini.available()
-        ):
+        use_gemini = use_super and gemini_ready
+        if use_super and not gemini_ready and not choir:
             await ui.show(
                 ctx,
-                choir_help_card(ready=False)
-                if choir
-                else super_help_card(label, gemini_voice_for(voice), ready=False),
+                super_help_card(
+                    label,
+                    gemini_voice_for(voice),
+                    ready=False,
+                    sticky=self.super_default_for(guild.id, ctx.author.id),
+                ),
             )
             return
-        if use_super or choir:
+        if use_gemini:
             spoken = speech_text(flags.text, names_in(ctx, flags.text))
             style = STYLES_BY_KEY["opera" if choir else DEFAULT_STYLE]
             explicit_notes: tuple[int, ...] | None = None
+        elif choir:
+            spoken = speech_text(flags.text, names_in(ctx, flags.text))
+            style = STYLES_BY_KEY["opera"]
+            explicit_notes = None
+            active_filter = active_filter or "choir"
         else:
             style, raw_lyrics, explicit_notes = parse_sing_input(flags.text)
             spoken = speech_text(raw_lyrics, names_in(ctx, raw_lyrics))
@@ -1400,15 +1641,15 @@ class TTS(commands.Cog):
                         voice,
                         ctx,
                         time.perf_counter(),
-                        sing_style=None if (use_super or choir) else style,
-                        sing_notes=None if (use_super or choir) else explicit_notes,
-                        use_super=use_super or choir,
-                        super_sing=use_super and not choir,
+                        sing_style=None if use_gemini else style,
+                        sing_notes=None if use_gemini else explicit_notes,
+                        use_super=use_gemini,
+                        super_sing=use_gemini and not choir,
                         choir=choir,
-                        filter_name=flags.filter_name,
+                        filter_name=active_filter,
                     )
                 ],
-                SUPER_EMOJI if (use_super or choir) else SING_EMOJI,
+                SUPER_EMOJI if use_gemini else SING_EMOJI,
             )
         if want_note:
             kokoro_sing_ogg = cast(
@@ -1423,12 +1664,12 @@ class TTS(commands.Cog):
                         voice,
                         style,
                         explicit_notes,
-                        filter_name=flags.filter_name,
+                        filter_name=active_filter or ("choir" if choir else ""),
                     )
                 msg = "Local singing voice-note encoder is unavailable"
                 raise RuntimeError(msg)
 
-            if (use_super or choir) and self.gemini is not None:
+            if use_gemini and self.gemini is not None:
                 gem_ogg = cast(
                     Callable[..., Awaitable[Clip]] | None,
                     getattr(self.gemini, "synthesize_ogg", None),
@@ -1441,7 +1682,7 @@ class TTS(commands.Cog):
                             voice=voice,
                             sing=not choir,
                             choir=choir,
-                            filter_name=flags.filter_name,
+                            filter_name=active_filter,
                         )
 
                     await self._send_voice_note(ctx, super_sing, fallback=local_sing)
@@ -1465,22 +1706,22 @@ class TTS(commands.Cog):
             if not await self._check_super_allowed(ctx, guild):
                 return
             use_super = True
+        use_super = self._effective_super(guild.id, ctx.author.id, explicit=use_super)
+        active_filter = self._effective_filter(guild.id, ctx.author.id, flags)
         lang, body = parse_translate_input(flags.text)
         if not lang or not body:
-            await ui.show(
-                ctx,
-                ui.card(
-                    "Use `?translate <language> <text>` (or `?super ?translate ...`), "
-                    "e.g. `?translate japanese hello everyone!`.\n"
-                    "Works in VC and text chat (posts a voice note when not in VC).",
-                    ui.CAPY,
-                ),
-            )
+            await ui.show(ctx, translate_help_card(use_super=use_super))
             return
         if use_super and (self.gemini is None or not self.gemini.available()):
             label, voice = self.voice_for(guild.id, ctx.author.id)
             await ui.show(
-                ctx, super_help_card(label, gemini_voice_for(voice), ready=False)
+                ctx,
+                super_help_card(
+                    label,
+                    gemini_voice_for(voice),
+                    ready=False,
+                    sticky=self.super_default_for(guild.id, ctx.author.id),
+                ),
             )
             return
         spoken = speech_text(body, names_in(ctx, body))
@@ -1524,7 +1765,7 @@ class TTS(commands.Cog):
                         time.perf_counter(),
                         use_super=use_super,
                         translate_to=lang if use_super else "",
-                        filter_name=flags.filter_name,
+                        filter_name=active_filter,
                     )
                 ],
                 SUPER_EMOJI if use_super else SPEAK_EMOJI,
@@ -1538,9 +1779,7 @@ class TTS(commands.Cog):
             async def local_note() -> Clip:
                 text_out = local_translated or await self._translate_local(lang, spoken)
                 if kokoro_ogg is not None:
-                    return await kokoro_ogg(
-                        text_out, voice, filter_name=flags.filter_name
-                    )
+                    return await kokoro_ogg(text_out, voice, filter_name=active_filter)
                 msg = "Local voice-note encoder is unavailable"
                 raise RuntimeError(msg)
 
@@ -1556,7 +1795,7 @@ class TTS(commands.Cog):
                             spoken,
                             voice=voice,
                             translate_to=lang,
-                            filter_name=flags.filter_name,
+                            filter_name=active_filter,
                         )
 
                     await self._send_voice_note(ctx, super_note, fallback=local_note)
@@ -1580,17 +1819,11 @@ class TTS(commands.Cog):
             if not await self._check_super_allowed(ctx, guild):
                 return
             use_super = True
+        use_super = self._effective_super(guild.id, ctx.author.id, explicit=use_super)
+        active_filter = self._effective_filter(guild.id, ctx.author.id, flags)
         topic = " ".join(flags.text.split())[:MAX_SKIT_TOPIC]
         if not topic:
-            await ui.show(
-                ctx,
-                ui.card(
-                    "🎭 Give me a topic for a capybara skit!\n"
-                    "Examples: `?skit Karen inspecting Pip's toaster` or "
-                    "`?super ?skit Grandpa explaining Bitcoin to Pebble`.",
-                    ui.CAPY,
-                ),
-            )
+            await ui.show(ctx, skit_help_card(use_super=use_super))
             return
         skit_cast = skit.pick_skit_cast(topic, self.rng)
         chat = skit.build_skit_chat(topic, skit_cast)
@@ -1625,7 +1858,7 @@ class TTS(commands.Cog):
                     ctx,
                     time.perf_counter(),
                     use_super=can_gem,
-                    filter_name=flags.filter_name,
+                    filter_name=active_filter,
                 )
                 for line in lines
             ]
@@ -1643,7 +1876,7 @@ class TTS(commands.Cog):
 
             async def local_skit_note() -> Clip:
                 if kokoro_multi is not None:
-                    return await kokoro_multi(local_segs, filter_name=flags.filter_name)
+                    return await kokoro_multi(local_segs, filter_name=active_filter)
                 msg = "Local multi-voice encoder is unavailable"
                 raise RuntimeError(msg)
 
@@ -1656,7 +1889,7 @@ class TTS(commands.Cog):
                     gem_segs = [(line.text, line.persona_key) for line in lines]
 
                     async def super_skit_note() -> Clip:
-                        return await gem_multi(gem_segs, filter_name=flags.filter_name)
+                        return await gem_multi(gem_segs, filter_name=active_filter)
 
                     await self._send_voice_note(
                         ctx, super_skit_note, fallback=local_skit_note
@@ -1686,6 +1919,8 @@ class TTS(commands.Cog):
             if not await self._check_super_allowed(ctx, guild):
                 return
             use_super = True
+        use_super = self._effective_super(guild.id, ctx.author.id, explicit=use_super)
+        active_filter = self._effective_filter(guild.id, ctx.author.id, flags)
         cleaned = flags.text.strip()
         if not cleaned:
             saved = self.store.vc_intro(guild.id, ctx.author.id)
@@ -1742,10 +1977,10 @@ class TTS(commands.Cog):
             ctx.author.id,
             spoken,
             use_super=use_super,
-            filter_name=flags.filter_name,
+            filter_name=active_filter,
         )
         tag = " ✨" if use_super else ""
-        flt = f" (`--{flags.filter_name}`)" if flags.filter_name else ""
+        flt = f" (`--{active_filter}`)" if active_filter else ""
         await ui.show(
             ctx,
             ui.card(
@@ -1774,6 +2009,7 @@ class TTS(commands.Cog):
             if not await self._check_super_allowed(ctx, guild):
                 return
             use_super = True
+        use_super = self._effective_super(guild.id, ctx.author.id, explicit=use_super)
         if (
             key in self.autotts_users
             and not arg
@@ -1839,6 +2075,9 @@ class TTS(commands.Cog):
             self.gemini is not None and self.gemini.available()
         )
         flags = parse_voice_flags(raw)
+        active_filter = self._effective_filter(
+            message.guild.id, message.author.id, flags
+        )
         spoken = speech_text(flags.text, {})
         if not spoken or len(spoken) > MAX_TTS_CHARS:
             return
@@ -1855,7 +2094,7 @@ class TTS(commands.Cog):
                     None,
                     time.perf_counter(),
                     use_super=use_super,
-                    filter_name=flags.filter_name,
+                    filter_name=active_filter,
                 )
             )
             self._ensure_worker(message.guild)
@@ -2025,11 +2264,77 @@ class TTS(commands.Cog):
         await self._run_autotts(ctx, mode, use_super=False)
 
     @commands.command(
-        help="Show all voice filter flags (--megaphone, --cavern, --underwater...) "
-        "and output flags (--note, --vc, --both).",
+        aliases=("chorus",),
+        help=(
+            "Sing lyrics as a rich choir in VC or as a voice message in text chat: "
+            "?choir happy birthday, ?choir (sea shanty) yohoho, ?choir (gospel) amen."
+        ),
     )
-    async def filters(self, ctx: commands.Context[commands.Bot]) -> None:
-        await ui.show(ctx, ui.card(filter_help_text(), ui.CAPY))
+    @commands.guild_only()
+    async def choir(
+        self, ctx: commands.Context[commands.Bot], *, text: str = ""
+    ) -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
+        can_gem = (
+            can_use_super(guild.id)
+            and self.gemini is not None
+            and self.gemini.available()
+        )
+        await self._run_sing(ctx, text, use_super=can_gem, choir=True)
+
+    @commands.command(
+        aliases=("filter",),
+        help=(
+            "Pick or clear your default voice filter "
+            "(--megaphone, --cavern, --underwater...)."
+        ),
+    )
+    async def filters(
+        self, ctx: commands.Context[commands.Bot], *, choice: str = ""
+    ) -> None:
+        guild = ctx.guild
+        cleaned = choice.strip().casefold()
+        if guild is None or not cleaned:
+            current = self.filter_for(guild.id, ctx.author.id) if guild else ""
+            await ui.show(ctx, filter_picker_card(current))
+            return
+        if cleaned in {"off", "none", "clear", "clean", "dry", "reset"}:
+            self.set_filter_pref(guild.id, ctx.author.id, "")
+            await ui.show(
+                ctx,
+                ui.card(
+                    "✨ Cleared your default voice filter (back to clean voice).",
+                    ui.CAPY,
+                    actions=(ui.Action("🎛️ Filters", "filters"),),
+                ),
+            )
+            return
+        found = resolve_filter_name(cleaned)
+        if not found:
+            current = self.filter_for(guild.id, ctx.author.id)
+            await ui.show(ctx, filter_picker_card(current))
+            return
+        self.set_filter_pref(guild.id, ctx.author.id, found)
+        await ui.show(
+            ctx,
+            ui.card(
+                f"🎛️ Set your default voice filter to **`--{found}`**.\n"
+                "All your `?tts`, `?sing`, and `?translate` lines will use it "
+                "(add `--clean` to skip once, or `?filters off` to clear).",
+                ui.CAPY,
+                actions=(
+                    ui.Action(
+                        "🗣️ Test Speak",
+                        "tts",
+                        (ui.Field("Message", "testing my voice filter!", long=True),),
+                        main=True,
+                    ),
+                    ui.Action("🔇 Clear Filter", "filters off"),
+                ),
+            ),
+        )
 
     @commands.command(
         name="super",
@@ -2051,6 +2356,54 @@ class TTS(commands.Cog):
         if not await self._check_super_allowed(ctx, guild):
             return
         mode, body = parse_super_command(text)
+        if mode in {"on", "off", "toggle", "status"}:
+            current = self.super_default_for(guild.id, ctx.author.id)
+            if mode == "status":
+                state_word = "**ON** ✨" if current else "**OFF**"
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        f"Your default Super Mode is {state_word}. "
+                        "Use `?super on` or `?super off` to change it.",
+                        ui.CAPY,
+                        actions=(
+                            ui.Action(
+                                "🌙 Turn Super OFF" if current else "✨ Turn Super ON",
+                                "super off" if current else "super on",
+                                main=True,
+                            ),
+                        ),
+                    ),
+                )
+                return
+            enabled = (not current) if mode == "toggle" else (mode == "on")
+            self.set_super_pref(guild.id, ctx.author.id, enabled=enabled)
+            msg = (
+                "✨ **Super Mode is now ON for you!**\n"
+                "Your normal commands (`?ask`, `?draw`, `?review`, `?court`, "
+                "`?givecapy`, `?tts`, `?sing`, `?choir`, `?translate`, `?skit`, "
+                "`?gameshow`) now use Gemini Free tier automatically "
+                "(with automatic local fallback). Run `?super off` anytime."
+                if enabled
+                else "🌙 **Super Mode is now OFF for you.**\n"
+                "Your commands are back to 100% local models (you can still "
+                "prefix any single command with `?super`)."
+            )
+            await ui.show(
+                ctx,
+                ui.card(
+                    msg,
+                    ui.CAPY,
+                    actions=(
+                        ui.Action(
+                            "🌙 Turn OFF" if enabled else "✨ Turn ON",
+                            "super off" if enabled else "super on",
+                        ),
+                        ui.Action("🏠 Open Menu", "menu", main=True),
+                    ),
+                ),
+            )
+            return
         if mode == "ask" and self.super_ask is not None:
             await self.super_ask(ctx, body)
             return
@@ -2094,7 +2447,13 @@ class TTS(commands.Cog):
             label, voice = self.voice_for(guild.id, ctx.author.id)
             ready = self.gemini is not None and self.gemini.available()
             await ui.show(
-                ctx, super_help_card(label, gemini_voice_for(voice), ready=ready)
+                ctx,
+                super_help_card(
+                    label,
+                    gemini_voice_for(voice),
+                    ready=ready,
+                    sticky=self.super_default_for(guild.id, ctx.author.id),
+                ),
             )
             return
         await self._run_tts(ctx, body, use_super=True)
@@ -2205,13 +2564,23 @@ class TTS(commands.Cog):
         guild = ctx.guild
         if guild is None:
             return
+        flt = self.filter_for(guild.id, ctx.author.id)
+        flt_line = f"\nDefault filter: **`--{flt}`**" if flt else ""
+        show_super = can_use_super(guild.id)
+        super_on = self.super_default_for(guild.id, ctx.author.id)
+        super_line = (
+            f"\nSuper Mode: **{'ON ✨' if super_on else 'OFF'}**" if show_super else ""
+        )
         if not name.strip():
             label, _ = self.voice_for(guild.id, ctx.author.id)
             body = (
-                f"🎙️ Your current TTS voice is **{label}**.\n"
+                f"🎙️ Your current TTS voice is **{label}**.{flt_line}{super_line}\n"
                 "Pick another voice below, or run `?voice <name>`."
             )
-            await ui.show(ctx, voice_picker_card(body))
+            await ui.show(
+                ctx,
+                voice_picker_card(body, show_super=show_super, super_on=super_on),
+            )
             return
         found = resolve_voice(name)
         if found is None:
@@ -2220,11 +2589,20 @@ class TTS(commands.Cog):
                 f"Unknown voice `{name.strip()}`.\n"
                 f"Try one of {names}, or pick from the menu below."
             )
-            await ui.show(ctx, voice_picker_card(body))
+            await ui.show(
+                ctx,
+                voice_picker_card(body, show_super=show_super, super_on=super_on),
+            )
             return
         self.voices[(guild.id, ctx.author.id)] = found
+        if self.store is not None:
+            self.store.set_voice_key(guild.id, ctx.author.id, name.strip().casefold())
         label, _ = found
         await ui.show(
             ctx,
-            voice_picker_card(f"🎙️ Set your TTS voice to **{label}**."),
+            voice_picker_card(
+                f"🎙️ Set your TTS voice to **{label}**.{flt_line}{super_line}",
+                show_super=show_super,
+                super_on=super_on,
+            ),
         )

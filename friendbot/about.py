@@ -131,7 +131,10 @@ async def safe_model(url: str) -> str:
 
 def invite_url(app_id: int | None) -> str:
     client_id = UNKNOWN if app_id is None else str(app_id)
-    return f"https://discord.com/oauth2/authorize?client_id={client_id}&scope=bot"
+    return (
+        f"https://discord.com/oauth2/authorize?client_id={client_id}"
+        "&scope=bot%20applications.commands"
+    )
 
 
 async def about_message(

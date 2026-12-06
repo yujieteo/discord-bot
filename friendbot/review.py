@@ -190,7 +190,9 @@ class Review(commands.Cog):
         )
     )
     async def review(self, ctx: commands.Context[commands.Bot]) -> None:
-        await self.run_review(ctx, use_super=False)
+        check = getattr(self.ask, "use_super_default", None)
+        use_super = bool(check(ctx)) if callable(check) else False
+        await self.run_review(ctx, use_super=use_super)
 
     async def super_review(self, ctx: commands.Context[commands.Bot]) -> None:
         await self.run_review(ctx, use_super=True)

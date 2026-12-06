@@ -25,6 +25,7 @@ from friendbot.engagement import (
 from friendbot.gemini_api import GeminiApi, ImageInput, extract_images
 from friendbot.gemini_live import GeminiLive
 from friendbot.imagegen import SKILL
+from friendbot.limits import can_use_super
 from friendbot.messages import ASLEEP_REPLY, EMPTY_REPLY
 from friendbot.personas import (
     DEFAULT_PERSONA,
@@ -113,12 +114,18 @@ class Ask(AskClient):
         ]
         await ui.show(ctx, ui.card(text, ui.CAPY, actions=actions))
 
+    def use_super_default(self, ctx: commands.Context[commands.Bot]) -> bool:
+        guild = ctx.guild
+        if guild is None or not can_use_super(guild.id) or self.store is None:
+            return False
+        return self.store.voice_prefs(guild.id, ctx.author.id).super_default
+
     @commands.command(
         help="Chat with a capybara. Try ?ask Pip, hello. ?capys lists the cast. "
         "Reply to keep the same capy, or address another by name to switch."
     )
     async def ask(self, ctx: commands.Context[commands.Bot], *, text: str = "") -> None:
-        await self.run_ask(ctx, text=text, use_super=False)
+        await self.run_ask(ctx, text=text, use_super=self.use_super_default(ctx))
 
     async def super_ask(
         self, ctx: commands.Context[commands.Bot], text: str = ""

@@ -162,7 +162,9 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
     async def givecapy(
         self, ctx: commands.Context[commands.Bot], *, gift: str = ""
     ) -> None:
-        await self.give_gift(ctx, gift)
+        check = getattr(self.ask, "use_super_default", None)
+        use_super = bool(check(ctx)) if callable(check) else False
+        await self.give_gift(ctx, gift, use_super=use_super)
 
     async def super_givecapy(
         self, ctx: commands.Context[commands.Bot], gift: str = ""
@@ -174,7 +176,9 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
     async def remix(
         self, ctx: commands.Context[commands.Bot], scene_id: int, *, gift: str = ""
     ) -> None:
-        await self.give_remix(ctx, scene_id, gift=gift)
+        check = getattr(self.ask, "use_super_default", None)
+        use_super = bool(check(ctx)) if callable(check) else False
+        await self.give_remix(ctx, scene_id, gift=gift, use_super=use_super)
 
     async def super_remix(
         self, ctx: commands.Context[commands.Bot], raw: str = ""

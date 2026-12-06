@@ -128,6 +128,14 @@ CREATE TABLE IF NOT EXISTS vc_intros (
     filter_name TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (guild_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS voice_prefs (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    voice_key TEXT NOT NULL DEFAULT '',
+    filter_name TEXT NOT NULL DEFAULT '',
+    super_default INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id)
+);
 CREATE INDEX IF NOT EXISTS capy_memory_gifts
     ON capy_log (guild_id, user_id, kind, id);
 CREATE INDEX IF NOT EXISTS capy_memory_aura

@@ -61,6 +61,7 @@ class ParsedVoiceFlags:
     mode: OutputMode = "auto"
     filter_name: str = ""
     force_super: bool = False
+    clear_filter: bool = False
 
 
 def resolve_filter_name(raw: str) -> str:
@@ -73,6 +74,7 @@ def parse_voice_flags(raw: str) -> ParsedVoiceFlags:
     mode: OutputMode = "auto"
     filter_name = ""
     force_super = False
+    clear_filter = False
     kept: list[str] = []
     tokens = raw.split()
     i = 0
@@ -84,12 +86,14 @@ def parse_voice_flags(raw: str) -> ParsedVoiceFlags:
                 found = resolve_filter_name(tokens[i + 1])
                 if found:
                     filter_name = found
+                    clear_filter = False
                     i += 2
                     continue
             if flag.startswith("filter="):
                 found = resolve_filter_name(flag.split("=", 1)[1])
                 if found:
                     filter_name = found
+                    clear_filter = False
                     i += 1
                     continue
             if flag in MODE_FLAGS:
@@ -100,9 +104,15 @@ def parse_voice_flags(raw: str) -> ParsedVoiceFlags:
                 force_super = True
                 i += 1
                 continue
+            if flag in {"clean", "dry", "nofilter", "raw"}:
+                filter_name = ""
+                clear_filter = True
+                i += 1
+                continue
             found = resolve_filter_name(flag)
             if found:
                 filter_name = found
+                clear_filter = False
                 i += 1
                 continue
         kept.append(token)
@@ -112,6 +122,7 @@ def parse_voice_flags(raw: str) -> ParsedVoiceFlags:
         mode=mode,
         filter_name=filter_name,
         force_super=force_super,
+        clear_filter=clear_filter,
     )
 
 

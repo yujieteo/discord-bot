@@ -134,6 +134,7 @@ class TopicMenu(discord.ui.Select["Card"]):
 
 class CardOptions(TypedDict):
     actions: NotRequired[Sequence[Action]]
+    page_actions: NotRequired[Sequence[Sequence[Action]]]
     picks: NotRequired[Sequence[Sequence[Action]]]
     pick: NotRequired[str]
     topics: NotRequired[Sequence[str]]
@@ -149,17 +150,19 @@ class Card(discord.ui.LayoutView):
         **options: Unpack[CardOptions],
     ) -> None:
         actions = options.get("actions", ())
+        page_actions = options.get("page_actions", ())
         picks = options.get("picks", ())
         pick = options.get("pick", "Pick one")
         topics = options.get("topics", ())
         colours = options.get("colours", ())
         image = options.get("image", "")
-        live = bool(actions or len(pages) > 1 or any(picks))
+        live = bool(actions or any(page_actions) or len(pages) > 1 or any(picks))
         super().__init__(timeout=TIMEOUT if live else None)
         self.pages = list(pages) or [""]
         self.colour = colour
         self.colours = list(colours)
         self.actions = list(actions)
+        self.page_actions = [list(a) for a in page_actions]
         self.picks = [list(p) for p in picks]
         self.pick = pick
         self.topics = list(topics)
@@ -192,7 +195,12 @@ class Card(discord.ui.LayoutView):
             last = len(self.pages) - 1
             buttons.append(PageButton(-1, disabled=self.page == 0))
             buttons.append(PageButton(1, disabled=self.page == last))
-        buttons.extend(ActionButton(a) for a in self.actions)
+        page_btns = (
+            self.page_actions[self.page]
+            if self.page < len(self.page_actions)
+            else self.actions
+        )
+        buttons.extend(ActionButton(a) for a in page_btns)
         rows.extend(
             discord.ui.ActionRow(*buttons[n : n + ROW])
             for n in range(0, len(buttons), ROW)

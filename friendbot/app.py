@@ -24,6 +24,7 @@ from friendbot.gemini_api import GeminiApi
 from friendbot.gemini_live import GeminiLive
 from friendbot.hanabi import Hanabi
 from friendbot.help import Help
+from friendbot.hub import Hub
 from friendbot.imagegen import Draw
 from friendbot.kokoro import Kokoro
 from friendbot.limits import can_post
@@ -32,6 +33,7 @@ from friendbot.party import Party
 from friendbot.profiles import Profiles
 from friendbot.quips import Quips
 from friendbot.review import Review
+from friendbot.slash import Slash
 from friendbot.speech import Speech
 from friendbot.storage import Store
 from friendbot.tabletop import Tabletop
@@ -82,6 +84,7 @@ class FriendBot(commands.Bot):
             allowed_mentions=discord.AllowedMentions.none(),
         )
         self.store = store
+        self._synced_commands = False
 
     @override
     async def setup_hook(self) -> None:
@@ -116,6 +119,7 @@ class FriendBot(commands.Bot):
         tts.music_stop = music.stop_guild
         tts.super_gameshow = gameshow.super_gameshow
         draw = Draw(rng=rng, gemini=gemini_api)
+        draw.super_default = ask.use_super_default
         await self.add_cog(draw)
         ask.drawing = draw.skill
         ask.super_drawing = draw.super_skill
@@ -135,7 +139,8 @@ class FriendBot(commands.Bot):
         await self.add_cog(Arcade(self.store, rng))
         await self.add_cog(Tabletop(self.store, rng))
         await self.add_cog(Hanabi(self.store, rng))
-        await self.add_cog(Wordle())
+        wordle = Wordle()
+        await self.add_cog(wordle)
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
         ask.dream = capy.reply_ask_dream
@@ -149,6 +154,20 @@ class FriendBot(commands.Bot):
         tts.super_draw = draw.super_draw
         tts.super_givecapy = capy.super_givecapy
         tts.super_remix = capy.super_remix
+        hub_cog = Hub(tts)
+        await self.add_cog(hub_cog)
+        await self.add_cog(
+            Slash(
+                self,
+                hub=hub_cog,
+                ask=ask,
+                draw=draw,
+                tts=tts,
+                music=music,
+                gameshow=gameshow,
+                wordle=wordle,
+            )
+        )
         await self.add_cog(About(self, capy.summary_for))
         if not self.maintenance_loop.is_running():
             self.maintenance_loop.start()
@@ -186,6 +205,13 @@ class FriendBot(commands.Bot):
     async def on_ready(self) -> None:
         line = f"online as {self.user}\n"
         sys.stdout.write(line)
+        if not self._synced_commands:
+            self._synced_commands = True
+            try:
+                synced = await self.tree.sync()
+                log.info("Synced %d slash commands globally", len(synced))
+            except Exception:
+                log.warning("Failed to sync slash commands on ready", exc_info=True)
 
     @override
     async def on_command_error(

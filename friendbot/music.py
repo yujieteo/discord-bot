@@ -346,6 +346,14 @@ class Music(commands.Cog):
                 ui.card(
                     "🎵 Nothing is in the music queue. Use `?play <song or URL>`!",
                     ui.CAPY,
+                    actions=(
+                        ui.Action(
+                            "🎵 Play a Song",
+                            "play",
+                            (ui.Field("Song name or URL", "lofi hip hop radio"),),
+                            main=True,
+                        ),
+                    ),
                 ),
             )
             return
