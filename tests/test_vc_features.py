@@ -15,7 +15,12 @@ from discord.ext import commands
 from friendbot import gameshow, sfx, skit, voice_filters
 from friendbot.ask import Ask
 from friendbot.capy import Capy
-from friendbot.gemini_live import GeminiQuotaError
+from friendbot.gemini_live import (
+    DEFAULT_CHOIR_STYLE,
+    GeminiQuotaError,
+    extract_style_cue,
+    looks_like_meta_leak,
+)
 from friendbot.limits import GENERAL_VOICE, TEXACKERS
 from friendbot.music import (
     Music,
@@ -79,10 +84,26 @@ class VoiceFilterAndSfxTests(unittest.IsolatedAsyncioTestCase):
         if shutil.which("ffmpeg") is None:
             self.skipTest("ffmpeg not installed")
         wav = make_sine_wav(8000, seconds=0.2, rate=24000)
-        for name in ("megaphone", "cavern", "chipmunk"):
+        for name in ("megaphone", "cavern", "chipmunk", "choir"):
             out = await voice_filters.apply_filter_wav(wav, name)
             assert out.startswith(b"RIFF")
             assert len(out) > 44
+
+    def test_choir_style_cue_extraction_and_meta_leak_guard(self) -> None:
+        style, lyrics = extract_style_cue(
+            "(sea shanty) A pirate's life for me yohoho",
+            default=DEFAULT_CHOIR_STYLE,
+        )
+        assert style == "sea shanty"
+        assert lyrics == "A pirate's life for me yohoho"
+        assert looks_like_meta_leak(
+            "Tuning vocal output to the requested sea shanty arrangement.",
+            "A pirate's life for me yohoho",
+        )
+        assert not looks_like_meta_leak(
+            "🎵 A pirate's life for me yo ho ho 🎵",
+            "A pirate's life for me yohoho",
+        )
 
     def test_sfx_clips_are_valid_aligned_pcm(self) -> None:
         for fn in (

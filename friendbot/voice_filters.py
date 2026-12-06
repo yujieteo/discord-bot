@@ -30,6 +30,7 @@ VOICE_FILTERS: tuple[VoiceFilter, ...] = (
     VoiceFilter("darth", "Darth", "deep booming villain voice"),
     VoiceFilter("8bit", "8-Bit", "retro chiptune bitcrushed voice"),
     VoiceFilter("whisper", "Whisper", "airy hushed radio whisper"),
+    VoiceFilter("choir", "Choir", "lush multi-voice chorus with hall reverb"),
 )
 FILTERS_BY_KEY: dict[str, VoiceFilter] = {f.key: f for f in VOICE_FILTERS}
 FILTER_ALIASES: dict[str, str] = {
@@ -155,6 +156,11 @@ def build_filter_chain(filter_name: str, sample_rate: int = 24000) -> str:
         )
     if key == "whisper":
         return "highpass=f=900,lowpass=f=4800,tremolo=f=9:d=0.35,volume=1.25"
+    if key == "choir":
+        return (
+            "chorus=0.55:0.9:42|55|68:0.35|0.3|0.25:0.25|0.35|0.2:1.6|2.1|1.4,"
+            "aecho=0.8:0.88:55|95:0.32|0.2"
+        )
     return ""
 
 
