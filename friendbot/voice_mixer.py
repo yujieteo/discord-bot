@@ -38,6 +38,7 @@ class VoiceMixer(discord.AudioSource):
         self._music_volume = DEFAULT_MUSIC_VOLUME
         self._current_music_gain = DEFAULT_MUSIC_VOLUME
         self._duck_hold_frames = 0
+        self._music_frames = 0
         self._speech: discord.AudioSource | None = None
         self._speech_done: Callable[[], object] | None = None
         self._closed = False
@@ -93,6 +94,7 @@ class VoiceMixer(discord.AudioSource):
             self._music = source
             self._music_done = on_done
             self._music_paused = False
+            self._music_frames = 0
             self._closed = False
             self._idle_remaining = self._idle_grace_frames
         if old is not None:
@@ -184,6 +186,15 @@ class VoiceMixer(discord.AudioSource):
         with self._lock:
             return self._music is not None and self._music_paused
 
+    @property
+    def music_frames(self) -> int:
+        with self._lock:
+            return self._music_frames
+
+    @property
+    def music_elapsed_seconds(self) -> float:
+        return self.music_frames * 0.02
+
     def close(self) -> None:
         with self._lock:
             self._closed = True
@@ -226,6 +237,9 @@ class VoiceMixer(discord.AudioSource):
                 music_frame = b""
             if not music_frame:
                 self._finish_music(music)
+        if music_frame:
+            with self._lock:
+                self._music_frames += 1
         if speech_frame or music_frame:
             with self._lock:
                 self._idle_remaining = self._idle_grace_frames

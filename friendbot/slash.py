@@ -429,7 +429,9 @@ class Slash(commands.Cog):
     )
     async def slash_pause(self, interaction: discord.Interaction) -> None:
         await self._run(
-            interaction, lambda ctx: call_cmd(self.music.pause, self.music, ctx)
+            interaction,
+            lambda ctx: call_cmd(self.music.pause, self.music, ctx),
+            ack="⏯️ Updated playback.",
         )
 
     @app_commands.command(name="skip", description="Skip the current TTS line or song.")
@@ -449,7 +451,9 @@ class Slash(commands.Cog):
     )
     async def slash_stop(self, interaction: discord.Interaction) -> None:
         await self._run(
-            interaction, lambda ctx: call_cmd(self.music.stop, self.music, ctx)
+            interaction,
+            lambda ctx: call_cmd(self.music.stop, self.music, ctx),
+            ack="⏹️ Stopped music and cleared the queue.",
         )
 
     @app_commands.command(

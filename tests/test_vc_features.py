@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -23,11 +23,14 @@ from friendbot.gemini_live import (
 )
 from friendbot.limits import GENERAL_VOICE, TEXACKERS
 from friendbot.music import (
+    MUSIC_LOUDNORM_FILTER,
     Music,
     MusicError,
     Track,
     format_duration,
+    format_progress_bar,
     parse_ytdlp_json,
+    pick_playable_search_url,
     sanitize_query,
 )
 from friendbot.speech import Clip
@@ -396,6 +399,21 @@ class MusicParserAndCogTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(MusicError):
             parse_ytdlp_json(json.dumps({"duration": 9999, "url": "x"}), "Alice")
 
+        # Smart flat-playlist picker skips livestreams and 6-hour compilations
+        flat_json = json.dumps(
+            {
+                "entries": [
+                    {"live_status": "is_live", "url": "https://youtu.be/live1"},
+                    {"duration": 22000, "url": "https://youtu.be/long1"},
+                    {"duration": 213, "url": "https://youtu.be/good1"},
+                ]
+            }
+        )
+        assert pick_playable_search_url(flat_json) == "https://youtu.be/good1"
+        assert "1:24" in format_progress_bar(84.0, 225)
+        assert "3:45" in format_progress_bar(84.0, 225)
+        assert "loudnorm=I=-16" in MUSIC_LOUDNORM_FILTER
+
     async def test_play_overloads_game_vs_music_and_pause_queue_stop(self) -> None:
         hub = GuildAudioHub()
         worker = MagicMock()
@@ -426,6 +444,20 @@ class MusicParserAndCogTests(unittest.IsolatedAsyncioTestCase):
         ctx.author = member
         ctx.guild.voice_client = vc
 
+        # Return a distinct mock message on each ctx.reply so we can verify retirement
+        sent_msgs: list[Any] = []
+
+        async def make_sent(*_a: object, **_kw: object) -> Any:
+            m = SimpleNamespace(
+                id=3000 + len(sent_msgs),
+                edit=AsyncMock(),
+                channel=ctx.channel,
+            )
+            sent_msgs.append(m)
+            return m
+
+        ctx.reply = AsyncMock(side_effect=make_sent)
+
         fake_track = Track(
             title="Capybara Lo-Fi",
             webpage_url="https://youtu.be/capy",
@@ -442,19 +474,31 @@ class MusicParserAndCogTests(unittest.IsolatedAsyncioTestCase):
         ):
             await music.play_track(ctx, "capybara lofi")
             await asyncio.sleep(0.05)
-            await music.queue.callback(music, ctx)
-            assert "Capybara Lo-Fi" in ctx.reply.await_args.kwargs["view"].text
+            assert len(sent_msgs) == 1
+            first_ctrl = sent_msgs[0]
 
+            # ?queue retires previous controller so only ONE active controller exists
+            await music.queue.callback(music, ctx)
+            assert len(sent_msgs) == 2
+            assert "Capybara Lo-Fi" in str(ctx.reply.await_args.args[0])
+            first_ctrl.edit.assert_awaited()
+            assert first_ctrl.edit.await_args.kwargs.get("view") is None
+
+            # ?pause / ?resume / ?stop edit the live controller in place (0 new cards!)
+            replies_before = len(sent_msgs)
             ctx.invoked_with = "pause"
             await music.pause.callback(music, ctx)
             assert hub.mixer_for(TEXACKERS).music_paused is True
+            assert len(sent_msgs) == replies_before
 
             ctx.invoked_with = "resume"
             await music.pause.callback(music, ctx)
             assert hub.mixer_for(TEXACKERS).music_paused is False
+            assert len(sent_msgs) == replies_before
 
             await music.stop.callback(music, ctx)
             assert hub.mixer_for(TEXACKERS).has_music is False
+            assert len(sent_msgs) == replies_before
 
         # Verify Capy.play routes empty query -> minigame and non-empty -> music
         with tempfile.TemporaryDirectory() as folder:
@@ -470,6 +514,125 @@ class MusicParserAndCogTests(unittest.IsolatedAsyncioTestCase):
             assert capy.music_play.await_count == 1
             await ask.cog_unload()
             store.close()
+        await music.cog_unload()
+        await tts.cog_unload()
+
+    async def test_frame_clock_skip_isolation_and_expired_url_retry(self) -> None:
+        hub = GuildAudioHub()
+        mixer = hub.mixer_for(TEXACKERS)
+        frame = (b"\x01\x00") * (FRAME_BYTES // 2)
+
+        # Exact frame-counted clock freezes across pause/resume
+        mixer.set_music(FakeFrameSource([frame] * 25))
+        for _ in range(10):
+            _ = mixer.read()
+        assert abs(mixer.music_elapsed_seconds - 0.20) < 1e-6
+        mixer.set_music_paused(paused=True)
+        for _ in range(10):
+            _ = mixer.read()
+        assert abs(mixer.music_elapsed_seconds - 0.20) < 1e-6
+        mixer.set_music_paused(paused=False)
+        for _ in range(5):
+            _ = mixer.read()
+        assert abs(mixer.music_elapsed_seconds - 0.30) < 1e-6
+
+        # Skipping music on Music cog NEVER interrupts active TTS speech!
+        worker = MagicMock()
+        worker.start = AsyncMock()
+        tts = TTS(worker, hub=hub)
+        music = Music(tts, hub)
+        speech_src = FakeFrameSource([frame] * 10)
+        mixer.set_speech(speech_src)
+        state = music._state(TEXACKERS)
+        state.current = Track("Song", "https://youtu.be/s", "https://cdn/s", 120, "A")
+        guild_stub = cast(discord.Guild, SimpleNamespace(id=TEXACKERS))
+        assert music.skip_track(guild_stub) is True
+        assert mixer.has_music is False
+        assert mixer.has_speech is True
+        mixer.stop_speech()
+
+        # Premature FFmpeg exit (expired URL) automatically refreshes once and retries
+        channel = SimpleNamespace(
+            id=GENERAL_VOICE,
+            name="General",
+            guild=SimpleNamespace(id=TEXACKERS),
+            members=[],
+            permissions_for=lambda _m: SimpleNamespace(
+                view_channel=True, connect=True, speak=True
+            ),
+        )
+        vc = FakeVoiceClient(channel, hold_play=False)
+        ctx = make_ctx(voice_channel=channel)
+        ctx.guild.voice_client = vc
+
+        stale_track = Track(
+            title="Expired Song",
+            webpage_url="https://youtu.be/expired",
+            stream_url="https://cdn.example/old",
+            duration=180,
+            requester="Alice",
+        )
+        fresh_track = Track(
+            title="Expired Song",
+            webpage_url="https://youtu.be/expired",
+            stream_url="https://cdn.example/fresh",
+            duration=180,
+            requester="Alice",
+        )
+        dead_src = FakeFrameSource([])
+        dead_src._process = SimpleNamespace(returncode=1)  # type: ignore[attr-defined]
+        ok_src = FakeFrameSource([frame] * 5)
+        ok_src._process = SimpleNamespace(returncode=0)  # type: ignore[attr-defined]
+
+        # Simulate instant playback draining on play_music
+        def instant_play(
+            _gid: int,
+            _vc: discord.VoiceClient,
+            src: discord.AudioSource,
+            on_done: Any = None,
+        ) -> None:
+            mixer.set_music(src, on_done=on_done)
+            while mixer.has_music:
+                _ = mixer.read()
+
+        with (
+            patch.object(hub, "play_music", side_effect=instant_play),
+            patch(
+                "friendbot.music.build_ffmpeg_source",
+                side_effect=[dead_src, ok_src],
+            ) as mock_build,
+            patch(
+                "friendbot.music.refresh_track",
+                new=AsyncMock(return_value=fresh_track),
+            ) as mock_refresh,
+        ):
+            st = music._state(TEXACKERS)
+            st.queue.append(stale_track)
+            await music._play_loop(ctx.guild, st)
+            assert mock_refresh.await_count == 1
+            assert mock_build.call_count == 2
+            assert mock_build.call_args_list[1].args[0].stream_url == (
+                "https://cdn.example/fresh"
+            )
+
+        # If retry ALSO fails, failure is surfaced visibly in state.last_notice
+        dead_1 = FakeFrameSource([])
+        dead_1._process = SimpleNamespace(returncode=1)  # type: ignore[attr-defined]
+        dead_2 = FakeFrameSource([])
+        dead_2._process = SimpleNamespace(returncode=1)  # type: ignore[attr-defined]
+        with (
+            patch.object(hub, "play_music", side_effect=instant_play),
+            patch("friendbot.music.build_ffmpeg_source", side_effect=[dead_1, dead_2]),
+            patch(
+                "friendbot.music.refresh_track",
+                new=AsyncMock(return_value=fresh_track),
+            ),
+        ):
+            st2 = music._state(TEXACKERS)
+            st2.queue.append(stale_track)
+            await music._play_loop(ctx.guild, st2)
+            assert "Playback failed" in st2.last_notice
+
         await music.cog_unload()
         await tts.cog_unload()
 
