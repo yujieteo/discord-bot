@@ -11,6 +11,7 @@ from friendbot.storage_models import (
 )
 from friendbot.storage_projects import ProjectStorage
 from friendbot.storage_scenes import SceneStorage
+from friendbot.storage_voice import VoiceIntro, VoiceStorage
 
 __all__ = [
     "AuraTitle",
@@ -19,6 +20,7 @@ __all__ = [
     "CapyState",
     "Dream",
     "Store",
+    "VoiceIntro",
 ]
 
 
@@ -29,5 +31,6 @@ class Store(
     SceneStorage,
     MemoryStorage,
     ProjectStorage,
+    VoiceStorage,
 ):
     pass

@@ -120,6 +120,14 @@ CREATE TABLE IF NOT EXISTS quip_wins (
     n INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (guild_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS vc_intros (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    use_super INTEGER NOT NULL DEFAULT 0,
+    filter_name TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (guild_id, user_id)
+);
 CREATE INDEX IF NOT EXISTS capy_memory_gifts
     ON capy_log (guild_id, user_id, kind, id);
 CREATE INDEX IF NOT EXISTS capy_memory_aura

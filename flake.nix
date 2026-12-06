@@ -62,6 +62,7 @@
             packages = [
               python
               pkgs.ffmpeg-headless
+              pkgs.yt-dlp
             ];
           };
         });

@@ -19,6 +19,7 @@ from friendbot.capy import Capy
 from friendbot.court import Court
 from friendbot.execute import Execute
 from friendbot.fortune import Fortune
+from friendbot.gameshow import GameShow
 from friendbot.gemini_api import GeminiApi
 from friendbot.gemini_live import GeminiLive
 from friendbot.hanabi import Hanabi
@@ -26,6 +27,7 @@ from friendbot.help import Help
 from friendbot.imagegen import Draw
 from friendbot.kokoro import Kokoro
 from friendbot.limits import can_post
+from friendbot.music import Music
 from friendbot.party import Party
 from friendbot.profiles import Profiles
 from friendbot.quips import Quips
@@ -34,6 +36,7 @@ from friendbot.speech import Speech
 from friendbot.storage import Store
 from friendbot.tabletop import Tabletop
 from friendbot.tts import TTS
+from friendbot.voice_mixer import GuildAudioHub
 
 if TYPE_CHECKING:
     from discord.guild import GuildChannel
@@ -86,6 +89,7 @@ class FriendBot(commands.Bot):
         kokoro = Kokoro()
         gemini_api = GeminiApi()
         gemini_live = GeminiLive()
+        hub = GuildAudioHub()
         ask = Ask(
             speech=Speech(kokoro),
             store=self.store,
@@ -94,8 +98,22 @@ class FriendBot(commands.Bot):
             gemini_live=gemini_live,
         )
         await self.add_cog(ask)
-        tts = TTS(kokoro, gemini=gemini_live)
+        tts = TTS(
+            kokoro,
+            gemini=gemini_live,
+            store=self.store,
+            ask=ask,
+            hub=hub,
+            rng=rng,
+        )
         await self.add_cog(tts)
+        music = Music(tts, hub)
+        await self.add_cog(music)
+        gameshow = GameShow(tts, ask, rng)
+        await self.add_cog(gameshow)
+        tts.music_skip = music.skip_track
+        tts.music_stop = music.stop_guild
+        tts.super_gameshow = gameshow.super_gameshow
         draw = Draw(rng=rng, gemini=gemini_api)
         await self.add_cog(draw)
         ask.drawing = draw.skill
@@ -121,6 +139,7 @@ class FriendBot(commands.Bot):
         ask.dream = capy.reply_ask_dream
         capy.pictures = draw.quiet
         capy.super_pictures = draw.super_quiet
+        capy.music_play = music.play_track
         await self.add_cog(capy)
         tts.super_ask = ask.super_ask
         tts.super_review = review.super_review

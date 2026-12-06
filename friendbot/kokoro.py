@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from friendbot import autotune, kokoro_audio
+from friendbot import autotune, kokoro_audio, voice_filters
 from friendbot.autotune import SingStyle
 from friendbot.kokoro_audio import pitch_filters, pitch_options
 from friendbot.personas import Voice
@@ -188,7 +188,9 @@ class Kokoro:
         )
         return clip
 
-    async def synthesize_pcm(self, text: str, voice: Voice) -> bytes:
+    async def synthesize_pcm(
+        self, text: str, voice: Voice, *, filter_name: str = ""
+    ) -> bytes:
         await self.start()
         started = time.perf_counter()
         data = await self.request_wav(text, voice.name, voice.speed)
@@ -196,11 +198,14 @@ class Kokoro:
         wav = base64.b64decode(data["wav_base64"], validate=True)
         if voice.pitch:
             wav = await pitch_audio(wav, voice.pitch, self.encoder)
+        if filter_name:
+            wav = await voice_filters.apply_filter_wav(wav, filter_name, self.encoder)
         pcm_start = time.perf_counter()
         out = await asyncio.to_thread(kokoro_audio.to_voice_pcm, wav)
         log.info(
-            "TTS pcm voice=%s synth_ms=%.1f pcm_ms=%.1f bytes=%d",
+            "TTS pcm voice=%s filter=%s synth_ms=%.1f pcm_ms=%.1f bytes=%d",
             voice.name,
+            filter_name or "-",
             synth_ms,
             (time.perf_counter() - pcm_start) * 1000,
             len(out),
@@ -213,6 +218,8 @@ class Kokoro:
         voice: Voice,
         style: SingStyle,
         notes: Sequence[int] | None = None,
+        *,
+        filter_name: str = "",
     ) -> bytes:
         await self.start()
         started = time.perf_counter()
@@ -222,16 +229,74 @@ class Kokoro:
         wav = base64.b64decode(data["wav_base64"], validate=True)
         dsp_start = time.perf_counter()
         tuned = await asyncio.to_thread(autotune.autotune_wav, wav, style, notes)
+        if filter_name:
+            tuned = await voice_filters.apply_filter_wav(
+                tuned, filter_name, self.encoder
+            )
         out = await asyncio.to_thread(kokoro_audio.to_voice_pcm, tuned)
         log.info(
-            "TTS sing voice=%s style=%s synth_ms=%.1f dsp_ms=%.1f bytes=%d",
+            "TTS sing voice=%s style=%s filter=%s synth_ms=%.1f dsp_ms=%.1f bytes=%d",
             voice.name,
             style.key,
+            filter_name or "-",
             synth_ms,
             (time.perf_counter() - dsp_start) * 1000,
             len(out),
         )
         return out
+
+    async def synthesize_tts_ogg(
+        self, text: str, voice: Voice, *, filter_name: str = ""
+    ) -> Clip:
+        await self.start()
+        data = await self.request_wav(text, voice.name, voice.speed)
+        wav = base64.b64decode(data["wav_base64"], validate=True)
+        if voice.pitch:
+            wav = await pitch_audio(wav, voice.pitch, self.encoder)
+        if filter_name:
+            wav = await voice_filters.apply_filter_wav(wav, filter_name, self.encoder)
+        return await encode(wav, self.encoder)
+
+    async def synthesize_sing_ogg(
+        self,
+        text: str,
+        voice: Voice,
+        style: SingStyle,
+        notes: Sequence[int] | None = None,
+        *,
+        filter_name: str = "",
+    ) -> Clip:
+        await self.start()
+        sing_speed = max(0.5, min(2.0, voice.speed * 0.88))
+        data = await self.request_wav(text, voice.name, sing_speed)
+        wav = base64.b64decode(data["wav_base64"], validate=True)
+        tuned = await asyncio.to_thread(autotune.autotune_wav, wav, style, notes)
+        if filter_name:
+            tuned = await voice_filters.apply_filter_wav(
+                tuned, filter_name, self.encoder
+            )
+        return await encode(tuned, self.encoder)
+
+    async def synthesize_multi_ogg(
+        self,
+        segments: Sequence[tuple[str, Voice | None]],
+        *,
+        filter_name: str = "",
+    ) -> Clip:
+        if not segments:
+            msg = "No skit segments to synthesize"
+            raise ValueError(msg)
+        await self.start()
+        wavs: list[bytes] = []
+        for text, voice in segments:
+            wav = await self.synthesize_part(Part(narrator=False, text=text), voice)
+            wavs.append(wav)
+        joined = await asyncio.to_thread(combine, wavs)
+        if filter_name:
+            joined = await voice_filters.apply_filter_wav(
+                joined, filter_name, self.encoder
+            )
+        return await encode(joined, self.encoder)
 
     async def synthesize_part(self, part: Part, voice: Voice | None) -> bytes:
         name = self.narrator_voice if part.narrator else self.voice

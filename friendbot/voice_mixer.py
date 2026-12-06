@@ -1,0 +1,285 @@
+import asyncio
+import contextlib
+import threading
+from collections.abc import Callable
+from typing import override
+
+import audioop
+import discord
+
+from friendbot import kokoro_audio
+
+FRAME_BYTES = kokoro_audio.VOICE_FRAME_BYTES
+SILENCE_FRAME = b"\x00" * FRAME_BYTES
+DEFAULT_MUSIC_VOLUME = 0.75
+DUCK_MUSIC_VOLUME = 0.20
+
+
+def _pad_frame(chunk: bytes) -> bytes:
+    if len(chunk) == FRAME_BYTES:
+        return chunk
+    if len(chunk) > FRAME_BYTES:
+        return chunk[:FRAME_BYTES]
+    return chunk + b"\x00" * (FRAME_BYTES - len(chunk))
+
+
+class VoiceMixer(discord.AudioSource):
+    """Dual-channel PCM48 stereo mixer that ducks music smoothly under TTS/SFX."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._music: discord.AudioSource | None = None
+        self._music_done: Callable[[], object] | None = None
+        self._music_paused = False
+        self._music_volume = DEFAULT_MUSIC_VOLUME
+        self._speech: discord.AudioSource | None = None
+        self._speech_done: Callable[[], object] | None = None
+        self._closed = False
+
+    def set_speech(
+        self,
+        source: discord.AudioSource,
+        on_done: Callable[[], object] | None = None,
+    ) -> None:
+        old: discord.AudioSource | None = None
+        old_done: Callable[[], object] | None = None
+        with self._lock:
+            old, old_done = self._speech, self._speech_done
+            self._speech = source
+            self._speech_done = on_done
+            self._closed = False
+        if old is not None:
+            with contextlib.suppress(Exception):
+                old.cleanup()
+        if old_done is not None:
+            with contextlib.suppress(Exception):
+                old_done()
+
+    def stop_speech(self) -> bool:
+        old: discord.AudioSource | None = None
+        old_done: Callable[[], object] | None = None
+        with self._lock:
+            if self._speech is None:
+                return False
+            old, old_done = self._speech, self._speech_done
+            self._speech = None
+            self._speech_done = None
+        if old is not None:
+            with contextlib.suppress(Exception):
+                old.cleanup()
+        if old_done is not None:
+            with contextlib.suppress(Exception):
+                old_done()
+        return True
+
+    def set_music(
+        self,
+        source: discord.AudioSource,
+        on_done: Callable[[], object] | None = None,
+    ) -> None:
+        old: discord.AudioSource | None = None
+        old_done: Callable[[], object] | None = None
+        with self._lock:
+            old, old_done = self._music, self._music_done
+            self._music = source
+            self._music_done = on_done
+            self._music_paused = False
+            self._closed = False
+        if old is not None:
+            with contextlib.suppress(Exception):
+                old.cleanup()
+        if old_done is not None:
+            with contextlib.suppress(Exception):
+                old_done()
+
+    def stop_music(self) -> bool:
+        old: discord.AudioSource | None = None
+        old_done: Callable[[], object] | None = None
+        with self._lock:
+            if self._music is None:
+                return False
+            old, old_done = self._music, self._music_done
+            self._music = None
+            self._music_done = None
+            self._music_paused = False
+        if old is not None:
+            with contextlib.suppress(Exception):
+                old.cleanup()
+        if old_done is not None:
+            with contextlib.suppress(Exception):
+                old_done()
+        return True
+
+    def toggle_music_pause(self) -> bool | None:
+        with self._lock:
+            if self._music is None:
+                return None
+            self._music_paused = not self._music_paused
+            return self._music_paused
+
+    def set_music_paused(self, *, paused: bool) -> bool:
+        with self._lock:
+            if self._music is None:
+                return False
+            self._music_paused = paused
+            return True
+
+    @property
+    def has_speech(self) -> bool:
+        with self._lock:
+            return self._speech is not None
+
+    @property
+    def has_music(self) -> bool:
+        with self._lock:
+            return self._music is not None
+
+    @property
+    def music_paused(self) -> bool:
+        with self._lock:
+            return self._music is not None and self._music_paused
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+        self.stop_speech()
+        self.stop_music()
+
+    @override
+    def read(self) -> bytes:
+        with self._lock:
+            if self._closed:
+                return b""
+            speech = self._speech
+            music = self._music
+            paused = self._music_paused
+            vol = self._music_volume
+        if speech is None and music is None:
+            return b""
+        speech_frame = b""
+        if speech is not None:
+            try:
+                speech_frame = speech.read()
+            except Exception:
+                speech_frame = b""
+            if not speech_frame:
+                self._finish_speech(speech)
+        music_frame = b""
+        if music is not None and not paused:
+            try:
+                music_frame = music.read()
+            except Exception:
+                music_frame = b""
+            if not music_frame:
+                self._finish_music(music)
+        if speech_frame and music_frame:
+            ducked = audioop.mul(_pad_frame(music_frame), 2, DUCK_MUSIC_VOLUME)
+            return audioop.add(ducked, _pad_frame(speech_frame), 2)
+        if speech_frame:
+            return _pad_frame(speech_frame)
+        if music_frame:
+            return audioop.mul(_pad_frame(music_frame), 2, vol)
+        with self._lock:
+            still_alive = not self._closed and (
+                self._speech is not None or self._music is not None
+            )
+        return SILENCE_FRAME if still_alive else b""
+
+    def _finish_speech(self, expected: discord.AudioSource) -> None:
+        done: Callable[[], object] | None = None
+        with self._lock:
+            if self._speech is not expected:
+                return
+            self._speech = None
+            done = self._speech_done
+            self._speech_done = None
+        with contextlib.suppress(Exception):
+            expected.cleanup()
+        if done is not None:
+            with contextlib.suppress(Exception):
+                done()
+
+    def _finish_music(self, expected: discord.AudioSource) -> None:
+        done: Callable[[], object] | None = None
+        with self._lock:
+            if self._music is not expected:
+                return
+            self._music = None
+            done = self._music_done
+            self._music_done = None
+            self._music_paused = False
+        with contextlib.suppress(Exception):
+            expected.cleanup()
+        if done is not None:
+            with contextlib.suppress(Exception):
+                done()
+
+    @override
+    def is_opus(self) -> bool:
+        return False
+
+    @override
+    def cleanup(self) -> None:
+        return None
+
+
+class GuildAudioHub:
+    """Coordinates shared VoiceMixer playback per guild across TTS, Music, and Shows."""
+
+    def __init__(self) -> None:
+        self._mixers: dict[int, VoiceMixer] = {}
+
+    def mixer_for(self, guild_id: int) -> VoiceMixer:
+        mixer = self._mixers.get(guild_id)
+        if mixer is None:
+            mixer = VoiceMixer()
+            self._mixers[guild_id] = mixer
+        return mixer
+
+    def ensure_playing(self, guild_id: int, vc: discord.VoiceClient) -> VoiceMixer:
+        mixer = self.mixer_for(guild_id)
+        if vc.is_connected() and not vc.is_playing() and not vc.is_paused():
+
+            def on_after(_error: Exception | None) -> None:
+                mixer.stop_speech()
+                if not mixer.music_paused:
+                    mixer.stop_music()
+
+            vc.play(
+                mixer,
+                after=on_after,
+                signal_type="music" if mixer.has_music else "voice",
+            )
+        return mixer
+
+    async def play_speech(
+        self, guild_id: int, vc: discord.VoiceClient, source: discord.AudioSource
+    ) -> None:
+        if not vc.is_connected():
+            return
+        loop = asyncio.get_running_loop()
+        done = asyncio.Event()
+        mixer = self.mixer_for(guild_id)
+        mixer.set_speech(source, on_done=lambda: loop.call_soon_threadsafe(done.set))
+        self.ensure_playing(guild_id, vc)
+        await done.wait()
+
+    def play_music(
+        self,
+        guild_id: int,
+        vc: discord.VoiceClient,
+        source: discord.AudioSource,
+        on_done: Callable[[], object] | None = None,
+    ) -> None:
+        if not vc.is_connected():
+            if on_done is not None:
+                on_done()
+            return
+        mixer = self.mixer_for(guild_id)
+        mixer.set_music(source, on_done=on_done)
+        self.ensure_playing(guild_id, vc)
+
+    def shutdown_guild(self, guild_id: int) -> None:
+        mixer = self._mixers.pop(guild_id, None)
+        if mixer is not None:
+            mixer.close()

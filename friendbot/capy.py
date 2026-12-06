@@ -59,6 +59,9 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
         self.super_pictures: (
             Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
         ) = None
+        self.music_play: (
+            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
+        ) = None
 
     async def judge(
         self, gift: str, wish: str, *, use_super: bool = False
@@ -117,9 +120,19 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
     ) -> None:
         await self.show_project(ctx, action, capy=capy)
 
-    @commands.command(help="Play a short game with capy.")
+    @commands.command(
+        help=(
+            "Play a short game with capy (?play), or play music in VC "
+            "(?play <song or URL>)."
+        )
+    )
     @commands.guild_only()
-    async def play(self, ctx: commands.Context[commands.Bot]) -> None:
+    async def play(
+        self, ctx: commands.Context[commands.Bot], *, query: str = ""
+    ) -> None:
+        if query.strip() and self.music_play is not None:
+            await self.music_play(ctx, query)
+            return
         await self.play_game(ctx)
 
     @commands.command(help=f"Show the {MUSEUM_SIZE} funniest gifts in the capy museum.")
