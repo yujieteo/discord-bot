@@ -53,22 +53,34 @@ def db_path() -> Path:
     return Path(os.environ.get("DISCORD_BOT_DB", DEFAULT_DB)).expanduser()
 
 
-def error_reply(error: commands.CommandError) -> str | None:
+def _usage_hint(command: commands.Command[Any, ..., Any] | None) -> str:
+    if command is None:
+        return ""
+    usage = f"?{command.qualified_name} {command.signature}".rstrip()
+    return f"\nUsage: `{usage}`"
+
+
+def error_reply(
+    error: commands.CommandError,
+    command: commands.Command[Any, ..., Any] | None = None,
+) -> str | None:
     if isinstance(error, commands.CommandNotFound):
         return None
     if isinstance(error, commands.NotOwner):
         return messages.NOT_OWNER
     if isinstance(error, commands.NoPrivateMessage):
         return messages.GUILD_ONLY
-    if isinstance(
-        error,
-        commands.MemberNotFound
-        | commands.MissingRequiredArgument
-        | commands.BadArgument,
-    ):
+    if isinstance(error, commands.CommandOnCooldown):
+        wait = max(1, round(error.retry_after))
+        return f"Slow down — try again in {wait}s."
+    if isinstance(error, commands.MissingRequiredArgument):
+        if command is not None:
+            return f"Missing `{error.param.name}`.{_usage_hint(command)}"
         return messages.BAD_ARGUMENT
+    if isinstance(error, commands.MemberNotFound | commands.BadArgument):
+        return f"{messages.BAD_ARGUMENT}{_usage_hint(command)}"
     if isinstance(error, commands.UserInputError):
-        return messages.UNREADABLE
+        return f"{messages.UNREADABLE}{_usage_hint(command)}"
     return messages.COMMAND_FAILED
 
 
@@ -220,16 +232,19 @@ class FriendBot(commands.Bot):
     async def on_command_error(
         self, ctx: commands.Context[Any], error: commands.CommandError
     ) -> None:
-        reply = error_reply(error)
+        command = ctx.command
+        reply = error_reply(error, command)
         if reply == messages.COMMAND_FAILED:
             log.error("Command failed", exc_info=error)
-        command = ctx.command
-        if reply:
+        if reply and can_post(ctx.channel):
             actions = (
                 [] if command is None else [menus.help_for(command.qualified_name)]
             )
             view = ui.card(reply, ui.colour_of(command), actions=actions)
-            await ui.show(ctx, view, reply=False)
+            try:
+                await ui.show(ctx, view, reply=False)
+            except discord.HTTPException:
+                log.warning("Could not send command error reply", exc_info=True)
 
 
 def build_bot() -> FriendBot:

@@ -14,13 +14,17 @@ QUIP_OWN = "🎭 You cannot vote for your own answer. Capy saw that."
 QUIP_VOTED = "🎭 You voted already. One vote each."
 QUIP_EMPTY = "🎭 No one answered. Capy keeps the prompt for later."
 QUIP_NO_GO = "🎭 Answer first. Then you can close the answers."
+QUIP_NO_VOTE_GO = "🎭 Answer or vote first. Then you can close voting early."
+QUIP_NO_CANCEL = "🎭 Only the round starter or a player in this round can cancel it."
 QUIP_USAGE = (
     "🎭 `?quip` starts a round. Answer with the button or `?quip answer <text>`. "
     "Vote with the menu or `?quip vote <number>`. "
-    "`?quip go` closes the answers early."
+    "`?quip go` advances early, and `?quip stop` cancels the round."
 )
 CAPY_NAME = "capy"
-JUDGE_SOLO = "One friend played, so capy played too. Judge capy saw no names."
+JUDGE_SOLO = (
+    "One friend played, so 🤖 Capy (AI rival) joined in. Judge capy saw no names."
+)
 JUDGE_SILENT = "No one voted. Judge capy decides."
 JUDGE_TIE = "The vote is a tie. Judge capy decides."
 
@@ -174,14 +178,40 @@ def quip_ballot(prompt: str, answers: Sequence[str], seconds: int) -> str:
     return "\n".join(lines)
 
 
-def quip_voted(name: str, count: int) -> str:
+def quip_closed_answers(name: str) -> str:
+    return f"⏩ {name} closed answers early."
+
+
+def quip_closed_votes(name: str) -> str:
+    return f"⏩ {name} closed voting early."
+
+
+def quip_cancelled(name: str) -> str:
+    return f"🎭 {name} cancelled the quip round."
+
+
+def quip_voted(name: str, count: int, *, done: bool = False) -> str:
+    if done:
+        return (
+            f"🗳️ {name} voted. {plural(count, 'vote')} so far — "
+            "all players voted, tallying now!"
+        )
     return f"🗳️ {name} voted. {plural(count, 'vote')} so far."
 
 
-def quip_row(rank: int, answer: str, name: str, votes: int | None, *, won: bool) -> str:
+def quip_row(
+    rank: int,
+    answer: str,
+    name: str,
+    votes: int | None,
+    *,
+    won: bool,
+    ai: bool = False,
+) -> str:
     medal = MEDALS[rank] if rank < len(MEDALS) else OTHER_MEDAL
     shown = f"**{answer}**" if won else answer
-    text = f"{medal} {shown} by {name}"
+    author = f"🤖 {name} (AI rival)" if ai else name
+    text = f"{medal} {shown} by {author}"
     if votes is not None:
         text += f": {plural(votes, 'vote')}"
     return text

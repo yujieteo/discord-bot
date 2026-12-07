@@ -169,6 +169,43 @@ def normalize_for_speech(text: str) -> str:
     return " ".join(text.split())
 
 
+_CUSTOM_EMOJI_PATTERN = re.compile(r"<a?:(\w+):\d+>")
+_REPEATED_CHAR_PATTERN = re.compile(r"(.)\1{5,}")
+_REPEATED_WORD_PATTERN = re.compile(r"\b([A-Za-z]{1,6})(?:\s+\1){3,}\b", re.IGNORECASE)
+MAX_CUSTOM_EMOJI_NAMES = 3
+
+
+def _clean_custom_emojis(text: str) -> str:
+    """Turn Discord custom emojis into readable words while blocking emoji-wall spam."""
+    seen_count = 0
+    last_name = ""
+
+    def repl(match: re.Match[str]) -> str:
+        nonlocal seen_count, last_name
+        raw_name = match.group(1).strip("_")
+        readable = " ".join(raw_name.replace("_", " ").split())
+        if not readable:
+            return " "
+        key = readable.casefold()
+        if key == last_name:
+            return " "
+        if seen_count >= MAX_CUSTOM_EMOJI_NAMES:
+            return " "
+        seen_count += 1
+        last_name = key
+        return f" {readable} "
+
+    return _CUSTOM_EMOJI_PATTERN.sub(repl, text)
+
+
+def collapse_spam_runs(text: str) -> str:
+    """Keep exaggerated letters/laughs fun without letting walls lock VC for 30s."""
+    text = _REPEATED_CHAR_PATTERN.sub(lambda m: m.group(1) * 4, text)
+    return _REPEATED_WORD_PATTERN.sub(
+        lambda m: f"{m.group(1)} {m.group(1)} {m.group(1)}", text
+    )
+
+
 def speech_source(text: str) -> str:
     text = re.sub(r"(`+)[\s\S]*?(?:\1|$)", " ", text)
     text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
@@ -178,7 +215,7 @@ def speech_source(text: str) -> str:
 def speech_text(text: str, names: dict[str, str]) -> str:
     text = speech_source(text)
     text = re.sub(r"<(@!?|@&|#)(\d+)>", lambda m: names.get(m[2], "someone"), text)
-    text = re.sub(r"<a?:(\w+):\d+>", r"\1", text)
+    text = _clean_custom_emojis(text)
     text = re.sub(r"<[^>]*>", " ", text)
     text = re.sub(r"(?m)^\s*(?:#{1,6}|>|-#|[-+])\s*", "", text)
     text = re.sub(r"[*_~|]", "", text)
@@ -205,9 +242,10 @@ def speech_parts(text: str, names: dict[str, str]) -> tuple[Part, ...]:
     return tuple(parts)
 
 
-def names_in(ctx: commands.Context[commands.Bot], text: str) -> dict[str, str]:
-    names = {str(user.id): user.display_name for user in ctx.message.mentions}
-    guild = ctx.guild
+def names_in_message(message: discord.Message, text: str) -> dict[str, str]:
+    mentions = getattr(message, "mentions", None) or ()
+    names = {str(user.id): user.display_name for user in mentions}
+    guild = getattr(message, "guild", None)
     for key in set(re.findall(r"<(?:@!?|@&|#)(\d+)>", text)) - set(names):
         found = None
         if guild is not None:
@@ -220,6 +258,10 @@ def names_in(ctx: commands.Context[commands.Bot], text: str) -> dict[str, str]:
         if found is not None:
             names[key] = getattr(found, "display_name", found.name)
     return names
+
+
+def names_in(ctx: commands.Context[commands.Bot], text: str) -> dict[str, str]:
+    return names_in_message(ctx.message, text)
 
 
 def permitted(ctx: commands.Context[commands.Bot]) -> bool:

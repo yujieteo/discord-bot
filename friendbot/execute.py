@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import random
+import unicodedata
 
 import discord
 from discord.ext import commands
@@ -13,10 +14,25 @@ from friendbot.frames import Sleep, play_frames
 log = logging.getLogger(__name__)
 
 FRAME_SECONDS = 1.5
+EMOJI_KEEP = frozenset({"\u200d", "\ufe0f"})
 
 
 def short_name(raw: str) -> str:
-    return " ".join(raw.split())[: text.MAX_NAME]
+    normalized = unicodedata.normalize("NFC", raw)
+    kept = "".join(c for c in normalized if c.isprintable() or c in EMOJI_KEEP)
+    collapsed = " ".join(kept.split())
+    if not any(
+        c.isprintable() and not c.isspace() and c not in EMOJI_KEEP for c in collapsed
+    ):
+        return ""
+    if len(collapsed) <= text.MAX_NAME:
+        return collapsed
+    cut = collapsed[: text.MAX_NAME]
+    while cut and (
+        unicodedata.category(cut[-1]) in {"Mn", "Mc"} or cut[-1] == "\u200d"
+    ):
+        cut = cut[:-1]
+    return cut.strip()
 
 
 class Execute(commands.Cog):
@@ -47,10 +63,12 @@ class Execute(commands.Cog):
         *,
         name: str = "",
     ) -> None:
-        shown = capybara.display_name if capybara else short_name(name)
+        shown = short_name(capybara.display_name) if capybara else short_name(name)
         if not shown:
             target = await parent_of(ctx.message)
-            shown = target.author.display_name if target else text.DEFAULT_NAME
+            shown = (
+                short_name(target.author.display_name) if target else ""
+            ) or text.DEFAULT_NAME
         frames = self.frames_for(discord.utils.escape_markdown(shown))
         await self.reveal(ctx, frames)
 
@@ -74,5 +92,7 @@ class Execute(commands.Cog):
 
         try:
             await play_frames(frames, post, edit, self.sleep, FRAME_SECONDS)
+        except discord.NotFound:
+            log.warning("Execute message expired or deleted during reveal")
         except discord.HTTPException:
-            log.exception("Execute update failed")
+            log.warning("Execute update failed")

@@ -1,3 +1,4 @@
+# ruff: noqa: RUF001
 import argparse
 import asyncio
 import base64
@@ -39,6 +40,7 @@ MAX_SPEED = 2
 MAX_PENDING = 4
 REQUEST_ID_PATTERN = re.compile(r'"id"\s*:\s*(?:"([^"\\]*)"|(-?\d+))')
 LANG_PATTERN = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$")
+ESPEAK_LANG_TAG_PATTERN = re.compile(r"\([a-z]{2,3}(?:-[a-z0-9]{2,8})?\)")
 VOICE_LANG_BY_PREFIX: dict[str, str] = {
     "a": "en-us",
     "b": "en-gb",
@@ -50,6 +52,425 @@ VOICE_LANG_BY_PREFIX: dict[str, str] = {
     "p": "pt-br",
     "z": "cmn",
 }
+
+CANTONESE_MARKERS: frozenset[str] = frozenset(
+    "屌撚咗喺唔冇嘅啲畀嘢嗰睇嚟係啩咁佢乜咩冚柒閪嚿啱諗揀搵嗌靚瞓黐"
+)
+CANTONESE_PHRASES: tuple[str, ...] = (
+    "仆街",
+    "老母",
+    "家鏟",
+    "痴線",
+    "邊度",
+    "點解",
+    "幾多",
+    "仲未",
+    "好彩",
+    "多謝",
+    "唔該",
+    "飲茶",
+)
+
+# Common Japanese words/kanji -> hiragana readings so Japanese text with everyday
+# kanji reads naturally even in offline Kokoro without a heavy MeCab dictionary.
+COMMON_JA_KANJI: tuple[tuple[str, str], ...] = (
+    ("ありがとう", "ありがとう"),
+    ("晩ご飯", "ばんごはん"),
+    ("朝ご飯", "あさごはん"),
+    ("昼ご飯", "ひるごはん"),
+    ("ご飯", "ごはん"),
+    ("大丈夫", "だいじょうぶ"),
+    ("お元気", "おげんき"),
+    ("元気", "げんき"),
+    ("世界", "せかい"),
+    ("日本", "にほん"),
+    ("今日", "きょう"),
+    ("明日", "あした"),
+    ("昨日", "きのう"),
+    ("本当", "ほんとう"),
+    ("時間", "じかん"),
+    ("友達", "ともだち"),
+    ("家族", "かぞく"),
+    ("先生", "せんせい"),
+    ("学校", "がっこう"),
+    ("仕事", "しごと"),
+    ("電車", "でんしゃ"),
+    ("夕食", "ゆうしょく"),
+    ("好き", "すき"),
+    ("食べ", "たべ"),
+    ("飲み", "のみ"),
+    ("見", "み"),
+    ("行", "い"),
+    ("来", "き"),
+    ("私", "わたし"),
+    ("僕", "ぼく"),
+    ("俺", "おれ"),
+    ("何", "なに"),
+    ("誰", "だれ"),
+    ("今", "いま"),
+    ("人", "ひと"),
+    ("猫", "ねこ"),
+    ("犬", "いぬ"),
+    ("水", "みず"),
+    ("火", "ひ"),
+    ("木", "き"),
+    ("金", "かね"),
+    ("山", "やま"),
+    ("川", "かわ"),
+    ("空", "そら"),
+    ("雨", "あめ"),
+    ("雪", "ゆき"),
+    ("風", "かぜ"),
+    ("花", "はな"),
+    ("愛", "あい"),
+    ("夢", "ゆめ"),
+    ("声", "こえ"),
+    ("歌", "うた"),
+    ("夜", "よる"),
+    ("朝", "あさ"),
+    ("昼", "ひる"),
+    ("一", "いち"),
+    ("二", "に"),
+    ("三", "さん"),
+    ("四", "よん"),
+    ("五", "ご"),
+    ("六", "ろく"),
+    ("七", "なな"),
+    ("八", "はち"),
+    ("九", "きゅう"),
+    ("十", "じゅう"),
+)
+
+_KANA_DIGRAPHS: dict[str, str] = {
+    "きゃ": "kʲa",
+    "きゅ": "kʲɯ",
+    "きょ": "kʲo",
+    "ぎゃ": "ɡʲa",
+    "ぎゅ": "ɡʲɯ",
+    "ぎょ": "ɡʲo",
+    "しゃ": "ɕa",
+    "しゅ": "ɕɯ",
+    "しょ": "ɕo",
+    "しぇ": "ɕe",
+    "じゃ": "ʥa",
+    "じゅ": "ʥɯ",
+    "じょ": "ʥo",
+    "じぇ": "ʥe",
+    "ちゃ": "tɕa",
+    "ちゅ": "tɕɯ",
+    "ちょ": "tɕo",
+    "ちぇ": "tɕe",
+    "ぢゃ": "ʥa",
+    "ぢゅ": "ʥɯ",
+    "ぢょ": "ʥo",
+    "にゃ": "ɲa",
+    "にゅ": "ɲɯ",
+    "にょ": "ɲo",
+    "ひゃ": "ça",
+    "ひゅ": "çɯ",
+    "ひょ": "ço",
+    "びゃ": "bʲa",
+    "びゅ": "bʲɯ",
+    "びょ": "bʲo",
+    "ぴゃ": "pʲa",
+    "ぴゅ": "pʲɯ",
+    "ぴょ": "pʲo",
+    "みゃ": "mʲa",
+    "みゅ": "mʲɯ",
+    "みょ": "mʲo",
+    "りゃ": "ɾʲa",
+    "りゅ": "ɾʲɯ",
+    "りょ": "ɾʲo",
+    "ふぁ": "ɸa",
+    "ふぃ": "ɸi",
+    "ふぇ": "ɸe",
+    "ふぉ": "ɸo",
+    "てぃ": "ti",
+    "でぃ": "di",
+    "とぅ": "tɯ",
+    "どぅ": "dɯ",
+    "うぃ": "wi",
+    "うぇ": "we",
+    "うぉ": "wo",
+    "つぁ": "tsa",
+    "つぃ": "tsi",
+    "つぇ": "tse",
+    "つぉ": "tso",
+    "ゔぁ": "ba",
+    "ゔぃ": "bi",
+    "ゔぇ": "be",
+    "ゔぉ": "bo",
+}
+
+_KANA_MONOGRAPHS: dict[str, str] = {
+    "あ": "a",
+    "い": "i",
+    "う": "ɯ",
+    "え": "e",
+    "お": "o",
+    "ぁ": "a",
+    "ぃ": "i",
+    "ぅ": "ɯ",
+    "ぇ": "e",
+    "ぉ": "o",
+    "か": "ka",
+    "き": "ki",
+    "く": "kɯ",
+    "け": "ke",
+    "こ": "ko",
+    "が": "ɡa",
+    "ぎ": "ɡi",
+    "ぐ": "ɡɯ",
+    "げ": "ɡe",
+    "ご": "ɡo",
+    "さ": "sa",
+    "し": "ɕi",
+    "す": "sɯ",
+    "せ": "se",
+    "そ": "so",
+    "ざ": "za",
+    "じ": "ʥi",
+    "ず": "zɯ",
+    "ぜ": "ze",
+    "ぞ": "zo",
+    "た": "ta",
+    "ち": "tɕi",
+    "つ": "tsɯ",
+    "て": "te",
+    "と": "to",
+    "だ": "da",
+    "ぢ": "ʥi",
+    "づ": "zɯ",
+    "で": "de",
+    "ど": "do",
+    "な": "na",
+    "に": "ɲi",
+    "ぬ": "nɯ",
+    "ね": "ne",
+    "の": "no",
+    "は": "ha",
+    "ひ": "çi",
+    "ふ": "ɸɯ",
+    "へ": "he",
+    "ほ": "ho",
+    "ば": "ba",
+    "び": "bi",
+    "ぶ": "bɯ",
+    "べ": "be",
+    "ぼ": "bo",
+    "ぱ": "pa",
+    "ぴ": "pi",
+    "ぷ": "pɯ",
+    "ぺ": "pe",
+    "ぽ": "po",
+    "ま": "ma",
+    "み": "mi",
+    "む": "mɯ",
+    "め": "me",
+    "も": "mo",
+    "や": "ja",
+    "ゆ": "jɯ",
+    "よ": "jo",
+    "ゃ": "ja",
+    "ゅ": "jɯ",
+    "ょ": "jo",
+    "ら": "ɾa",
+    "り": "ɾi",
+    "る": "ɾɯ",
+    "れ": "ɾe",
+    "ろ": "ɾo",
+    "わ": "wa",
+    "ゐ": "i",
+    "ゑ": "e",
+    "を": "o",
+    "ん": "ɴ",
+    "ゔ": "bɯ",
+    "っ": "ʔ",
+    "ー": "ː",
+}
+
+_CJK_PUNCT_MAP: dict[str, str] = {
+    "。": ". ",
+    "！": "! ",
+    "？": "? ",
+    "，": ", ",
+    "、": ", ",
+    "；": "; ",
+    "：": ": ",
+    "（": " ",
+    "）": " ",
+    "「": " ",
+    "」": " ",
+    "『": " ",
+    "』": " ",
+    "【": " ",
+    "】": " ",
+    "《": " ",
+    "》": " ",
+    "　": " ",
+}
+
+
+def _char_script(ch: str) -> str:
+    code = ord(ch)
+    if (
+        0xAC00 <= code <= 0xD7AF
+        or 0x1100 <= code <= 0x11FF
+        or 0x3130 <= code <= 0x318F
+        or 0xA960 <= code <= 0xA97F
+        or 0xD7B0 <= code <= 0xD7FF
+    ):
+        return "hangul"
+    if (
+        0x3040 <= code <= 0x309F
+        or 0x30A0 <= code <= 0x30FF
+        or 0x31F0 <= code <= 0x31FF
+        or 0xFF65 <= code <= 0xFF9F
+    ):
+        return "kana"
+    if (
+        0x4E00 <= code <= 0x9FFF
+        or 0x3400 <= code <= 0x4DBF
+        or 0xF900 <= code <= 0xFAFF
+        or 0x20000 <= code <= 0x2EBEF
+    ):
+        return "han"
+    if ch in _CJK_PUNCT_MAP or ch in ".,!?;:-—…()[]\"' ":
+        return "punct"
+    return "other"
+
+
+def has_cjk(text: str) -> bool:
+    return any(_char_script(ch) in {"han", "kana", "hangul"} for ch in text)
+
+
+def has_kana(text: str) -> bool:
+    return any(_char_script(ch) == "kana" for ch in text)
+
+
+def has_cantonese_markers(text: str) -> bool:
+    if any(ch in CANTONESE_MARKERS for ch in text):
+        return True
+    return any(phrase in text for phrase in CANTONESE_PHRASES)
+
+
+def katakana_to_hiragana(text: str) -> str:
+    chars: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        if 0x30A1 <= code <= 0x30F6:
+            chars.append(chr(code - 0x60))
+        else:
+            chars.append(ch)
+    return "".join(chars)
+
+
+def kana_to_ipa(text: str) -> str:
+    """Convert Japanese Hiragana/Katakana directly into Kokoro-compatible IPA."""
+    hira = katakana_to_hiragana(text)
+    out: list[str] = []
+    i = 0
+    n = len(hira)
+    while i < n:
+        if i + 1 < n and hira[i : i + 2] in _KANA_DIGRAPHS:
+            out.append(_KANA_DIGRAPHS[hira[i : i + 2]])
+            i += 2
+            continue
+        ch = hira[i]
+        # Topic particle は in greetings like こんにちは / こんばんは
+        if (
+            ch == "は"
+            and i >= 4
+            and hira[i - 4 : i + 1] in {"こんにちは", "こんばんは"}
+        ):
+            out.append("wa")
+        elif ch in _KANA_MONOGRAPHS:
+            out.append(_KANA_MONOGRAPHS[ch])
+        elif ch in _CJK_PUNCT_MAP:
+            out.append(_CJK_PUNCT_MAP[ch])
+        i += 1
+    return "".join(out)
+
+
+def replace_common_ja_kanji(text: str) -> str:
+    result = text
+    for kanji, reading in COMMON_JA_KANJI:
+        if kanji in result:
+            result = result.replace(kanji, reading)
+    return result
+
+
+def split_script_runs(text: str) -> list[tuple[str, str]]:
+    runs: list[tuple[str, str]] = []
+    for ch in text:
+        script = _char_script(ch)
+        if runs and runs[-1][0] == script:
+            runs[-1] = (script, runs[-1][1] + ch)
+        else:
+            runs.append((script, ch))
+    return runs
+
+
+def clean_espeak_ipa(ipa: str, lang: str) -> str:
+    """Sanitize espeak-ng IPA for Kokoro's vocabulary (strip tags, fix dots/ä)."""
+    cleaned = ESPEAK_LANG_TAG_PATTERN.sub(" ", ipa)
+    cleaned = cleaned.replace("ä", "a").replace("\u031e", "")
+    if lang == "cmn":
+        cleaned = (
+            cleaned.replace("ts.h", "ʈʂʰ")
+            .replace("ts.", "ʈʂ")
+            .replace("s.", "ʂ")
+            .replace("z.", "ʐ")
+            .replace("i.", "ɨ")
+        )
+        cleaned = re.sub(r"[1-5]", "", cleaned)
+        cleaned = re.sub(r"(?<=[a-zA-Zɑɔɕɛəɨɯɲɳɴɸɹɻɽɾʂʃʈʊʋʌʒχʰʲ])\.", "", cleaned)
+    elif lang == "yue":
+        cleaned = re.sub(r"[1-6]", "", cleaned)
+    return " ".join(cleaned.split())
+
+
+def phonemize_multilingual(engine: Any, text: str, base_lang: str) -> str:
+    """Phonemize mixed/CJK text cleanly into Kokoro IPA without 'chinese letter'."""
+    is_ja_context = base_lang == "ja" or has_kana(text)
+    prepared = replace_common_ja_kanji(text) if is_ja_context else text
+    han_lang = (
+        "yue" if (base_lang == "yue" or has_cantonese_markers(prepared)) else "cmn"
+    )
+    tokenizer = engine.tokenizer
+    parts: list[str] = []
+    for script, run in split_script_runs(prepared):
+        if script == "punct":
+            mapped = "".join(_CJK_PUNCT_MAP.get(ch, ch) for ch in run)
+            if mapped.strip():
+                parts.append(mapped.strip())
+            continue
+        if script == "kana":
+            ipa = kana_to_ipa(run)
+            if ipa:
+                parts.append(ipa)
+            continue
+        if script == "hangul":
+            raw_ipa = tokenizer.phonemize(run, lang="ko")
+            ipa = clean_espeak_ipa(raw_ipa, "ko")
+            if ipa:
+                parts.append(ipa)
+            continue
+        if script == "han":
+            raw_ipa = tokenizer.phonemize(run, lang=han_lang)
+            ipa = clean_espeak_ipa(raw_ipa, han_lang)
+            if ipa:
+                parts.append(ipa)
+            continue
+        # Latin/numbers: use non-CJK base_lang so English words read naturally
+        other_lang = (
+            base_lang if base_lang not in {"cmn", "yue", "ja", "ko"} else "en-us"
+        )
+        raw_ipa = tokenizer.phonemize(run, lang=other_lang)
+        ipa = clean_espeak_ipa(raw_ipa, other_lang)
+        if ipa:
+            parts.append(ipa)
+    return " ".join(parts).strip()
 
 
 def lang_for_voice(voice: str, explicit_lang: str | None = None) -> str:
@@ -89,22 +510,40 @@ class Worker:
             raise RuntimeError(msg)
         resolved_lang = lang_for_voice(voice, lang)
         started = time.perf_counter()
-        try:
-            samples, rate = self._engine.create(
-                text, voice=voice, speed=speed, lang=resolved_lang
-            )
-        except Exception:
-            if resolved_lang == "en-us":
-                raise
-            LOGGER.warning(
-                "Kokoro lang=%s failed for voice=%s; retrying with en-us",
-                resolved_lang,
-                voice,
-            )
-            resolved_lang = "en-us"
-            samples, rate = self._engine.create(
-                text, voice=voice, speed=speed, lang=resolved_lang
-            )
+        use_multilingual = (
+            has_cjk(text) or resolved_lang in {"cmn", "yue", "ja", "ko"}
+        ) and hasattr(self._engine, "tokenizer")
+        if use_multilingual:
+            phonemes = phonemize_multilingual(self._engine, text, resolved_lang)
+            if phonemes:
+                samples, rate = self._engine.create(
+                    phonemes,
+                    voice=voice,
+                    speed=speed,
+                    lang=resolved_lang,
+                    is_phonemes=True,
+                )
+            else:
+                samples, rate = self._engine.create(
+                    text, voice=voice, speed=speed, lang="en-us"
+                )
+        else:
+            try:
+                samples, rate = self._engine.create(
+                    text, voice=voice, speed=speed, lang=resolved_lang
+                )
+            except Exception:
+                if resolved_lang == "en-us":
+                    raise
+                LOGGER.warning(
+                    "Kokoro lang=%s failed for voice=%s; retrying with en-us",
+                    resolved_lang,
+                    voice,
+                )
+                resolved_lang = "en-us"
+                samples, rate = self._engine.create(
+                    text, voice=voice, speed=speed, lang=resolved_lang
+                )
         synthesis = time.perf_counter() - started
         pcm = (samples.clip(-1, 1) * 32767).astype("<i2").tobytes()
         output = io.BytesIO()

@@ -9,8 +9,11 @@ MAX_NAMES = 8
 WYR_BUSY = "🤔 A question is already open in this channel."
 WYR_NONE = "🤔 No question is open here. Start one with `?wyr`."
 WYR_VOTED = "🤔 You picked already. No way back."
+WYR_NO_GO = "🤔 Pick a side first (or be the one who asked) to close early."
+WYR_NO_CANCEL = "🤔 Only the person who started this question can cancel it."
 WYR_USAGE = (
-    "🤔 `?wyr` asks a question. Ask your own with `?wyr <one thing> or <other thing>`."
+    "🤔 `?wyr` asks a question. Ask your own with `?wyr <one thing> or <other thing>`. "
+    "`?wyr go` closes early and `?wyr stop` cancels."
 )
 WYR_LINES = (
     "capy picked fast. capy regrets nothing. capy regrets very little in general.",
@@ -49,6 +52,7 @@ WYR_QUESTIONS = (
 SPLASH_USAGE = "💦 Start a splash race with a friend: `?splash @friend`."
 SPLASH_BUSY = "💦 A splash race is already on in this channel."
 SPLASH_NONE = "💦 No splash race waits for you here."
+SPLASH_ALREADY_READY = "💦 The race is already underway! Wait for **SPLASH**."
 SPLASH_WAIT = (
     "💦 Paws on the edge of the hot spring. Wait for capy.\n"
     "Hit **SPLASH** when capy says it. Too early loses."
@@ -83,6 +87,14 @@ def wyr_voted(name: str, count: int) -> str:
     return f"🤔 {name} picked a side. {plural(count, 'pick')} so far."
 
 
+def wyr_closed(name: str) -> str:
+    return f"⏩ {name} closed the poll early."
+
+
+def wyr_cancelled(name: str) -> str:
+    return f"🤔 {name} cancelled the question."
+
+
 def wyr_side(mark: str, option: str, names: Sequence[str], total: int) -> str:
     shown = ", ".join(names[:MAX_NAMES]) or "no one"
     bar = hp_bar(len(names), max(total, 1))
@@ -105,6 +117,18 @@ def splash_open(challenger: str, friend: str, seconds: int) -> str:
 
 def splash_no_show(friend: str) -> str:
     return f"💦 {friend} did not come to the hot spring. No race."
+
+
+def splash_waiting_for(friend: str) -> str:
+    return f"💦 Waiting for **{friend}** to get ready."
+
+
+def splash_not_ready(friend: str) -> str:
+    return f"💦 Hold on — **{friend}** hasn't readied up yet."
+
+
+def splash_cancelled(name: str) -> str:
+    return f"💦 {name} cancelled the splash race."
 
 
 def splash_early(loser: str, winner: str) -> str:

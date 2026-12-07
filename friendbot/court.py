@@ -10,7 +10,29 @@ import discord
 from discord.ext import commands
 
 from friendbot import menus, messages, ui
-from friendbot.ask import CAPY_ETHOS, COSY_FUNNY, DISCORD_STYLE, Ask, LlmError, chill
+from friendbot.ask import (
+    CAPY_ETHOS,
+    COSY_FUNNY,
+    DISCORD_STYLE,
+    Ask,
+    LlmError,
+    chill,
+    parent_of,
+)
+from friendbot.discord_md import (
+    SENTENCE_SPLIT as SENTENCE_SPLIT,
+)
+from friendbot.discord_md import (
+    THINK_PATTERN as THINK_PATTERN,
+)
+from friendbot.discord_md import (
+    join_sentences,
+    split_sentences,
+    strip_meta_preamble,
+    strip_think,
+    to_discord,
+    truncate_safe,
+)
 from friendbot.frames import Sleep
 from friendbot.news import verdict_news
 from friendbot.phases import CasePhase, case_phase
@@ -51,16 +73,22 @@ JUDGE_PROMPT = (
     "EXPLANATION: <at most 2 short sentences>"
 )
 VERDICT_PATTERN = re.compile(
-    r"^\W*VERDICT\W*:[\s*]*(NOT GUILTY|GUILTY DEATH PENALTY|GUILTY)\W*$",
+    r"^\W*VERDICT\W*[:\uff1a][\s*]*(NOT GUILTY|GUILTY DEATH PENALTY|GUILTY)\W*$",
     re.IGNORECASE | re.MULTILINE,
 )
 EXPLANATION_PATTERN = re.compile(
-    r"^\W*EXPLANATION\W*:[\s*]*(.+)", re.IGNORECASE | re.DOTALL | re.MULTILINE
+    r"^\W*EXPLANATION\W*[:\uff1a][\s*]*(.+)", re.IGNORECASE | re.DOTALL | re.MULTILINE
 )
-THINK_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL)
 GUILTY_VOTES = frozenset({"guilty", "g", "yes"})
 FREE_VOTES = frozenset({"not guilty", "innocent", "ng", "no", "free"})
-SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+COURT_USAGE = (
+    "⚖️ Mention a friend (or reply to their message) and state the claim: "
+    "`?court @friend stole the last orange`."
+)
+SUPER_COURT_USAGE = (
+    "⚖️ Mention a friend and state the claim: "
+    "`?super ?court @friend stole the last orange`."
+)
 
 
 @dataclass(frozen=True)
@@ -88,7 +116,7 @@ class Case:
 
 
 def parse_vote(text: str) -> bool | None:
-    word = " ".join(text.casefold().split()).strip("!.")
+    word = " ".join(text.casefold().split()).strip("!.\u3002\uff01\uff1f,\uff0c")
     if word in GUILTY_VOTES:
         return True
     return False if word in FREE_VOTES else None
@@ -103,13 +131,11 @@ def jury_note(verdict: str, guilty: int, free: int) -> str:
     return f"{note} {messages.JURY_OVERRULED}" if overruled else note
 
 
-def split_sentences(text: str) -> list[str]:
-    return [s for s in SENTENCE_SPLIT.split(text.strip()) if s]
-
-
 def cut_explanation(text: str) -> str:
-    text = " ".join(text.split())
-    return " ".join(split_sentences(text)[:MAX_SENTENCES])[:MAX_EXPLANATION]
+    cleaned = to_discord(strip_meta_preamble(strip_think(text)))
+    collapsed = " ".join(cleaned.split())
+    limited = join_sentences(split_sentences(collapsed)[:MAX_SENTENCES])
+    return truncate_safe(limited, MAX_EXPLANATION)
 
 
 def is_one_sentence(text: str) -> bool:
@@ -118,7 +144,7 @@ def is_one_sentence(text: str) -> bool:
 
 
 def parse_judgement(text: str) -> Judgement | None:
-    text = THINK_PATTERN.sub("", text)
+    text = strip_think(text)
     verdict = VERDICT_PATTERN.search(text)
     explanation = EXPLANATION_PATTERN.search(text)
     if verdict is None or explanation is None:
@@ -202,15 +228,36 @@ class Court(commands.Cog):
                     return Judgement(parsed.verdict, chill(parsed.explanation)), False
         return fallback_judgement(), False
 
+    async def _reply_member(
+        self, ctx: commands.Context[commands.Bot]
+    ) -> discord.Member | None:
+        if ctx.guild is None:
+            return None
+        parent = await parent_of(ctx.message)
+        if parent is None:
+            return None
+        author = parent.author
+        if isinstance(author, discord.Member):
+            return author
+        return ctx.guild.get_member(author.id)
+
     @commands.command(help="Open a free comedy court case against a friend.")
     @commands.guild_only()
     async def court(
         self,
         ctx: commands.Context[commands.Bot],
-        defendant: discord.Member,
+        defendant: discord.Member | None = None,
         *,
         claim: str = "",
     ) -> None:
+        if ctx.guild is None:
+            await ctx.send(view=ui.card(messages.GUILD_ONLY, ui.COURT))
+            return
+        if defendant is None:
+            defendant = await self._reply_member(ctx)
+        if defendant is None:
+            await ctx.send(view=ui.card(COURT_USAGE, ui.COURT))
+            return
         check = getattr(self.ask, "use_super_default", None)
         use_super = bool(check(ctx)) if callable(check) else False
         await self.run_court(ctx, defendant, claim, use_super=use_super)
@@ -218,16 +265,23 @@ class Court(commands.Cog):
     async def super_court(
         self, ctx: commands.Context[commands.Bot], raw: str = ""
     ) -> None:
+        if ctx.guild is None:
+            await ctx.send(view=ui.card(messages.GUILD_ONLY, ui.COURT))
+            return
         parts = raw.strip().split(None, 1)
         if not parts:
-            await ctx.send(view=ui.card(messages.BAD_ARGUMENT, ui.COURT))
+            await ctx.send(view=ui.card(SUPER_COURT_USAGE, ui.COURT))
             return
         token = parts[0]
         claim = parts[1] if len(parts) > 1 else ""
         try:
             defendant = await commands.MemberConverter().convert(ctx, token)
         except commands.BadArgument:
-            await ctx.send(view=ui.card(messages.BAD_ARGUMENT, ui.COURT))
+            replied = await self._reply_member(ctx)
+            if replied is not None:
+                await self.run_court(ctx, replied, raw.strip(), use_super=True)
+                return
+            await ctx.send(view=ui.card(SUPER_COURT_USAGE, ui.COURT))
             return
         await self.run_court(ctx, defendant, claim, use_super=True)
 
@@ -239,14 +293,15 @@ class Court(commands.Cog):
         *,
         use_super: bool = False,
     ) -> None:
+        if ctx.guild is None:
+            await ctx.send(view=ui.card(messages.GUILD_ONLY, ui.COURT))
+            return
         claim = claim.strip()
         if defendant.bot or defendant.id == ctx.author.id:
             await ctx.send(view=ui.card(messages.COURT_OTHER, ui.COURT))
             return
         if not claim or len(claim) > MAX_CLAIM:
             await ctx.send(view=ui.card(messages.claim_length(MAX_CLAIM), ui.COURT))
-            return
-        if ctx.guild is None:
             return
         key = (ctx.guild.id, defendant.id)
         if key in self.cases:
@@ -346,6 +401,7 @@ class Court(commands.Cog):
         self, ctx: commands.Context[commands.Bot], *, defence: str = ""
     ) -> None:
         if ctx.guild is None:
+            await ctx.send(view=ui.card(messages.GUILD_ONLY, ui.COURT))
             return
         case = self.cases.get((ctx.guild.id, ctx.author.id))
         here = getattr(None if case is None else case.channel, "id", None)
@@ -359,6 +415,9 @@ class Court(commands.Cog):
         if not is_one_sentence(defence):
             await ctx.send(view=ui.card(messages.defend_length(MAX_DEFENCE), ui.COURT))
             return
+        if case.defence.done():
+            await ctx.send(view=ui.card(messages.NO_DEFENDER_CASE, ui.COURT))
+            return
         case.defence.set_result(defence.strip())
         with contextlib.suppress(discord.HTTPException):
             await ctx.message.add_reaction("\N{WHITE HEAVY CHECK MARK}")
@@ -370,14 +429,35 @@ class Court(commands.Cog):
     async def jury(
         self,
         ctx: commands.Context[commands.Bot],
-        defendant: discord.Member,
+        defendant: discord.Member | None = None,
         *,
         vote: str = "",
     ) -> None:
         if ctx.guild is None:
+            await ctx.send(view=ui.card(messages.GUILD_ONLY, ui.COURT))
             return
-        case = self.cases.get((ctx.guild.id, defendant.id))
         choice = parse_vote(vote)
+        defendant_id: int | None = defendant.id if defendant is not None else None
+        if defendant_id is None:
+            if choice is None:
+                await ctx.send(view=ui.card(messages.JURY_USAGE, ui.COURT))
+                return
+            open_ids = [
+                uid
+                for (gid, uid), c in self.cases.items()
+                if gid == ctx.guild.id
+                and c.phase is not CasePhase.CLOSED
+                and getattr(c.channel, "id", None) == ctx.channel.id
+            ]
+            if len(open_ids) == 1:
+                defendant_id = open_ids[0]
+            elif not open_ids:
+                await ctx.send(view=ui.card(messages.NO_JURY_CASE, ui.COURT))
+                return
+            else:
+                await ctx.send(view=ui.card(messages.JURY_USAGE, ui.COURT))
+                return
+        case = self.cases.get((ctx.guild.id, defendant_id))
         here = getattr(None if case is None else case.channel, "id", None)
         voter = ctx.author.id
         problem = ""
@@ -385,7 +465,7 @@ class Court(commands.Cog):
             problem = messages.NO_JURY_CASE
         elif choice is None:
             problem = messages.JURY_USAGE
-        elif voter in (defendant.id, case.accuser):
+        elif voter in (defendant_id, case.accuser):
             problem = messages.JURY_PARTY
         elif voter in case.votes:
             problem = messages.JURY_VOTED

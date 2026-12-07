@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import logging
 import random
 import time
 from collections.abc import Callable, Coroutine
@@ -14,6 +15,8 @@ from friendbot.party import name_of
 from friendbot.storage import Store
 from friendbot.ui import close
 
+log = logging.getLogger(__name__)
+
 COLUMNS = 7
 ROWS = 6
 LINE = 4
@@ -22,6 +25,7 @@ SLICES = 6
 NIBBLE_SECONDS = 60.0
 MAX_GUESSES = 60
 WAYS = ((1, 0), (0, 1), (1, 1), (1, -1))
+CANCEL_WORDS = frozenset({"cancel", "stop", "quit"})
 
 
 @dataclass
@@ -82,7 +86,13 @@ class Word:
             self.missed.append(guess)
 
 
+def is_command(raw: str) -> bool:
+    return raw.lstrip().startswith("?")
+
+
 def is_guess(raw: str, size: int) -> bool:
+    if is_command(raw):
+        return False
     word = raw.strip().lower()
     letters = word.isascii() and word.isalpha()
     return letters and len(word) in {1, size}
@@ -95,11 +105,10 @@ def guess_listener(
 ) -> Callable[[discord.Message], Coroutine[None, None, None]]:
     async def collect(message: discord.Message) -> None:
         here = message.guild == ctx.guild and message.channel.id == ctx.channel.id
-        if (
-            here
-            and not message.author.bot
-            and is_guess(message.content, len(word.secret))
-        ):
+        if not here or message.author.bot or is_command(message.content):
+            return
+        trimmed = message.content.strip().lower()
+        if trimmed in CANCEL_WORDS or is_guess(message.content, len(word.secret)):
             with contextlib.suppress(asyncio.QueueFull):
                 guesses.put_nowait(message)
 
@@ -120,34 +129,66 @@ class Tabletop(commands.Cog):
         body: str,
         actions: tuple[ui.Action, ...] = (),
     ) -> None:
-        await say.say(ctx, body, actions)
+        try:
+            await say.say(ctx, body, actions)
+        except discord.NotFound:
+            log.warning("Tabletop reply target expired in channel %s", ctx.channel.id)
+        except discord.HTTPException:
+            log.warning("Tabletop reply failed in channel %s", ctx.channel.id)
+
+    async def _close(self, view: ui.Card) -> None:
+        try:
+            await close(view)
+        except discord.HTTPException:
+            log.warning("Tabletop card failed to close cleanly")
 
     @commands.command(
         help="Play four in a row with a friend: ?four @friend. Take turns with "
-        "the number buttons. Four pieces in a line win. No stakes."
+        "the number buttons. Four pieces in a line win. Use ?four stop to end "
+        "an active game. No stakes."
     )
     @commands.guild_only()
     async def four(self, ctx: commands.Context[commands.Bot], *, who: str = "") -> None:
         word = who.strip()
+        if word.casefold() in CANCEL_WORDS:
+            await self.stop_board(ctx)
+            return
         if word.isascii() and word.isdigit():
             await self.move(ctx, int(word) - 1)
             return
         if not word:
             await self.say(ctx, text.FOUR_USAGE)
             return
-        friend = await commands.MemberConverter().convert(ctx, word)
         old = self.boards.get(ctx.channel.id)
         live = old is not None and time.monotonic() - old.moved < IDLE_SECONDS
-        if friend.bot or friend.id == ctx.author.id or live:
-            await self.say(ctx, text.FOUR_BUSY if live else messages.PICK_OTHER)
+        if live:
+            await self.say(ctx, text.FOUR_BUSY)
+            return
+        friend = await commands.MemberConverter().convert(ctx, word)
+        if friend.bot or friend.id == ctx.author.id:
+            await self.say(ctx, messages.PICK_OTHER)
             return
         if old is not None and old.view is not None:
-            await close(old.view)
+            await self._close(old.view)
         board = Board(
             (ctx.author.id, friend.id), (name_of(ctx.author), name_of(friend))
         )
         self.boards[ctx.channel.id] = board
         await self.show_board(ctx, board, text.four_turn(text.MARKS[0], board.names[0]))
+
+    async def stop_board(self, ctx: commands.Context[commands.Bot]) -> None:
+        board = self.boards.get(ctx.channel.id)
+        if board is None or time.monotonic() - board.moved >= IDLE_SECONDS:
+            self.boards.pop(ctx.channel.id, None)
+            await self.say(ctx, text.FOUR_NONE)
+            return
+        if ctx.author.id not in board.players:
+            await self.say(ctx, text.four_others(board.names))
+            return
+        del self.boards[ctx.channel.id]
+        if board.view is not None:
+            await self._close(board.view)
+        await self.say(ctx, text.four_stopped(name_of(ctx.author)))
 
     async def show_board(
         self,
@@ -164,10 +205,15 @@ class Tabletop(commands.Cog):
             view.timeout = IDLE_SECONDS
         old, board.view = board.view, view
         if old is not None:
-            await close(old)
+            await self._close(old)
         if board.view is not view:
             return
-        await ui.show(ctx, view, reply=False)
+        try:
+            await ui.show(ctx, view, reply=False)
+        except discord.NotFound:
+            log.warning("Four board target expired in channel %s", ctx.channel.id)
+        except discord.HTTPException:
+            log.warning("Four board failed to send in channel %s", ctx.channel.id)
 
     async def move(self, ctx: commands.Context[commands.Bot], col: int) -> None:
         board = self.boards.get(ctx.channel.id)
@@ -208,7 +254,8 @@ class Tabletop(commands.Cog):
 
     @commands.command(
         help="Guess a hidden word with the channel: ?nibble. Type one letter, "
-        "or the whole word. Each miss lets capy eat a slice of melon."
+        "or the whole word. Type `stop` or `cancel` to end early. "
+        "Each miss lets capy eat a slice of melon."
     )
     @commands.guild_only()
     async def nibble(self, ctx: commands.Context[commands.Bot]) -> None:
@@ -229,8 +276,13 @@ class Tabletop(commands.Cog):
     async def run_word(self, ctx: commands.Context[commands.Bot]) -> None:
         pool = (*messages.SCRAMBLE_WORDS, *text.NIBBLE_WORDS)
         word = Word(self.rng.choice(pool))
-        card = await ctx.send(view=self.word_card(word))
+        try:
+            card = await ctx.send(view=self.word_card(word))
+        except discord.HTTPException:
+            log.warning("Nibble card failed to send in channel %s", ctx.channel.id)
+            return
         winner = ""
+        cancelled_by = ""
         guesses: asyncio.Queue[discord.Message] = asyncio.Queue(maxsize=MAX_GUESSES)
         collect = guess_listener(ctx, word, guesses)
         ctx.bot.add_listener(collect, "on_message")
@@ -242,7 +294,11 @@ class Tabletop(commands.Cog):
                     )
                 except TimeoutError:
                     break
-                word.take(guess.content.strip().lower())
+                token = guess.content.strip().lower()
+                if token in CANCEL_WORDS:
+                    cancelled_by = name_of(guess.author)
+                    break
+                word.take(token)
                 with contextlib.suppress(discord.HTTPException):
                     await card.edit(view=self.word_card(word), allowed_mentions=ui.NONE)
                 if word.done:
@@ -250,6 +306,10 @@ class Tabletop(commands.Cog):
                     break
         finally:
             ctx.bot.remove_listener(collect, "on_message")
+        if cancelled_by:
+            end = text.nibble_cancelled(cancelled_by, word.secret)
+            await self.say(ctx, end, (menus.NIBBLE,))
+            return
         solved = set(word.secret) <= word.found
         end = (
             text.nibble_win(winner, word.secret, word.left)

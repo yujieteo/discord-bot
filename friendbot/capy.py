@@ -3,15 +3,17 @@ import logging
 import random
 from typing import TYPE_CHECKING
 
+import discord
 from discord.ext import commands
 
+from friendbot import menus, ui
 from friendbot.ask import Ask, LlmError, chill
 from friendbot.caprules import (
     MUSEUM_SIZE,
     faint_rolled,
     gift_hp,
 )
-from friendbot.capy_commands import CapyCommands
+from friendbot.capy_commands import CapyCommands, in_voice_text_channel
 from friendbot.capy_dreams import CapyDreams
 from friendbot.capy_gifts import CapyGifts
 from friendbot.capy_judgement import (
@@ -75,7 +77,11 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
                 parsed = parse_gift(reply)
                 if parsed:
                     return GiftJudgement(
-                        parsed.score, parsed.food, parsed.wish, chill(parsed.reaction)
+                        parsed.score,
+                        parsed.food,
+                        parsed.wish,
+                        chill(parsed.reaction),
+                        used_super=True,
                     )
         async with self.ask.lock:
             for _ in range(2):
@@ -87,7 +93,11 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
                 parsed = parse_gift(reply)
                 if parsed:
                     return GiftJudgement(
-                        parsed.score, parsed.food, parsed.wish, chill(parsed.reaction)
+                        parsed.score,
+                        parsed.food,
+                        parsed.wish,
+                        chill(parsed.reaction),
+                        used_super=False,
                     )
         return neutral_judgement(fallback_reaction(gift, self.rng))
 
@@ -122,7 +132,7 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
 
     @commands.command(
         help=(
-            "Play a short game with capy (?play), or play music in VC "
+            "Play a short game with capy (?play or ?play capy), or play music in VC "
             "(?play <song or URL>)."
         )
     )
@@ -130,8 +140,15 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
     async def play(
         self, ctx: commands.Context[commands.Bot], *, query: str = ""
     ) -> None:
-        if query.strip() and self.music_play is not None:
+        cleaned = query.strip()
+        if cleaned.casefold() == "capy":
+            await self.play_game(ctx)
+            return
+        if cleaned and self.music_play is not None:
             await self.music_play(ctx, query)
+            return
+        if not cleaned and self.music_play is not None and in_voice_text_channel(ctx):
+            await self.show_play_menu(ctx)
             return
         await self.play_game(ctx)
 
@@ -185,7 +202,18 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
     ) -> None:
         parts = raw.strip().split(None, 1)
         if not parts or not parts[0].isdigit():
-            await self.give_gift(ctx, raw, use_super=True)
+            try:
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        "🎨 Remix a museum scene with `?remix <scene number> <gift>`. "
+                        "Use `?museum` to see scene numbers.",
+                        ui.CAPY,
+                        actions=[menus.MUSEUM, menus.REMIX],
+                    ),
+                )
+            except discord.HTTPException:
+                log.warning("Could not send super remix usage card", exc_info=True)
             return
         scene_id = int(parts[0])
         gift = parts[1] if len(parts) > 1 else ""

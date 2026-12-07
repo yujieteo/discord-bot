@@ -41,7 +41,10 @@ TURN_TIMEOUT = 75.0
 # while keeping whisper-to-shout dynamics without first-chunk gain pumping.
 GEMINI_STREAM_GAIN = 0.74
 PREROLL_BYTES = 48000 * 4 * 240 // 1000  # 240 ms jitter buffer (48 kHz stereo)
-LEAK_GUARD_BYTES = 48000 * 4 * 360 // 1000  # 360 ms prefix verification window
+LEAK_GUARD_BYTES = 48000 * 4 * 480 // 1000  # 480 ms prefix verification window
+LEAK_GUARD_MAX_BYTES = 48000 * 4 * 900 // 1000  # Wait up to 900 ms for first transcript
+REST_TTS_QUOTA_COOLDOWN_SECONDS = 300.0
+REST_TTS_ERROR_COOLDOWN_SECONDS = 60.0
 STREAM_READ_WAIT = 0.45
 STREAM_MAX_STALLS = 25
 SILENCE_FRAME = b"\x00" * kokoro_audio.VOICE_FRAME_BYTES
@@ -88,9 +91,29 @@ META_LEAK_HINTS = (
     "provided by the user",
     "exact lyrics",
     "<line>",
+    "</line>",
     "based on the user",
     "conversational filler",
     "within the tags",
+    "inside the tags",
+    "the tags",
+    "as requested",
+    "word-for-word",
+    "word for word",
+    "exactly as written",
+    "strictly following",
+    "provided script",
+    "cadence of the script",
+    "without any extra commentary",
+    "extra commentary",
+    "game show host",
+    "tone requested",
+    "focusing on clarity",
+    "vaulting into character",
+    "in a voice call",
+    "i cannot fulfill",
+    "i can't fulfill",
+    "urgent tone",
 )
 TRANSLATE_INSTRUCTION = (
     "You are a live voice translator in a Discord voice call. "
@@ -217,16 +240,25 @@ def sing_max_seconds(text: str) -> int:
     return min(MAX_SING_SECONDS, max(10, int(words * 2.2) + 6))
 
 
+_LEAK_TOKEN_PATTERN = re.compile(
+    r"[a-z0-9']+|[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]"
+)
+
+
+def _spoken_tokens(text: str) -> list[str]:
+    stripped = STAGE_CUE_PATTERN.sub(" ", text.casefold())
+    return _LEAK_TOKEN_PATTERN.findall(stripped)
+
+
 def looks_like_meta_leak(transcript: str, expected_text: str) -> bool:
     if not transcript.strip():
         return False
     lower = transcript.casefold()
-    expected_lower = expected_text.casefold()
-    cleaned = STAGE_CUE_PATTERN.sub(" ", lower)
-    expected_words = set(re.findall(r"[a-z0-9']+", expected_lower))
-    spoken_list = re.findall(r"[a-z0-9']+", cleaned)
+    expected_clean = STAGE_CUE_PATTERN.sub(" ", expected_text.casefold())
+    expected_words = set(_spoken_tokens(expected_text))
+    spoken_list = _spoken_tokens(transcript)
     spoken_words = set(spoken_list)
-    if any(hint in lower and hint not in expected_lower for hint in META_LEAK_HINTS):
+    if any(hint in lower and hint not in expected_clean for hint in META_LEAK_HINTS):
         if not expected_words:
             return True
         overlap = len(expected_words & spoken_words) / len(expected_words)
@@ -250,12 +282,11 @@ def looks_like_streaming_meta_leak(
     if complete:
         return looks_like_meta_leak(transcript, expected_text)
     lower = transcript.casefold()
-    expected_lower = expected_text.casefold()
-    cleaned = STAGE_CUE_PATTERN.sub(" ", lower)
-    expected_words = set(re.findall(r"[a-z0-9']+", expected_lower))
-    spoken_list = re.findall(r"[a-z0-9']+", cleaned)
+    expected_clean = STAGE_CUE_PATTERN.sub(" ", expected_text.casefold())
+    expected_words = set(_spoken_tokens(expected_text))
+    spoken_list = _spoken_tokens(transcript)
     spoken_words = set(spoken_list)
-    if any(hint in lower and hint not in expected_lower for hint in META_LEAK_HINTS):
+    if any(hint in lower and hint not in expected_clean for hint in META_LEAK_HINTS):
         if not expected_words:
             return True
         overlap = len(expected_words & spoken_words) / len(expected_words)
@@ -527,6 +558,7 @@ class GeminiLive:
         )
         self.rest_tts_model = normalize_model(raw_rest) if raw_rest.strip() else ""
         self.session: aiohttp.ClientSession | None = None
+        self._rest_tts_cooldown_until = 0.0
 
     def available(self) -> bool:
         return load_api_key() is not None
@@ -700,7 +732,11 @@ class GeminiLive:
                                 source.push(pcm_chunk)
                             else:
                                 prefix_buf.extend(pcm_chunk)
-                                if len(prefix_buf) >= LEAK_GUARD_BYTES:
+                                ready_to_release = (
+                                    len(prefix_buf) >= LEAK_GUARD_BYTES
+                                    and bool(transcript_parts)
+                                ) or len(prefix_buf) >= LEAK_GUARD_MAX_BYTES
+                                if ready_to_release:
                                     released = True
                                     source.push(bytes(prefix_buf))
                                     prefix_buf.clear()
@@ -782,8 +818,12 @@ class GeminiLive:
                 continue
             if not leaked:
                 return raw, sample_rate
-        if last_leaked and (sing or choir):
-            msg = "Gemini Live produced off-script singing audio"
+        if last_leaked:
+            msg = (
+                "Gemini Live produced off-script singing audio"
+                if (sing or choir)
+                else "Gemini Live produced off-script meta commentary"
+            )
             raise GeminiLiveError(msg)
         assert last_result is not None
         return last_result
@@ -969,16 +1009,30 @@ class GeminiLive:
         used_model = self.model
         raw: bytes
         sample_rate: int
-        if self.rest_tts_model:
+        now = time.monotonic()
+        if self.rest_tts_model and now >= self._rest_tts_cooldown_until:
             try:
                 raw, sample_rate = await self._synthesize_rest_mono_pcm(
                     text, voice_name
                 )
                 used_model = self.rest_tts_model
-            except (GeminiQuotaError, GeminiLiveError) as exc:
+            except GeminiQuotaError as exc:
+                self._rest_tts_cooldown_until = now + REST_TTS_QUOTA_COOLDOWN_SECONDS
                 log.info(
-                    "Fast REST TTS unavailable (%s); falling back to %s",
+                    "Fast REST TTS quota exceeded (%s); pausing REST TTS for %.0fs "
+                    "and falling back to %s",
                     exc,
+                    REST_TTS_QUOTA_COOLDOWN_SECONDS,
+                    self.model,
+                )
+                raw, sample_rate = await self._collect_mono_pcm(text, voice_name)
+            except GeminiLiveError as exc:
+                self._rest_tts_cooldown_until = now + REST_TTS_ERROR_COOLDOWN_SECONDS
+                log.info(
+                    "Fast REST TTS unavailable (%s); pausing REST TTS for %.0fs "
+                    "and falling back to %s",
+                    exc,
+                    REST_TTS_ERROR_COOLDOWN_SECONDS,
                     self.model,
                 )
                 raw, sample_rate = await self._collect_mono_pcm(text, voice_name)

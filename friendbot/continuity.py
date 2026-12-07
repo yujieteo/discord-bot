@@ -164,14 +164,35 @@ class Project:
         return sum((self.gift, self.wish, self.museum))
 
 
+CJK_RUN = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+")
+RECALL_PATTERN = re.compile(
+    r"\b(?:remember|recall)\b|记得|記得|想起|思い出|覚えている|기억",
+    re.IGNORECASE,
+)
+
+
 def memory_tokens(text: str) -> set[str]:
-    words = re.findall(r"[\w]+", text[:MEMORY_INPUT_LIMIT].casefold())
-    result = {word.removesuffix("s") for word in words if word not in STOP_WORDS}
-    return {
-        word
-        for word in result
-        if len(word) >= MEMORY_TOKEN_MIN and word not in STOP_WORDS
-    }
+    clipped = text[:MEMORY_INPUT_LIMIT].casefold()
+    words = re.findall(r"[\w]+", clipped)
+    tokens: set[str] = set()
+    for word in words:
+        cjk_runs = CJK_RUN.findall(word)
+        if cjk_runs:
+            for run in cjk_runs:
+                if len(run) == 1:
+                    continue
+                for i in range(len(run) - 1):
+                    tokens.add(run[i : i + 2])
+            non_cjk = CJK_RUN.sub(" ", word).split()
+            for part in non_cjk:
+                stem = part.removesuffix("s")
+                if len(stem) >= MEMORY_TOKEN_MIN and stem not in STOP_WORDS:
+                    tokens.add(stem)
+        elif word not in STOP_WORDS:
+            stem = word.removesuffix("s")
+            if len(stem) >= MEMORY_TOKEN_MIN and stem not in STOP_WORDS:
+                tokens.add(stem)
+    return tokens
 
 
 def memory_relevance(fact: MemoryFact, topics: set[str]) -> int:
@@ -184,7 +205,7 @@ def memory_relevance(fact: MemoryFact, topics: set[str]) -> int:
 def memory_context(fact: MemoryFact) -> str:
     data = json.dumps(
         {"source": fact.kind, "text": fact.text, "score": fact.score, "at": fact.at},
-        ensure_ascii=True,
+        ensure_ascii=False,
     )
     return (
         "Optional grounded callback for the current speaker in this server. "
@@ -203,9 +224,7 @@ def memory_for(
     store: MemoryStore, guild: int, user: int, text: str, now: int
 ) -> tuple[str, str]:
     topics = memory_tokens(text)
-    recalled = bool(
-        re.search(r"\b(?:remember|recall)\b", text[:MEMORY_INPUT_LIMIT], re.IGNORECASE)
-    )
+    recalled = bool(RECALL_PATTERN.search(text[:MEMORY_INPUT_LIMIT]))
     missing = (MISSING_MEMORY, "") if recalled else ("", "")
     unavailable = (UNAVAILABLE_MEMORY, "") if recalled else ("", "")
     if re.search(r"<@!?\d+>", text[:MEMORY_INPUT_LIMIT]):

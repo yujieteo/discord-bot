@@ -71,6 +71,11 @@ DEFEND = Action(
     (Field("Defence", "one sentence", long=True),),
     main=True,
 )
+MENU = Action("🦫 Command center", "menu")
+FILTERS = Action("🎛️ Voice filters", "filters")
+SKIP_ALL = Action("⏭️ Skip all queued", "skip all")
+AUTOTTS = Action("🎙️ Toggle auto-TTS", "autotts")
+STAGE = Action("📺 Open VC stage", "stage")
 
 
 def roll_again(dice: str) -> Action:

@@ -4,7 +4,8 @@ from friendbot.message_text import DISCORD_LIMIT, NONE_YET, plural
 
 
 def hp_bar(hp: int, max_hp: int, width: int = 10) -> str:
-    filled = -(-hp * width // max_hp)
+    limit = max(1, max_hp)
+    filled = max(0, min(width, -(-hp * width // limit)))
     return "█" * filled + "░" * (width - filled)
 
 

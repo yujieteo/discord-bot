@@ -1,6 +1,8 @@
 import random
 from dataclasses import dataclass
 
+from friendbot.discord_md import strip_discord_tokens, truncate_safe
+
 MAX_NAME = 80
 MAX_QUESTION = 200
 SPREAD = ("Past", "Present", "Future")
@@ -103,8 +105,9 @@ def spread(rng: random.Random) -> list[Draw]:
 
 
 def clean_question(raw: str) -> str:
-    kept = "".join(c for c in raw if c.isprintable() and c not in "@<>`")
-    return " ".join(kept.split())[:MAX_QUESTION].strip()
+    stripped = strip_discord_tokens(raw)
+    kept = "".join(c for c in stripped if c.isprintable() and c not in "@<>`")
+    return truncate_safe(" ".join(kept.split()), MAX_QUESTION, ellipsis="").strip()
 
 
 def facts(draws: list[Draw]) -> str:

@@ -1,4 +1,6 @@
 import asyncio
+import contextlib
+import logging
 from dataclasses import dataclass, field
 from typing import override
 
@@ -34,8 +36,12 @@ from friendbot.wordle_engine import (
     update_bayes_belief,
 )
 
+log = logging.getLogger(__name__)
+
 MAX_SESSIONS = 128
 MAX_INLINE_WORDS = 16
+MAX_VISIBLE_HISTORY = 12
+MAX_BOARD_CHARS = 1950
 VIEW_TIMEOUT = 900.0
 
 STRATEGY_ALIASES: dict[str, LiveStrategy] = {
@@ -111,6 +117,11 @@ class WordleSession:
     tree_meta: TreeMeta | None = None
     history: list[tuple[str, str]] = field(default_factory=list)
     belief: BayesBelief = field(default_factory=create_bayes_belief)
+    initial_belief: BayesBelief = field(default_factory=create_bayes_belief)
+
+    @property
+    def solved(self) -> bool:
+        return bool(self.history and self.history[-1][1] == ALL_GREEN)
 
 
 @dataclass(frozen=True)
@@ -222,25 +233,37 @@ def evaluate_session(bank: WordleBank, session: WordleSession) -> EvaluatedBoard
     )
 
 
+def validate_step(
+    bank: WordleBank,
+    session: WordleSession,
+    guess: str,
+) -> tuple[str, str | None]:
+    word = guess.strip().lower()
+    if len(word) != 5 or not (word.isascii() and word.isalpha()):
+        return word, "Guess must be a 5-letter English word."
+    if not bank.is_valid_guess(word):
+        return word, f"`{word.upper()}` is not in the NYT 14,855 valid guess list."
+    if session.hard:
+        for prev_g, prev_p in session.history:
+            if not hard_compatible(word, prev_g, prev_p):
+                tiles = format_pattern_emoji(prev_p)
+                return (
+                    word,
+                    f"`{word.upper()}` breaks NYT Hard Mode "
+                    f"(conflicts with `{prev_g.upper()}` {tiles}).",
+                )
+    return word, None
+
+
 def apply_step(
     bank: WordleBank,
     session: WordleSession,
     guess: str,
     pattern: str,
 ) -> str | None:
-    word = guess.strip().lower()
-    if len(word) != 5 or not word.isalpha():
-        return "Guess must be a 5-letter English word."
-    if not bank.is_valid_guess(word):
-        return f"`{word.upper()}` is not in the NYT 14,855 valid guess list."
-    if session.hard:
-        for prev_g, prev_p in session.history:
-            if not hard_compatible(word, prev_g, prev_p):
-                tiles = format_pattern_emoji(prev_p)
-                return (
-                    f"`{word.upper()}` breaks NYT Hard Mode "
-                    f"(conflicts with `{prev_g.upper()}` {tiles})."
-                )
+    word, err = validate_step(bank, session, guess)
+    if err is not None:
+        return err
     if session.strategy == "bayes":
         cur_cands: list[str] = list(bank.words_for(session.dict_id))
         for g, p in session.history:
@@ -248,6 +271,20 @@ def apply_step(
         session.belief = update_bayes_belief(session.belief, cur_cands, word, pattern)
     session.history.append((word, pattern))
     return None
+
+
+def undo_step(bank: WordleBank, session: WordleSession) -> bool:
+    if not session.history:
+        return False
+    session.history.pop()
+    if session.strategy == "bayes":
+        belief = session.initial_belief
+        cur_cands: list[str] = list(bank.words_for(session.dict_id))
+        for g, p in session.history:
+            belief = update_bayes_belief(belief, cur_cands, g, p)
+            cur_cands = filter_candidates(cur_cands, g, p)
+        session.belief = belief
+    return True
 
 
 def render_board_text(
@@ -264,12 +301,18 @@ def render_board_text(
     if session.history:
         lines.append("")
         running: list[str] = list(bank.words_for(session.dict_id))
+        history_lines: list[str] = []
         for idx, (g, p) in enumerate(session.history, start=1):
             running = filter_candidates(running, g, p)
             suffix = "🎉" if p == ALL_GREEN else f"→ `{len(running):,}` left"
-            lines.append(
+            history_lines.append(
                 f"`{idx}.` **`{g.upper()}`** {format_pattern_emoji(p)} {suffix}"
             )
+        if len(history_lines) > MAX_VISIBLE_HISTORY:
+            hidden = len(history_lines) - MAX_VISIBLE_HISTORY
+            lines.append(f"-# … ({hidden} earlier turns hidden)")
+            history_lines = history_lines[-MAX_VISIBLE_HISTORY:]
+        lines.extend(history_lines)
     lines.append("")
     if board.solved:
         win_word = session.history[-1][0].upper()
@@ -326,7 +369,10 @@ def render_board_text(
             "-# Reply `?wordle 01200` / `?wordle bygyb` / `?wordle ⬛🟨🟩⬛⬛` "
             "or click **Enter Feedback** below."
         )
-    return "\n".join(lines)
+    rendered = "\n".join(lines)
+    if len(rendered) > MAX_BOARD_CHARS:
+        return rendered[: MAX_BOARD_CHARS - 1] + "…"
+    return rendered
 
 
 def parse_wordle_args(
@@ -383,7 +429,7 @@ def parse_wordle_args(
             steps.append((None, pat_here))
             i += 1
             continue
-        if len(low) == 5 and low.isalpha():
+        if len(low) == 5 and low.isascii() and low.isalpha():
             if i + 1 < len(tokens):
                 next_pat = parse_pattern(tokens[i + 1])
                 if next_pat is not None:
@@ -413,6 +459,59 @@ def parse_wordle_args(
     }
 
 
+async def _safe_ephemeral(interaction: discord.Interaction, text: str) -> None:
+    with contextlib.suppress(discord.HTTPException):
+        if interaction.response.is_done():
+            await interaction.followup.send(
+                text, ephemeral=True, allowed_mentions=ui.NONE
+            )
+        else:
+            await interaction.response.send_message(
+                text, ephemeral=True, allowed_mentions=ui.NONE
+            )
+
+
+async def _safe_defer_update(interaction: discord.Interaction) -> bool:
+    if interaction.response.is_done():
+        return True
+    try:
+        await interaction.response.defer()
+        return True
+    except discord.HTTPException:
+        return False
+
+
+async def _safe_send_modal(
+    interaction: discord.Interaction, modal: discord.ui.Modal
+) -> None:
+    with contextlib.suppress(discord.HTTPException):
+        await interaction.response.send_modal(modal)
+
+
+async def _safe_edit_board(
+    interaction: discord.Interaction,
+    *,
+    content: str,
+    view: "WordleView",
+) -> None:
+    try:
+        if interaction.response.is_done():
+            await interaction.edit_original_response(
+                content=content, view=view, allowed_mentions=ui.NONE
+            )
+        else:
+            await interaction.response.edit_message(
+                content=content, view=view, allowed_mentions=ui.NONE
+            )
+        return
+    except discord.HTTPException:
+        pass
+    msg = interaction.message
+    if msg is not None:
+        with contextlib.suppress(discord.HTTPException):
+            await msg.edit(content=content, view=view, allowed_mentions=ui.NONE)
+
+
 class WordleFeedbackModal(discord.ui.Modal, title="Wordle Feedback"):
     guess_input: discord.ui.TextInput["WordleFeedbackModal"] = discord.ui.TextInput(
         label="5-letter guess",
@@ -432,10 +531,12 @@ class WordleFeedbackModal(discord.ui.Modal, title="Wordle Feedback"):
         cog: "Wordle",
         key: tuple[int, int],
         recommended: str,
+        parent_view: "WordleView | None" = None,
     ) -> None:
         super().__init__()
         self.cog = cog
         self.key = key
+        self.parent_view = parent_view
         if recommended:
             self.guess_input.default = recommended.upper()
 
@@ -445,26 +546,54 @@ class WordleFeedbackModal(discord.ui.Modal, title="Wordle Feedback"):
             return
         pat = parse_pattern(self.pattern_input.value)
         if pat is None:
-            await interaction.response.send_message(
+            await _safe_ephemeral(
+                interaction,
                 "Feedback must be 5 tiles using `0/1/2`, `b/y/g`, or `⬛/🟨/🟩`.",
-                ephemeral=True,
             )
             return
-        session = self.cog.sessions.get(self.key)
-        if session is None:
-            await interaction.response.send_message(
-                "Session expired — start a new one with `?wordle`.", ephemeral=True
+        async with self.cog.lock_for(self.key):
+            session = self.cog.sessions.get(self.key)
+            if session is None:
+                await _safe_ephemeral(
+                    interaction,
+                    "Session expired — start a new one with `?wordle`.",
+                )
+                return
+            if session.solved:
+                await _safe_ephemeral(
+                    interaction,
+                    "🎉 This board is already solved! Tap **New Game** or **Undo**.",
+                )
+                return
+            _, err = validate_step(self.cog.bank, session, self.guess_input.value)
+            if err is not None:
+                await _safe_ephemeral(interaction, err)
+                return
+            if not await _safe_defer_update(interaction):
+                return
+            err = apply_step(self.cog.bank, session, self.guess_input.value, pat)
+            if err is not None:
+                await _safe_ephemeral(interaction, err)
+                return
+            board = await asyncio.to_thread(evaluate_session, self.cog.bank, session)
+            content = render_board_text(self.cog.bank, session, board)
+            view = WordleView(
+                self.cog, self.key, interaction.user.id, board.recommended
             )
+            if self.parent_view is not None:
+                self.parent_view.stop()
+            await _safe_edit_board(interaction, content=content, view=view)
+
+    @override
+    async def on_error(
+        self, interaction: discord.Interaction, error: Exception, /
+    ) -> None:
+        if isinstance(error, discord.NotFound):
+            log.warning("Wordle modal interaction expired")
             return
-        err = apply_step(self.cog.bank, session, self.guess_input.value, pat)
-        if err is not None:
-            await interaction.response.send_message(err, ephemeral=True)
-            return
-        board = await asyncio.to_thread(evaluate_session, self.cog.bank, session)
-        content = render_board_text(self.cog.bank, session, board)
-        view = WordleView(self.cog, self.key, interaction.user.id, board.recommended)
-        await interaction.response.edit_message(
-            content=content, view=view, allowed_mentions=ui.NONE
+        log.exception("Wordle modal failed", exc_info=error)
+        await _safe_ephemeral(
+            interaction, "⚠️ Could not apply Wordle feedback — try again."
         )
 
 
@@ -484,22 +613,30 @@ class WordlePresetSelect(discord.ui.Select["WordleView"]):
         if not can_post(interaction.channel):
             return
         if interaction.user.id != self.owner_id:
-            await interaction.response.send_message(
-                "Start your own solver board with `?wordle`!", ephemeral=True
+            await _safe_ephemeral(
+                interaction, "Start your own solver board with `?wordle`!"
             )
             return
-        chosen = PRESETS_BY_KEY.get(self.values[0])
+        chosen = PRESETS_BY_KEY.get(self.values[0]) if self.values else None
         if chosen is None:
+            await _safe_ephemeral(
+                interaction, "Could not switch preset — try picking one again."
+            )
             return
-        dict_id, strategy, hard = chosen
-        session = self.cog.new_session(dict_id=dict_id, strategy=strategy, hard=hard)
-        self.cog.save_session(self.key, session)
-        board = await asyncio.to_thread(evaluate_session, self.cog.bank, session)
-        content = render_board_text(self.cog.bank, session, board)
-        view = WordleView(self.cog, self.key, self.owner_id, board.recommended)
-        await interaction.response.edit_message(
-            content=content, view=view, allowed_mentions=ui.NONE
-        )
+        async with self.cog.lock_for(self.key):
+            if not await _safe_defer_update(interaction):
+                return
+            dict_id, strategy, hard = chosen
+            session = self.cog.new_session(
+                dict_id=dict_id, strategy=strategy, hard=hard
+            )
+            self.cog.save_session(self.key, session)
+            board = await asyncio.to_thread(evaluate_session, self.cog.bank, session)
+            content = render_board_text(self.cog.bank, session, board)
+            view = WordleView(self.cog, self.key, self.owner_id, board.recommended)
+            if self.view is not None:
+                self.view.stop()
+            await _safe_edit_board(interaction, content=content, view=view)
 
 
 class WordleView(discord.ui.View):
@@ -517,6 +654,22 @@ class WordleView(discord.ui.View):
         self.recommended = recommended
         self.add_item(WordlePresetSelect(cog, key, owner_id))
 
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item["WordleView"],
+        /,
+    ) -> None:
+        if isinstance(error, discord.NotFound):
+            log.warning("Wordle interaction expired on %s", type(item).__name__)
+            return
+        log.exception("Wordle view error on %s", type(item).__name__, exc_info=error)
+        await _safe_ephemeral(
+            interaction, "⚠️ That Wordle action hit a snag — try again."
+        )
+
     @discord.ui.button(label="🟩 Enter Feedback", style=discord.ButtonStyle.primary)
     async def feedback_btn(
         self, interaction: discord.Interaction, _button: discord.ui.Button["WordleView"]
@@ -524,12 +677,25 @@ class WordleView(discord.ui.View):
         if not can_post(interaction.channel):
             return
         if interaction.user.id != self.owner_id:
-            await interaction.response.send_message(
-                "Start your own solver board with `?wordle`!", ephemeral=True
+            await _safe_ephemeral(
+                interaction, "Start your own solver board with `?wordle`!"
             )
             return
-        await interaction.response.send_modal(
-            WordleFeedbackModal(self.cog, self.key, self.recommended)
+        session = self.cog.sessions.get(self.key)
+        if session is None:
+            await _safe_ephemeral(
+                interaction, "Session expired — start a new one with `?wordle`."
+            )
+            return
+        if session.solved:
+            await _safe_ephemeral(
+                interaction,
+                "🎉 This board is already solved! Tap **New Game** or **Undo**.",
+            )
+            return
+        await _safe_send_modal(
+            interaction,
+            WordleFeedbackModal(self.cog, self.key, self.recommended, parent_view=self),
         )
 
     @discord.ui.button(label="↩️ Undo", style=discord.ButtonStyle.secondary)
@@ -539,23 +705,23 @@ class WordleView(discord.ui.View):
         if not can_post(interaction.channel):
             return
         if interaction.user.id != self.owner_id:
-            await interaction.response.send_message(
-                "Start your own solver board with `?wordle`!", ephemeral=True
+            await _safe_ephemeral(
+                interaction, "Start your own solver board with `?wordle`!"
             )
             return
-        session = self.cog.sessions.get(self.key)
-        if session is None or not session.history:
-            await interaction.response.send_message(
-                "Nothing to undo yet.", ephemeral=True
-            )
-            return
-        session.history.pop()
-        board = await asyncio.to_thread(evaluate_session, self.cog.bank, session)
-        content = render_board_text(self.cog.bank, session, board)
-        view = WordleView(self.cog, self.key, self.owner_id, board.recommended)
-        await interaction.response.edit_message(
-            content=content, view=view, allowed_mentions=ui.NONE
-        )
+        async with self.cog.lock_for(self.key):
+            session = self.cog.sessions.get(self.key)
+            if session is None or not session.history:
+                await _safe_ephemeral(interaction, "Nothing to undo yet.")
+                return
+            if not await _safe_defer_update(interaction):
+                return
+            undo_step(self.cog.bank, session)
+            board = await asyncio.to_thread(evaluate_session, self.cog.bank, session)
+            content = render_board_text(self.cog.bank, session, board)
+            view = WordleView(self.cog, self.key, self.owner_id, board.recommended)
+            self.stop()
+            await _safe_edit_board(interaction, content=content, view=view)
 
     @discord.ui.button(label="🔄 New Game", style=discord.ButtonStyle.secondary)
     async def reset_btn(
@@ -564,19 +730,21 @@ class WordleView(discord.ui.View):
         if not can_post(interaction.channel):
             return
         if interaction.user.id != self.owner_id:
-            await interaction.response.send_message(
-                "Start your own solver board with `?wordle`!", ephemeral=True
+            await _safe_ephemeral(
+                interaction, "Start your own solver board with `?wordle`!"
             )
             return
-        old = self.cog.sessions.get(self.key)
-        session = self.cog.reset_session(old)
-        self.cog.save_session(self.key, session)
-        board = await asyncio.to_thread(evaluate_session, self.cog.bank, session)
-        content = render_board_text(self.cog.bank, session, board)
-        view = WordleView(self.cog, self.key, self.owner_id, board.recommended)
-        await interaction.response.edit_message(
-            content=content, view=view, allowed_mentions=ui.NONE
-        )
+        async with self.cog.lock_for(self.key):
+            if not await _safe_defer_update(interaction):
+                return
+            old = self.cog.sessions.get(self.key)
+            session = self.cog.reset_session(old)
+            self.cog.save_session(self.key, session)
+            board = await asyncio.to_thread(evaluate_session, self.cog.bank, session)
+            content = render_board_text(self.cog.bank, session, board)
+            view = WordleView(self.cog, self.key, self.owner_id, board.recommended)
+            self.stop()
+            await _safe_edit_board(interaction, content=content, view=view)
 
 
 class Wordle(commands.Cog):
@@ -584,6 +752,14 @@ class Wordle(commands.Cog):
         super().__init__()
         self.bank = bank or default_bank()
         self.sessions: dict[tuple[int, int], WordleSession] = {}
+        self._locks: dict[tuple[int, int], asyncio.Lock] = {}
+
+    def lock_for(self, key: tuple[int, int]) -> asyncio.Lock:
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[key] = lock
+        return lock
 
     def new_session(
         self,
@@ -595,13 +771,15 @@ class Wordle(commands.Cog):
         belief: BayesBelief | None = None,
     ) -> WordleSession:
         meta = self.bank.pick_tree(dict_id, strategy, hard=hard, starter=starter)
+        start_belief = belief or create_bayes_belief()
         return WordleSession(
             dict_id=dict_id,
             strategy=strategy,
             hard=hard,
             starter=starter,
             tree_meta=meta,
-            belief=belief or create_bayes_belief(),
+            belief=start_belief,
+            initial_belief=start_belief,
         )
 
     def reset_session(self, old: WordleSession | None) -> WordleSession:
@@ -627,7 +805,9 @@ class Wordle(commands.Cog):
     def save_session(self, key: tuple[int, int], session: WordleSession) -> None:
         self.sessions[key] = session
         if len(self.sessions) > MAX_SESSIONS:
-            del self.sessions[next(iter(self.sessions))]
+            oldest = next(iter(self.sessions))
+            del self.sessions[oldest]
+            self._locks.pop(oldest, None)
 
     def _trees_summary(self, dict_id: str) -> str:
         dict_meta = self.bank.dictionaries[dict_id]
@@ -680,11 +860,12 @@ class Wordle(commands.Cog):
             await ui.show(ctx, ui.card(self._trees_summary(dict_id), ui.ART))
             return
         if action == "undo":
-            if existing is None or not existing.history:
-                await ui.show(ctx, ui.card("No Wordle turns to undo yet.", ui.ART))
-                return
-            existing.history.pop()
-            session = existing
+            async with self.lock_for(key):
+                existing = self.sessions.get(key)
+                if existing is None or not undo_step(self.bank, existing):
+                    await ui.show(ctx, ui.card("No Wordle turns to undo yet.", ui.ART))
+                    return
+                session = existing
         elif action == "reset":
             session = self.reset_session(existing)
             self.save_session(key, session)

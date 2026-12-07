@@ -10,8 +10,14 @@ import discord
 from discord.ext import commands
 
 from friendbot import menus, messages, ui
-from friendbot.ask import CAPY_ETHOS, Ask, LlmError
-from friendbot.court import THINK_PATTERN
+from friendbot.ask import CAPY_ETHOS, Ask, LlmError, parent_of
+from friendbot.discord_md import (
+    has_cjk,
+    strip_discord_tokens,
+    strip_meta_preamble,
+    strip_think,
+    truncate_safe,
+)
 from friendbot.frames import Sleep, play_frames
 from friendbot.storage import AuraTitle, Store
 from friendbot.voice import FACTS_ARE_DATA, Voice
@@ -26,6 +32,7 @@ MAX_DESCRIPTION = 200
 MAX_TITLE = 120
 MAX_TITLE_CONTEXT = 65
 MIN_TITLE = 8
+MIN_CJK_TITLE = 3
 RATE_TOKENS = 20
 TITLE_TOKENS = 60
 BOARD_SIZE = 5
@@ -33,6 +40,12 @@ REVEAL_SECONDS = 0.8
 REVEAL_STEPS = 4
 NORMAL = NormalDist()
 NUMBER = re.compile(r"\d+")
+TITLE_PREFIX = re.compile(
+    r"^(?:[-*\u2022]\s*|\d+[.)]\s*)?(?:\*{0,2})(?:honorary\s+)?title"
+    r"(?:\*{0,2})\s*[:\uff1a]\s*",
+    re.IGNORECASE,
+)
+LIST_PREFIX = re.compile(r"^(?:[-*\u2022]\s+|\d+[.)]\s+)")
 
 RATE_PROMPT = (
     'A friend named {name} did this: "{text}". '
@@ -57,7 +70,7 @@ TITLE_PROMPT = (
 
 
 def parse_rating(text: str) -> int | None:
-    match = NUMBER.search(THINK_PATTERN.sub("", text))
+    match = NUMBER.search(strip_think(text))
     if match is None or not MIN_AURA <= int(match.group()) <= MAX_AURA:
         return None
     return int(match.group())
@@ -72,22 +85,27 @@ def draw_aura(base: int, rng: random.Random, sigma: float = SIGMA) -> int:
 
 
 def clean_title(text: str) -> str:
-    lines = [s for s in THINK_PATTERN.sub("", text).splitlines() if s.strip()]
+    cleaned = strip_meta_preamble(strip_think(text))
+    lines = [s for s in cleaned.splitlines() if s.strip()]
     if not lines:
         return ""
-    title = " ".join(lines[0].split()).strip(" \"'*_`.!:")
-    if title.lower().startswith("title:"):
-        title = title[6:].strip(" \"'*_`")
+    raw = LIST_PREFIX.sub("", TITLE_PREFIX.sub("", lines[0].strip(), count=1))
+    title = " ".join(raw.split()).strip(
+        " \"'*_`.!:\uff1a\u3002\uff01\uff1f"
+        "\u201c\u201d\u2018\u2019\u300c\u300d\u300e\u300f"
+    )
     bad = any(c in title for c in "<@#`*_~|")
-    if bad or not MIN_TITLE <= len(title) <= MAX_TITLE:
+    min_len = MIN_CJK_TITLE if has_cjk(title) else MIN_TITLE
+    if bad or not min_len <= len(title) <= MAX_TITLE:
         return ""
     return title
 
 
 def fallback_title(rng: random.Random, text: str = "") -> str:
-    safe = " ".join(re.sub(r"[^\w\s'-]", " ", text.replace("_", " ")).split())[
+    stripped = strip_discord_tokens(text)
+    safe = " ".join(re.sub(r"[^\w\s'-]", " ", stripped.replace("_", " ")).split())[
         :MAX_TITLE_CONTEXT
-    ]
+    ].strip()
     if safe:
         title = f"Chief Investigator of the Incident: {safe}"
     else:
@@ -172,11 +190,32 @@ class Aura(commands.Cog):
         description: str = "",
     ) -> None:
         none = discord.AllowedMentions.none()
-        text = " ".join(description.split())[:MAX_DESCRIPTION]
-        if friend is None or friend.bot or not text or ctx.guild is None:
-            await ctx.reply(
-                view=ui.card(messages.AURA_USAGE, ui.FRIENDS), allowed_mentions=none
+        if ctx.guild is None:
+            await ctx.send(
+                view=ui.card(messages.GUILD_ONLY, ui.FRIENDS), allowed_mentions=none
             )
+            return
+        text = truncate_safe(" ".join(description.split()), MAX_DESCRIPTION)
+        if friend is None and text:
+            parent = await parent_of(ctx.message)
+            if parent is not None:
+                author = parent.author
+                friend = (
+                    author
+                    if isinstance(author, discord.Member)
+                    else ctx.guild.get_member(author.id)
+                )
+        if friend is None or friend.bot or not text:
+            try:
+                await ctx.reply(
+                    view=ui.card(messages.AURA_USAGE, ui.FRIENDS),
+                    allowed_mentions=none,
+                )
+            except discord.HTTPException:
+                await ctx.send(
+                    view=ui.card(messages.AURA_USAGE, ui.FRIENDS),
+                    allowed_mentions=none,
+                )
             return
         async with ctx.typing():
             frames = await self.measure(ctx.guild.id, friend, text)
@@ -189,9 +228,12 @@ class Aura(commands.Cog):
         holder: list[discord.Message] = []
 
         async def post(body: str) -> None:
-            holder.append(
-                await ctx.reply(view=ui.card(body, ui.FRIENDS), allowed_mentions=none)
-            )
+            card_view = ui.card(body, ui.FRIENDS)
+            try:
+                msg = await ctx.reply(view=card_view, allowed_mentions=none)
+            except discord.HTTPException:
+                msg = await ctx.send(view=card_view, allowed_mentions=none)
+            holder.append(msg)
 
         async def edit(body: str) -> None:
             view = ui.card(
@@ -211,6 +253,7 @@ class Aura(commands.Cog):
     @commands.guild_only()
     async def auraboard(self, ctx: commands.Context[commands.Bot]) -> None:
         if ctx.guild is None:
+            await ctx.send(view=ui.card(messages.GUILD_ONLY, ui.FRIENDS))
             return
         items = [
             messages.aura_item(f"<@{t.user_id}>", t.title, t.score, t.description)

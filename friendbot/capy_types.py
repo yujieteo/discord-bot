@@ -26,6 +26,7 @@ class GiftJudgement:
     food: bool
     wish: bool
     reaction: str
+    used_super: bool = False
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class GiftResult:
     applied: bool = True
     scene: Scene | None = None
     remix: tuple[Scene, SceneGift] | None = None
+    used_super: bool = False
 
 
 @dataclass(frozen=True)

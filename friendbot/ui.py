@@ -1,3 +1,4 @@
+import contextlib
 import copy
 from collections.abc import Callable, Sequence
 from typing import Any, NotRequired, TypedDict, Unpack, override
@@ -39,7 +40,12 @@ async def run(interaction: discord.Interaction, command: str) -> None:
     if not isinstance(bot, commands.Bot):
         return
     if not interaction.response.is_done():
-        await interaction.response.defer()
+        try:
+            await interaction.response.defer()
+        except discord.NotFound:
+            return
+        except discord.HTTPException:
+            return
     message = copy.copy(source)
     message.author = interaction.user
     message.content = f"?{command}".strip()
@@ -74,7 +80,8 @@ async def start(interaction: discord.Interaction, action: Action) -> None:
     if not can_post(interaction.channel):
         return
     if action.fields:
-        await interaction.response.send_modal(Form(action))
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await interaction.response.send_modal(Form(action))
     else:
         await run(interaction, action.command)
 
@@ -214,7 +221,10 @@ class Card(discord.ui.LayoutView):
             colour = self.colours[self.page]
         parts: list[discord.ui.Item[Card]] = []
         if self.text or not self.image:
-            parts.append(discord.ui.TextDisplay(self.text))
+            body = self.text or " "
+            if len(body) > 4000:
+                body = body[:3999].rstrip() + "…"
+            parts.append(discord.ui.TextDisplay(body))
         if self.image:
             gallery: discord.ui.MediaGallery[Card] = discord.ui.MediaGallery(
                 discord.MediaGalleryItem(f"attachment://{self.image}")
@@ -238,7 +248,8 @@ class Card(discord.ui.LayoutView):
             return
         self.page = max(0, min(page, len(self.pages) - 1))
         self.build()
-        await interaction.response.edit_message(view=self, allowed_mentions=NONE)
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await interaction.response.edit_message(view=self, allowed_mentions=NONE)
 
     @override
     async def on_timeout(self) -> None:

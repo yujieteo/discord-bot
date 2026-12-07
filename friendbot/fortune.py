@@ -7,7 +7,7 @@ from discord.ext import commands
 from friendbot import fortune_text as text
 from friendbot import menus, messages, ui
 from friendbot import tarot as cards
-from friendbot.ask import Ask
+from friendbot.ask import Ask, parent_of
 from friendbot.voice import FACTS_ARE_DATA, Voice, first_sentences
 
 READING_SENTENCES = 2
@@ -37,14 +37,12 @@ def reading_task(name: str, question: str, draws: list[cards.Draw]) -> str:
     )
 
 
-def sign_menu() -> ui.Card:
+def sign_menu(header: str = text.HOROSCOPE_USAGE) -> ui.Card:
     picks = [
         ui.Action(f"{mark} {name.title()}", f"horoscope {name}")
         for name, mark in text.SIGNS
     ]
-    return ui.Card(
-        [text.HOROSCOPE_USAGE], ui.CAPY, picks=[picks], pick="Pick your sign"
-    )
+    return ui.Card([header], ui.CAPY, picks=[picks], pick="Pick your sign")
 
 
 class Fortune(commands.Cog):
@@ -95,11 +93,14 @@ class Fortune(commands.Cog):
         "With no sign, capy shows a menu."
     )
     async def horoscope(
-        self, ctx: commands.Context[commands.Bot], sign: str = ""
+        self, ctx: commands.Context[commands.Bot], *, sign: str = ""
     ) -> None:
         found = text.find_sign(sign)
         if found is None:
-            await ui.show(ctx, sign_menu(), reply=False)
+            header = (
+                text.horoscope_unknown(sign) if sign.strip() else text.HOROSCOPE_USAGE
+            )
+            await ui.show(ctx, sign_menu(header), reply=False)
             return
         body = text.horoscope_text(found, today())
         view = ui.card(body, ui.CAPY, actions=[menus.HOROSCOPE])
@@ -117,8 +118,25 @@ class Fortune(commands.Cog):
     )
     @commands.guild_only()
     async def bond(
-        self, ctx: commands.Context[commands.Bot], friend: discord.Member
+        self,
+        ctx: commands.Context[commands.Bot],
+        friend: discord.Member | None = None,
     ) -> None:
+        if ctx.guild is None:
+            await ui.show(ctx, ui.card(messages.GUILD_ONLY, ui.CAPY))
+            return
+        if friend is None:
+            parent = await parent_of(ctx.message)
+            if parent is not None:
+                author = parent.author
+                friend = (
+                    author
+                    if isinstance(author, discord.Member)
+                    else ctx.guild.get_member(author.id)
+                )
+        if friend is None:
+            await ui.show(ctx, ui.card(text.BOND_USAGE, ui.CAPY))
+            return
         if friend.bot or friend.id == ctx.author.id:
             await ui.show(ctx, ui.card(messages.PICK_OTHER, ui.CAPY))
             return

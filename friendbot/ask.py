@@ -14,7 +14,7 @@ from friendbot import ask_history, ask_text, ui
 from friendbot.ask_client import AskClient
 from friendbot.ask_errors import LlmError
 from friendbot.continuity import memory_for, project_context
-from friendbot.discord_md import to_discord
+from friendbot.discord_md import count_words
 from friendbot.engagement import (
     Turn,
     first_wording,
@@ -56,8 +56,10 @@ RECENT_TURNS = ask_text.RECENT_TURNS
 WAIT_EMOJI = ask_text.WAIT_EMOJI
 build_messages = ask_text.build_messages
 chill = ask_text.chill
+clean_llm_reply = ask_text.clean_llm_reply
 cut_reply = ask_text.cut_reply
 llm_url = ask_text.llm_url
+visible_text = ask_text.visible_text
 wants_dream = ask_text.wants_dream
 
 
@@ -139,36 +141,37 @@ class Ask(AskClient):
         text: str = "",
         use_super: bool = False,
     ) -> None:
+        cleaned_text = visible_text(text)
         images: list[ImageInput] = []
         if use_super:
             parent = await parent_of(ctx.message)
             images = await extract_images([ctx.message, parent])
-        if not text.strip() and not images:
+        if not cleaned_text and not images:
             await self.reply_with_speech(ctx, EMPTY_REPLY)
             return
-        wanted = SKILL.match(drawing_text(text)) if text.strip() else None
+        wanted = SKILL.match(drawing_text(cleaned_text)) if cleaned_text else None
         drawer = (
             self.super_drawing
             if use_super and self.super_drawing is not None
             else self.drawing
         )
         if drawer is not None and wanted:
-            turn = await self.plan(ctx, [(False, text)])
+            turn = await self.plan(ctx, [(False, cleaned_text)])
             persona = turn.persona if turn else DEFAULT_PERSONA
             sent = await drawer(ctx, wanted["text"], persona)
             if sent is not None and turn is not None:
                 self.remember(ctx, sent, replace(turn, hook=False))
             return
         if (
-            text.strip()
-            and wants_dream(text)
+            cleaned_text
+            and wants_dream(cleaned_text)
             and self.dream is not None
             and await self.dream(ctx)
         ):
             return
         used_super = False
         if use_super:
-            override_text = text.strip() or "Look at this image and respond."
+            override_text = cleaned_text or "Look at this image and respond."
             reply, turn, used_super = await self._answer_super(
                 ctx, override_text, images
             )
@@ -241,8 +244,9 @@ class Ask(AskClient):
                 search=True,
             )
         if gemini_reply is not None:
-            final = cut_reply(chill(to_discord(gemini_reply)))
-            return final, replace(turn, callback=callback) if turn else None, True
+            final = cut_reply(chill(clean_llm_reply(gemini_reply)))
+            if final:
+                return final, replace(turn, callback=callback) if turn else None, True
         reply, local_turn = await self._answer_locked(ctx, override_text=override_text)
         return reply, local_turn, False
 
@@ -275,7 +279,10 @@ class Ask(AskClient):
         prefix = f"{LABEL_MARK}✨ {label}" if used_super else f"{LABEL_MARK}{label}"
         shown = f"{prefix}\n{text}"
         card = ui.card(shown, ui.CAPY)
-        message = await ctx.reply(view=card, allowed_mentions=ui.NONE)
+        try:
+            message = await ctx.reply(view=card, allowed_mentions=ui.NONE)
+        except discord.HTTPException:
+            message = await ctx.send(view=card, allowed_mentions=ui.NONE)
         await self.speak(ctx, text, message, persona, use_super=super_voice)
         return message
 
@@ -341,7 +348,7 @@ class Ask(AskClient):
         gap = None
         if parent is not None:
             gap = int((ctx.message.created_at - parent.created_at).total_seconds())
-        words = len(chain[-1][1].split()) if chain else 0
+        words = count_words(chain[-1][1]) if chain else 0
         request = requested_persona(chain[-1][1]) if chain else None
         persona = request or (
             pick_persona(self.rng) if before is None else before.persona
@@ -376,7 +383,7 @@ class Ask(AskClient):
 
     async def checked_reply(self, chat: list[dict[str, str]]) -> str:
         started = time.perf_counter()
-        reply = to_discord(await self.request(chat))
+        reply = clean_llm_reply(await self.request(chat))
         log.info("Ask model_secs=%.3f", time.perf_counter() - started)
         return reply
 
@@ -411,4 +418,6 @@ class Ask(AskClient):
                 log.exception("LLM request failed")
                 return ASLEEP_REPLY, turn
         final = cut_reply(chill(reply))
+        if not final:
+            return ASLEEP_REPLY, turn
         return final, replace(turn, callback=callback) if turn else None

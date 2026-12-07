@@ -361,16 +361,23 @@ class AddSongModal(discord.ui.Modal, title="Add Song to Queue"):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         raw = self.query.value.strip()
         if not raw:
-            await interaction.response.send_message(
-                "Give me a song name or URL.", ephemeral=True
-            )
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Give me a song name or URL.", ephemeral=True
+                )
             return
-        await interaction.response.defer(ephemeral=True)
+        try:
+            await interaction.response.defer(ephemeral=True)
+        except (discord.NotFound, discord.HTTPException):
+            return
         err = await self.music.enqueue_from_interaction(interaction, self.guild, raw)
-        if err:
-            await interaction.followup.send(err, ephemeral=True)
-        else:
-            await interaction.followup.send(f"🎵 Added **{raw[:80]}**!", ephemeral=True)
+        with contextlib.suppress(discord.HTTPException):
+            if err:
+                await interaction.followup.send(err, ephemeral=True)
+            else:
+                await interaction.followup.send(
+                    f"🎵 Added **{raw[:80]}**!", ephemeral=True
+                )
 
 
 class QueueRemoveSelect(discord.ui.Select["MusicPlayerView"]):
@@ -475,7 +482,10 @@ class MusicPlayerView(discord.ui.View):
         )
 
         async def on_add(interaction: discord.Interaction) -> None:
-            await interaction.response.send_modal(AddSongModal(self.music, self.guild))
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_modal(
+                    AddSongModal(self.music, self.guild)
+                )
 
         add_btn.callback = on_add
         self.add_item(add_btn)

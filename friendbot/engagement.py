@@ -51,6 +51,18 @@ CLOSING_TURNS = frozenset(
         "that's all",
         "thanks that's all",
         "thank you that's all",
+        "谢谢",
+        "谢谢你",
+        "拜拜",
+        "晚安",
+        "再见",
+        "停",
+        "别说了",
+        "ありがとう",
+        "おやすみ",
+        "さようなら",
+        "고마워",
+        "잘자",
     }
 )
 

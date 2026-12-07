@@ -5,6 +5,11 @@ from friendbot.message_text import plural
 CUPS_WIN = "🥤 The orange! Capy claps very slowly."
 CUPS_UNKNOWN = "🥤 That is not a cup. Capy keeps the orange."
 HIGHLOW_UNKNOWN = "🃏 That is not `higher` or `lower`. Capy keeps the cards."
+GAME_CANCELLED = "🎲 Game stopped. Capy puts the pieces away."
+GAME_IGNORED_COMMAND = (
+    "🎲 Bot command ignored — your game is still open. "
+    "Type your answer, or `cancel` to stop."
+)
 DUCKS = "🦆"
 DECOYS = ("🐸", "🐢", "🐟", "🐥", "🦢")
 

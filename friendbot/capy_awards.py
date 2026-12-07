@@ -77,5 +77,9 @@ def finish_gift(
         events.append("museum")
     lines.extend(capy.advance_projects(guild, user, events, award.now))
     return GiftResult(
-        ["\n".join(lines)], award.event.hp, fainted=award.fainted, scene=scene
+        ["\n".join(lines)],
+        award.event.hp,
+        fainted=award.fainted,
+        scene=scene,
+        used_super=award.judgement.used_super,
     )

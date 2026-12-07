@@ -8,6 +8,12 @@ from typing import Any
 import aiohttp
 
 from friendbot.ask_errors import LlmError
+from friendbot.discord_md import (
+    strip_meta_preamble,
+    strip_think,
+    to_discord,
+    truncate_safe,
+)
 from friendbot.engagement import HOOK, WORDINGS
 from friendbot.message_text import DISCORD_LIMIT
 from friendbot.personas import DEFAULT_PERSONA, persona_of
@@ -140,10 +146,12 @@ CONTEXT_PREFIX = (
 )
 
 
-CODE_SPAN = re.compile(r"(`[^`]*`|<[^>]*>|https?://\S+)")
+CODE_SPAN = re.compile(r"(```[\s\S]*?```|`[^`]*`|<[^>]*>|https?://\S+)")
 
 
 WORD = re.compile(r"\w+")
+SUPER_ASK_PREFIX = re.compile(r"^\?super\s+\??ask(?:\s+|$)", re.IGNORECASE)
+INVISIBLE_CHARS = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
 
 
 def llm_url() -> str:
@@ -162,10 +170,17 @@ def chill(text: str) -> str:
 
 
 def cut_reply(text: str, limit: int = DISCORD_LIMIT) -> str:
-    text = text.strip()
-    if len(text) <= limit:
-        return text
-    return text[: limit - 1].rstrip() + "\N{HORIZONTAL ELLIPSIS}"
+    return truncate_safe(text, limit)
+
+
+def clean_llm_reply(text: str) -> str:
+    cleaned = strip_meta_preamble(strip_think(text))
+    cleaned = to_discord(cleaned)
+    return strip_meta_preamble(cleaned)
+
+
+def visible_text(text: str) -> str:
+    return INVISIBLE_CHARS.sub("", text).strip()
 
 
 def wants_dream(text: str) -> bool:
@@ -230,7 +245,7 @@ async def request_reply(
                 msg = f"LLM server returned HTTP {resp.status}"
                 raise LlmError(msg)
             data: Any = await resp.json()
-        content = str(data["choices"][0]["message"]["content"]).strip()
+        content = strip_think(str(data["choices"][0]["message"]["content"])).strip()
     except (
         aiohttp.ClientError,
         TimeoutError,
@@ -238,6 +253,7 @@ async def request_reply(
         IndexError,
         TypeError,
         ValueError,
+        OSError,
     ) as e:
         msg = f"LLM request failed: {e!r}"
         raise LlmError(msg) from e
@@ -253,8 +269,15 @@ def strip_label(text: str) -> str:
 
 
 def strip_command(text: str, prefix: str = "?ask") -> str:
-    if text.lower().startswith(prefix):
-        stripped = text[len(prefix) :].strip()
-    else:
-        stripped = text.strip()
-    return stripped
+    trimmed = text.strip()
+    if prefix.lower() == "?ask":
+        super_match = SUPER_ASK_PREFIX.match(trimmed)
+        if super_match is not None:
+            return trimmed[super_match.end() :].strip()
+    lower = trimmed.lower()
+    pref = prefix.lower()
+    if lower.startswith(pref) and (
+        len(trimmed) == len(pref) or trimmed[len(pref)].isspace()
+    ):
+        return trimmed[len(pref) :].strip()
+    return trimmed

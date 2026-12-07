@@ -4,6 +4,7 @@ import io
 import logging
 import os
 import random
+import re
 import secrets
 import shlex
 from dataclasses import replace
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
 SKILL = image_prompts.SKILL
 blocked = image_prompts.blocked
 request_for = image_prompts.request_for
+clean_enhanced_prompt = image_prompts.clean_enhanced_prompt
 
 ImageError = image_worker.ImageError
 Painter = image_worker.Painter
@@ -45,6 +47,51 @@ default_command = image_worker.default_command
 log = logging.getLogger(__name__)
 MAX_QUEUE = 4
 FILENAME = "capy-drawing.png"
+CJK_SEPS = "\uff0c\uff1a"
+LEADING_CJK_SEP = re.compile(
+    rf"^(\s*(?:(?:hey|hi|hello)\s+)?[A-Za-z ]+?)\s*[{CJK_SEPS}]\s*",
+    re.IGNORECASE,
+)
+EMPTY_PERSONA_ADDRESS = re.compile(
+    r"^\s*(?:(?:hey|hi|hello)\s+)?[A-Za-z ]+?\s*[:,]\s*$",
+    re.IGNORECASE,
+)
+
+
+def _normalize_persona_sep(text: str) -> str:
+    return LEADING_CJK_SEP.sub(r"\1, ", text, count=1)
+
+
+def _draw_actions(*, use_super: bool) -> tuple[ui.Action, ...]:
+    prefix = "super ?draw" if use_super else "draw"
+    return (
+        ui.Action(
+            "🎨 Draw (Grandpa)",
+            prefix,
+            (ui.Field("What to draw", "a cozy red lighthouse", long=True),),
+            main=True,
+        ),
+        ui.Action(
+            "🔧 Pip Sketch",
+            f"{prefix} Pip,",
+            (ui.Field("What to draw", "a steam-powered teapot", long=True),),
+        ),
+        ui.Action(
+            "🌿 Mabel Watercolor",
+            f"{prefix} Mabel,",
+            (ui.Field("What to draw", "pressed autumn leaves", long=True),),
+        ),
+        ui.Action(
+            "🖍️ Pebble Fingerpaint",
+            f"{prefix} Pebble,",
+            (ui.Field("What to draw", "a sunny yellow duck", long=True),),
+        ),
+        ui.Action(
+            "📋 Karen Diagram",
+            f"{prefix} Karen,",
+            (ui.Field("What to draw", "a wobbly cafe chair", long=True),),
+        ),
+    )
 
 
 class BusyError(Exception):
@@ -129,8 +176,9 @@ class Draw(commands.Cog):
             enhanced = await self.gemini.enhance_draw_prompt(
                 text, style, appearance=appearance
             )
-            if enhanced and not blocked(enhanced):
-                prompt = enhanced
+            cleaned = clean_enhanced_prompt(enhanced) if enhanced else ""
+            if cleaned and not blocked(cleaned):
+                prompt = cleaned
                 enhanced_ok = True
         except (GeminiConfigError, GeminiQuotaError, GeminiLiveError):
             log.warning(
@@ -152,11 +200,15 @@ class Draw(commands.Cog):
 
     async def notice(
         self, ctx: commands.Context[commands.Bot], text: str, persona: str | None
-    ) -> discord.Message:
+    ) -> discord.Message | None:
         label = "" if persona is None else f"-# {persona_of(persona).label} · drawing\n"
-        return await ctx.reply(
-            view=ui.card(label + text, ui.CAPY), allowed_mentions=ui.NONE
-        )
+        try:
+            return await ctx.reply(
+                view=ui.card(label + text, ui.CAPY), allowed_mentions=ui.NONE
+            )
+        except discord.HTTPException:
+            log.warning("Sending drawing notice failed", exc_info=True)
+            return None
 
     async def post(
         self,
@@ -193,7 +245,13 @@ class Draw(commands.Cog):
             if waiting:
                 with contextlib.suppress(discord.HTTPException):
                     await ctx.message.remove_reaction(WAIT_EMOJI, ctx.me)
-        return await self.send_picture(ctx, data, persona, used_super=used_super)
+        return await self.send_picture(
+            ctx,
+            data,
+            persona,
+            used_super=used_super,
+            super_fallback=use_super and not used_super,
+        )
 
     async def send_picture(
         self,
@@ -202,12 +260,23 @@ class Draw(commands.Cog):
         persona: str | None,
         *,
         used_super: bool = False,
+        super_fallback: bool = False,
     ) -> discord.Message | None:
         try:
             if persona is None:
-                label = "-# ✨ super drawing" if used_super else ""
+                if used_super:
+                    label = "-# ✨ super drawing"
+                elif super_fallback:
+                    label = "-# local drawing (super unavailable)"
+                else:
+                    label = ""
             elif used_super:
                 label = f"-# ✨ {persona_of(persona).label} · drawing"
+            elif super_fallback:
+                label = (
+                    f"-# {persona_of(persona).label} · local drawing "
+                    "(super unavailable)"
+                )
             else:
                 label = f"-# {persona_of(persona).label} · drawing"
             return await ctx.reply(
@@ -255,47 +324,55 @@ class Draw(commands.Cog):
         use_super: bool = False,
     ) -> None:
         if not text.strip():
-            prefix = "super ?draw" if use_super else "draw"
-            actions = (
-                ui.Action(
-                    "🎨 Draw (Grandpa)",
-                    prefix,
-                    (ui.Field("What to draw", "a cozy red lighthouse", long=True),),
-                    main=True,
-                ),
-                ui.Action(
-                    "🔧 Pip Sketch",
-                    f"{prefix} Pip,",
-                    (ui.Field("What to draw", "a steam-powered teapot", long=True),),
-                ),
-                ui.Action(
-                    "🌿 Mabel Watercolor",
-                    f"{prefix} Mabel,",
-                    (ui.Field("What to draw", "pressed autumn leaves", long=True),),
-                ),
-                ui.Action(
-                    "🖍️ Pebble Fingerpaint",
-                    f"{prefix} Pebble,",
-                    (ui.Field("What to draw", "a sunny yellow duck", long=True),),
-                ),
-                ui.Action(
-                    "📋 Karen Diagram",
-                    f"{prefix} Karen,",
-                    (ui.Field("What to draw", "a wobbly cafe chair", long=True),),
-                ),
-            )
-            await ui.show(ctx, ui.card(messages.DRAW_USAGE, ui.CAPY, actions=actions))
+            try:
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        messages.DRAW_USAGE,
+                        ui.CAPY,
+                        actions=_draw_actions(use_super=use_super),
+                    ),
+                )
+            except discord.HTTPException:
+                log.warning("Could not send draw usage card", exc_info=True)
             return
-        turn = await self.turn(ctx, [(False, text)]) if self.turn else None
+        normalized = _normalize_persona_sep(text)
+        if (
+            EMPTY_PERSONA_ADDRESS.fullmatch(normalized) is not None
+            and requested_persona(f"{normalized} x", drawing=True) is not None
+        ):
+            try:
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        messages.DRAW_USAGE,
+                        ui.CAPY,
+                        actions=_draw_actions(use_super=use_super),
+                    ),
+                )
+            except discord.HTTPException:
+                log.warning("Could not send draw usage card", exc_info=True)
+            return
+        turn = await self.turn(ctx, [(False, normalized)]) if self.turn else None
         inherited = (
             turn.persona if turn is not None and turn.depth > 1 else DEFAULT_PERSONA
         )
-        persona = requested_persona(text, drawing=True) or inherited
-        subject = drawing_text(text, drawing=True)
+        persona = requested_persona(normalized, drawing=True) or inherited
+        subject = drawing_text(normalized, drawing=True)
         match = SKILL.match(subject)
         subject = match["text"] if match is not None else subject
         if not subject.strip():
-            await ui.show(ctx, ui.card(messages.DRAW_USAGE, ui.CAPY))
+            try:
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        messages.DRAW_USAGE,
+                        ui.CAPY,
+                        actions=_draw_actions(use_super=use_super),
+                    ),
+                )
+            except discord.HTTPException:
+                log.warning("Could not send draw usage card", exc_info=True)
             return
         sent = await self.post(
             ctx, subject, loud=True, persona=persona, use_super=use_super

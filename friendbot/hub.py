@@ -2,7 +2,7 @@ from typing import TYPE_CHECKING
 
 from discord.ext import commands
 
-from friendbot import ui
+from friendbot import menus, ui
 from friendbot.limits import can_use_super
 
 if TYPE_CHECKING:
@@ -61,7 +61,10 @@ def menu_card(
                 "- **🎵 Sing (`?sing` / `/sing`)** — pop, opera, or T-Pain singing",
                 "- **🌐 Translate (`?translate` / `/translate`)** — translate & speak",
                 "- **🎭 Skit (`?skit` / `/skit`)** — multi-capybara voice-acted comedy",
-                "- **🎙️ Voice & 🎛️ Filters** — pick a saved voice or default effect",
+                "- **🎙️ Voice (`?voice`) & 🎛️ Filters (`?filters`)** — pick a saved "
+                "voice or default effect (use `--clean` to bypass once)",
+                "- **🎙️ Auto-TTS (`?autotts`)** — read your VC chat aloud "
+                "(`?autotts off` to stop)",
                 "",
                 status_line,
             ]
@@ -73,11 +76,13 @@ def menu_card(
                 "or start a live voice-hosted game show.",
                 "",
                 "- **🎵 Play (`?play <song>` / `/play`)** — YouTube search or URL",
-                "- **📜 Queue / ⏸️ Pause / ⏭️ Skip / ⏹️ Stop** — live player controls",
+                "- **📜 Queue / ⏸️ Pause / ⏭️ Skip (`?skip` or `?skip all`) / ⏹️ Stop** "
+                "— live player & TTS queue controls",
                 "- **🎤 Game Show (`?gameshow` / `/gameshow`)** — Trivia, Would You "
-                "Rather & Quiplash with sound effects",
-                "- **🚪 VC Intro (`?intro`)** — custom greeting when you join VC",
-                "- **🎙️ Auto-TTS (`?autotts`)** — read your VC text messages aloud",
+                "Rather & Quiplash (add `bots=N` for AI capy players, `?stage` for "
+                "TV board)",
+                "- **🚪 VC Intro (`?intro`) & 🎙️ Auto-TTS (`?autotts`)** — custom join "
+                "greeting & auto-read VC chat (`?autotts off` to stop)",
             ]
         ),
         "\n".join(
@@ -220,9 +225,11 @@ def menu_card(
             ui.Action("🧠 Start VC Trivia (3 rounds)", "gameshow trivia 3"),
             ui.Action("🤔 Start VC Would You Rather", "gameshow wyr 3"),
             ui.Action("🎭 Start VC Quiplash", "gameshow quip 3"),
+            menus.STAGE,
             ui.Action("⏭️ Skip Song / TTS", "skip"),
+            menus.SKIP_ALL,
             ui.Action("⏹️ Stop Music", "stop"),
-            ui.Action("🎙️ Toggle Auto-TTS", "autotts"),
+            menus.AUTOTTS,
         ],
         [
             ui.Action("🟩 Wordle (Fastest Avg)", "wordle"),

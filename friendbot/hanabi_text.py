@@ -54,6 +54,22 @@ BAD_SEATS = "🎆 Hanabi takes 2 to 5 players."
 ONLY_BEFORE_START = "🎆 Table agreements can only be changed before the first move."
 LOBBY_FULL = "🎆 The table is full (5 players max)."
 LOBBY_NEED_TWO = "🎆 Add a friend or a bot — Hanabi needs 2 to 5 players."
+LOBBY_CLOSED = "🎆 This Hanabi lobby is no longer open."
+NO_BOTS = "🎆 No bots are seated in this lobby."
+
+NAME_LIMIT = 32
+CLUE_OPTION_NAME_LIMIT = 40
+
+
+def _display_name(name: str, *, limit: int = NAME_LIMIT) -> str:
+    cleaned = " ".join(
+        "".join(ch for ch in name if ch.isprintable() and ch not in "`*_|~<>@").split()
+    ).strip()
+    if not cleaned:
+        return "Player"
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(1, limit - 1)].rstrip() + "…"
 
 
 def card_badge(card: int) -> str:
@@ -101,9 +117,10 @@ def _slots_text(slots: Sequence[int]) -> str:
 def move_label(state: HanabiState, move: Move, *, reveal: bool = False) -> str:
     if len(move) == 3:
         kind, val, target = move
+        target_name = _display_name(state.seats[target].name)
         if kind == "color":
-            return f"Clue {state.seats[target].name} · {SUIT_EMOJI[val]} {SUITS[val]}"
-        return f"Clue {state.seats[target].name} · {val}"
+            return f"Clue {target_name} · {SUIT_EMOJI[val]} {SUITS[val]}"
+        return f"Clue {target_name} · {val}"
     card_kind, slot = move
     word = "Play" if card_kind == "play" else "Discard"
     if reveal and slot < len(state.board.h[state.board.p]):
@@ -113,6 +130,7 @@ def move_label(state: HanabiState, move: Move, *, reveal: bool = False) -> str:
 
 def format_turn(record: TurnRecord) -> str:
     kind = record.move[0]
+    actor = _display_name(record.actor_name)
     if kind in ("color", "rank"):
         clue_txt = (
             f"{SUIT_EMOJI[record.move[1]]}"
@@ -123,18 +141,16 @@ def format_turn(record: TurnRecord) -> str:
         sig = (
             f" → **play #{record.signal_slot + 1}**" if record.signal_slot >= 0 else ""
         )
-        return (
-            f"• **{record.actor_name}** → **{record.target_name}** "
-            f"{clue_txt} ({touches}{sig})"
-        )
+        target = _display_name(record.target_name)
+        return f"• **{actor}** → **{target}** {clue_txt} ({touches}{sig})"
     slot = record.move[1] + 1
     badge = card_badge(record.card) if record.card is not None else "?"
     if kind == "discard":
-        return f"• **{record.actor_name}** discarded #{slot} ({badge}) +1💡"
+        return f"• **{actor}** discarded #{slot} ({badge}) +1💡"
     if record.scored:
         bonus = " +1💡" if record.regained_clue else ""
-        return f"• **{record.actor_name}** played #{slot} ({badge}) ✓{bonus}"
-    return f"• **{record.actor_name}** played #{slot} ({badge}) 💥 miss"
+        return f"• **{actor}** played #{slot} ({badge}) ✓{bonus}"
+    return f"• **{actor}** played #{slot} ({badge}) 💥 miss"
 
 
 def _final_round_note(state: HanabiState) -> str | None:
@@ -142,10 +158,11 @@ def _final_round_note(state: HanabiState) -> str | None:
     if over(board):
         return None
     if board.last == 1:
-        return f"⏳ **Last turn:** {state.seats[board.p].name}"
+        return f"⏳ **Last turn:** {_display_name(state.seats[board.p].name)}"
     if board.last > 1:
         order = " → ".join(
-            state.seats[(board.p + i) % state.players].name for i in range(board.last)
+            _display_name(state.seats[(board.p + i) % state.players].name)
+            for i in range(board.last)
         )
         return f"⏳ **Final {board.last}:** {order}"
     if len(board.d) == 1:
@@ -233,7 +250,10 @@ def _visible_hand_lines(
     elif seat == (board.p + 1) % state.players:
         tag = " *(next)*"
     bot_tag = " 🤖" if state.seats[seat].is_bot else ""
-    return [f"**{state.seats[seat].name}**{bot_tag}{tag}", " ".join(cards)]
+    return [
+        f"**{_display_name(state.seats[seat].name)}**{bot_tag}{tag}",
+        " ".join(cards),
+    ]
 
 
 def _slot_status_tag(info: SlotInfo) -> str:
@@ -304,7 +324,10 @@ def _public_marks_lines(state: HanabiState, seat: int) -> list[str]:
         slots.append(f"`{i + 1}`{badge}{sig}")
     turn_tag = " 🎯" if seat == board.p else ""
     bot_tag = " 🤖" if state.seats[seat].is_bot else ""
-    return [f"**{state.seats[seat].name}**{bot_tag}{turn_tag}", " ".join(slots)]
+    return [
+        f"**{_display_name(state.seats[seat].name)}**{bot_tag}{turn_tag}",
+        " ".join(slots),
+    ]
 
 
 def _recent_block(recent: Sequence[TurnRecord], *, limit: int = 5) -> list[str]:
@@ -325,12 +348,13 @@ def render_player_view(
     remaining = state.remaining_copies()
     stock = material(board.t, remaining)
     infos = slot_analysis(state, viewer)
+    viewer_name = _display_name(state.seats[viewer].name)
     if solo:
         title = f"## 🎆 Hanabi · {state.players}p solo"
     elif viewer == board.p:
-        title = f"## 🎯 Your turn · {state.seats[viewer].name}"
+        title = f"## 🎯 Your turn · {viewer_name}"
     else:
-        title = f"## 👀 Private table · {state.seats[viewer].name}"
+        title = f"## 👀 Private table · {viewer_name}"
     sections: list[str] = ["\n".join([title, *_status_block(state)])]
 
     teammate_lines: list[str] = []
@@ -347,11 +371,11 @@ def render_player_view(
         sections.append("\n".join(rec))
 
     if viewer == board.p:
-        turn_line = f"🎯 **{state.seats[viewer].name}'s turn** — pick a move below."
+        turn_line = f"🎯 **{viewer_name}'s turn** — pick a move below."
     else:
+        actor_name = _display_name(state.seats[board.p].name)
         turn_line = (
-            f"⏳ Waiting for **{state.seats[board.p].name}** "
-            "(tap **🔄 Refresh** after they move)."
+            f"⏳ Waiting for **{actor_name}** (tap **🔄 Refresh** after they move)."
         )
     sections.append("\n".join([turn_line, _rules_footer(state.rules, state.players)]))
     return "\n\n".join(sections)
@@ -369,7 +393,7 @@ def render_public_table(state: HanabiState, recent: Sequence[TurnRecord]) -> str
     rec = _recent_block(recent, limit=4)
     if rec:
         sections.append("\n".join(rec))
-    actor = state.seats[board.p].name
+    actor = _display_name(state.seats[board.p].name)
     sections.append(
         "\n".join(
             [
@@ -414,7 +438,9 @@ def render_game_over(
     revealed: list[str] = []
     for s, hand in enumerate(board.h):
         cards = " ".join(f"`{i + 1}`{card_badge(c)}" for i, c in enumerate(hand))
-        revealed.append(f"**{state.seats[s].name}**\n{cards or '*(empty)*'}")
+        revealed.append(
+            f"**{_display_name(state.seats[s].name)}**\n{cards or '*(empty)*'}"
+        )
     sections = [
         "\n".join([headline, blurb, *_status_block(state)]),
         "**Final hands**\n" + "\n".join(revealed),
@@ -501,12 +527,12 @@ def render_rules(rules: Rules, players: int, *, locked: bool) -> str:
 
 def render_lobby(seats: Sequence[Seat], rules: Rules, host_name: str) -> str:
     roster = "\n".join(
-        f"{i + 1}. **{seat.name}**" + (" 🤖" if seat.is_bot else "")
+        f"{i + 1}. **{_display_name(seat.name)}**" + (" 🤖" if seat.is_bot else "")
         for i, seat in enumerate(seats)
     )
     return (
         f"## 🎆 Hanabi · Table lobby\n"
-        f"Host: **{host_name}** ({len(seats)}/5 seated)\n\n"
+        f"Host: **{_display_name(host_name)}** ({len(seats)}/5 seated)\n\n"
         f"{roster}\n\n"
         f"{_rules_footer(rules, max(len(seats), 2))}\n"
         "Tap **🤖 Solo (3p)** to play with bots now, or let friends **✋ Join** "
@@ -545,7 +571,7 @@ def discard_option_text(info: SlotInfo) -> tuple[str, str]:
 def clue_option_text(state: HanabiState, preview: CluePreview) -> tuple[str, str]:
     move: ClueMove = preview.move
     kind, value, target = move
-    name = state.seats[target].name
+    name = _display_name(state.seats[target].name, limit=CLUE_OPTION_NAME_LIMIT)
     attr = SUITS[value] if kind == "color" else str(value)
     touches = _slots_text(preview.touched)
     label = f"{name} · {attr} ({touches})"
@@ -572,6 +598,6 @@ def clue_option_text(state: HanabiState, preview: CluePreview) -> tuple[str, str
 
 def hanabi_news(state: HanabiState) -> str:
     pts = score(state.board)
-    humans = [s.name for s in state.seats if not s.is_bot]
+    humans = [_display_name(s.name) for s in state.seats if not s.is_bot]
     who = ", ".join(humans) if humans else "The bots"
     return f"{who} finished a {state.players}-player Hanabi game with {pts}/25."

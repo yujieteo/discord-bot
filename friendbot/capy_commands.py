@@ -1,3 +1,4 @@
+import logging
 import time
 from datetime import UTC, datetime
 
@@ -5,7 +6,7 @@ import discord
 from discord.ext import commands
 
 from friendbot import menus, messages, ui
-from friendbot.capgames import Step
+from friendbot.capgames import Step, is_cancel_message, is_command_message
 from friendbot.caprules import (
     MUSEUM_SIZE,
     max_hp,
@@ -27,11 +28,72 @@ from friendbot.scenes import (
 )
 from friendbot.storage import CapyEvent, Store
 
+log = logging.getLogger("friendbot.capy")
+
 PROJECT_USAGE = (
     "Use `?capyproject start Pip` (or Grandpa, Mabel, Pebble, Karen). "
     "Actions: start, status, finish, stop, restart. "
     "`?capys` meets the cast."
 )
+PLAY_CANCELLED = "🦫 Game cancelled. Capy puts the game away. No HP lost."
+PLAY_VC_PROMPT = (
+    "## 🎵 Play music or a capy mini-game?\n"
+    "- **Music in voice:** `?play <song name or YouTube URL>`\n"
+    "- **Capy mini-game:** `?play capy` (or pick a button below)"
+)
+PLAY_MUSIC_ACTION = ui.Action(
+    "🎵 Play Music",
+    "play",
+    (ui.Field("Song or URL", "lofi hip hop or YouTube URL"),),
+    main=True,
+)
+PLAY_CAPY_ACTION = ui.Action("🎲 Play Capy Game", "play capy")
+
+
+def in_voice_text_channel(ctx: commands.Context[commands.Bot]) -> bool:
+    ch = getattr(ctx, "channel", None)
+    if isinstance(ch, (discord.VoiceChannel, discord.StageChannel)):
+        return True
+    ch_type = getattr(ch, "type", None)
+    if ch_type in (discord.ChannelType.voice, discord.ChannelType.stage_voice):
+        return True
+    ch_id = getattr(ch, "id", None)
+    if ch_id is not None:
+        voice = getattr(ctx.author, "voice", None)
+        vch = getattr(voice, "channel", None)
+        if vch is not None and getattr(vch, "id", None) == ch_id:
+            return True
+        vc = getattr(ctx.guild, "voice_client", None)
+        bch = getattr(vc, "channel", None)
+        if bch is not None and getattr(bch, "id", None) == ch_id:
+            return True
+    return False
+
+
+def play_action(ctx: commands.Context[commands.Bot]) -> ui.Action:
+    return PLAY_CAPY_ACTION if in_voice_text_channel(ctx) else menus.PLAY
+
+
+async def _safe_show(
+    ctx: commands.Context[commands.Bot],
+    view: ui.Card,
+    *,
+    reply: bool = True,
+) -> None:
+    try:
+        await ui.show(ctx, view, reply=reply)
+    except discord.HTTPException:
+        log.warning("Could not send capy card", exc_info=True)
+
+
+async def _safe_send(
+    ctx: commands.Context[commands.Bot],
+    view: ui.Card,
+) -> None:
+    try:
+        await ctx.send(view=view, allowed_mentions=ui.NONE)
+    except discord.HTTPException:
+        log.warning("Could not send capy message", exc_info=True)
 
 
 def project_action(
@@ -76,7 +138,9 @@ class CapyCommands:
         capy: str = "grandpa",
     ) -> None:
         if ctx.guild is None:
-            await ui.show(ctx, ui.card("Capy projects stay in their server.", ui.CAPY))
+            await _safe_show(
+                ctx, ui.card("Capy projects stay in their server.", ui.CAPY)
+            )
             return
         persona = requested_persona(f"switch to {capy}")
         action = action.casefold()
@@ -87,7 +151,7 @@ class CapyCommands:
             "finish",
             "stop",
         }:
-            await ui.show(ctx, ui.card(PROJECT_USAGE, ui.CAPY))
+            await _safe_show(ctx, ui.card(PROJECT_USAGE, ui.CAPY))
             return
         guild, user = ctx.guild.id, ctx.author.id
         project = project_action(self.store, guild, user, persona, action)
@@ -99,7 +163,17 @@ class CapyCommands:
                 "It is optional. `?help capyproject` shows the controls."
             )
         )
-        await ui.show(ctx, ui.card(text, ui.CAPY))
+        await _safe_show(ctx, ui.card(text, ui.CAPY))
+
+    async def show_play_menu(
+        self: CapyContext, ctx: commands.Context[commands.Bot]
+    ) -> None:
+        view = ui.card(
+            PLAY_VC_PROMPT,
+            ui.CAPY,
+            actions=[PLAY_MUSIC_ACTION, PLAY_CAPY_ACTION],
+        )
+        await _safe_show(ctx, view)
 
     async def play_game(self: CapyContext, ctx: commands.Context[commands.Bot]) -> None:
         guild = guild_id(ctx)
@@ -107,13 +181,20 @@ class CapyCommands:
             return
         key = (guild, ctx.author.id)
         if key in self.players:
-            await ctx.send(view=ui.card(messages.CAPY_PLAY_BUSY, ui.CAPY))
+            await _safe_send(ctx, ui.card(messages.CAPY_PLAY_BUSY, ui.CAPY))
             return
         self.players.add(key)
         try:
             step = await self.run_game(ctx)
         finally:
             self.players.discard(key)
+        if step.cancelled:
+            await _safe_show(
+                ctx,
+                ui.card(step.text, ui.CAPY, actions=[play_action(ctx)]),
+                reply=False,
+            )
+            return
         if await self.reply_dream(ctx):
             return
         now = int(time.time())
@@ -122,17 +203,23 @@ class CapyCommands:
         event = CapyEvent(ctx.author.id, "play", "won" if step.won else "lost", change)
         hp = self.store.capy_event(guild, event, now)
         text = messages.play_result(step.text, change, hp, max_hp(number))
-        await ui.show(ctx, ui.card(text, ui.CAPY, actions=[menus.PLAY]), reply=False)
+        await _safe_show(
+            ctx, ui.card(text, ui.CAPY, actions=[play_action(ctx)]), reply=False
+        )
 
     async def run_game(self: CapyContext, ctx: commands.Context[commands.Bot]) -> Step:
         game = pick_game(self.rng)
-        await ctx.send(view=ui.card(game.start(), ui.CAPY))
+        start_text = f"{game.start()}\n-# Type `cancel` to stop with no HP change."
+        await _safe_send(ctx, ui.card(start_text, ui.CAPY))
 
         def check(message: discord.Message) -> bool:
-            return (
-                message.author.id == ctx.author.id
-                and message.channel.id == ctx.channel.id
-            )
+            if (
+                message.author.id != ctx.author.id
+                or message.channel.id != ctx.channel.id
+            ):
+                return False
+            content = (message.content or "").strip()
+            return bool(content) and not is_command_message(content)
 
         for _ in range(MAX_GAME_ANSWERS):
             try:
@@ -141,10 +228,12 @@ class CapyCommands:
                 )
             except TimeoutError:
                 return Step(messages.TOO_SLOW, done=True)
+            if is_cancel_message(answer.content):
+                return Step(PLAY_CANCELLED, done=True, cancelled=True)
             step = game.answer(answer.content)
             if step.done:
                 return step
-            await ctx.send(view=ui.card(step.text, ui.CAPY))
+            await _safe_send(ctx, ui.card(step.text, ui.CAPY))
         return Step(messages.TOO_SLOW, done=True)
 
     async def show_museum(
@@ -176,14 +265,14 @@ class CapyCommands:
         view = ui.Card(
             pages, ui.CAPY, actions=actions, picks=picks, pick="Remix this scene"
         )
-        await ui.show(ctx, view, reply=False)
+        await _safe_show(ctx, view, reply=False)
 
     async def show_wants(
         self: CapyContext, ctx: commands.Context[commands.Bot]
     ) -> None:
         guild = guild_id(ctx)
         text = messages.capy_wants(self.snapshot_for(guild).wish)
-        await ui.show(ctx, ui.card(text, ui.CAPY, actions=[menus.GIVE]), reply=False)
+        await _safe_show(ctx, ui.card(text, ui.CAPY, actions=[menus.GIVE]), reply=False)
 
     async def show_capy(self: CapyContext, ctx: commands.Context[commands.Bot]) -> None:
         guild = guild_id(ctx)
@@ -192,7 +281,7 @@ class CapyCommands:
         top = feeder_lines(self.store, guild)
         killers = killer_lines(self.store, guild)
         asleep = None if snap.wake is None else minutes_left(snap.wake, now)
-        await ui.show(
+        await _safe_show(
             ctx,
             ui.card(
                 messages.capy_board(
@@ -210,7 +299,7 @@ class CapyCommands:
                     asleep=asleep,
                 ),
                 ui.CAPY,
-                actions=[menus.GIVE, menus.PLAY, menus.WANTS, menus.MUSEUM],
+                actions=[menus.GIVE, play_action(ctx), menus.WANTS, menus.MUSEUM],
             ),
             reply=False,
         )

@@ -1,9 +1,13 @@
 import asyncio
+import contextlib
+import logging
 import random
 import time
 from collections import deque
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
+import discord
 from discord.ext import commands
 
 from friendbot import menus, quip_engine, say, ui
@@ -12,16 +16,19 @@ from friendbot.ask import Ask
 from friendbot.frames import Sleep
 from friendbot.news import quip_news
 from friendbot.phases import QuipPhase
-from friendbot.quip_judge import Judge, clean_answer
+from friendbot.quip_judge import Judge, clean_answer, clean_commentary
 from friendbot.storage import Store
 from friendbot.ui import close
 from friendbot.voice import FACTS_ARE_DATA, Voice
+
+log = logging.getLogger(__name__)
 
 ANSWER_SECONDS = 60
 VOTE_SECONDS = 45
 MAX_ANSWERS = 10
 BOARD_SIZE = 5
 CAPY = 0
+CANCEL_ACTIONS = frozenset({"stop", "cancel", "quit"})
 LINE_PROMPT = (
     'Friends played a party game. The prompt was "{prompt}". '
     'The winning answer was "{answer}". '
@@ -39,6 +46,26 @@ class Round:
     votes: dict[int, int] = field(default_factory=dict)
     phase: QuipPhase = QuipPhase.ANSWERS
     hurry: asyncio.Event = field(default_factory=asyncio.Event)
+    vote_hurry: asyncio.Event = field(default_factory=asyncio.Event)
+    starter: int = 0
+    cancelled: bool = False
+
+
+@contextlib.asynccontextmanager
+async def safe_typing(ctx: commands.Context[commands.Bot]) -> AsyncIterator[None]:
+    cm = ctx.typing()
+    entered = False
+    try:
+        await cm.__aenter__()
+        entered = True
+    except discord.HTTPException:
+        log.warning("Quip typing indicator failed in channel %s", ctx.channel.id)
+    try:
+        yield
+    finally:
+        if entered:
+            with contextlib.suppress(discord.HTTPException):
+                await cm.__aexit__(None, None, None)
 
 
 def parse_choice(raw: str, count: int) -> int | None:
@@ -78,6 +105,7 @@ def result_rows(game: Round, ranked: list[tuple[int, int]], winner: int) -> list
             game.names[author],
             votes if counted else None,
             won=author == winner,
+            ai=author == CAPY,
         )
         for rank, (author, votes) in enumerate(ordered)
     ]
@@ -115,7 +143,7 @@ class Quips(commands.Cog):
         "secret with the button, then all vote for the funniest answer. "
         "Play alone and capy answers too. Judge capy picks the winner of a solo "
         "round, a tie or a round with no votes. "
-        "Typed forms: ?quip answer <text>, ?quip vote <number> and ?quip go."
+        "Typed forms: ?quip answer <text>, ?quip vote <number>, ?quip go, ?quip stop."
     )
     @commands.guild_only()
     async def quip(
@@ -128,6 +156,8 @@ class Quips(commands.Cog):
             await self.take_vote(ctx, words)
         elif action == "go":
             await self.take_go(ctx)
+        elif action in CANCEL_ACTIONS:
+            await self.take_cancel(ctx)
         elif action:
             await self.say(ctx, text.QUIP_USAGE)
         else:
@@ -139,7 +169,29 @@ class Quips(commands.Cog):
         body: str,
         actions: tuple[ui.Action, ...] = (),
     ) -> None:
-        await say.say(ctx, body, actions)
+        try:
+            await say.say(ctx, body, actions)
+        except discord.NotFound:
+            log.warning("Quip reply target expired in channel %s", ctx.channel.id)
+        except discord.HTTPException:
+            log.warning("Quip reply failed in channel %s", ctx.channel.id)
+
+    async def _show(self, ctx: commands.Context[commands.Bot], view: ui.Card) -> bool:
+        try:
+            await ui.show(ctx, view, reply=False)
+        except discord.NotFound:
+            log.warning("Quip card target expired in channel %s", ctx.channel.id)
+            return False
+        except discord.HTTPException:
+            log.warning("Quip card failed to send in channel %s", ctx.channel.id)
+            return False
+        return True
+
+    async def _close(self, view: ui.Card) -> None:
+        try:
+            await close(view)
+        except discord.HTTPException:
+            log.warning("Quip card failed to close cleanly")
 
     async def start(self, ctx: commands.Context[commands.Bot]) -> None:
         channel = ctx.channel.id
@@ -151,22 +203,25 @@ class Quips(commands.Cog):
         prompt = quip_engine.select_fresh_prompts(
             text.QUIP_PROMPTS, 1, history, self.rng
         )[0]
-        game = Round(prompt)
+        game = Round(prompt, starter=ctx.author.id)
         self.rounds[channel] = game
         try:
             await self.play(ctx, game)
         finally:
             game.phase = QuipPhase.DONE
-            del self.rounds[channel]
+            self.rounds.pop(channel, None)
 
-    async def wait(self, game: Round, seconds: float) -> None:
+    async def wait_event(self, event: asyncio.Event, seconds: float) -> None:
         timer = asyncio.ensure_future(self.sleep(seconds))
-        early = asyncio.ensure_future(game.hurry.wait())
+        early = asyncio.ensure_future(event.wait())
         try:
             await asyncio.wait({timer, early}, return_when=asyncio.FIRST_COMPLETED)
         finally:
             timer.cancel()
             early.cancel()
+
+    async def wait(self, game: Round, seconds: float) -> None:
+        await self.wait_event(game.hurry, seconds)
 
     async def play(self, ctx: commands.Context[commands.Bot], game: Round) -> None:
         opening = ui.card(
@@ -174,20 +229,27 @@ class Quips(commands.Cog):
             ui.FRIENDS,
             actions=[menus.QUIP_ANSWER],
         )
-        await ui.show(ctx, opening, reply=False)
+        if not await self._show(ctx, opening):
+            return
         await self.wait(game, ANSWER_SECONDS)
+        if game.cancelled:
+            game.phase = QuipPhase.DONE
+            await self._close(opening)
+            return
         game.phase = QuipPhase.VOTES if len(game.answers) > 1 else QuipPhase.DONE
-        await close(opening)
+        await self._close(opening)
         if not game.answers:
             await self.say(ctx, text.QUIP_EMPTY, (menus.QUIP,))
             return
         if game.phase == QuipPhase.DONE:
-            async with ctx.typing():
+            async with safe_typing(ctx):
                 await self.add_rival(game)
         game.order = list(game.answers)
         self.rng.shuffle(game.order)
         if game.phase == QuipPhase.VOTES:
             await self.vote(ctx, game)
+        if game.cancelled:
+            return
         await self.finish(ctx, game)
 
     async def add_rival(self, game: Round) -> None:
@@ -195,28 +257,35 @@ class Quips(commands.Cog):
         rival = await self.judge.rival(game.prompt)
         if not rival or rival.casefold() in taken:
             free = [a for a in text.RIVAL_ANSWERS if a.casefold() not in taken]
-            rival = self.rng.choice(free)
+            rival = self.rng.choice(free or text.RIVAL_ANSWERS)
         game.answers[CAPY] = rival
         game.names[CAPY] = text.CAPY_NAME
 
     async def vote(self, ctx: commands.Context[commands.Bot], game: Round) -> None:
         votes = ballot(game)
-        await ui.show(ctx, votes, reply=False)
-        await self.sleep(VOTE_SECONDS)
+        if not await self._show(ctx, votes):
+            game.phase = QuipPhase.DONE
+            return
+        await self.wait_event(game.vote_hurry, VOTE_SECONDS)
         game.phase = QuipPhase.DONE
-        await close(votes)
+        await self._close(votes)
 
     async def decide(self, game: Round, tied: list[int]) -> tuple[int, str]:
         if len(tied) == 1:
             task = LINE_PROMPT.format(prompt=game.prompt, answer=game.answers[tied[0]])
-            return tied[0], await self.voice.line(task, text.QUIP_LINES)
+            return tied[0], await self.voice.line(
+                task, text.QUIP_LINES, clean=clean_commentary
+            )
         ruling = await self.judge.rule(game.prompt, [game.answers[a] for a in tied])
         return tied[ruling.winner], ruling.reason
 
     def record(self, guild: int, game: Round, winner: int) -> None:
         if winner != CAPY:
             self.store.add_quip_win(guild, winner)
-        news = quip_news(game.names[winner], game.prompt, game.answers[winner])
+        author_name = (
+            f"{game.names[winner]} (AI rival)" if winner == CAPY else game.names[winner]
+        )
+        news = quip_news(author_name, game.prompt, game.answers[winner])
         self.store.add_news(guild, int(time.time()), news)
 
     async def finish(self, ctx: commands.Context[commands.Bot], game: Round) -> None:
@@ -224,7 +293,7 @@ class Quips(commands.Cog):
         tied = leaders(ranked)
         if ctx.guild is None:
             return
-        async with ctx.typing():
+        async with safe_typing(ctx):
             winner, line = await self.decide(game, tied)
         self.record(ctx.guild.id, game, winner)
         top = self.store.quip_top(ctx.guild.id, BOARD_SIZE)
@@ -255,18 +324,48 @@ class Quips(commands.Cog):
             return
         game.answers[user] = answer
         game.names[user] = clean_answer(ctx.author.display_name) or "a friend"
+        if len(game.answers) >= MAX_ANSWERS:
+            game.hurry.set()
         joined = text.quip_joined(game.names[user], len(game.answers))
         await self.say(ctx, joined, (menus.QUIP_GO,))
 
     async def take_go(self, ctx: commands.Context[commands.Bot]) -> None:
         game = self.rounds.get(ctx.channel.id)
-        if game is None or game.phase != QuipPhase.ANSWERS:
+        if game is None or game.phase == QuipPhase.DONE:
             await self.say(ctx, text.QUIP_NONE)
             return
-        if ctx.author.id not in game.answers:
-            await self.say(ctx, text.QUIP_NO_GO)
+        name = clean_answer(ctx.author.display_name) or "a friend"
+        if game.phase == QuipPhase.ANSWERS:
+            if ctx.author.id not in game.answers:
+                await self.say(ctx, text.QUIP_NO_GO)
+                return
+            game.hurry.set()
+            await self.say(ctx, text.quip_closed_answers(name))
             return
+        if ctx.author.id not in game.answers and ctx.author.id not in game.votes:
+            await self.say(ctx, text.QUIP_NO_VOTE_GO)
+            return
+        game.vote_hurry.set()
+        await self.say(ctx, text.quip_closed_votes(name))
+
+    async def take_cancel(self, ctx: commands.Context[commands.Bot]) -> None:
+        game = self.rounds.get(ctx.channel.id)
+        if game is None or game.phase == QuipPhase.DONE:
+            await self.say(ctx, text.QUIP_NONE)
+            return
+        allowed = (
+            ctx.author.id == game.starter
+            or ctx.author.id in game.answers
+            or ctx.author.id in game.votes
+        )
+        if not allowed:
+            await self.say(ctx, text.QUIP_NO_CANCEL)
+            return
+        game.cancelled = True
         game.hurry.set()
+        game.vote_hurry.set()
+        name = clean_answer(ctx.author.display_name) or "a friend"
+        await self.say(ctx, text.quip_cancelled(name), (menus.QUIP,))
 
     async def take_vote(self, ctx: commands.Context[commands.Bot], raw: str) -> None:
         game = self.rounds.get(ctx.channel.id)
@@ -287,4 +386,10 @@ class Quips(commands.Cog):
             return
         game.votes[voter] = game.order[choice - 1]
         name = clean_answer(ctx.author.display_name) or "a friend"
-        await self.say(ctx, text.quip_voted(name, len(game.votes)))
+        human_authors = [uid for uid in game.order if uid != CAPY]
+        all_voted = bool(human_authors) and all(
+            uid in game.votes for uid in human_authors
+        )
+        if all_voted:
+            game.vote_hurry.set()
+        await self.say(ctx, text.quip_voted(name, len(game.votes), done=all_voted))

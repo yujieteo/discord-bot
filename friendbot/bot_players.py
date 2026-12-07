@@ -17,9 +17,7 @@ log = logging.getLogger(__name__)
 
 THINK_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL)
 WYR_PICK_PATTERN = re.compile(r"^\W*PICK\W*:\s*([AB])\b", re.IGNORECASE | re.MULTILINE)
-WYR_TAKE_PATTERN = re.compile(
-    r"^\W*TAKE\W*:\s*(.+)$", re.IGNORECASE | re.MULTILINE
-)
+WYR_TAKE_PATTERN = re.compile(r"^\W*TAKE\W*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 RANK_PATTERN = re.compile(r"\b(\d+)\b")
 
 
@@ -319,9 +317,7 @@ async def write_quip_answer(
     if candidate and quip_engine.normalize_for_jinx(candidate) not in taken:
         return candidate
     free = [
-        a
-        for a in bot.fallback_quips
-        if quip_engine.normalize_for_jinx(a) not in taken
+        a for a in bot.fallback_quips if quip_engine.normalize_for_jinx(a) not in taken
     ]
     return rand.choice(free or list(bot.fallback_quips))
 
@@ -367,9 +363,7 @@ async def vote_duel_blind(
     if blind_scorer is not None:
         idx = await blind_scorer(matchup.prompt, shown)
     else:
-        idx = await _default_blind_duel_scorer(
-            matchup.prompt, shown, ask=ask, rng=rand
-        )
+        idx = await _default_blind_duel_scorer(matchup.prompt, shown, ask=ask, rng=rand)
     idx = 0 if idx not in (0, 1) else idx
     if flipped:
         return matchup.author_b if idx == 0 else matchup.author_a

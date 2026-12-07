@@ -10,7 +10,7 @@ from discord.ext import commands
 from friendbot import review_text as text
 from friendbot import ui
 from friendbot.ask import Ask, LlmError, chill, parent_of
-from friendbot.court import THINK_PATTERN
+from friendbot.discord_md import strip_think, truncate_safe
 from friendbot.gemini_api import ImageInput, extract_images
 from friendbot.review_text import Verdict
 from friendbot.voice import first_sentences
@@ -23,27 +23,28 @@ MAX_CONTEXT_TEXT = 200
 MAX_BETTER = 200
 REVIEW_TOKENS = 320
 REVIEW_TRIES = 2
-FIELD = r"^[^\w\n]*{}[^\w\n]*:[*_ \t]*(.+)$"
+FIELD = r"^[^\w\n]*{}[^\w\n]*[:\uff1a][*_ \t]*(.+)$"
 WHY_PATTERN = re.compile(FIELD.format("WHY"), re.IGNORECASE | re.MULTILINE)
 BETTER_PATTERN = re.compile(FIELD.format("BETTER"), re.IGNORECASE | re.MULTILINE)
 BETTER_WHY_PATTERN = re.compile(
-    FIELD.format("BETTER[ _]WHY"), re.IGNORECASE | re.MULTILINE
+    FIELD.format("BETTER[ _-]WHY"), re.IGNORECASE | re.MULTILINE
 )
 
 
 def short(raw: str, limit: int) -> str:
     result = " ".join(raw.split())
-    if len(result) > limit:
-        result = result[: limit - 1].rstrip() + "\N{HORIZONTAL ELLIPSIS}"
-    return result
+    return truncate_safe(result, limit)
 
 
 def clean_better(raw: str) -> str:
-    return short(raw.strip().strip("\"'*_`"), MAX_BETTER)
+    return short(
+        raw.strip().strip("\"'*_`\u201c\u201d\u2018\u2019\u300c\u300d\u300e\u300f"),
+        MAX_BETTER,
+    )
 
 
 def parse_verdict(reply: str, grade: str) -> Verdict | None:
-    reply = THINK_PATTERN.sub("", reply)
+    reply = strip_think(reply)
     found = [p.search(reply) for p in (WHY_PATTERN, BETTER_PATTERN, BETTER_WHY_PATTERN)]
     if any(match is None for match in found):
         return None

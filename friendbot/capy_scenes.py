@@ -5,8 +5,10 @@ import discord
 
 from friendbot import ui
 from friendbot.capy_context import CapyContext
+from friendbot.capy_judgement import clean_line
 from friendbot.capy_types import GiftResult
 from friendbot.scenes import (
+    SCENE_FALLBACK,
     Scene,
     SceneGift,
     can_pair,
@@ -88,19 +90,25 @@ class CapyScenes:
             if remix is None:
                 return
             source, gift = remix
-            story = await self.voice.shared_scene(
+            raw_story = await self.voice.shared_scene(
                 source.second.text, gift.text, context=scene_context(source)
             )
+            story = clean_line(raw_story, max_sentences=1) or SCENE_FALLBACK
             self.store.capy_remix_story(guild, gift.id, story)
             frames[-1] += "\n🎨 " + safe_scene_text(story)
             return
         if remix is None:
-            story = await self.voice.shared_scene(scene.first.text, scene.second.text)
+            raw_story = await self.voice.shared_scene(
+                scene.first.text, scene.second.text
+            )
         else:
             source, gift = remix
-            story = await self.voice.shared_scene(
+            raw_story = await self.voice.shared_scene(
                 scene.first.text, scene.second.text, context=scene_context(source)
             )
+        story = clean_line(raw_story, max_sentences=1) or SCENE_FALLBACK
+        if remix is not None:
+            _, gift = remix
             self.store.capy_remix_story(guild, gift.id, story)
         self.store.capy_scene_story(guild, scene.id, story)
         enriched = replace(scene, story=story)

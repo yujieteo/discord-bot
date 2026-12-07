@@ -1,5 +1,6 @@
 import asyncio
 import io
+import logging
 import random
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
@@ -23,6 +24,7 @@ CACHE = 24
 MAX_QUEUE = 4
 STYLE_PICK = "Same words, another style"
 Painted = tuple[bytes, str]
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -63,7 +65,10 @@ class Art(commands.Cog):
         async with ctx.typing():
             made = await self.paint(frame.key, frame.maker)
         if made is None:
-            await ui.show(ctx, ui.card(text.ART_BUSY, ui.ART))
+            try:
+                await ui.show(ctx, ui.card(text.ART_BUSY, ui.ART))
+            except discord.HTTPException:
+                log.warning("Could not send art busy card", exc_info=True)
             return
         data, note = made
         view = ui.Card(
@@ -75,7 +80,10 @@ class Art(commands.Cog):
             image=FILENAME,
         )
         file = discord.File(io.BytesIO(data), filename=FILENAME)
-        await ui.show(ctx, view, reply=False, file=file)
+        try:
+            await ui.show(ctx, view, reply=False, file=file)
+        except discord.HTTPException:
+            log.warning("Could not send art card", exc_info=True)
 
     @commands.command(
         help="Paint a picture from words: ?art warm soup. The same words always "
@@ -105,7 +113,9 @@ class Art(commands.Cog):
         "Each friend has one seal. It never changes.",
     )
     async def seal(
-        self, ctx: commands.Context[commands.Bot], friend: discord.User | None = None
+        self,
+        ctx: commands.Context[commands.Bot],
+        friend: discord.Member | discord.User | None = None,
     ) -> None:
         who = friend or ctx.author
         key = str(who.id)
@@ -161,7 +171,9 @@ class Art(commands.Cog):
         "?capysona @friend. Each friend has one capy. It never changes.",
     )
     async def capysona(
-        self, ctx: commands.Context[commands.Bot], friend: discord.User | None = None
+        self,
+        ctx: commands.Context[commands.Bot],
+        friend: discord.Member | discord.User | None = None,
     ) -> None:
         who = friend or ctx.author
         key = str(who.id)
@@ -207,7 +219,9 @@ class Art(commands.Cog):
         "With no friend, the flowers are for you. Capy picks new ones each day."
     )
     async def flowers(
-        self, ctx: commands.Context[commands.Bot], friend: discord.User | None = None
+        self,
+        ctx: commands.Context[commands.Bot],
+        friend: discord.Member | discord.User | None = None,
     ) -> None:
         who = friend or ctx.author
         key = f"{who.id}:{datetime.now().astimezone().date().isoformat()}"

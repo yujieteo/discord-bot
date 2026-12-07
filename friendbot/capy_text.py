@@ -1,3 +1,5 @@
+import re
+
 from friendbot import messages
 from friendbot.caprules import (
     level_name,
@@ -11,6 +13,9 @@ from friendbot.capy_types import (
 )
 from friendbot.court import split_sentences
 from friendbot.storage import CapyEvent, CapyState, Store
+
+CJK_SENTENCE_ENDS = "\u3002\uff01\uff1f"
+CJK_SENTENCE_SPLIT = re.compile(rf"(?<=[{CJK_SENTENCE_ENDS}])\s*")
 
 
 def snapshot(store: Store, guild: int, now: int) -> Snapshot:
@@ -56,6 +61,9 @@ def dream_parts(text: str) -> list[str]:
     parts = split_sentences(text)
     if len(parts) > 1:
         return parts
+    cjk_parts = [p for p in CJK_SENTENCE_SPLIT.split(text.strip()) if p]
+    if len(cjk_parts) > 1:
+        return cjk_parts
     words = text.split()
     half = len(words) // 2
     if not half:
@@ -63,11 +71,23 @@ def dream_parts(text: str) -> list[str]:
     return [" ".join(words[:half]), " ".join(words[half:])]
 
 
+def _join_dream_parts(parts: list[str]) -> str:
+    joined = ""
+    for part in parts:
+        if not joined:
+            joined = part
+        elif joined[-1] in CJK_SENTENCE_ENDS:
+            joined += part
+        else:
+            joined += " " + part
+    return joined
+
+
 def dream_frames(minutes: int, text: str) -> list[str]:
     parts = dream_parts(text)
     frames = [messages.dream_reply(minutes, messages.DREAM_START)]
     for count in range(1, len(parts) + 1):
-        shown = " ".join(parts[:count])
+        shown = _join_dream_parts(parts[:count])
         if count < len(parts):
             shown += messages.DREAM_MORE
         frames.append(messages.dream_reply(minutes, shown))

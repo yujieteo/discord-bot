@@ -1,5 +1,6 @@
 import random
 import re
+import unicodedata
 from collections.abc import Callable
 
 from friendbot import capgames, game_text, messages
@@ -24,6 +25,40 @@ DIG_PLACE = re.compile(r"([a-d])\s*([1-4])")
 FRUITS_SECONDS = 30.0
 MIRROR_SECONDS = 20.0
 NUMBERS = re.compile(r"-?\d+")
+CANCEL_WORDS = frozenset({"cancel", "stop", "quit"})
+
+
+def is_command(text: str) -> bool:
+    return text.lstrip().startswith("?")
+
+
+def is_cancel(text: str) -> bool:
+    return text.strip().casefold() in CANCEL_WORDS
+
+
+def is_game_message(
+    content: str,
+    author_id: int,
+    target_author_id: int,
+    channel_id: int,
+    target_channel_id: int,
+    *,
+    is_bot: bool = False,
+) -> bool:
+    return (
+        not is_bot
+        and author_id == target_author_id
+        and channel_id == target_channel_id
+        and not is_command(content)
+    )
+
+
+def check_control(text: str) -> Step | None:
+    if is_command(text):
+        return Step(game_text.GAME_IGNORED_COMMAND, done=False)
+    if is_cancel(text):
+        return Step(game_text.GAME_CANCELLED, done=True, won=False)
+    return None
 
 
 def first_number(text: str) -> int | None:
@@ -45,7 +80,9 @@ class Code:
         return game_text.code_start(CODE_SIZE, CODE_TOP, CODE_TRIES, int(self.timeout))
 
     def answer(self, text: str) -> Step:
-        guess = text.strip().replace(" ", "")
+        if (control := check_control(text)) is not None:
+            return control
+        guess = unicodedata.normalize("NFKC", text).strip().replace(" ", "")
         digits = {str(n) for n in range(1, CODE_TOP + 1)}
         fine = len(guess) == CODE_SIZE and set(guess) <= digits
         if not fine or len(set(guess)) != CODE_SIZE:
@@ -81,6 +118,8 @@ class Odd:
         return game_text.odd_start(self.rows, int(self.timeout))
 
     def answer(self, text: str) -> Step:
+        if (control := check_control(text)) is not None:
+            return control
         found = [int(n) for n in re.findall(r"\d", text)][:2]
         won = found == [self.row, self.place]
         return Step(
@@ -104,6 +143,8 @@ class Sum:
         )
 
     def answer(self, text: str) -> Step:
+        if (control := check_control(text)) is not None:
+            return control
         won = first_number(text) == self.left
         return Step(
             game_text.sum_end(self.left, self.thing, won=won), done=True, won=won
@@ -141,6 +182,8 @@ class Next:
         return game_text.next_start(self.shown, int(self.timeout))
 
     def answer(self, text: str) -> Step:
+        if (control := check_control(text)) is not None:
+            return control
         won = first_number(text) == self.hidden
         return Step(game_text.next_end(self.hidden, won=won), done=True, won=won)
 
@@ -156,7 +199,10 @@ class Dig:
         return game_text.dig_start(DIG_SIDE, DIG_TRIES, int(self.timeout))
 
     def answer(self, text: str) -> Step:
-        found = DIG_PLACE.search(text.strip().lower())
+        if (control := check_control(text)) is not None:
+            return control
+        normalized = unicodedata.normalize("NFKC", text).strip().lower()
+        found = DIG_PLACE.search(normalized)
         if found is None:
             return Step(game_text.dig_unknown(DIG_SIDE), done=False)
         col, row = ord(found.group(1)) - ord("a"), int(found.group(2)) - 1
@@ -182,6 +228,8 @@ class Fruits:
         return game_text.fruits_start(self.pair, sums, int(self.timeout))
 
     def answer(self, text: str) -> Step:
+        if (control := check_control(text)) is not None:
+            return control
         won = first_number(text) == self.second
         end = game_text.fruits_end(self.pair[1], self.second, won=won)
         return Step(end, done=True, won=won)
@@ -197,8 +245,10 @@ class Mirror:
         return game_text.mirror_start(self.word, int(self.timeout))
 
     def answer(self, text: str) -> Step:
+        if (control := check_control(text)) is not None:
+            return control
         back = self.word[::-1]
-        won = text.strip().lower().strip("!.") == back
+        won = text.strip().casefold().strip("!.") == back.casefold()
         return Step(game_text.mirror_end(back, won=won), done=True, won=won)
 
 

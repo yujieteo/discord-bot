@@ -47,9 +47,7 @@ class TestBotCalibrationAndBlindness(unittest.IsolatedAsyncioTestCase):
             for i in range(n_trials):
                 q = topics[i % len(topics)]
                 ans_idx = i % 4
-                pick = bot_players.choose_trivia_answer(
-                    bot, q, ans_idx, rng=rng
-                )
+                pick = bot_players.choose_trivia_answer(bot, q, ans_idx, rng=rng)
                 self.assertIn(pick, (0, 1, 2, 3))
                 if pick == ans_idx:
                     correct += 1
@@ -212,9 +210,7 @@ class TestBotCalibrationAndBlindness(unittest.IsolatedAsyncioTestCase):
         solo_bots = bot_players.default_auto_fill_bots(1, rng=random.Random(1))
         self.assertEqual(len(solo_bots), 2)
         # Explicit bots=0 overrides auto-fill
-        self.assertEqual(
-            bot_players.default_auto_fill_bots(1, requested_bots=0), []
-        )
+        self.assertEqual(bot_players.default_auto_fill_bots(1, requested_bots=0), [])
 
 
 class TestVCStageAndSpoilerLock(unittest.IsolatedAsyncioTestCase):

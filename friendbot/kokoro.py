@@ -76,7 +76,105 @@ LANGUAGE_TO_KOKORO_VOICE: dict[str, tuple[str, str]] = {
     "mandarin": ("zf_xiaobei", "cmn"),
     "zh": ("zf_xiaobei", "cmn"),
     "cmn": ("zf_xiaobei", "cmn"),
+    "cantonese": ("zf_xiaobei", "yue"),
+    "yue": ("zf_xiaobei", "yue"),
+    "korean": ("af_heart", "ko"),
+    "ko": ("af_heart", "ko"),
 }
+
+_CANTONESE_CHARS: frozenset[str] = frozenset(
+    "屌撚咗喺唔冇嘅啲畀嘢嗰睇嚟係啩咁佢乜咩冚柒閪嚿啱諗揀搵嗌靚瞓黐"
+)
+_CANTONESE_PHRASES: tuple[str, ...] = (
+    "仆街",
+    "老母",
+    "家鏟",
+    "痴線",
+    "邊度",
+    "點解",
+    "幾多",
+    "仲未",
+    "好彩",
+    "多謝",
+    "唔該",
+    "飲茶",
+)
+
+
+def _is_hangul(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0xAC00 <= code <= 0xD7AF or 0x1100 <= code <= 0x11FF or 0x3130 <= code <= 0x318F
+    )
+
+
+def _is_kana(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0x3040 <= code <= 0x309F
+        or 0x30A0 <= code <= 0x30FF
+        or 0x31F0 <= code <= 0x31FF
+        or 0xFF65 <= code <= 0xFF9F
+    )
+
+
+def _is_han(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0x4E00 <= code <= 0x9FFF
+        or 0x3400 <= code <= 0x4DBF
+        or 0xF900 <= code <= 0xFAFF
+        or 0x20000 <= code <= 0x2EBEF
+    )
+
+
+def detect_cjk_language(text: str) -> str | None:
+    """Detect dominant CJK language code ('ja', 'ko', 'yue', 'cmn') if present."""
+    hangul = 0
+    kana = 0
+    han = 0
+    for ch in text:
+        if _is_hangul(ch):
+            hangul += 1
+        elif _is_kana(ch):
+            kana += 1
+        elif _is_han(ch):
+            han += 1
+    if not (hangul or kana or han):
+        return None
+    if hangul >= kana and hangul >= han and hangul > 0:
+        return "ko"
+    if kana > 0:
+        return "ja"
+    if any(ch in _CANTONESE_CHARS for ch in text) or any(
+        phrase in text for phrase in _CANTONESE_PHRASES
+    ):
+        return "yue"
+    return "cmn"
+
+
+def resolve_voice_and_lang(
+    text: str, voice: Voice, explicit_lang: str | None = None
+) -> tuple[Voice, str]:
+    """Select native CJK Kokoro voice and language code when text contains CJK."""
+    base_lang = explicit_lang or lang_for_voice(voice.name)
+    detected = detect_cjk_language(text)
+    if detected is None:
+        return voice, base_lang
+    target_lang = explicit_lang or detected
+    is_male = len(voice.name) >= 2 and voice.name[1].lower() == "m"
+    # Switch non-native voice to a matching-gender CJK voice when CJK is significant
+    cjk_count = sum(1 for ch in text if _is_han(ch) or _is_kana(ch) or _is_hangul(ch))
+    alnum_count = sum(1 for ch in text if ch.isalnum())
+    cjk_dominant = alnum_count > 0 and (cjk_count / alnum_count) >= 0.3
+    if cjk_dominant:
+        if target_lang in {"cmn", "yue"} and not voice.name.startswith("z"):
+            native = "zm_yunxi" if is_male else "zf_xiaobei"
+            return Voice(native, voice.pitch, voice.speed), target_lang
+        if target_lang == "ja" and not voice.name.startswith("j"):
+            native = "jm_kumo" if is_male else "jf_alpha"
+            return Voice(native, voice.pitch, voice.speed), target_lang
+    return voice, target_lang
 
 
 def lang_for_voice(voice_name: str) -> str:
@@ -282,13 +380,14 @@ class Kokoro:
     ) -> bytes:
         await self.start()
         started = time.perf_counter()
+        resolved_voice, resolved_lang = resolve_voice_and_lang(text, voice, lang)
         data = await self.request_wav(
-            text, voice.name, voice.speed, lang=lang or lang_for_voice(voice.name)
+            text, resolved_voice.name, resolved_voice.speed, lang=resolved_lang
         )
         synth_ms = (time.perf_counter() - started) * 1000
         wav = base64.b64decode(data["wav_base64"], validate=True)
-        if voice.pitch:
-            wav = await pitch_audio(wav, voice.pitch, self.encoder)
+        if resolved_voice.pitch:
+            wav = await pitch_audio(wav, resolved_voice.pitch, self.encoder)
         if filter_name:
             wav = await voice_filters.apply_filter_wav(wav, filter_name, self.encoder)
         pcm_start = time.perf_counter()
@@ -297,8 +396,8 @@ class Kokoro:
         )
         log.info(
             "TTS pcm voice=%s lang=%s filter=%s synth_ms=%.1f pcm_ms=%.1f bytes=%d",
-            voice.name,
-            lang or lang_for_voice(voice.name),
+            resolved_voice.name,
+            resolved_lang,
             filter_name or "-",
             synth_ms,
             (time.perf_counter() - pcm_start) * 1000,
@@ -317,8 +416,11 @@ class Kokoro:
     ) -> bytes:
         await self.start()
         started = time.perf_counter()
-        sing_speed = max(0.5, min(2.0, voice.speed * 0.88))
-        data = await self.request_wav(text, voice.name, sing_speed)
+        resolved_voice, resolved_lang = resolve_voice_and_lang(text, voice)
+        sing_speed = max(0.5, min(2.0, resolved_voice.speed * 0.88))
+        data = await self.request_wav(
+            text, resolved_voice.name, sing_speed, lang=resolved_lang
+        )
         synth_ms = (time.perf_counter() - started) * 1000
         wav = base64.b64decode(data["wav_base64"], validate=True)
         dsp_start = time.perf_counter()
@@ -333,7 +435,7 @@ class Kokoro:
         out = await asyncio.to_thread(kokoro_audio.to_voice_pcm, tuned)
         log.info(
             "TTS sing voice=%s style=%s filter=%s synth_ms=%.1f dsp_ms=%.1f bytes=%d",
-            voice.name,
+            resolved_voice.name,
             style.key,
             filter_name or "-",
             synth_ms,
@@ -346,10 +448,13 @@ class Kokoro:
         self, text: str, voice: Voice, *, filter_name: str = ""
     ) -> Clip:
         await self.start()
-        data = await self.request_wav(text, voice.name, voice.speed)
+        resolved_voice, resolved_lang = resolve_voice_and_lang(text, voice)
+        data = await self.request_wav(
+            text, resolved_voice.name, resolved_voice.speed, lang=resolved_lang
+        )
         wav = base64.b64decode(data["wav_base64"], validate=True)
-        if voice.pitch:
-            wav = await pitch_audio(wav, voice.pitch, self.encoder)
+        if resolved_voice.pitch:
+            wav = await pitch_audio(wav, resolved_voice.pitch, self.encoder)
         if filter_name:
             wav = await voice_filters.apply_filter_wav(wav, filter_name, self.encoder)
         return await encode(wav, self.encoder)
@@ -364,8 +469,11 @@ class Kokoro:
         filter_name: str = "",
     ) -> Clip:
         await self.start()
-        sing_speed = max(0.5, min(2.0, voice.speed * 0.88))
-        data = await self.request_wav(text, voice.name, sing_speed)
+        resolved_voice, resolved_lang = resolve_voice_and_lang(text, voice)
+        sing_speed = max(0.5, min(2.0, resolved_voice.speed * 0.88))
+        data = await self.request_wav(
+            text, resolved_voice.name, sing_speed, lang=resolved_lang
+        )
         wav = base64.b64decode(data["wav_base64"], validate=True)
         weights = autotune.estimate_note_weights(text, len(notes)) if notes else None
         tuned = await asyncio.to_thread(
@@ -404,7 +512,12 @@ class Kokoro:
         pitch = self.pitch
         if voice is not None and not part.narrator:
             name, pitch, speed = voice.name, str(voice.pitch), str(voice.speed)
-        data = await self.request_wav(part.text, name, float(speed))
+        resolved_voice, resolved_lang = resolve_voice_and_lang(
+            part.text, Voice(name, float(pitch), float(speed))
+        )
+        data = await self.request_wav(
+            part.text, resolved_voice.name, resolved_voice.speed, lang=resolved_lang
+        )
         wav = base64.b64decode(data["wav_base64"], validate=True)
         log.info(
             "Speech part: narrator=%s worker_queue=%s synthesis=%s wav=%s",

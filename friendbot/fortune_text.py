@@ -14,6 +14,50 @@ STAR_FOOTER = "-# Capy reads the stars from the hot spring. The steam hides most
 BOND_FOOTER = "-# The bond changes each day. Capy measures it with a wet string."
 ORACLE_USAGE = "🍊 Ask the orange a yes or no question: `?oracle will it rain soup`."
 HOROSCOPE_USAGE = "## ✨ Horoscope\nPick your sign, or type `?horoscope leo`."
+BOND_USAGE = (
+    "🤝 Mention a friend (or reply to their message) to measure your bond: "
+    "`?bond @friend`."
+)
+SIGN_ALIASES: dict[str, int] = {
+    "白羊": 0,
+    "白羊座": 0,
+    "牡羊": 0,
+    "牡羊座": 0,
+    "金牛": 1,
+    "金牛座": 1,
+    "双子": 2,
+    "双子座": 2,
+    "雙子": 2,
+    "雙子座": 2,
+    "巨蟹": 3,
+    "巨蟹座": 3,
+    "狮子": 4,
+    "狮子座": 4,
+    "獅子": 4,
+    "獅子座": 4,
+    "处女": 5,
+    "处女座": 5,
+    "處女": 5,
+    "處女座": 5,
+    "天秤": 6,
+    "天秤座": 6,
+    "天蝎": 7,
+    "天蝎座": 7,
+    "天蠍": 7,
+    "天蠍座": 7,
+    "射手": 8,
+    "射手座": 8,
+    "摩羯": 9,
+    "摩羯座": 9,
+    "山羊": 9,
+    "山羊座": 9,
+    "水瓶": 10,
+    "水瓶座": 10,
+    "双鱼": 11,
+    "双鱼座": 11,
+    "雙魚": 11,
+    "雙魚座": 11,
+}
 
 OMENS = (
     "A warm puddle waits for you.",
@@ -224,9 +268,27 @@ def oracle_text(name: str, question: str, answer: str) -> str:
 
 
 def find_sign(raw: str) -> int | None:
-    word = raw.strip().casefold()
-    names = [name for name, _ in SIGNS]
-    return names.index(word) if word in names else None
+    word = raw.strip().casefold().rstrip("\ufe0f")
+    if not word:
+        return None
+    for idx, (name, mark) in enumerate(SIGNS):
+        if word in (name, mark.rstrip("\ufe0f")):
+            return idx
+    if word in SIGN_ALIASES:
+        return SIGN_ALIASES[word]
+    if len(word) >= 3:
+        matches = [idx for idx, (name, _) in enumerate(SIGNS) if name.startswith(word)]
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def horoscope_unknown(sign: str) -> str:
+    clean = " ".join(sign.split())[:40]
+    return (
+        f"## ✨ Horoscope\nUnknown sign `{clean}`. "
+        "Pick your sign below, or type `?horoscope leo`."
+    )
 
 
 def horoscope_text(sign: int, day: str) -> str:

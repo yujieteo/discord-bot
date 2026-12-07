@@ -1,9 +1,11 @@
+import logging
 import time
 from collections.abc import Sequence
 
+import discord
 from discord.ext import commands
 
-from friendbot import ui
+from friendbot import menus, ui
 from friendbot.caprules import (
     combo_hp,
     gift_xp,
@@ -25,6 +27,8 @@ from friendbot.scenes import (
     Scene,
 )
 from friendbot.storage import CapyEvent
+
+log = logging.getLogger("friendbot.capy")
 
 
 class CapyGifts:
@@ -127,6 +131,31 @@ class CapyGifts:
     ) -> None:
         scene = self.store.capy_scene(guild_id(ctx), max(0, scene_id))
         if scene is None:
-            await ui.show(ctx, ui.card("That scene is not in this museum.", ui.CAPY))
+            try:
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        "That scene is not in this museum. "
+                        "Use `?museum` to see scene numbers.",
+                        ui.CAPY,
+                        actions=[menus.MUSEUM],
+                    ),
+                )
+            except discord.HTTPException:
+                log.warning("Could not send missing scene card", exc_info=True)
+            return
+        if not gift.strip():
+            try:
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        f"🎨 Include a gift to remix scene #{scene.id}: "
+                        f"`?remix {scene.id} <gift>`.",
+                        ui.CAPY,
+                        actions=[menus.remix_scene(scene.id)],
+                    ),
+                )
+            except discord.HTTPException:
+                log.warning("Could not send remix usage card", exc_info=True)
             return
         await self.give_gift(ctx, gift, source=scene, use_super=use_super)

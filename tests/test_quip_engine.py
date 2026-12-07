@@ -212,9 +212,7 @@ class TestQuipEngineInvariants(unittest.TestCase):
         )
         self.assertEqual(sweep.kind, "quiplash")
         self.assertEqual(sweep.sweep_bonus, QUIPLASH_SWEEP_BONUS * 2)
-        self.assertEqual(
-            sweep.points_b, BASE_DUEL_POOL * 2 + QUIPLASH_SWEEP_BONUS * 2
-        )
+        self.assertEqual(sweep.points_b, BASE_DUEL_POOL * 2 + QUIPLASH_SWEEP_BONUS * 2)
         self.assertEqual(sweep.points_a, 0)
 
         # Single-voter win does NOT falsely trigger sweep bonus
@@ -362,10 +360,7 @@ class TestQuipEngineInvariants(unittest.TestCase):
                 eligible_human_voters=frozenset(voters),
                 ai_judge_fallback=False,
             )
-            votes = {
-                v: (1 if idx < half_voters else 2)
-                for idx, v in enumerate(voters)
-            }
+            votes = {v: (1 if idx < half_voters else 2) for idx, v in enumerate(voters)}
             mult = rng.choice((1, 2))
             out = score_duel(matchup, "Joke A", "Joke B", votes, multiplier=mult)
             self.assertEqual(out.kind, "tie")

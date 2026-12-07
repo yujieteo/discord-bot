@@ -1,3 +1,4 @@
+import logging
 import time
 from dataclasses import dataclass
 
@@ -9,6 +10,8 @@ from friendbot.capy_context import CapyContext
 from friendbot.capy_types import MAX_GIFT, GiftResult, guild_id
 from friendbot.news import gift_news
 from friendbot.scenes import Scene
+
+log = logging.getLogger("friendbot.capy")
 
 
 @dataclass(frozen=True)
@@ -23,13 +26,22 @@ class GiftRequest:
 async def valid_gift(ctx: commands.Context[commands.Bot], gift: str) -> bool:
     if not gift:
         view = ui.card(messages.CAPY_GIFT_USAGE, ui.CAPY, actions=[menus.GIVE])
-        await ui.show(ctx, view)
+        try:
+            await ui.show(ctx, view)
+        except discord.HTTPException:
+            log.warning("Could not send gift usage card", exc_info=True)
         return False
     if len(gift) > MAX_GIFT:
-        await ctx.reply(
-            view=ui.card(messages.gift_length(MAX_GIFT), ui.CAPY),
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        try:
+            await ctx.reply(
+                view=ui.card(
+                    f"{messages.gift_length(MAX_GIFT)} (Yours was {len(gift)}.)",
+                    ui.CAPY,
+                ),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.HTTPException:
+            log.warning("Could not send gift length notice", exc_info=True)
         return False
     return True
 
@@ -60,7 +72,14 @@ async def prepare_gift(
     guild = guild_id(ctx)
     result = await judge_gift(capy, ctx, request)
     result = capy.record_remix(guild, source, result)
-    frames = result.frames
+    frames = list(result.frames)
+    if result.applied and request.use_super:
+        note = (
+            "-# ✨ super gift"
+            if result.used_super
+            else "-# local judge (super unavailable)"
+        )
+        frames = [f"{note}\n{frame}" for frame in frames]
     if result.applied and source is not None:
         frames[-1] += f"\nInspired by museum scene #{source.id}."
     if result.applied:

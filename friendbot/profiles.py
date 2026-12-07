@@ -1,3 +1,4 @@
+import logging
 from dataclasses import dataclass
 
 import discord
@@ -6,6 +7,8 @@ from discord.ext import commands
 from friendbot import menus, messages, ui
 from friendbot.court import DEATH, VERDICTS
 from friendbot.storage import Award, Store
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -17,7 +20,10 @@ class ProfileData:
 
 def award_items(data: ProfileData) -> list[str]:
     return [
-        messages.award_item(a.name, f"<@{a.sender}>", a.given_on) for a in data.awards
+        messages.award_item(
+            discord.utils.escape_markdown(a.name), f"<@{a.sender}>", a.given_on
+        )
+        for a in data.awards
     ]
 
 
@@ -25,8 +31,9 @@ def format_profile(
     name: str, data: ProfileData, awards: list[str] | None = None
 ) -> str:
     court = ", ".join(f"{v} {data.verdicts.get(v, 0)}" for v in VERDICTS)
+    safe_name = discord.utils.escape_markdown(name)
     return messages.profile_text(
-        name,
+        safe_name,
         court=court,
         death_marks=data.verdicts.get(DEATH, 0),
         capy_kills=data.capy_kills,
@@ -61,4 +68,7 @@ class Profiles(commands.Cog):
             return format_profile(member.display_name, data, chunk)
 
         view = ui.paged(render, award_items(data), ui.FRIENDS, actions=actions)
-        await ui.show(ctx, view, reply=False)
+        try:
+            await ui.show(ctx, view, reply=False)
+        except discord.HTTPException:
+            log.warning("Could not send profile card", exc_info=True)

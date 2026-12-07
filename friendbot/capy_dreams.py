@@ -9,6 +9,7 @@ from friendbot.caprules import (
     MUSEUM_SIZE,
 )
 from friendbot.capy_context import CapyContext
+from friendbot.capy_judgement import clean_line
 from friendbot.capy_text import dream_frames, minutes_left
 from friendbot.capy_types import (
     DREAM_FRAME_SECONDS,
@@ -25,8 +26,11 @@ class CapyDreams:
         last = self.store.capy_dream(guild)
         if last is not None and last.wake == wake:
             return
-        text = await self.voice.dream(
+        raw_text = await self.voice.dream(
             self.dream_facts(guild, wake, now), messages.DREAM_LINES
+        )
+        text = clean_line(raw_text, max_sentences=3) or self.rng.choice(
+            messages.DREAM_LINES
         )
         self.store.capy_set_dream(guild, Dream(wake, now, text))
 
@@ -57,7 +61,9 @@ class CapyDreams:
             return None
         last = self.store.capy_dream(guild)
         if last is not None and last.wake == wake:
-            text = last.text
+            text = clean_line(last.text, max_sentences=3) or self.rng.choice(
+                messages.DREAM_LINES
+            )
         else:
             text = self.rng.choice(messages.DREAM_LINES)
         frames = dream_frames(minutes_left(wake, now), text)

@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import logging
 import random
 import time
 from dataclasses import dataclass, field
@@ -14,6 +15,8 @@ from friendbot.party import name_of
 from friendbot.storage import Store
 from friendbot.ui import close
 
+log = logging.getLogger(__name__)
+
 POND_SIDE = 7
 POND_GEESE = 8
 DUCK_LANES = 4
@@ -26,6 +29,8 @@ SPIN_REELS = 3
 SPIN_SECONDS = 0.9
 SCRATCH_SIDE = 3
 POP_SIDE = 7
+GO_ACTIONS = frozenset({"go", "start"})
+CANCEL_ACTIONS = frozenset({"stop", "cancel", "quit"})
 Cell = tuple[int, int]
 
 
@@ -120,9 +125,24 @@ class DuckRace:
     picks: dict[int, int] = field(default_factory=dict)
     fans: dict[int, str] = field(default_factory=dict)
     open: bool = True
+    hurry: asyncio.Event = field(default_factory=asyncio.Event)
+    starter: int = 0
+    cancelled: bool = False
 
     def fans_of(self, lane: int) -> list[str]:
         return [self.fans[user] for user, pick in self.picks.items() if pick == lane]
+
+
+def resolve_lane(word: str, names: list[str]) -> int | None:
+    cleaned = word.strip().rstrip(".")
+    if cleaned.isascii() and cleaned.isdigit():
+        idx = int(cleaned) - 1
+        return idx if 0 <= idx < len(names) else None
+    folded = cleaned.casefold()
+    for idx, name in enumerate(names):
+        if name.casefold() == folded:
+            return idx
+    return None
 
 
 class Arcade(commands.Cog):
@@ -141,12 +161,47 @@ class Arcade(commands.Cog):
         body: str,
         actions: tuple[ui.Action, ...] = (),
     ) -> None:
-        await say.say(ctx, body, actions)
+        try:
+            await say.say(ctx, body, actions)
+        except discord.NotFound:
+            log.warning("Arcade reply target expired in channel %s", ctx.channel.id)
+        except discord.HTTPException:
+            log.warning("Arcade reply failed in channel %s", ctx.channel.id)
+
+    async def _show(self, ctx: commands.Context[commands.Bot], view: ui.Card) -> bool:
+        try:
+            await ui.show(ctx, view, reply=False)
+        except discord.NotFound:
+            log.warning("Arcade card target expired in channel %s", ctx.channel.id)
+            return False
+        except discord.HTTPException:
+            log.warning("Arcade card failed to send in channel %s", ctx.channel.id)
+            return False
+        return True
+
+    async def _close(self, view: ui.Card) -> None:
+        try:
+            await close(view)
+        except discord.HTTPException:
+            log.warning("Arcade card failed to close cleanly")
+
+    async def _wait_event(self, event: asyncio.Event, seconds: float) -> None:
+        timer = asyncio.ensure_future(self.sleep(seconds))
+        early = asyncio.ensure_future(event.wait())
+        try:
+            await asyncio.wait({timer, early}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            timer.cancel()
+            early.cancel()
 
     async def play(
         self, ctx: commands.Context[commands.Bot], pages: list[str], delay: float
     ) -> None:
-        message = await ctx.send(view=ui.card(pages[0], ui.FRIENDS))
+        try:
+            message = await ctx.send(view=ui.card(pages[0], ui.FRIENDS))
+        except discord.HTTPException:
+            log.warning("Arcade frame failed to send in channel %s", ctx.channel.id)
+            return
         for page in pages[1:]:
             await self.sleep(delay)
             with contextlib.suppress(discord.HTTPException):
@@ -193,10 +248,13 @@ class Arcade(commands.Cog):
 
     @commands.command(
         help="Start a duck race in the channel: ?ducks. Friends pick a duck "
-        "with the buttons, then the ducks race. No stakes."
+        "with the buttons, then the ducks race. Use ?ducks go to start early "
+        "or ?ducks stop to cancel. No stakes."
     )
     @commands.guild_only()
-    async def ducks(self, ctx: commands.Context[commands.Bot], lane: str = "") -> None:
+    async def ducks(
+        self, ctx: commands.Context[commands.Bot], *, lane: str = ""
+    ) -> None:
         word = lane.strip()
         if word:
             await self.take_pick(ctx, word)
@@ -205,27 +263,48 @@ class Arcade(commands.Cog):
         if channel in self.races:
             await self.say(ctx, text.DUCKS_BUSY)
             return
-        race = DuckRace(self.rng.sample(text.DUCK_NAMES, DUCK_LANES))
+        race = DuckRace(
+            self.rng.sample(text.DUCK_NAMES, DUCK_LANES), starter=ctx.author.id
+        )
         self.races[channel] = race
         try:
             await self.run_race(ctx, race)
         finally:
             race.open = False
-            del self.races[channel]
+            self.races.pop(channel, None)
 
     async def take_pick(self, ctx: commands.Context[commands.Bot], word: str) -> None:
         race = self.races.get(ctx.channel.id)
         user = ctx.author.id
-        lanes = [str(n) for n in range(1, DUCK_LANES + 1)]
-        if race is None or not race.open or word not in lanes:
+        if race is None or not race.open:
             await self.say(ctx, text.DUCKS_NONE)
+            return
+        folded = word.strip().casefold()
+        if folded in GO_ACTIONS:
+            if user != race.starter and user not in race.picks:
+                await self.say(ctx, text.DUCKS_NO_GO)
+                return
+            race.hurry.set()
+            await self.say(ctx, text.ducks_started(name_of(ctx.author)))
+            return
+        if folded in CANCEL_ACTIONS:
+            if user != race.starter:
+                await self.say(ctx, text.DUCKS_NO_CANCEL)
+                return
+            race.cancelled = True
+            race.hurry.set()
+            await self.say(ctx, text.ducks_cancelled(name_of(ctx.author)))
+            return
+        idx = resolve_lane(word, race.names)
+        if idx is None:
+            await self.say(ctx, text.ducks_invalid(len(race.names)))
             return
         if user in race.picks:
             await self.say(ctx, text.DUCKS_PICKED)
             return
-        race.picks[user] = int(word) - 1
+        race.picks[user] = idx
         race.fans[user] = name_of(ctx.author)
-        duck = race.names[race.picks[user]]
+        duck = race.names[idx]
         await self.say(ctx, text.ducks_picked(race.fans[user], duck))
 
     async def run_race(
@@ -233,10 +312,13 @@ class Arcade(commands.Cog):
     ) -> None:
         page = text.ducks_open(race.names, DUCK_SECONDS)
         opening = ui.card(page, ui.FRIENDS, actions=menus.duck_picks(race.names))
-        await ui.show(ctx, opening, reply=False)
-        await self.sleep(DUCK_SECONDS)
+        if not await self._show(ctx, opening):
+            return
+        await self._wait_event(race.hurry, DUCK_SECONDS)
         race.open = False
-        await close(opening)
+        await self._close(opening)
+        if race.cancelled:
+            return
         frames, winner = run_ducks(self.rng)
         pages = [text.ducks_frame(race.names, places, DUCK_TRACK) for places in frames]
         await self.play(ctx, pages, DUCK_FRAME_SECONDS)

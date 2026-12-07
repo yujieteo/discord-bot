@@ -78,6 +78,10 @@ def four_others(names: tuple[str, str]) -> str:
     return f"🍊 This game is between {names[0]} and {names[1]}."
 
 
+def four_stopped(name: str) -> str:
+    return f"🍊 {name} stopped the game of four in a row."
+
+
 def four_news(winner: str, loser: str) -> str:
     return f"{winner} beat {loser} at four in a row."
 
@@ -98,3 +102,7 @@ def nibble_win(name: str, word: str, left: int) -> str:
 def nibble_loss(word: str, *, slow: bool) -> str:
     start = "No guess came. Capy ate the rest." if slow else "Capy ate the whole melon."
     return f"🍉 {start} The word was **{word}**."
+
+
+def nibble_cancelled(name: str, word: str) -> str:
+    return f"🍉 {name} stopped the word. It was **{word}**."

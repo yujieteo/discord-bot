@@ -104,7 +104,7 @@ def parse_voice_flags(raw: str) -> ParsedVoiceFlags:
                 force_super = True
                 i += 1
                 continue
-            if flag in {"clean", "dry", "nofilter", "raw"}:
+            if flag in {"clean", "dry", "nofilter", "raw", "clear", "off", "none"}:
                 filter_name = ""
                 clear_filter = True
                 i += 1

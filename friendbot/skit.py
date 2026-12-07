@@ -3,6 +3,14 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from friendbot.discord_md import (
+    THINK_PATTERN as THINK_PATTERN,
+)
+from friendbot.discord_md import (
+    strip_meta_preamble,
+    strip_think,
+    truncate_safe,
+)
 from friendbot.personas import DEFAULT_PERSONA, PERSONAS, persona_of
 
 SKIT_SPEAKERS: dict[str, str] = {
@@ -20,12 +28,13 @@ SPEAKER_NAMES: dict[str, str] = {
     "karen": "Karen",
 }
 LINE_PATTERN = re.compile(
-    r"^\s*(?:\*{0,2})(Grandpa|Pip|Mabel|Pebble|Karen)(?:\*{0,2})\s*:\s*(.+)$",
+    r"^\s*(?:[-\u2022]\s*|\d+[.)]\s*)?(?:\*{0,2})(Grandpa|Pip|Mabel|Pebble|Karen)"
+    r"(?:\*{0,2})\s*[:\uff1a](?:\*{0,2})\s*(.+)$",
     re.IGNORECASE,
 )
-THINK_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL)
 MAX_SKIT_LINES = 6
 MAX_LINE_CHARS = 180
+MAX_TOPIC_DISPLAY = 120
 
 
 @dataclass(frozen=True)
@@ -39,7 +48,8 @@ def pick_skit_cast(topic: str, rng: random.Random) -> tuple[str, ...]:
     lower = topic.casefold()
     found: list[str] = []
     for name, key in SKIT_SPEAKERS.items():
-        if re.search(rf"\b{re.escape(name)}\b", lower) and key not in found:
+        pattern = rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])"
+        if re.search(pattern, lower) and key not in found:
             found.append(key)
     pool = [k for k in PERSONAS if k not in found]
     rng.shuffle(pool)
@@ -74,7 +84,7 @@ def build_skit_chat(topic: str, cast: Sequence[str]) -> list[dict[str, str]]:
 
 
 def parse_skit(reply: str, cast: Sequence[str]) -> list[SkitLine]:
-    cleaned = THINK_PATTERN.sub("", reply)
+    cleaned = strip_meta_preamble(strip_think(reply))
     lines: list[SkitLine] = []
     for raw in cleaned.splitlines():
         match = LINE_PATTERN.match(raw)
@@ -84,7 +94,19 @@ def parse_skit(reply: str, cast: Sequence[str]) -> list[SkitLine]:
         key = SKIT_SPEAKERS.get(name_raw)
         if key is None:
             continue
-        spoken = " ".join(match.group(2).strip().strip('"').split())[:MAX_LINE_CHARS]
+        raw_spoken = match.group(2).strip()
+        if (
+            raw_spoken.startswith("**")
+            and raw_spoken.endswith("**")
+            and len(raw_spoken) > 4
+        ):
+            raw_spoken = raw_spoken[2:-2].strip()
+        spoken = " ".join(
+            raw_spoken.strip(
+                '"\u201c\u201d\u2018\u2019\u300c\u300d\u300e\u300f'
+            ).split()
+        )
+        spoken = truncate_safe(spoken, MAX_LINE_CHARS)
         if not spoken:
             continue
         lines.append(SkitLine(key, SPEAKER_NAMES[key], spoken))
@@ -120,10 +142,13 @@ def fallback_skit(cast: Sequence[str]) -> list[SkitLine]:
 def format_skit_card(
     topic: str, lines: Sequence[SkitLine], *, used_super: bool = False
 ) -> str:
+    clean_topic = truncate_safe(
+        " ".join(topic.replace("*", "").split()), MAX_TOPIC_DISPLAY
+    )
     header = (
-        f"🎭 **✨ Capy Skit — {topic}**"
+        f"🎭 **✨ Capy Skit — {clean_topic}**"
         if used_super
-        else f"🎭 **Capy Skit — {topic}**"
+        else f"🎭 **Capy Skit — {clean_topic}**"
     )
     body = [f"**{line.speaker}:** {line.text}" for line in lines]
     return "\n".join([header, "", *body])

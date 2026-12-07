@@ -31,7 +31,15 @@ from friendbot.gemini_live import (
 )
 from friendbot.limits import can_post, can_use_super
 from friendbot.personas import Voice, persona_of
-from friendbot.speech import Clip, names_in, permitted, speech_text, upload
+from friendbot.speech import (
+    Clip,
+    collapse_spam_runs,
+    names_in,
+    names_in_message,
+    permitted,
+    speech_text,
+    upload,
+)
 from friendbot.storage import Store
 from friendbot.voice_filters import (
     VOICE_FILTERS,
@@ -55,6 +63,7 @@ MAX_SKIT_TOPIC = 140
 MAX_CLAUSE_CHARS = 70
 MIN_CLAUSE_CHARS = 20
 MAX_QUEUE = 12
+MAX_AUTOTTS_PER_USER = 3
 IDLE_SECONDS = 900.0
 INTRO_COOLDOWN_SECONDS = 60.0
 FRAME_BYTES = 3840
@@ -64,6 +73,8 @@ SING_EMOJI = "🎵"
 SUPER_EMOJI = "✨"
 SKIP_EMOJI = "⏭️"
 NOTE_EMOJI = "🎙️"
+TRIM_EMOJI = "✂️"
+BUSY_EMOJI = "⏳"
 SUPER_SPEAK_PREFIX = re.compile(r"^\??(?:tts|say|speak)\b\s*", re.IGNORECASE)
 SUPER_SING_PREFIX = re.compile(r"^\??(?:sing|autotune)\b\s*", re.IGNORECASE)
 SUPER_COMMAND_PATTERN = re.compile(r"^\??([a-zA-Z]+)(?:\s+(.*))?$", re.DOTALL)
@@ -101,10 +112,10 @@ SUPER_SUBCOMMANDS: dict[str, str] = {
 }
 DEFAULT_PRESET = "heart"
 SENTENCE_SPLIT = re.compile(
-    r"(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bSt\.)(?<!\bvs\.)(?<!\bMrs\.)"
-    r"(?<!\bProf\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<=[.!?])\s+"
+    r"(?:(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bSt\.)(?<!\bvs\.)(?<!\bMrs\.)"
+    r"(?<!\bProf\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<=[.!?])\s+|(?<=[\u3002\uff01\uff1f])\s*)"
 )
-CLAUSE_SPLIT = re.compile(r"(?<=[;:,])\s+")
+CLAUSE_SPLIT = re.compile(r"(?:(?<=[;:,])\s+|(?<=[\uff0c\u3001\uff1b\uff1a])\s*)")
 THINK_TAG = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 type VoiceTarget = discord.VoiceChannel | discord.StageChannel
@@ -232,6 +243,7 @@ class Utterance:
     translate_to: str = ""
     choir: bool = False
     filter_name: str = ""
+    author_id: int = 0
 
 
 class GuildQueue:
@@ -240,6 +252,37 @@ class GuildQueue:
         self.worker: asyncio.Task[None] | None = None
         self.skip_requested = False
         self.active_stream: StreamingPCMSource | None = None
+        self.queued_by_user: dict[int, int] = {}
+
+    def pending_for(self, user_id: int) -> int:
+        return self.queued_by_user.get(user_id, 0)
+
+    def put_nowait(self, item: Utterance) -> None:
+        self.items.put_nowait(item)
+        if item.author_id:
+            self.queued_by_user[item.author_id] = (
+                self.queued_by_user.get(item.author_id, 0) + 1
+            )
+
+    def mark_dequeued(self, item: Utterance) -> None:
+        if item.author_id:
+            remaining = self.queued_by_user.get(item.author_id, 0) - 1
+            if remaining > 0:
+                self.queued_by_user[item.author_id] = remaining
+            else:
+                self.queued_by_user.pop(item.author_id, None)
+
+
+def trim_autotts_text(text: str, limit: int = MAX_TTS_CHARS) -> tuple[str, bool]:
+    """Trim an overlong autotts message cleanly instead of silently dropping it."""
+    if len(text) <= limit:
+        return text, False
+    head = text[:limit]
+    if " " in head:
+        cut = head.rsplit(" ", 1)[0].rstrip(" ,;:-")
+        if len(cut) >= limit // 2:
+            return cut, True
+    return head.rstrip(), True
 
 
 def resolve_voice(name: str) -> tuple[str, Voice] | None:
@@ -849,6 +892,9 @@ class TTS(commands.Cog):
             vc = guild_voice_client(guild)
             try:
                 if vc is None or not vc.is_connected():
+                    if vc is not None:
+                        with contextlib.suppress(Exception):
+                            await vc.disconnect(force=True)
                     t0 = time.perf_counter()
                     vc = await channel.connect(self_deaf=True)
                     dave_ver, can_encrypt = dave_telemetry(vc)
@@ -906,6 +952,7 @@ class TTS(commands.Cog):
         while not state.items.empty():
             with contextlib.suppress(asyncio.QueueEmpty):
                 state.items.get_nowait()
+        state.queued_by_user.clear()
 
     async def _shutdown_guild(
         self,
@@ -999,14 +1046,8 @@ class TTS(commands.Cog):
                 len(pcm),
             )
             return lambda: bool(mixer.stop_music_if(source))
-        mixer.set_speech(source)
-        self.hub.ensure_playing(guild.id, vc)
-        log.info(
-            "Background PCM started guild=%s channel=speech bytes=%d",
-            guild.id,
-            len(pcm),
-        )
-        return lambda: bool(mixer.stop_speech_if(source))
+        # Do not stomp active speech or user music if music is already playing.
+        return lambda: None
 
     async def prepare_speech(
         self,
@@ -1061,7 +1102,7 @@ class TTS(commands.Cog):
         if not text.strip():
             return
         chosen = voice or PRESETS_BY_KEY["grandpa"].voice
-        state = self._queue(guild.id)
+        isolated = GuildQueue()
         item = Utterance(
             text.strip()[:900],
             chosen,
@@ -1070,7 +1111,7 @@ class TTS(commands.Cog):
             use_super=use_super and self.gemini is not None and self.gemini.available(),
             filter_name=filter_name,
         )
-        await self._speak_utterance(guild, state, item)
+        await self._speak_utterance(guild, isolated, item)
 
     async def _synth_pcm_with_filter(
         self, text: str, voice: Voice, filter_name: str
@@ -1418,6 +1459,7 @@ class TTS(commands.Cog):
                     item = await asyncio.wait_for(
                         state.items.get(), timeout=self.idle_seconds
                     )
+                    state.mark_dequeued(item)
                 except TimeoutError:
                     if not state.items.empty():
                         continue
@@ -1479,7 +1521,7 @@ class TTS(commands.Cog):
         state = self._queue(guild.id)
         for item in utterances:
             try:
-                state.items.put_nowait(item)
+                state.put_nowait(item)
             except asyncio.QueueFull:
                 await ui.show(
                     ctx,
@@ -2161,16 +2203,22 @@ class TTS(commands.Cog):
         active_filter = self._effective_filter(
             message.guild.id, message.author.id, flags
         )
-        spoken = speech_text(flags.text, {})
-        if not spoken or len(spoken) > MAX_TTS_CHARS:
+        spoken = speech_text(flags.text, names_in_message(message, flags.text))
+        if not spoken:
             return
+        spoken = collapse_spam_runs(spoken)
+        spoken, trimmed = trim_autotts_text(spoken, MAX_TTS_CHARS)
         vc = await self._connect_channel(message.guild, voice_state.channel)
         if vc is None:
             return
         state = self._queue(message.guild.id)
+        if state.pending_for(message.author.id) >= MAX_AUTOTTS_PER_USER:
+            with contextlib.suppress(discord.HTTPException):
+                await message.add_reaction(BUSY_EMOJI)
+            return
         _, voice = self.voice_for(message.guild.id, message.author.id)
-        with contextlib.suppress(asyncio.QueueFull):
-            state.items.put_nowait(
+        try:
+            state.put_nowait(
                 Utterance(
                     spoken,
                     voice,
@@ -2178,9 +2226,17 @@ class TTS(commands.Cog):
                     time.perf_counter(),
                     use_super=use_super,
                     filter_name=active_filter,
+                    author_id=message.author.id,
                 )
             )
             self._ensure_worker(message.guild)
+        except asyncio.QueueFull:
+            with contextlib.suppress(discord.HTTPException):
+                await message.add_reaction(BUSY_EMOJI)
+            return
+        if trimmed:
+            with contextlib.suppress(discord.HTTPException):
+                await message.add_reaction(TRIM_EMOJI)
 
     @commands.Cog.listener()
     async def on_voice_state_update(
@@ -2542,10 +2598,10 @@ class TTS(commands.Cog):
         await self._run_tts(ctx, body, use_super=True)
 
     @commands.command(
-        aliases=("shush",),
+        aliases=("shush", "shutup", "stfu", "silence", "clear"),
         help=(
             "Cut off the current TTS line or skip the current song. "
-            "Use ?skip all to clear queued lines and songs too."
+            "Use ?skip all (or ?shutup / ?clear) to clear queued lines too."
         ),
     )
     @commands.guild_only()
@@ -2555,7 +2611,13 @@ class TTS(commands.Cog):
             return
         state = self.queues.get(guild.id)
         vc = guild_voice_client(guild)
-        clear_all = mode.strip().casefold() == "all"
+        invoked = (ctx.invoked_with or "").casefold()
+        clear_all = mode.strip().casefold() == "all" or invoked in {
+            "shutup",
+            "stfu",
+            "silence",
+            "clear",
+        }
         if clear_all:
             self._clear_queue(guild.id)
         mixer = self.hub.mixer_for(guild.id)

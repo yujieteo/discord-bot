@@ -23,6 +23,8 @@ SPIN_NONE = "Nothing lines up. The machine thanks you for the exercise."
 DUCKS_BUSY = "🦆 A duck race is already on in this channel."
 DUCKS_NONE = "🦆 No duck race takes picks here. Start one with `?ducks`."
 DUCKS_PICKED = "🦆 You picked a duck already. A duck remembers."
+DUCKS_NO_GO = "🦆 Pick a duck first (or be the race starter) to start early."
+DUCKS_NO_CANCEL = "🦆 Only the person who started the duck race can cancel it."
 DUCK_NAMES = (
     "Gerald",
     "Soup",
@@ -74,6 +76,21 @@ def ducks_open(names: Sequence[str], seconds: int) -> str:
 
 def ducks_picked(name: str, duck: str) -> str:
     return f"🦆 {name} cheers for **{duck}**."
+
+
+def ducks_invalid(lanes: int) -> str:
+    return (
+        f"🦆 Pick a duck lane from 1 to {lanes} (or type a duck's name). "
+        "Use `?ducks go` to start early."
+    )
+
+
+def ducks_started(name: str) -> str:
+    return f"🏁 {name} started the duck race early!"
+
+
+def ducks_cancelled(name: str) -> str:
+    return f"🦆 {name} cancelled the duck race."
 
 
 def ducks_frame(names: Sequence[str], places: Sequence[int], track: int) -> str:

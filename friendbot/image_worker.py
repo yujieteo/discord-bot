@@ -83,7 +83,7 @@ class ImageWorker:
         self.session: aiohttp.ClientSession | None = None
 
     def client(self) -> aiohttp.ClientSession:
-        if self.session is None:
+        if self.session is None or self.session.closed:
             timeout = aiohttp.ClientTimeout(total=DRAW_TIMEOUT)
             self.session = aiohttp.ClientSession(timeout=timeout)
         return self.session
@@ -167,5 +167,7 @@ class ImageWorker:
     async def close(self) -> None:
         async with self.lock:
             await self.stop()
-        if self.session:
-            await self.session.close()
+        if self.session is not None:
+            if not self.session.closed:
+                await self.session.close()
+            self.session = None

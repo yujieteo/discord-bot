@@ -31,6 +31,15 @@ HIGHLOW_WORDS = {
 COUNT_SECONDS = 15.0
 COUNT_DUCKS = (3, 9)
 COUNT_DECOYS = (6, 10)
+CANCEL_WORDS = frozenset({"cancel", "stop", "quit", "exit", "nevermind", "nvm"})
+
+
+def is_command_message(text: str) -> bool:
+    return text.lstrip().startswith("?")
+
+
+def is_cancel_message(text: str) -> bool:
+    return text.strip().casefold().strip("!.?") in CANCEL_WORDS
 
 
 @dataclass(frozen=True)
@@ -38,6 +47,7 @@ class Step:
     text: str
     done: bool
     won: bool = False
+    cancelled: bool = False
 
 
 class Game(Protocol):
@@ -55,7 +65,7 @@ class Fetch:
         return messages.fetch_start(int(self.timeout))
 
     def answer(self, text: str) -> Step:
-        won = text.strip().lower().strip("!.") == "fetch"
+        won = text.strip().lower().strip("!.?") == "fetch"
         return Step(
             messages.FETCH_WIN if won else messages.FETCH_LOSS, done=True, won=won
         )
@@ -72,7 +82,7 @@ class Riddle:
         return messages.riddle_start(self.question, int(self.timeout))
 
     def answer(self, text: str) -> Step:
-        words = re.findall(r"[a-z]+", text.lower())
+        words = re.findall(r"[^\W_]+", text.casefold())
         won = any(a in words for a in self.answers)
         if won:
             return Step(messages.RIDDLE_WIN, done=True, won=True)
@@ -127,7 +137,7 @@ class Scramble:
         return messages.scramble_start(self.mixed, int(self.timeout))
 
     def answer(self, text: str) -> Step:
-        won = text.strip().lower().strip("!.") == self.word
+        won = text.strip().lower().strip("!.?") == self.word
         if won:
             return Step(messages.SCRAMBLE_WIN, done=True, won=True)
         return Step(messages.scramble_loss(self.word), done=True)
@@ -143,7 +153,7 @@ class Rps:
         return messages.rps_start(int(self.timeout))
 
     def answer(self, text: str) -> Step:
-        pick = text.strip().lower().strip("!.")
+        pick = text.strip().lower().strip("!.?")
         if pick not in RPS_PICKS:
             return Step(messages.RPS_UNKNOWN, done=True)
         capy = self.rng.choice(RPS_PICKS)
@@ -164,7 +174,7 @@ class Cups:
         return game_text.cups_start(CUPS, int(self.timeout))
 
     def answer(self, text: str) -> Step:
-        pick = text.strip().strip("!.")
+        pick = text.strip().strip("!.?")
         if pick not in {str(n) for n in range(1, CUPS + 1)}:
             return Step(game_text.CUPS_UNKNOWN, done=True)
         if int(pick) == self.secret:
@@ -184,7 +194,7 @@ class HighLow:
         return game_text.highlow_start(self.first, HIGHLOW_TOP, int(self.timeout))
 
     def answer(self, text: str) -> Step:
-        higher = HIGHLOW_WORDS.get(text.strip().lower().strip("!."))
+        higher = HIGHLOW_WORDS.get(text.strip().lower().strip("!.?"))
         if higher is None:
             return Step(game_text.HIGHLOW_UNKNOWN, done=True)
         won = higher == (self.second > self.first)
@@ -205,7 +215,7 @@ class Count:
         return game_text.count_start(self.row, int(self.timeout))
 
     def answer(self, text: str) -> Step:
-        won = text.strip().strip("!.") == str(self.ducks)
+        won = text.strip().strip("!.?") == str(self.ducks)
         return Step(game_text.count_end(self.ducks, won=won), done=True, won=won)
 
 

@@ -1,11 +1,13 @@
 import random
+import unicodedata
 from collections.abc import Collection, Sequence
 
 from friendbot.canvas import Dice
 
 MAX_WORDS = 60
 MAX_NAME = 80
-PLAIN = " '-.,!?"
+PLAIN = " '-.,!?\u3001\u3002\uff0c\uff01\uff1f\u30fb"
+COMBINING = frozenset({"Mn", "Mc"})
 NUMBER_ODDS = 0.3
 MAX_NUMBER = 99
 EIGHTH = 0.125
@@ -113,8 +115,13 @@ MOONS = (
 )
 
 
+def _keep_char(ch: str) -> bool:
+    return ch.isalnum() or ch in PLAIN or unicodedata.category(ch) in COMBINING
+
+
 def split_words(raw: str, prefixes: Collection[str]) -> tuple[str | None, str]:
-    kept = "".join(c for c in raw.casefold() if c.isalnum() or c in PLAIN)
+    normalized = unicodedata.normalize("NFC", raw).casefold()
+    kept = "".join(c for c in normalized if _keep_char(c))
     words = " ".join(kept.split())
     head, _, rest = words.partition(" ")
     prefix = head if head in prefixes else None
@@ -127,8 +134,12 @@ def clean_words(raw: str) -> str:
 
 
 def clean_name(raw: str) -> str:
-    kept = "".join(c for c in raw if c.isalnum() or c in PLAIN)
-    return " ".join(kept.split())[:MAX_NAME].strip() or "a friend"
+    normalized = unicodedata.normalize("NFC", raw)
+    kept = "".join(c for c in normalized if _keep_char(c))
+    cleaned = " ".join(kept.split())[:MAX_NAME].strip()
+    if not cleaned or not any(c.isalnum() for c in cleaned):
+        return "a friend"
+    return cleaned
 
 
 def title(rng: random.Random) -> str:

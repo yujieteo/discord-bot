@@ -178,19 +178,64 @@ def _unique_preserve(items: Sequence[int]) -> list[int]:
     return out
 
 
+def _interleaved_no_bot_pairs(
+    roster: list[int],
+    bots: set[int],
+    prev: set[frozenset[int]],
+    rand: random.Random,
+) -> list[int] | None:
+    """Build a Hamiltonian cycle with zero bot-vs-bot edges when |bots| <= |humans|."""
+    humans = [u for u in roster if u not in bots]
+    bot_list = [u for u in roster if u in bots]
+    if not bot_list or len(bot_list) > len(humans):
+        return None
+    best_cycle: list[int] | None = None
+    best_overlap = len(roster) + 1
+    trials = 64 if prev else 1
+    for _ in range(trials):
+        h = list(humans)
+        b = list(bot_list)
+        rand.shuffle(h)
+        rand.shuffle(b)
+        cand: list[int] = []
+        # Place each bot strictly between two humans (wrapping around the cycle)
+        for idx, human in enumerate(h):
+            cand.append(human)
+            if idx < len(b):
+                cand.append(b[idx])
+        overlap = sum(
+            1
+            for i in range(len(cand))
+            if frozenset((cand[i], cand[(i + 1) % len(cand)])) in prev
+        )
+        if overlap < best_overlap:
+            best_overlap = overlap
+            best_cycle = cand
+            if overlap == 0:
+                break
+    return best_cycle
+
+
 def _find_disjoint_cycle(
     roster: list[int],
     prev: set[frozenset[int]],
     rand: random.Random,
+    *,
+    disallowed_pair_check: set[int] | None = None,
 ) -> list[int] | None:
     """Find a Hamiltonian cycle with zero edge overlap with ``prev``, if possible."""
     n = len(roster)
+    bots = disallowed_pair_check or set()
+    avoid_bot_pairs = len(bots) >= 2 and len(bots) <= (n - len(bots))
+    if avoid_bot_pairs:
+        return _interleaved_no_bot_pairs(roster, bots, prev, rand)
     if n < 5 or not prev:
         return None
     nodes = list(roster)
     rand.shuffle(nodes)
     start = nodes[0]
     remaining = nodes[1:]
+
     adj: dict[int, list[int]] = {}
     for u in nodes:
         nbrs = [v for v in nodes if v != u and frozenset((u, v)) not in prev]
@@ -231,6 +276,7 @@ def schedule_round_matchups(
     *,
     audience: Sequence[int] = (),
     previous_pairs: set[frozenset[int]] | None = None,
+    bot_ids: Iterable[int] = (),
     rng: random.Random | None = None,
 ) -> list[DuelMatchup]:
     """Schedule balanced 1v1 head-to-head matchups for a duel round.
@@ -242,6 +288,7 @@ def schedule_round_matchups(
     - Zero repeated opponent pairs within a round for every ``N >= 2``.
     - Non-competing human voters guaranteed for ``N >= 3``; explicit AI judge
       fallback enabled when ``N <= 2`` and no audience is present.
+    - Avoids bot-vs-bot duels whenever enough humans are present.
     """
     rand = rng or random.Random()
     roster = _unique_preserve(players)
@@ -252,6 +299,7 @@ def schedule_round_matchups(
 
     audience_set = frozenset(audience) - frozenset(roster)
     prev = previous_pairs or set()
+    bot_set = set(bot_ids) & set(roster)
     n = len(roster)
 
     raw_pairs: list[tuple[int, int]]
@@ -263,21 +311,23 @@ def schedule_round_matchups(
             u, v = v, u
         raw_pairs = [(u, v)]
     else:
-        best_cycle = _find_disjoint_cycle(roster, prev, rand)
+        best_cycle = _find_disjoint_cycle(
+            roster, prev, rand, disallowed_pair_check=bot_set
+        )
         if best_cycle is None:
-            best_overlap = n + 1
-            trials = 64 if prev else 1
+            best_cost = n * 20 + 1
+            trials = 64 if (prev or len(bot_set) >= 2) else 1
             for _ in range(trials):
                 cand = list(roster)
                 rand.shuffle(cand)
-                edges = [
-                    frozenset((cand[i], cand[(i + 1) % n])) for i in range(n)
-                ]
-                overlap = sum(1 for edge in edges if edge in prev)
-                if overlap < best_overlap:
-                    best_overlap = overlap
+                edges = [(cand[i], cand[(i + 1) % n]) for i in range(n)]
+                overlap = sum(1 for u, v in edges if frozenset((u, v)) in prev)
+                bot_duels = sum(1 for u, v in edges if u in bot_set and v in bot_set)
+                cost = bot_duels * 10 + overlap
+                if cost < best_cost:
+                    best_cost = cost
                     best_cycle = cand
-                    if overlap == 0:
+                    if cost == 0:
                         break
         assert best_cycle is not None
         raw_pairs = []
@@ -594,9 +644,7 @@ def score_last_lash(
         )
         for u in answers
     ]
-    entries.sort(
-        key=lambda e: (-e.points, -e.gold_count, -e.weight, e.is_jinx)
-    )
+    entries.sort(key=lambda e: (-e.points, -e.gold_count, -e.weight, e.is_jinx))
     top_pts = entries[0].points if entries else 0
     winners = (
         tuple(e.author_id for e in entries if e.points == top_pts and top_pts > 0)

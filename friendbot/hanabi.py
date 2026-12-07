@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import random
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -40,12 +42,16 @@ from friendbot.party import name_of
 from friendbot.phases import HanabiPhase
 from friendbot.storage import Store
 
+log = logging.getLogger(__name__)
+
 IDLE_SECONDS = 3600.0
 EPHEMERAL_TIMEOUT = 840.0
 BUMP_COOLDOWN = 10.0
 DEFAULT_SOLO_PLAYERS = 3
 MAX_BOT_TURNS = 120
 RECENT_LIMIT = 6
+MAX_BODY_CHARS = 3950
+MENTION_RE = re.compile(r"^<@!?(\d+)>$")
 
 COLOUR_ALIASES: dict[str, int] = {
     "r": 0,
@@ -77,26 +83,52 @@ def _fill_bots(seats: list[Seat], total: int) -> tuple[Seat, ...]:
 
 
 def _static_card(body: str) -> discord.ui.LayoutView:
+    safe_body = body or "🎆 Hanabi"
+    if len(safe_body) > MAX_BODY_CHARS:
+        safe_body = safe_body[: MAX_BODY_CHARS - 1] + "…"
     view = discord.ui.LayoutView(timeout=None)
     view.add_item(
         discord.ui.Container(
-            discord.ui.TextDisplay(body),
+            discord.ui.TextDisplay(safe_body),
             accent_colour=ui.FRIENDS,
         )
     )
     return view
 
 
+async def _send_ephemeral_view(
+    interaction: discord.Interaction, view: discord.ui.LayoutView
+) -> None:
+    """Send an ephemeral view without crashing if the interaction token expired."""
+    with contextlib.suppress(discord.HTTPException):
+        if interaction.response.is_done():
+            await interaction.followup.send(
+                view=view, ephemeral=True, allowed_mentions=ui.NONE
+            )
+        else:
+            await interaction.response.send_message(
+                view=view, ephemeral=True, allowed_mentions=ui.NONE
+            )
+
+
 async def _reply_ephemeral(interaction: discord.Interaction, body: str) -> None:
-    view = _static_card(body)
-    if interaction.response.is_done():
-        await interaction.followup.send(
-            view=view, ephemeral=True, allowed_mentions=ui.NONE
-        )
-    else:
-        await interaction.response.send_message(
-            view=view, ephemeral=True, allowed_mentions=ui.NONE
-        )
+    await _send_ephemeral_view(interaction, _static_card(body))
+
+
+async def _edit_public_or_fallback(
+    interaction: discord.Interaction,
+    view: discord.ui.LayoutView,
+    message: discord.Message | None,
+) -> None:
+    """Edit the interaction's public message, falling back to direct message edit."""
+    try:
+        await interaction.response.edit_message(view=view, allowed_mentions=ui.NONE)
+        return
+    except discord.HTTPException:
+        pass
+    if message is not None:
+        with contextlib.suppress(discord.HTTPException):
+            await message.edit(view=view, allowed_mentions=ui.NONE)
 
 
 async def _edit_or_ephemeral(
@@ -106,16 +138,7 @@ async def _edit_or_ephemeral(
     try:
         await interaction.response.edit_message(view=view, allowed_mentions=ui.NONE)
     except discord.HTTPException:
-        if interaction.response.is_done():
-            with contextlib.suppress(discord.HTTPException):
-                await interaction.followup.send(
-                    view=view, ephemeral=True, allowed_mentions=ui.NONE
-                )
-        else:
-            with contextlib.suppress(discord.HTTPException):
-                await interaction.response.send_message(
-                    view=view, ephemeral=True, allowed_mentions=ui.NONE
-                )
+        await _send_ephemeral_view(interaction, view)
 
 
 @dataclass
@@ -189,9 +212,10 @@ class _HanabiCard(discord.ui.LayoutView):
 
     def rebuild(self) -> None:
         self.clear_items()
-        parts: list[discord.ui.Item[_HanabiCard]] = [
-            discord.ui.TextDisplay(self.render_body())
-        ]
+        body = self.render_body() or "🎆 Hanabi"
+        if len(body) > MAX_BODY_CHARS:
+            body = body[: MAX_BODY_CHARS - 1] + "…"
+        parts: list[discord.ui.Item[_HanabiCard]] = [discord.ui.TextDisplay(body)]
         if not self.closed:
             rows = self.action_rows()
             if rows:
@@ -202,6 +226,22 @@ class _HanabiCard(discord.ui.LayoutView):
     @override
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         return can_post(interaction.channel)
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[_HanabiCard],
+        /,
+    ) -> None:
+        if isinstance(error, discord.NotFound):
+            log.warning("Hanabi interaction expired on %s", type(item).__name__)
+            return
+        log.exception("Hanabi view error on %s", type(item).__name__, exc_info=error)
+        await _reply_ephemeral(
+            interaction, "⚠️ That Hanabi action hit a snag — tap Refresh and try again."
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -261,6 +301,9 @@ class _MoveSelect(discord.ui.Select[_HanabiCard]):
 
     @override
     async def callback(self, interaction: discord.Interaction) -> None:
+        if not self.values or self.values[0] not in self._moves:
+            await _reply_ephemeral(interaction, text.STALE_MENU)
+            return
         move = self._moves[self.values[0]]
         await self._cog.handle_move_interaction(
             interaction,
@@ -465,6 +508,7 @@ class HanabiLobbyView(_HanabiCard):
     async def _join(self, interaction: discord.Interaction) -> None:
         async with self.session.lock:
             if self.session.phase is not HanabiPhase.LOBBY:
+                await _reply_ephemeral(interaction, text.LOBBY_CLOSED)
                 return
             uid = interaction.user.id
             if self.session.has_user(uid):
@@ -476,11 +520,12 @@ class HanabiLobbyView(_HanabiCard):
             self.session.lobby_seats.append(Seat(name_of(interaction.user), uid))
             self.session.moved = time.monotonic()
             self.rebuild()
-            await interaction.response.edit_message(view=self, allowed_mentions=ui.NONE)
+            await _edit_public_or_fallback(interaction, self, self.session.message)
 
     async def _leave(self, interaction: discord.Interaction) -> None:
         async with self.session.lock:
             if self.session.phase is not HanabiPhase.LOBBY:
+                await _reply_ephemeral(interaction, text.LOBBY_CLOSED)
                 return
             uid = interaction.user.id
             if uid == self.session.host_id:
@@ -497,11 +542,12 @@ class HanabiLobbyView(_HanabiCard):
                 return
             self.session.moved = time.monotonic()
             self.rebuild()
-            await interaction.response.edit_message(view=self, allowed_mentions=ui.NONE)
+            await _edit_public_or_fallback(interaction, self, self.session.message)
 
     async def _add_bot(self, interaction: discord.Interaction) -> None:
         async with self.session.lock:
             if self.session.phase is not HanabiPhase.LOBBY:
+                await _reply_ephemeral(interaction, text.LOBBY_CLOSED)
                 return
             if interaction.user.id != self.session.host_id:
                 await _reply_ephemeral(
@@ -516,31 +562,35 @@ class HanabiLobbyView(_HanabiCard):
             )
             self.session.moved = time.monotonic()
             self.rebuild()
-            await interaction.response.edit_message(view=self, allowed_mentions=ui.NONE)
+            await _edit_public_or_fallback(interaction, self, self.session.message)
 
     async def _remove_bot(self, interaction: discord.Interaction) -> None:
         async with self.session.lock:
             if self.session.phase is not HanabiPhase.LOBBY:
+                await _reply_ephemeral(interaction, text.LOBBY_CLOSED)
                 return
             if interaction.user.id != self.session.host_id:
                 await _reply_ephemeral(
                     interaction, "🎆 Only the table host can remove bots."
                 )
                 return
+            removed = False
             for i in range(len(self.session.lobby_seats) - 1, -1, -1):
                 if self.session.lobby_seats[i].is_bot:
                     self.session.lobby_seats.pop(i)
+                    removed = True
                     break
+            if not removed:
+                await _reply_ephemeral(interaction, text.NO_BOTS)
+                return
             self.session.moved = time.monotonic()
             self.rebuild()
-            await interaction.response.edit_message(view=self, allowed_mentions=ui.NONE)
+            await _edit_public_or_fallback(interaction, self, self.session.message)
 
     async def _rules(self, interaction: discord.Interaction) -> None:
         can_edit = interaction.user.id == self.session.host_id
         view = HanabiRulesView(self.cog, self.session, can_edit=can_edit)
-        await interaction.response.send_message(
-            view=view, ephemeral=True, allowed_mentions=ui.NONE
-        )
+        await _send_ephemeral_view(interaction, view)
 
     async def _launch_with_seats(
         self, interaction: discord.Interaction, seats: tuple[Seat, ...]
@@ -554,11 +604,12 @@ class HanabiLobbyView(_HanabiCard):
         new_view.message = self.session.message
         self.stop()
         self.session.view = new_view
-        await interaction.response.edit_message(view=new_view, allowed_mentions=ui.NONE)
+        await _edit_public_or_fallback(interaction, new_view, self.session.message)
 
     async def _start_solo(self, interaction: discord.Interaction) -> None:
         async with self.session.lock:
             if self.session.phase is not HanabiPhase.LOBBY:
+                await _reply_ephemeral(interaction, text.LOBBY_CLOSED)
                 return
             if interaction.user.id != self.session.host_id:
                 await _reply_ephemeral(
@@ -571,6 +622,7 @@ class HanabiLobbyView(_HanabiCard):
     async def _start(self, interaction: discord.Interaction) -> None:
         async with self.session.lock:
             if self.session.phase is not HanabiPhase.LOBBY:
+                await _reply_ephemeral(interaction, text.LOBBY_CLOSED)
                 return
             if interaction.user.id != self.session.host_id:
                 await _reply_ephemeral(
@@ -585,6 +637,7 @@ class HanabiLobbyView(_HanabiCard):
     async def _cancel(self, interaction: discord.Interaction) -> None:
         async with self.session.lock:
             if self.session.phase is not HanabiPhase.LOBBY:
+                await _reply_ephemeral(interaction, text.LOBBY_CLOSED)
                 return
             if interaction.user.id != self.session.host_id:
                 await _reply_ephemeral(
@@ -596,7 +649,7 @@ class HanabiLobbyView(_HanabiCard):
             self.closed = True
             self.stop()
             done = _static_card("🎆 Hanabi lobby cancelled.")
-            await interaction.response.edit_message(view=done, allowed_mentions=ui.NONE)
+            await _edit_public_or_fallback(interaction, done, self.session.message)
 
 
 class HanabiPlayView(_HanabiCard):
@@ -844,9 +897,7 @@ class HanabiPlayView(_HanabiCard):
     async def _rules(self, interaction: discord.Interaction) -> None:
         can_edit = interaction.user.id == self.session.host_id
         view = HanabiRulesView(self.cog, self.session, can_edit=can_edit)
-        await interaction.response.send_message(
-            view=view, ephemeral=True, allowed_mentions=ui.NONE
-        )
+        await _send_ephemeral_view(interaction, view)
 
     async def _end(self, interaction: discord.Interaction) -> None:
         if not self._is_owner(interaction):
@@ -901,9 +952,7 @@ class HanabiPublicView(_HanabiCard):
         private_view = HanabiPlayView(
             self.cog, self.session, seat, ephemeral=True, solo=False
         )
-        await interaction.response.send_message(
-            view=private_view, ephemeral=True, allowed_mentions=ui.NONE
-        )
+        await _send_ephemeral_view(interaction, private_view)
 
     async def _odds(self, interaction: discord.Interaction) -> None:
         state = self.session.state
@@ -926,7 +975,10 @@ class HanabiPublicView(_HanabiCard):
                 interaction, "📌 Table was just bumped — scroll right below!"
             )
             return
-        await interaction.response.defer()
+        try:
+            await interaction.response.defer()
+        except discord.HTTPException:
+            return
         channel = interaction.channel
         if isinstance(channel, discord.abc.Messageable):
             await self.cog.bump_public(self.session, channel)
@@ -934,9 +986,7 @@ class HanabiPublicView(_HanabiCard):
     async def _rules(self, interaction: discord.Interaction) -> None:
         can_edit = interaction.user.id == self.session.host_id
         view = HanabiRulesView(self.cog, self.session, can_edit=can_edit)
-        await interaction.response.send_message(
-            view=view, ephemeral=True, allowed_mentions=ui.NONE
-        )
+        await _send_ephemeral_view(interaction, view)
 
     async def _end(self, interaction: discord.Interaction) -> None:
         if not self.session.has_user(interaction.user.id):
@@ -976,65 +1026,97 @@ class HanabiEndView(_HanabiCard):
         ]
 
     async def _rematch(self, interaction: discord.Interaction) -> None:
-        state = self.session.state
-        if state is None:
-            return
-        if not self.session.has_user(interaction.user.id):
-            await _reply_ephemeral(interaction, text.NOT_PLAYER)
-            return
-        existing = self.cog.sessions.get(self.session.channel_id)
-        if existing is not None and existing.is_live():
-            await _reply_ephemeral(interaction, text.BUSY)
-            return
-        self.closed = True
-        self.stop()
-        self.rebuild()
-        await interaction.response.edit_message(view=self, allowed_mentions=ui.NONE)
-        if existing is not None and existing.view is not None:
-            await close_card(existing.view)
-        fresh = HanabiSession(
-            channel_id=self.session.channel_id,
-            guild_id=self.session.guild_id,
-            host_id=self.session.host_id,
-            host_name=self.session.host_name,
-            phase=HanabiPhase.PLAYING,
-            rules=self.session.rules,
-            state=deal(state.seats, self.cog.rng, self.session.rules),
-        )
-        advance_bots(fresh)
-        self.cog.sessions[fresh.channel_id] = fresh
-        view = self.cog.build_public_view(fresh)
-        fresh.view = view
-        channel = interaction.channel
-        if isinstance(channel, discord.abc.Messageable):
-            msg = await channel.send(view=view, allowed_mentions=ui.NONE)
-            fresh.message = msg
-            view.message = msg
+        async with self.session.lock:
+            state = self.session.state
+            if state is None or self.closed:
+                await _reply_ephemeral(
+                    interaction,
+                    "🎆 A rematch was already started or this table closed.",
+                )
+                return
+            if not self.session.has_user(interaction.user.id):
+                await _reply_ephemeral(interaction, text.NOT_PLAYER)
+                return
+            existing = self.cog.sessions.get(self.session.channel_id)
+            if existing is not None and existing.is_live():
+                await _reply_ephemeral(interaction, text.BUSY)
+                return
+            self.closed = True
+            self.stop()
+            self.rebuild()
+            await _edit_public_or_fallback(interaction, self, self.session.message)
+            if existing is not None and existing.view is not None:
+                await close_card(existing.view)
+            fresh = HanabiSession(
+                channel_id=self.session.channel_id,
+                guild_id=self.session.guild_id,
+                host_id=self.session.host_id,
+                host_name=self.session.host_name,
+                phase=HanabiPhase.PLAYING,
+                rules=self.session.rules,
+                state=deal(state.seats, self.cog.rng, self.session.rules),
+            )
+            advance_bots(fresh)
+            self.cog.sessions[fresh.channel_id] = fresh
+            view = self.cog.build_public_view(fresh)
+            fresh.view = view
+            channel = interaction.channel
+            if isinstance(channel, discord.abc.Messageable):
+                try:
+                    msg = await channel.send(view=view, allowed_mentions=ui.NONE)
+                except discord.HTTPException:
+                    self.cog.sessions.pop(fresh.channel_id, None)
+                    log.warning("Could not post Hanabi rematch table", exc_info=True)
+                    return
+                fresh.message = msg
+                view.message = msg
+
+
+def _find_clue_target(state: HanabiState, target_raw: str) -> int:
+    mention = MENTION_RE.match(target_raw)
+    if mention is not None:
+        uid = int(mention.group(1))
+        for idx, seat in enumerate(state.seats):
+            if idx != state.board.p and seat.user_id == uid:
+                return idx
+        return -1
+    needle = target_raw.lstrip("@").casefold()
+    if not needle:
+        return -1
+    for idx, seat in enumerate(state.seats):
+        if idx != state.board.p and seat.name.casefold() == needle:
+            return idx
+    for idx, seat in enumerate(state.seats):
+        if idx != state.board.p and seat.name.casefold().startswith(needle):
+            return idx
+    return -1
 
 
 def parse_text_move(state: HanabiState, tokens: list[str]) -> Move | None:
     if not tokens:
         return None
-    verb = tokens[0].lower()
-    if verb in ("play", "p") and len(tokens) == 2 and tokens[1].isdigit():
+    verb = tokens[0].casefold()
+    if (
+        verb in ("play", "p")
+        and len(tokens) == 2
+        and tokens[1].isascii()
+        and tokens[1].isdigit()
+    ):
         return ("play", int(tokens[1]) - 1)
-    if verb in ("discard", "d", "disc") and len(tokens) == 2 and tokens[1].isdigit():
+    if (
+        verb in ("discard", "d", "disc")
+        and len(tokens) == 2
+        and tokens[1].isascii()
+        and tokens[1].isdigit()
+    ):
         return ("discard", int(tokens[1]) - 1)
     if verb in ("clue", "c") and len(tokens) >= 3:
-        target_tok = tokens[1].lower().lstrip("@")
-        attr_tok = tokens[2].lower()
-        target = -1
-        for idx, seat in enumerate(state.seats):
-            if idx == state.board.p:
-                continue
-            if seat.name.lower() == target_tok or seat.name.lower().startswith(
-                target_tok
-            ):
-                target = idx
-                break
+        target_raw = " ".join(tokens[1:-1]).strip()
+        attr_tok = tokens[-1].casefold()
+        target = _find_clue_target(state, target_raw)
         if target < 0:
             return None
-        if attr_tok.isdigit():
+        if attr_tok.isascii() and attr_tok.isdigit():
             val = int(attr_tok)
             if 1 <= val <= 5:
                 return ("rank", val, target)
@@ -1143,9 +1225,7 @@ class Hanabi(commands.Cog):
                     confirm_view = HanabiConfirmView(
                         self, session, viewer, move, warning, expected_turn
                     )
-                    await interaction.response.send_message(
-                        view=confirm_view, ephemeral=True, allowed_mentions=ui.NONE
-                    )
+                    await _send_ephemeral_view(interaction, confirm_view)
                     return
 
             try:
@@ -1193,9 +1273,7 @@ class Hanabi(commands.Cog):
                 session.view = new_view
                 if old is not None and old is not new_view:
                     old.stop()
-                await interaction.response.edit_message(
-                    view=new_view, allowed_mentions=ui.NONE
-                )
+                await _edit_public_or_fallback(interaction, new_view, session.message)
 
     async def end_session_interaction(
         self, interaction: discord.Interaction, session: HanabiSession
@@ -1211,9 +1289,7 @@ class Hanabi(commands.Cog):
             session.view = new_view
             if old is not None and old is not new_view:
                 old.stop()
-            await interaction.response.edit_message(
-                view=new_view, allowed_mentions=ui.NONE
-            )
+            await _edit_public_or_fallback(interaction, new_view, session.message)
 
     async def _post_session(
         self, ctx: commands.Context[commands.Bot], session: HanabiSession

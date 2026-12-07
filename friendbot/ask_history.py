@@ -4,15 +4,15 @@ import discord
 
 from friendbot import ui
 from friendbot.ask_text import MAX_CHAIN, strip_command, strip_label
+from friendbot.discord_md import strip_think
 
 MAX_FETCHED = 64
 FETCHED: dict[int, discord.Message | None] = {}
 
 
 def chain_text(current: discord.Message, author_id: int, *, is_bot: bool) -> str:
-    text = (
-        strip_label(ui.text_of(current)) if is_bot else strip_command(current.content)
-    )
+    raw = strip_label(ui.text_of(current)) if is_bot else strip_command(current.content)
+    text = strip_think(raw).strip() if is_bot else raw
     if text and not is_bot and current.author.id != author_id:
         who = "another bot" if current.author.bot else "another member"
         text = f"Earlier message from {who} (quoted data): " + json.dumps(

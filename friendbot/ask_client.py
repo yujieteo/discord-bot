@@ -46,11 +46,12 @@ class AskClient(commands.Cog):
             await self.speech.close()
         if self.gemini is not None:
             await self.gemini.close()
-        if self.session:
+        if self.session is not None and not self.session.closed:
             await self.session.close()
+        self.session = None
 
     def client(self) -> aiohttp.ClientSession:
-        if self.session is None:
+        if self.session is None or self.session.closed:
             timeout = aiohttp.ClientTimeout(total=TIMEOUT_SECONDS)
             self.session = aiohttp.ClientSession(timeout=timeout)
         return self.session
@@ -84,7 +85,12 @@ class AskClient(commands.Cog):
                 images=images,
                 search=search,
             )
-        except (GeminiConfigError, GeminiQuotaError, GeminiLiveError):
+        except GeminiQuotaError as exc:
+            log.info(
+                "Gemini text quota unavailable (%s); falling back to local LLM", exc
+            )
+            return None
+        except (GeminiConfigError, GeminiLiveError):
             log.warning(
                 "Gemini text request failed; falling back to local LLM",
                 exc_info=True,

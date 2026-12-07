@@ -1,8 +1,9 @@
 import base64
 import logging
 import os
+import re
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 import aiohttp
 import discord
 
+from friendbot.discord_md import strip_meta_preamble, strip_think, truncate_safe
 from friendbot.gemini_live import (
     GeminiConfigError,
     GeminiLiveError,
@@ -27,6 +29,15 @@ DEFAULT_TEXT_MODELS: tuple[str, ...] = (
 )
 REQUEST_TIMEOUT = 25.0
 IMAGE_TIMEOUT = 45.0
+DEFAULT_QUOTA_COOLDOWN = 60.0
+MIN_QUOTA_COOLDOWN = 1.0
+MAX_QUOTA_COOLDOWN = 3600.0
+RETRY_DELAY_PATTERN = re.compile(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"')
+PROMPT_LABEL_PATTERN = re.compile(
+    r"^(?:\*{0,2})(?:final\s+)?(?:enhanced\s+)?(?:image\s+|sd\s+)?(?:prompt|scene)"
+    r"(?:\*{0,2})\s*[:\uff1a]\s*",
+    re.IGNORECASE,
+)
 MAX_IMAGES = 3
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 IMAGE_MIME_BY_EXT: dict[str, str] = {
@@ -176,7 +187,7 @@ def extract_reply_text(data: dict[str, Any]) -> str:
         and isinstance(part.get("text"), str)
         and not part.get("thought")
     ]
-    return "".join(texts).strip()
+    return strip_think("".join(texts)).strip()
 
 
 def extract_image_bytes(data: dict[str, Any]) -> bytes | None:
@@ -201,7 +212,30 @@ def extract_image_bytes(data: dict[str, Any]) -> bytes | None:
         mime = str(inline.get("mimeType", ""))
         raw_b64 = inline.get("data")
         if mime.startswith("image/") and isinstance(raw_b64, str) and raw_b64:
-            return base64.b64decode(raw_b64)
+            try:
+                return base64.b64decode(raw_b64)
+            except ValueError:
+                log.warning("Gemini returned invalid base64 image payload")
+                return None
+    return None
+
+
+def parse_retry_after(header: str | None, body: str = "") -> float | None:
+    if header:
+        try:
+            seconds = float(header.strip())
+        except ValueError:
+            seconds = -1.0
+        if seconds > 0:
+            return min(MAX_QUOTA_COOLDOWN, max(MIN_QUOTA_COOLDOWN, seconds))
+    match = RETRY_DELAY_PATTERN.search(body)
+    if match is not None:
+        try:
+            seconds = float(match.group(1))
+        except ValueError:
+            return None
+        if seconds > 0:
+            return min(MAX_QUOTA_COOLDOWN, max(MIN_QUOTA_COOLDOWN, seconds))
     return None
 
 
@@ -237,6 +271,8 @@ class GeminiApi:
         text_models: Sequence[str] | None = None,
         image_model: str | None = None,
         enable_search: bool | None = None,
+        quota_cooldown: float = DEFAULT_QUOTA_COOLDOWN,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self.api_base = api_base.rstrip("/")
         self.text_models: tuple[str, ...] = (
@@ -252,10 +288,59 @@ class GeminiApi:
         self.enable_search: bool = (
             search_enabled_by_env() if enable_search is None else enable_search
         )
+        self.quota_cooldown: float = max(0.0, float(quota_cooldown))
+        self._clock: Callable[[], float] = clock or time.monotonic
+        self._quota_until: dict[str, float] = {}
         self.session: aiohttp.ClientSession | None = None
 
     def available(self) -> bool:
         return load_api_key() is not None
+
+    @staticmethod
+    def _cooldown_key(model: str, *, search: bool = False) -> str:
+        base = normalize_model(model)
+        return f"{base}:search" if search else base
+
+    def quota_remaining(self, model: str, *, search: bool = False) -> float:
+        key = self._cooldown_key(model, search=search)
+        until = self._quota_until.get(key)
+        if until is None:
+            return 0.0
+        remaining = until - self._clock()
+        if remaining <= 0.0:
+            self._quota_until.pop(key, None)
+            return 0.0
+        return remaining
+
+    def is_cooling_down(self, model: str, *, search: bool = False) -> bool:
+        return self.quota_remaining(model, search=search) > 0.0
+
+    def mark_quota_exceeded(
+        self,
+        model: str,
+        *,
+        cooldown: float | None = None,
+        search: bool = False,
+    ) -> float:
+        duration = (
+            self.quota_cooldown if cooldown is None else max(0.0, float(cooldown))
+        )
+        if duration <= 0.0:
+            return 0.0
+        key = self._cooldown_key(model, search=search)
+        already = self.is_cooling_down(model, search=search)
+        deadline = self._clock() + duration
+        self._quota_until[key] = max(self._quota_until.get(key, 0.0), deadline)
+        if not already:
+            log.warning("Gemini HTTP 429 for %s; cooling down for %.0fs", key, duration)
+        return duration
+
+    def clear_quota_cooldown(self, model: str | None = None) -> None:
+        if model is None:
+            self._quota_until.clear()
+            return
+        self._quota_until.pop(self._cooldown_key(model, search=False), None)
+        self._quota_until.pop(self._cooldown_key(model, search=True), None)
 
     def _client(self) -> aiohttp.ClientSession:
         if self.session is None or self.session.closed:
@@ -269,12 +354,29 @@ class GeminiApi:
         payload: dict[str, Any],
         *,
         timeout: float = REQUEST_TIMEOUT,
+        search: bool = False,
     ) -> dict[str, Any]:
         api_key = load_api_key()
         if not api_key:
             msg = "Gemini API key is not configured"
             raise GeminiConfigError(msg)
-        url = f"{self.api_base}/{normalize_model(model)}:generateContent"
+        model_key = normalize_model(model)
+        base_remaining = self.quota_remaining(model_key, search=False)
+        if base_remaining > 0.0:
+            msg = (
+                f"Gemini quota cooldown active for {model_key} "
+                f"({base_remaining:.0f}s remaining)"
+            )
+            raise GeminiQuotaError(msg)
+        if search:
+            search_remaining = self.quota_remaining(model_key, search=True)
+            if search_remaining > 0.0:
+                msg = (
+                    f"Gemini search quota cooldown active for {model_key} "
+                    f"({search_remaining:.0f}s remaining)"
+                )
+                raise GeminiQuotaError(msg)
+        url = f"{self.api_base}/{model_key}:generateContent"
         headers = {
             "Content-Type": "application/json",
             "x-goog-api-key": api_key,
@@ -287,8 +389,18 @@ class GeminiApi:
                 timeout=aiohttp.ClientTimeout(total=timeout),
             ) as resp:
                 if resp.status == HTTPStatus.TOO_MANY_REQUESTS:
-                    body = (await resp.text())[:240]
-                    msg = f"Gemini quota exceeded for {model} (HTTP 429): {body}"
+                    raw_body = await resp.text()
+                    retry_after = parse_retry_after(
+                        resp.headers.get("Retry-After"), raw_body
+                    )
+                    if self.quota_cooldown > 0.0:
+                        self.mark_quota_exceeded(
+                            model_key, cooldown=retry_after, search=search
+                        )
+                    msg = (
+                        f"Gemini quota exceeded for {model} (HTTP 429): "
+                        f"{raw_body[:240]}"
+                    )
                     raise GeminiQuotaError(msg)
                 if resp.status != HTTPStatus.OK:
                     body = (await resp.text())[:240]
@@ -297,7 +409,7 @@ class GeminiApi:
                 data: Any = await resp.json()
         except (GeminiConfigError, GeminiQuotaError, GeminiLiveError):
             raise
-        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+        except (aiohttp.ClientError, TimeoutError, ValueError, OSError) as exc:
             msg = f"Gemini request failed for {model}: {exc!r}"
             raise GeminiLiveError(msg) from exc
         if not isinstance(data, dict):
@@ -318,18 +430,26 @@ class GeminiApi:
         last_error: Exception | None = None
         started = time.perf_counter()
         for model in self.text_models:
+            remaining = self.quota_remaining(model, search=False)
+            if remaining > 0.0:
+                last_error = GeminiQuotaError(
+                    f"Gemini quota cooldown active for {model} "
+                    f"({remaining:.0f}s remaining)"
+                )
+                continue
+            try_search = use_search and not self.is_cooling_down(model, search=True)
             payload = build_generate_payload(
                 chat,
                 max_tokens=max_tokens,
                 temperature=temperature,
                 images=images,
-                search=use_search,
+                search=try_search,
                 minimal_thinking=True,
             )
             try:
-                data = await self._post(model, payload)
+                data = await self._post(model, payload, search=try_search)
             except GeminiQuotaError as exc:
-                if use_search:
+                if try_search:
                     log.info(
                         "Gemini search quota hit on %s; retrying without search", model
                     )
@@ -342,8 +462,8 @@ class GeminiApi:
                         minimal_thinking=True,
                     )
                     try:
-                        data = await self._post(model, plain_payload)
-                    except GeminiQuotaError as inner:
+                        data = await self._post(model, plain_payload, search=False)
+                    except (GeminiQuotaError, GeminiLiveError) as inner:
                         last_error = inner
                         continue
                 else:
@@ -359,7 +479,11 @@ class GeminiApi:
                         search=False,
                         minimal_thinking=False,
                     )
-                    data = await self._post(model, retry_payload)
+                    try:
+                        data = await self._post(model, retry_payload, search=False)
+                    except (GeminiQuotaError, GeminiLiveError) as inner:
+                        last_error = inner
+                        continue
                 else:
                     last_error = exc
                     continue
@@ -370,7 +494,7 @@ class GeminiApi:
                     "Gemini text model=%s images=%d search=%s ms=%.1f tokens=%s",
                     model,
                     len(images),
-                    use_search,
+                    try_search,
                     (time.perf_counter() - started) * 1000,
                     usage.get("totalTokenCount", "?")
                     if isinstance(usage, dict)
@@ -398,8 +522,10 @@ class GeminiApi:
             {"role": "user", "content": "\n".join(user_lines)},
         ]
         enhanced = await self.generate_text(chat, max_tokens=160, temperature=0.8)
-        cleaned = " ".join(enhanced.split()).strip("\"'` ")
-        return cleaned[:450]
+        cleaned = strip_meta_preamble(strip_think(enhanced))
+        cleaned = PROMPT_LABEL_PATTERN.sub("", cleaned, count=1)
+        cleaned = " ".join(cleaned.split()).strip("\"'`\u201c\u201d\u2018\u2019 ")
+        return truncate_safe(cleaned, 450, ellipsis="")
 
     async def generate_image(self, prompt: str) -> bytes:
         if not self.image_model:

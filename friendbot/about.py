@@ -91,7 +91,10 @@ def python_version() -> str:
 
 
 def os_name() -> str:
-    return platform.freedesktop_os_release()["PRETTY_NAME"]
+    try:
+        return platform.freedesktop_os_release()["PRETTY_NAME"]
+    except OSError:
+        return f"{platform.system()} {platform.release()}".strip() or UNKNOWN
 
 
 def kernel() -> str:
@@ -99,7 +102,10 @@ def kernel() -> str:
 
 
 def model_id(data: dict[str, list[dict[str, str]]]) -> str:
-    name = Path(str(data["data"][0]["id"])).name.removesuffix(".gguf")
+    items = data.get("data")
+    if not items:
+        return UNKNOWN
+    name = Path(str(items[0]["id"])).name.removesuffix(".gguf")
     return f"{name} (llama.cpp)"
 
 
@@ -184,4 +190,8 @@ class About(commands.Cog):
         if read is not None and guild is not None:
             capy = safe(lambda: read(guild.id))
         text = await about_message(self.bot, self.version, self.url, capy)
-        await ctx.send(view=ui.card(text, ui.OTHER), suppress_embeds=True)
+        await ctx.send(
+            view=ui.card(text, ui.OTHER),
+            suppress_embeds=True,
+            allowed_mentions=ui.NONE,
+        )

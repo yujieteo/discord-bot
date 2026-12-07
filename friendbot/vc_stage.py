@@ -76,9 +76,7 @@ def render_discord_stage(snap: StageSnapshot) -> str:
         lines.append(f"{badge}: **{track}**{req_note}")
         if duration > 0:
             bar = _bar(elapsed, duration, 14)
-            lines.append(
-                f"`{bar}` `{_fmt_mmss(elapsed)} / {_fmt_mmss(duration)}`"
-            )
+            lines.append(f"`{bar}` `{_fmt_mmss(elapsed)} / {_fmt_mmss(duration)}`")
         queue = p.get("queue") or []
         if queue:
             preview = ", ".join(str(q) for q in queue[:3])
@@ -99,9 +97,7 @@ def render_discord_stage(snap: StageSnapshot) -> str:
             lines.append(f"> {explanation}")
         scores = p.get("scores") or []
         if scores:
-            top = ", ".join(
-                f"**{row['name']}** ({row['score']})" for row in scores[:5]
-            )
+            top = ", ".join(f"**{row['name']}** ({row['score']})" for row in scores[:5])
             lines.append(f"🏆 {top}")
     elif snap.activity == "wyr":
         opt_a = str(p.get("opt_a") or "")
@@ -154,9 +150,7 @@ def render_discord_stage(snap: StageSnapshot) -> str:
             lines.append(banner)
         scores = p.get("scores") or []
         if scores:
-            top = ", ".join(
-                f"**{row['name']}** {row['score']:,}" for row in scores[:6]
-            )
+            top = ", ".join(f"**{row['name']}** {row['score']:,}" for row in scores[:6])
             lines.append(f"🏆 {top}")
 
     lines.append(f"-# Stage #{snap.seq} • {snap.activity.upper()} ({snap.phase})")
@@ -285,9 +279,7 @@ class VCStageHub:
         queue.put_nowait(self.current(guild_id))
         return queue
 
-    def unsubscribe(
-        self, guild_id: int, queue: asyncio.Queue[StageSnapshot]
-    ) -> None:
+    def unsubscribe(self, guild_id: int, queue: asyncio.Queue[StageSnapshot]) -> None:
         subs = self._subscribers.get(guild_id)
         if subs is not None:
             subs.discard(queue)

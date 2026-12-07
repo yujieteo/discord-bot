@@ -1,3 +1,4 @@
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
@@ -156,16 +157,31 @@ class Slash(commands.Cog):
         ack: str = "Done!",
     ) -> None:
         if guild_only and interaction.guild is None:
-            await interaction.response.send_message(
-                "Use this command inside a server channel.", ephemeral=True
-            )
+            with contextlib.suppress(discord.HTTPException):
+                await interaction.response.send_message(
+                    "Use this command inside a server channel.", ephemeral=True
+                )
             return
         if not can_post(interaction.channel):
-            await interaction.response.send_message(
-                "Capyslop isn't enabled in this channel.", ephemeral=True
+            with contextlib.suppress(discord.HTTPException):
+                await interaction.response.send_message(
+                    "Capyslop isn't enabled in this channel.", ephemeral=True
+                )
+            return
+        try:
+            await interaction.response.defer()
+        except discord.NotFound:
+            log.warning(
+                "Slash interaction expired before defer: %s", interaction.command
             )
             return
-        await interaction.response.defer()
+        except discord.HTTPException:
+            log.warning(
+                "Slash interaction failed to defer: %s",
+                interaction.command,
+                exc_info=True,
+            )
+            return
         ctx = await commands.Context.from_interaction(interaction)
         sent = False
         orig_send = ctx.send
@@ -181,16 +197,18 @@ class Slash(commands.Cog):
         except Exception:
             log.exception("Slash command %s failed", interaction.command)
             if not sent:
-                await interaction.followup.send(
-                    view=ui.card("Something went wrong — try again!", ui.CAPY),
-                    allowed_mentions=ui.NONE,
-                )
+                with contextlib.suppress(discord.HTTPException):
+                    await interaction.followup.send(
+                        view=ui.card("Something went wrong — try again!", ui.CAPY),
+                        allowed_mentions=ui.NONE,
+                    )
             return
         if not sent:
-            await interaction.followup.send(
-                view=ui.card(ack, ui.CAPY),
-                allowed_mentions=ui.NONE,
-            )
+            with contextlib.suppress(discord.HTTPException):
+                await interaction.followup.send(
+                    view=ui.card(ack, ui.CAPY),
+                    allowed_mentions=ui.NONE,
+                )
 
     @app_commands.command(
         name="menu", description="Open the interactive Capyslop command center."
@@ -458,24 +476,37 @@ class Slash(commands.Cog):
 
     @app_commands.command(
         name="gameshow",
-        description="Host a live voice game show in VC (Trivia, WYR, Quiplash).",
+        description=(
+            "Host a live voice game show in VC "
+            "(Trivia, WYR, Quiplash; supports bots=N)."
+        ),
     )
     @app_commands.describe(
         mode="Game mode to start (or stop)",
         rounds="Number of rounds (1 to 20)",
+        bots="Optional AI capybara bot players (0 to 5, e.g. bots=2)",
+        topic="Optional trivia topic (Trivia mode only)",
     )
     async def slash_gameshow(
         self,
         interaction: discord.Interaction,
         mode: Literal["trivia", "wyr", "quip", "stop", "menu"] = "menu",
         rounds: app_commands.Range[int, 1, 20] = 3,
+        bots: app_commands.Range[int, 0, 5] | None = None,
+        topic: str = "",
     ) -> None:
         if mode == "menu":
             args = ""
         elif mode == "stop":
             args = "stop"
         else:
-            args = f"{mode} {rounds}"
+            parts = [mode, str(rounds)]
+            if bots is not None:
+                parts.append(f"bots={bots}")
+            cleaned_topic = " ".join(topic.split()).strip()
+            if cleaned_topic:
+                parts.append(cleaned_topic)
+            args = " ".join(parts)
         await self._run(
             interaction,
             lambda ctx: call_cmd(self.gameshow.gameshow, self.gameshow, ctx, args=args),

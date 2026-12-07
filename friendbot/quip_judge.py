@@ -1,12 +1,12 @@
 import logging
 import random
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from friendbot import quip_text as text
 from friendbot.ask import CAPY_ETHOS, COSY_FUNNY, DISCORD_STYLE, Ask, LlmError, chill
-from friendbot.court import THINK_PATTERN
 from friendbot.voice import FACTS_ARE_DATA, Voice, first_sentences
 
 log = logging.getLogger(__name__)
@@ -38,6 +38,29 @@ WINNER_PATTERN = re.compile(r"^\W*WINNER\W*:\D*(\d+)", re.IGNORECASE | re.MULTIL
 REASON_PATTERN = re.compile(
     r"^\W*REASON\W*:(?:\*\*)?\s*(.+)", re.IGNORECASE | re.DOTALL | re.MULTILINE
 )
+THINK_BLOCK = re.compile(
+    r"<(think|thought|reasoning)\b[^>]*>.*?</\1>", re.DOTALL | re.IGNORECASE
+)
+ORPHAN_THINK_CLOSE = re.compile(
+    r"^.*?</(?:think|thought|reasoning)>", re.DOTALL | re.IGNORECASE
+)
+UNCLOSED_THINK_OPEN = re.compile(
+    r"<(?:think|thought|reasoning)\b[^>]*>.*$", re.DOTALL | re.IGNORECASE
+)
+META_INTRO_LINE = re.compile(
+    r"^(?:sure|okay|ok|certainly|of course|alright|here(?:'s| is)|"
+    r"my (?:answer|response|quip|pick|choice|reason))\b[^\n]{0,80}:\s*$",
+    re.IGNORECASE,
+)
+META_PREFIX = re.compile(
+    r"^(?:(?:my\s+)?(?:answer|response|quip|rival|reason|explanation|"
+    r"commentary|reaction)|here(?:'s| is)(?:\s+(?:my|the|a))?\s+"
+    r"(?:answer|response|quip|short sentence|one sentence))\s*[:\-\u2013\u2014]\s*",
+    re.IGNORECASE,
+)
+LIST_PREFIX = re.compile(r"^(?:[-*•]|\d+[.)])\s+")
+OUTER_QUOTES = "\"'*_`\u201c\u201d\u2018\u2019「」『』《》"
+EMOJI_KEEP = frozenset({"\u200d", "\ufe0f"})
 
 
 @dataclass(frozen=True)
@@ -46,23 +69,78 @@ class Ruling:
     reason: str
 
 
+def strip_think(raw: str) -> str:
+    cleaned = THINK_BLOCK.sub("", raw)
+    cleaned = ORPHAN_THINK_CLOSE.sub("", cleaned)
+    cleaned = UNCLOSED_THINK_OPEN.sub("", cleaned)
+    return cleaned.strip()
+
+
+def strip_meta(raw: str) -> str:
+    cleaned = strip_think(raw)
+    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+    while len(lines) > 1 and META_INTRO_LINE.match(lines[0]):
+        lines.pop(0)
+    if not lines:
+        return ""
+    lines[0] = META_PREFIX.sub("", lines[0]).strip()
+    return "\n".join(line for line in lines if line)
+
+
+def _safe_truncate(value: str, limit: int) -> str:
+    if len(value) <= limit:
+        return value
+    cut = value[:limit]
+    while cut and (
+        unicodedata.category(cut[-1]) in {"Mn", "Mc"} or cut[-1] == "\u200d"
+    ):
+        cut = cut[:-1]
+    return cut.strip()
+
+
 def clean_answer(raw: str) -> str:
-    kept = "".join(c for c in raw if c.isprintable() and c not in UNSAFE)
-    return " ".join(kept.split())[:MAX_ANSWER].strip()
+    normalized = unicodedata.normalize("NFC", strip_think(raw))
+    kept = "".join(
+        c
+        for c in normalized
+        if (c.isprintable() or c in EMOJI_KEEP) and c not in UNSAFE
+    )
+    collapsed = " ".join(kept.split())
+    if not any(
+        c.isprintable() and not c.isspace() and c not in EMOJI_KEEP for c in collapsed
+    ):
+        return ""
+    return _safe_truncate(collapsed, MAX_ANSWER)
 
 
 def clean_rival(raw: str) -> str:
-    lines = [s for s in THINK_PATTERN.sub("", raw).splitlines() if s.strip()]
-    return clean_answer(lines[0].strip(" \"'*_")) if lines else ""
+    cleaned = strip_think(raw)
+    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+    while len(lines) > 1 and META_INTRO_LINE.match(lines[0]):
+        lines.pop(0)
+    if not lines:
+        return ""
+    candidate = LIST_PREFIX.sub("", lines[0])
+    candidate = META_PREFIX.sub("", candidate)
+    candidate = candidate.strip(f" \t{OUTER_QUOTES}")
+    return clean_answer(candidate)
+
+
+def clean_commentary(raw: str) -> str:
+    cleaned = strip_meta(raw)
+    if not cleaned:
+        return ""
+    return first_sentences(cleaned)
 
 
 def parse_ruling(reply: str, count: int) -> Ruling | None:
-    reply = THINK_PATTERN.sub("", reply)
+    reply = strip_think(reply)
     winner = WINNER_PATTERN.search(reply)
     reason = REASON_PATTERN.search(reply)
     if winner is None or reason is None or not 1 <= int(winner.group(1)) <= count:
         return None
-    line = first_sentences(reason.group(1))
+    raw_reason = WINNER_PATTERN.sub("", reason.group(1)).strip()
+    line = clean_commentary(raw_reason)
     if not line:
         return None
     return Ruling(int(winner.group(1)) - 1, line)
