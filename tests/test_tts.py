@@ -325,6 +325,7 @@ class LimitsVoiceTests(unittest.TestCase):
         guild = SimpleNamespace(id=TEXACKERS)
         assert can_post(SimpleNamespace(id=GENERAL_VOICE, guild=guild))
         assert can_post(SimpleNamespace(id=GENERAL_VOICE_2, guild=guild))
+        assert not can_post(SimpleNamespace(id=1509954650072158502, guild=guild))
         assert not can_post(SimpleNamespace(id=999999999999999999, guild=guild))
 
 
