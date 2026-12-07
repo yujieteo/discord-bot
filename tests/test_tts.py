@@ -47,7 +47,7 @@ from friendbot.kokoro_audio import (
     pcm,
     to_voice_pcm,
 )
-from friendbot.limits import GENERAL_VOICE, TEXACKERS, can_post
+from friendbot.limits import GENERAL_VOICE, GENERAL_VOICE_2, TEXACKERS, can_post
 from friendbot.personas import Voice
 from friendbot.tts import (
     FRAME_BYTES,
@@ -321,10 +321,11 @@ def make_ctx(
 
 
 class LimitsVoiceTests(unittest.TestCase):
-    def test_texackers_general_voice_is_allowed_and_other_voice_blocked(self) -> None:
+    def test_texackers_general_voices_are_allowed_and_other_voice_blocked(self) -> None:
         guild = SimpleNamespace(id=TEXACKERS)
         assert can_post(SimpleNamespace(id=GENERAL_VOICE, guild=guild))
-        assert not can_post(SimpleNamespace(id=1423913602909470801, guild=guild))
+        assert can_post(SimpleNamespace(id=GENERAL_VOICE_2, guild=guild))
+        assert not can_post(SimpleNamespace(id=999999999999999999, guild=guild))
 
 
 class VoiceProtocolContractTests(unittest.TestCase):
@@ -551,7 +552,7 @@ class TTSCogTests(unittest.IsolatedAsyncioTestCase):
         worker = FakeWorker()
         cog = TTS(worker)
         guild = self._guild(TEXACKERS)
-        disallowed = make_voice_channel(guild, 1423913602909470801, "Voice Reveal")
+        disallowed = make_voice_channel(guild, 999999999999999999, "Other Voice")
         ctx, sent = make_ctx(guild, disallowed, author_id=10, voice_channel=disallowed)
 
         await cog.tts.callback(cog, ctx, text="sneaky")
