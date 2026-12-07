@@ -219,6 +219,95 @@ class VoiceFilterAndTTSTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(was_trimmed)
         self.assertLessEqual(len(trimmed), 50)
 
+    def test_parse_translate_spec_all_way(self) -> None:
+        # Auto-detect foreign text -> English
+        self.assertEqual(tts.parse_translate_spec("喉糖"), ("", "english", "喉糖"))
+        self.assertEqual(
+            tts.parse_translate_spec("bonjour tout le monde"),
+            ("", "english", "bonjour tout le monde"),
+        )
+        # Explicit source -> target pairs
+        self.assertEqual(tts.parse_translate_spec("zh->en 喉糖"), ("zh", "en", "喉糖"))
+        self.assertEqual(
+            tts.parse_translate_spec("yue->ja 屌你老母"), ("yue", "ja", "屌你老母")
+        )
+        self.assertEqual(
+            tts.parse_translate_spec("chinese to french 你好"),
+            ("chinese", "french", "你好"),
+        )
+        self.assertEqual(
+            tts.parse_translate_spec("from cantonese to english 喉糖"),
+            ("cantonese", "english", "喉糖"),
+        )
+        # Arbitrary target with "to <lang>"
+        self.assertEqual(
+            tts.parse_translate_spec("to klingon hello"), ("", "klingon", "hello")
+        )
+        # Standard target language + text (backwards compatible)
+        self.assertEqual(
+            tts.parse_translate_spec("japanese hello everyone"),
+            ("", "japanese", "hello everyone"),
+        )
+        # Bare known language (for reply-to-message or help)
+        self.assertEqual(tts.parse_translate_spec("spanish"), ("", "spanish", ""))
+        self.assertEqual(tts.parse_translate_spec("zh->ja"), ("zh", "ja", ""))
+
+    async def test_translate_supports_auto_english_and_replied_message(self) -> None:
+        worker = MagicMock()
+        worker.start = AsyncMock()
+        worker.synthesize_tts_ogg = AsyncMock(
+            return_value=speech.Clip(b"OggS", 1.0, b"\x40" * 16)
+        )
+        ask = MagicMock()
+        ask.lock = __import__("asyncio").Lock()
+        ask.request = AsyncMock(return_value="throat lozenge")
+        cog = tts.TTS(worker, ask=ask)
+
+        replied = MagicMock(spec=discord.Message)
+        replied.content = "喉糖"
+
+        ctx = MagicMock()
+        ctx.guild = MagicMock(spec=discord.Guild)
+        ctx.guild.id = 999
+        ctx.guild.me = MagicMock()
+        ctx.author = MagicMock(spec=discord.Member)
+        ctx.author.id = 7
+        ctx.author.voice = None
+        ctx.channel = MagicMock(spec=discord.TextChannel)
+        ctx.channel.id = 888
+        ctx.channel.guild = ctx.guild
+        ctx.channel.permissions_for.return_value = SimpleNamespace(
+            view_channel=True,
+            send_messages=True,
+            attach_files=True,
+            send_voice_messages=True,
+        )
+        ctx.typing = MagicMock(
+            return_value=MagicMock(
+                __aenter__=AsyncMock(return_value=None),
+                __aexit__=AsyncMock(return_value=None),
+            )
+        )
+        ctx.message = MagicMock()
+        ctx.message.id = 12345
+        ctx.message.mentions = []
+        ctx.message.reference = SimpleNamespace(resolved=replied, message_id=99)
+        ctx.reply = AsyncMock()
+        ctx.send = AsyncMock()
+
+        orig_upload = tts.upload
+        tts.upload = AsyncMock()
+        try:
+            # Reply to foreign message with bare ?translate -> English!
+            await cog._run_translate(ctx, "", use_super=False)
+        finally:
+            tts.upload = orig_upload
+
+        ask.request.assert_awaited_once()
+        ctx.reply.assert_awaited()
+        worker.synthesize_tts_ogg.assert_awaited_once()
+        self.assertEqual(worker.synthesize_tts_ogg.await_args.args[0], "throat lozenge")
+
     async def test_connect_channel_cleans_up_stale_disconnected_vc(self) -> None:
         worker = MagicMock()
         worker.start = AsyncMock()

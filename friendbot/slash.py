@@ -67,13 +67,15 @@ VOICE_PRESET_CHOICES: list[app_commands.Choice[str]] = [
 ]
 
 POPULAR_LANGUAGES: tuple[str, ...] = (
+    "English",
+    "Cantonese",
+    "Chinese",
     "Japanese",
+    "Korean",
     "Spanish",
     "French",
-    "Korean",
-    "Chinese",
-    "Italian",
     "German",
+    "Italian",
     "Portuguese",
     "Russian",
     "Arabic",
@@ -81,9 +83,9 @@ POPULAR_LANGUAGES: tuple[str, ...] = (
     "Thai",
     "Vietnamese",
     "Indonesian",
+    "Malay",
     "Dutch",
     "Swedish",
-    "English",
 )
 
 WORDLE_PRESET_CHOICES: list[app_commands.Choice[str]] = [
@@ -370,21 +372,26 @@ class Slash(commands.Cog):
 
     @app_commands.command(
         name="translate",
-        description="Translate text and speak it aloud in VC or as a voice message.",
+        description="All-way translate any language to any language (text + voice).",
     )
     @app_commands.describe(
-        language="Target language (e.g. Japanese, Spanish, French)",
-        text="Text to translate and speak",
+        text="Text to translate (in any language)",
+        language="Target language (default: English)",
+        from_language="Optional source language (auto-detected if omitted)",
         voice_filter="Optional audio filter",
         output="Where to send the audio",
     )
-    @app_commands.autocomplete(language=language_autocomplete)
+    @app_commands.autocomplete(
+        language=language_autocomplete,
+        from_language=language_autocomplete,
+    )
     @app_commands.choices(voice_filter=FILTER_CHOICES, output=OUTPUT_CHOICES)
     async def slash_translate(
         self,
         interaction: discord.Interaction,
-        language: str,
         text: str,
+        language: str = "English",
+        from_language: str = "",
         voice_filter: app_commands.Choice[str] | None = None,
         output: app_commands.Choice[str] | None = None,
     ) -> None:
@@ -392,11 +399,16 @@ class Slash(commands.Cog):
             voice_filter.value if voice_filter else None,
             output.value if output else None,
         )
-        raw = f"{prefix} {language} {text}".strip()
+        lang_spec = (
+            f"{from_language.strip()}->{language.strip()}"
+            if from_language.strip()
+            else language.strip()
+        )
+        raw = f"{prefix} {lang_spec} {text}".strip()
         await self._run(
             interaction,
             lambda ctx: self.tts._run_translate(ctx, raw, use_super=False),
-            ack=f"🌐 Translated to {language}: {text[:100]}",
+            ack=f"🌐 Translating to {language}: {text[:100]}",
         )
 
     @app_commands.command(
