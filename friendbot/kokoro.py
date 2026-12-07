@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from friendbot import autotune, kokoro_audio, voice_filters
+from friendbot import autotune, conlangs, kokoro_audio, voice_filters
 from friendbot.autotune import SingStyle
 from friendbot.kokoro_audio import pitch_filters, pitch_options
 from friendbot.personas import Voice
@@ -80,6 +80,7 @@ LANGUAGE_TO_KOKORO_VOICE: dict[str, tuple[str, str]] = {
     "yue": ("zf_xiaobei", "yue"),
     "korean": ("af_heart", "ko"),
     "ko": ("af_heart", "ko"),
+    **conlangs.conlang_voice_map(),
 }
 
 _CANTONESE_CHARS: frozenset[str] = frozenset(
@@ -157,6 +158,8 @@ def resolve_voice_and_lang(
     text: str, voice: Voice, explicit_lang: str | None = None
 ) -> tuple[Voice, str]:
     """Select native CJK Kokoro voice and language code when text contains CJK."""
+    if explicit_lang and explicit_lang.casefold().startswith("x-"):
+        return voice, explicit_lang.casefold()
     base_lang = explicit_lang or lang_for_voice(voice.name)
     detected = detect_cjk_language(text)
     if detected is None:
@@ -183,13 +186,33 @@ def lang_for_voice(voice_name: str) -> str:
     return "en-us"
 
 
+def _language_lookup_key(language: str) -> str:
+    cleaned = language.strip().casefold().replace("\u2019", "'").replace("_", "-")
+    return "-".join(cleaned.split())
+
+
+def lang_for_language(language: str) -> str | None:
+    """Return Kokoro language code (including x-* conlang tags) for a language name."""
+    key = _language_lookup_key(language)
+    found = LANGUAGE_TO_KOKORO_VOICE.get(key) or LANGUAGE_TO_KOKORO_VOICE.get(
+        key.replace("'", "")
+    )
+    return found[1] if found is not None else None
+
+
 def voice_for_language(language: str, fallback: Voice) -> Voice:
     """Select a native Kokoro voice matching target language when available."""
-    key = language.strip().casefold().replace("_", "-")
-    found = LANGUAGE_TO_KOKORO_VOICE.get(key)
+    key = _language_lookup_key(language)
+    found = LANGUAGE_TO_KOKORO_VOICE.get(key) or LANGUAGE_TO_KOKORO_VOICE.get(
+        key.replace("'", "")
+    )
     if found is None:
         return fallback
-    voice_name, _ = found
+    voice_name, lang_code = found
+    if lang_code.startswith("x-"):
+        if fallback.name == voice_name:
+            return fallback
+        return Voice(voice_name, 0, fallback.speed)
     # Keep user's voice if it already matches the target language family
     if lang_for_voice(fallback.name) == lang_for_voice(voice_name):
         return fallback
@@ -445,10 +468,15 @@ class Kokoro:
         return out
 
     async def synthesize_tts_ogg(
-        self, text: str, voice: Voice, *, filter_name: str = ""
+        self,
+        text: str,
+        voice: Voice,
+        *,
+        filter_name: str = "",
+        lang: str | None = None,
     ) -> Clip:
         await self.start()
-        resolved_voice, resolved_lang = resolve_voice_and_lang(text, voice)
+        resolved_voice, resolved_lang = resolve_voice_and_lang(text, voice, lang)
         data = await self.request_wav(
             text, resolved_voice.name, resolved_voice.speed, lang=resolved_lang
         )

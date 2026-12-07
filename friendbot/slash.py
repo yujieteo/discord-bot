@@ -86,6 +86,14 @@ POPULAR_LANGUAGES: tuple[str, ...] = (
     "Malay",
     "Dutch",
     "Swedish",
+    "Klingon",
+    "High Valyrian",
+    "Dothraki",
+    "Quenya",
+    "Sindarin",
+    "Na'vi",
+    "Belter Creole",
+    "Lojban",
 )
 
 WORDLE_PRESET_CHOICES: list[app_commands.Choice[str]] = [
@@ -114,7 +122,7 @@ async def language_autocomplete(
     matches = [
         lang for lang in POPULAR_LANGUAGES if not needle or needle in lang.casefold()
     ]
-    return [app_commands.Choice(name=lang, value=lang) for lang in matches[:15]]
+    return [app_commands.Choice(name=lang, value=lang) for lang in matches[:25]]
 
 
 async def call_cmd(

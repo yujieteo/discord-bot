@@ -8,12 +8,12 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, cast, override
+from typing import TYPE_CHECKING, Any, Protocol, cast, override
 
 import discord
 from discord.ext import commands
 
-from friendbot import kokoro, skit, ui, voice_filters
+from friendbot import conlangs, kokoro, skit, ui, voice_filters
 from friendbot.ask_errors import LlmError
 from friendbot.autotune import (
     DEFAULT_STYLE,
@@ -244,6 +244,9 @@ class Utterance:
     choir: bool = False
     filter_name: str = ""
     author_id: int = 0
+    lang: str | None = None
+    pronunciation_ipa: str = ""
+    pronunciation_lang: str = ""
 
 
 class GuildQueue:
@@ -535,42 +538,67 @@ TRANSLATE_LANGUAGES: dict[str, str] = {
     "esperanto": "Esperanto",
     "pirate": "Pirate",
     "shakespeare": "Shakespearean English",
+    **conlangs.conlang_aliases_map(),
 }
+_MULTIWORD_LANGS = "|".join(re.escape(n) for n in conlangs.multiword_conlang_names())
+_LANG_ATOM = (
+    rf"(?:{_MULTIWORD_LANGS}|x-[A-Za-z]{{2,10}}|[A-Za-z]{{2,20}}(?:[-'][A-Za-z]{{1,12}})?)"
+    if _MULTIWORD_LANGS
+    else r"(?:x-[A-Za-z]{2,10}|[A-Za-z]{2,20}(?:[-'][A-Za-z]{1,12})?)"
+)
 _LANG_PAIR_PATTERN = re.compile(
-    r"^([A-Za-z]{2,20}(?:-[A-Za-z]{2,8})?)\s*(?:->|=>|>|:)\s*"
-    r"([A-Za-z]{2,20}(?:-[A-Za-z]{2,8})?)(?:\s+(.*))?$",
-    re.DOTALL,
+    rf"^({_LANG_ATOM})\s*(?:->|=>|>|:)\s*({_LANG_ATOM})(?:\s+(.*))?$",
+    re.IGNORECASE | re.DOTALL,
 )
 _FROM_TO_PATTERN = re.compile(
-    r"^(?:from\s+)?([A-Za-z]{2,20}(?:-[A-Za-z]{2,8})?)\s+to\s+"
-    r"([A-Za-z]{2,20}(?:-[A-Za-z]{2,8})?)(?:\s+(.*))?$",
+    rf"^(?:from\s+)?({_LANG_ATOM})\s+to\s+({_LANG_ATOM})(?:\s+(.*))?$",
     re.IGNORECASE | re.DOTALL,
 )
 _TO_LANG_PATTERN = re.compile(
-    r"^to\s+([A-Za-z]{2,24}(?:-[A-Za-z]{2,8})?)(?:\s+(.*))?$",
+    rf"^to\s+({_LANG_ATOM})(?:\s+(.*))?$",
     re.IGNORECASE | re.DOTALL,
+)
+_LEADING_MULTIWORD_PATTERN = (
+    re.compile(rf"^({_MULTIWORD_LANGS})(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
+    if _MULTIWORD_LANGS
+    else None
 )
 
 
+def _norm_lang_token(token: str) -> str:
+    cleaned = token.strip().casefold().replace("\u2019", "'").replace("_", "-")
+    return " ".join(cleaned.split())
+
+
 def is_known_language(token: str) -> bool:
-    return token.strip().casefold().replace("_", "-") in TRANSLATE_LANGUAGES
+    norm = _norm_lang_token(token)
+    return (
+        norm in TRANSLATE_LANGUAGES
+        or norm.replace(" ", "-") in TRANSLATE_LANGUAGES
+        or norm.replace("'", "") in TRANSLATE_LANGUAGES
+    )
 
 
 def canonical_language_name(raw: str) -> str:
-    key = raw.strip().casefold().replace("_", "-")
-    return TRANSLATE_LANGUAGES.get(key, raw.strip())
+    norm = _norm_lang_token(raw)
+    return (
+        TRANSLATE_LANGUAGES.get(norm)
+        or TRANSLATE_LANGUAGES.get(norm.replace(" ", "-"))
+        or TRANSLATE_LANGUAGES.get(norm.replace("'", ""))
+        or raw.strip()
+    )
 
 
 def parse_translate_spec(raw: str) -> tuple[str, str, str]:
     """Parse all-way translate input into ``(source_lang, target_lang, body)``.
 
     Supports:
-    - ``zh->en 喉糖`` / ``ja->fr こんにちは`` (explicit source -> target)
+    - ``zh->en 喉糖`` / ``high valyrian->klingon Valar morghulis``
     - ``chinese to japanese 你好`` / ``from cantonese to english 喉糖``
-    - ``to japanese hello``
-    - ``japanese hello`` / ``english 喉糖`` (known target language + text)
-    - ``spanish`` (known target language only — pairs with message reply)
-    - ``喉糖`` / ``bonjour tout le monde`` (auto-detect source -> English!)
+    - ``to japanese hello`` / ``to high valyrian hello``
+    - ``japanese hello`` / ``high valyrian all men must die`` / ``klingon today``
+    - ``spanish`` / ``klingon`` (known target language only — pairs with message reply)
+    - ``喉糖`` / ``nuqneH`` / ``Valar morghulis`` (auto-detect source -> English!)
     """
     stripped = raw.strip()
     if not stripped:
@@ -588,12 +616,16 @@ def parse_translate_spec(raw: str) -> tuple[str, str, str]:
     to_match = _TO_LANG_PATTERN.match(stripped)
     if to_match is not None:
         return "", to_match.group(1), (to_match.group(2) or "").strip()
+    if _LEADING_MULTIWORD_PATTERN is not None:
+        mw = _LEADING_MULTIWORD_PATTERN.match(stripped)
+        if mw is not None:
+            return "", mw.group(1), (mw.group(2) or "").strip()
     parts = stripped.split(None, 1)
     first = parts[0]
     if is_known_language(first):
         rest = parts[1].strip() if len(parts) > 1 else ""
         return "", first, rest
-    # Unrecognized first token (e.g. `?translate 喉糖` or `?translate bonjour ...`):
+    # Unrecognized first token (e.g. `?translate 喉糖`, `?translate nuqneH`):
     # auto-detect source language and translate into English.
     return "", "english", stripped
 
@@ -719,13 +751,18 @@ def choir_help_card(*, ready: bool) -> ui.Card:
 def translate_help_card(*, use_super: bool = False) -> ui.Card:
     prefix = "super ?translate" if use_super else "translate"
     body = (
-        "🌐 **All-Way Voice & Text Translator**\n"
+        "🌐 **All-Way Voice & Text Translator (Natural + Fictional Languages)**\n"
         "Translate **any language to any language**:\n"
-        "- `?translate 喉糖` — auto-detects language -> **English**\n"
+        "- `?translate 喉糖` or `?translate nuqneH` — auto-detects -> **English**\n"
         "- `?translate japanese hello everyone!` — any language -> **Japanese**\n"
-        "- `?translate yue->ja 喉糖` or `?translate chinese to french 你好` — "
+        "- `?translate klingon today is a good day to die` — "
+        "canonical lexicon + IPA + gloss\n"
+        "- `?translate high valyrian -> klingon Valar morghulis` — "
         "explicit source -> target\n"
         "- Reply to any message with `?translate` (or `?translate <language>`)!\n"
+        "Fictional languages (native phonology + gloss): **Klingon**, "
+        "**High Valyrian**, **Dothraki**, **Quenya**, **Sindarin**, "
+        "**Na'vi**, **Belter Creole**, **Lojban**.\n"
         "Plays in VC if you're in one, or posts a `.ogg` voice note in text chat."
     )
     actions = (
@@ -741,19 +778,19 @@ def translate_help_card(*, use_super: bool = False) -> ui.Card:
             (ui.Field("Text to translate", "hello everyone!", long=True),),
         ),
         ui.Action(
-            "🇭🇰 Cantonese",
-            f"{prefix} cantonese",
-            (ui.Field("Text to translate", "good evening friends!", long=True),),
+            "🖖 Klingon",
+            f"{prefix} klingon",
+            (ui.Field("Text to translate", "Today is a good day to die.", long=True),),
         ),
         ui.Action(
-            "🇨🇳 Chinese",
-            f"{prefix} chinese",
-            (ui.Field("Text to translate", "nice to meet you!", long=True),),
+            "🐉 High Valyrian",
+            f"{prefix} high valyrian",
+            (ui.Field("Text to translate", "All men must die.", long=True),),
         ),
         ui.Action(
-            "🇪🇸 Spanish",
-            f"{prefix} spanish",
-            (ui.Field("Text to translate", "good morning friends!", long=True),),
+            "🌿 Na'vi",
+            f"{prefix} navi",
+            (ui.Field("Text to translate", "I see you, my friend.", long=True),),
         ),
     )
     return ui.Card([body], ui.CAPY, actions=actions)
@@ -1309,18 +1346,37 @@ class TTS(commands.Cog):
         await self._speak_utterance(guild, isolated, item)
 
     async def _synth_pcm_with_filter(
-        self, text: str, voice: Voice, filter_name: str
+        self,
+        text: str,
+        voice: Voice,
+        filter_name: str,
+        *,
+        lang: str | None = None,
     ) -> bytes:
+        kwargs: dict[str, Any] = {}
         if filter_name:
+            kwargs["filter_name"] = filter_name
+        if lang:
+            kwargs["lang"] = lang
+        if kwargs:
             try:
-                return await self.worker.synthesize_pcm(
-                    text,
-                    voice,
-                    filter_name=filter_name,  # type: ignore[call-arg]
-                )
+                return await self.worker.synthesize_pcm(text, voice, **kwargs)  # type: ignore[call-arg]
             except TypeError:
+                if filter_name and lang:
+                    try:
+                        return await self.worker.synthesize_pcm(
+                            text,
+                            voice,
+                            filter_name=filter_name,  # type: ignore[call-arg]
+                        )
+                    except TypeError:
+                        pass
                 pcm = await self.worker.synthesize_pcm(text, voice)
-                return await voice_filters.apply_filter_pcm48_stereo(pcm, filter_name)
+                if filter_name:
+                    return await voice_filters.apply_filter_pcm48_stereo(
+                        pcm, filter_name
+                    )
+                return pcm
         return await self.worker.synthesize_pcm(text, voice)
 
     async def _synth_sing_pcm_with_filter(
@@ -1389,6 +1445,121 @@ class TTS(commands.Cog):
         except LlmError:
             log.warning("Local translation failed; speaking original text")
             return text
+
+    async def _llm_conlang_call(
+        self, chat: list[dict[str, str]], *, use_super: bool, max_tokens: int = 320
+    ) -> str | None:
+        if self.ask is None:
+            return None
+        if use_super:
+            reply = await self.ask.request_gemini(chat, max_tokens=max_tokens)
+            if reply:
+                return reply
+        try:
+            async with self.ask.lock:
+                return await self.ask.request(chat, max_tokens=max_tokens)
+        except LlmError:
+            log.warning("Conlang translation LLM request failed")
+            return None
+
+    async def _translate_conlang(
+        self,
+        lang: str,
+        text: str,
+        *,
+        source_lang: str = "",
+        target_spec: conlangs.ConlangSpec | None = None,
+        source_spec: conlangs.ConlangSpec | None = None,
+        use_super: bool = False,
+    ) -> conlangs.ConlangTranslation:
+        if self.ask is None:
+            ipa = (
+                conlangs.phonemic_ipa(text, target_spec.lang_code)
+                if target_spec is not None
+                else ""
+            )
+            return conlangs.ConlangTranslation(text=text, ipa=ipa)
+        target_name = (
+            target_spec.name
+            if target_spec is not None
+            else (canonical_language_name(lang) or "English")
+        )
+        source_name = (
+            source_spec.name
+            if source_spec is not None
+            else (canonical_language_name(source_lang) if source_lang else "")
+        )
+        chat = conlangs.build_conlang_translation_chat(
+            text,
+            target_lang=target_name,
+            source_lang=source_name,
+            target_spec=target_spec,
+            source_spec=source_spec,
+        )
+        raw = await self._llm_conlang_call(chat, use_super=use_super, max_tokens=320)
+        parsed = (
+            conlangs.parse_conlang_reply(raw, fallback_text=text)
+            if raw
+            else conlangs.ConlangTranslation(text=text)
+        )
+        warnings: tuple[str, ...] = ()
+        if target_spec is not None and target_spec.key == "klingon":
+            check = conlangs.validate_klingon(parsed.text)
+            if not check.valid:
+                norm_check = conlangs.validate_klingon(check.normalized)
+                if norm_check.valid:
+                    parsed = conlangs.ConlangTranslation(
+                        text=check.normalized,
+                        gloss=parsed.gloss,
+                        notes=parsed.notes,
+                    )
+                else:
+                    repair_chat = conlangs.build_klingon_repair_chat(
+                        text, parsed, check.errors, target_spec
+                    )
+                    repaired_raw = await self._llm_conlang_call(
+                        repair_chat, use_super=use_super, max_tokens=280
+                    )
+                    if repaired_raw:
+                        repaired = conlangs.parse_conlang_reply(
+                            repaired_raw, fallback_text=check.normalized
+                        )
+                        rep_check = conlangs.validate_klingon(repaired.text)
+                        if rep_check.valid:
+                            parsed = repaired
+                        elif conlangs.validate_klingon(rep_check.normalized).valid:
+                            parsed = conlangs.ConlangTranslation(
+                                text=rep_check.normalized,
+                                gloss=repaired.gloss or parsed.gloss,
+                                notes=repaired.notes or parsed.notes,
+                            )
+                        else:
+                            parsed = conlangs.ConlangTranslation(
+                                text=rep_check.normalized,
+                                gloss=repaired.gloss or parsed.gloss,
+                                notes=repaired.notes or parsed.notes,
+                            )
+                            warnings = rep_check.errors[:2]
+                    else:
+                        parsed = conlangs.ConlangTranslation(
+                            text=check.normalized,
+                            gloss=parsed.gloss,
+                            notes=parsed.notes,
+                        )
+                        warnings = norm_check.errors[:2]
+        final_text = parsed.text[:MAX_TTS_CHARS] or text
+        ipa = (
+            conlangs.phonemic_ipa(final_text, target_spec.lang_code)
+            if target_spec is not None
+            else ""
+        )
+        return conlangs.ConlangTranslation(
+            text=final_text,
+            gloss=parsed.gloss[:240],
+            notes=parsed.notes[:240],
+            ipa=ipa[:240],
+            validation_warnings=warnings,
+        )
 
     async def _replied_message_text(self, ctx: commands.Context[commands.Bot]) -> str:
         ref = getattr(ctx.message, "reference", None)
@@ -1497,6 +1668,10 @@ class TTS(commands.Cog):
             kwargs["choir"] = True
         if item.filter_name:
             kwargs["filter_name"] = item.filter_name
+        if item.pronunciation_ipa:
+            kwargs["pronunciation_ipa"] = item.pronunciation_ipa
+            if item.pronunciation_lang:
+                kwargs["pronunciation_lang"] = item.pronunciation_lang
         producer = asyncio.create_task(
             self.gemini.stream_into(source, item.text, item.voice, **kwargs)  # type: ignore[arg-type]
         )
@@ -1562,9 +1737,13 @@ class TTS(commands.Cog):
             state.active_stream = None
             fb_text = item.text
             fb_voice = item.voice
+            fb_lang = item.lang
             if item.translate_to:
                 fb_text = await self._translate_local(item.translate_to, item.text)
                 fb_voice = kokoro.voice_for_language(item.translate_to, item.voice)
+                fb_lang = fb_lang or kokoro.lang_for_language(item.translate_to)
+            elif fb_lang and fb_lang.startswith("x-"):
+                fb_voice = kokoro.voice_for_language(fb_lang, item.voice)
             sing_style = (
                 STYLES_BY_KEY["opera"]
                 if item.choir
@@ -1577,6 +1756,7 @@ class TTS(commands.Cog):
                 item.enqueued_at,
                 sing_style=sing_style,
                 filter_name=item.filter_name or ("choir" if item.choir else ""),
+                lang=fb_lang,
             )
             await self._speak_utterance(guild, state, fallback)
         finally:
@@ -1636,7 +1816,9 @@ class TTS(commands.Cog):
             return
         state.skip_requested = False
         next_task: asyncio.Task[bytes] | None = asyncio.create_task(
-            self._synth_pcm_with_filter(clauses[0], item.voice, item.filter_name)
+            self._synth_pcm_with_filter(
+                clauses[0], item.voice, item.filter_name, lang=item.lang
+            )
         )
         total_bytes = 0
         ttfa_ms: float | None = None
@@ -1655,7 +1837,10 @@ class TTS(commands.Cog):
                 if index + 1 < len(clauses):
                     next_task = asyncio.create_task(
                         self._synth_pcm_with_filter(
-                            clauses[index + 1], item.voice, item.filter_name
+                            clauses[index + 1],
+                            item.voice,
+                            item.filter_name,
+                            lang=item.lang,
                         )
                     )
                 if ttfa_ms is None:
@@ -2115,48 +2300,131 @@ class TTS(commands.Cog):
                 ),
             )
             return
-        target_label = canonical_language_name(lang) or lang
-        gemini_target = (
-            f"{target_label} (from {canonical_language_name(source_lang)})"
+        target_spec = conlangs.get_conlang(lang)
+        source_spec = (
+            conlangs.get_conlang(source_lang)
             if source_lang
-            else lang
+            else conlangs.detect_conlang(spoken)
         )
+        if source_spec is not None and not source_lang:
+            source_lang = source_spec.name
+        is_conlang_flow = target_spec is not None or source_spec is not None
+        target_label = (
+            f"{target_spec.name} ({target_spec.autonym})"
+            if target_spec is not None and target_spec.autonym != target_spec.name
+            else (
+                target_spec.name
+                if target_spec is not None
+                else (canonical_language_name(lang) or lang)
+            )
+        )
+        src_label = (
+            source_spec.name
+            if source_spec is not None
+            else (canonical_language_name(source_lang) if source_lang else "")
+        )
+        gemini_target = f"{target_label} (from {src_label})" if src_label else lang
         translated_text: str | None = None
+        conlang_result: conlangs.ConlangTranslation | None = None
         local_voice = kokoro.voice_for_language(lang, voice)
+        target_lang_code = (
+            target_spec.lang_code
+            if target_spec is not None
+            else kokoro.lang_for_language(lang)
+        )
         if self.ask is not None:
             async with ctx.typing():
-                translated_text = await self._translate_local(
-                    lang, spoken, source_lang=source_lang, use_super=use_super
-                )
+                if is_conlang_flow:
+                    conlang_result = await self._translate_conlang(
+                        lang,
+                        spoken,
+                        source_lang=source_lang,
+                        target_spec=target_spec,
+                        source_spec=source_spec,
+                        use_super=use_super,
+                    )
+                    translated_text = conlang_result.text
+                else:
+                    translated_text = await self._translate_local(
+                        lang, spoken, source_lang=source_lang, use_super=use_super
+                    )
             if translated_text:
-                src_badge = (
-                    f" *(from {canonical_language_name(source_lang)})*"
-                    if source_lang
-                    else ""
-                )
+                src_badge = f" *(from {src_label})*" if src_label else ""
+                card_lines = [f"🌐 **{target_label}**{src_badge}:", translated_text]
+                if conlang_result is not None:
+                    if conlang_result.ipa:
+                        card_lines.append(f"-# 🔊 IPA: `/{conlang_result.ipa}/`")
+                    if conlang_result.gloss:
+                        card_lines.append(f"-# 📖 Gloss: {conlang_result.gloss}")
+                    note_parts = [
+                        p
+                        for p in (
+                            conlang_result.notes,
+                            "; ".join(conlang_result.validation_warnings),
+                        )
+                        if p
+                    ]
+                    if note_parts:
+                        card_lines.append(f"-# ⚠️ Note: {' · '.join(note_parts)}")
                 with contextlib.suppress(discord.HTTPException):
                     await ui.show(
                         ctx,
-                        ui.card(
-                            f"🌐 **{target_label}**{src_badge}:\n{translated_text}",
-                            ui.CAPY,
-                        ),
+                        ui.card("\n".join(card_lines), ui.CAPY),
                     )
+        # For conlangs in ?super mode when we have a lexicon-grounded translation,
+        # have Gemini Live perform the exact validated text guided by deterministic IPA
+        # (rather than ad-libbing a different ungrounded translation).
+        use_conlang_ipa_super = (
+            use_super
+            and target_spec is not None
+            and bool(translated_text)
+            and conlang_result is not None
+            and bool(conlang_result.ipa)
+        )
+        use_pretranslated_super = (
+            use_super
+            and source_spec is not None
+            and target_spec is None
+            and bool(translated_text)
+        )
         if want_vc and channel is not None:
+            if use_conlang_ipa_super and conlang_result is not None:
+                vc_utterance = Utterance(
+                    conlang_result.text,
+                    local_voice,
+                    ctx,
+                    time.perf_counter(),
+                    use_super=True,
+                    filter_name=active_filter,
+                    lang=target_lang_code,
+                    pronunciation_ipa=conlang_result.ipa,
+                    pronunciation_lang=target_spec.name if target_spec else "",
+                )
+            elif use_pretranslated_super and translated_text is not None:
+                vc_utterance = Utterance(
+                    translated_text,
+                    local_voice,
+                    ctx,
+                    time.perf_counter(),
+                    use_super=True,
+                    filter_name=active_filter,
+                    lang=target_lang_code,
+                )
+            else:
+                vc_utterance = Utterance(
+                    spoken if use_super else (translated_text or spoken),
+                    voice if use_super else local_voice,
+                    ctx,
+                    time.perf_counter(),
+                    use_super=use_super,
+                    translate_to=gemini_target if use_super else "",
+                    filter_name=active_filter,
+                    lang=target_lang_code,
+                )
             await self._enqueue_vc(
                 ctx,
                 channel,
-                [
-                    Utterance(
-                        spoken if use_super else (translated_text or spoken),
-                        voice if use_super else local_voice,
-                        ctx,
-                        time.perf_counter(),
-                        use_super=use_super,
-                        translate_to=gemini_target if use_super else "",
-                        filter_name=active_filter,
-                    )
-                ],
+                [vc_utterance],
                 SUPER_EMOJI if use_super else SPEAK_EMOJI,
             )
         if want_note:
@@ -2166,10 +2434,33 @@ class TTS(commands.Cog):
             )
 
             async def local_note() -> Clip:
-                text_out = translated_text or await self._translate_local(
-                    lang, spoken, source_lang=source_lang, use_super=False
-                )
+                if translated_text:
+                    text_out = translated_text
+                elif is_conlang_flow:
+                    res = await self._translate_conlang(
+                        lang,
+                        spoken,
+                        source_lang=source_lang,
+                        target_spec=target_spec,
+                        source_spec=source_spec,
+                        use_super=False,
+                    )
+                    text_out = res.text
+                else:
+                    text_out = await self._translate_local(
+                        lang, spoken, source_lang=source_lang, use_super=False
+                    )
                 if kokoro_ogg is not None:
+                    if target_lang_code:
+                        try:
+                            return await kokoro_ogg(
+                                text_out,
+                                local_voice,
+                                filter_name=active_filter,
+                                lang=target_lang_code,
+                            )
+                        except TypeError:
+                            pass
                     return await kokoro_ogg(
                         text_out, local_voice, filter_name=active_filter
                     )
@@ -2184,6 +2475,22 @@ class TTS(commands.Cog):
                 if gem_ogg is not None:
 
                     async def super_note() -> Clip:
+                        if use_conlang_ipa_super and conlang_result is not None:
+                            return await gem_ogg(
+                                conlang_result.text,
+                                voice=local_voice,
+                                filter_name=active_filter,
+                                pronunciation_ipa=conlang_result.ipa,
+                                pronunciation_lang=(
+                                    target_spec.name if target_spec else ""
+                                ),
+                            )
+                        if use_pretranslated_super and translated_text is not None:
+                            return await gem_ogg(
+                                translated_text,
+                                voice=local_voice,
+                                filter_name=active_filter,
+                            )
                         return await gem_ogg(
                             spoken,
                             voice=voice,
@@ -2624,9 +2931,12 @@ class TTS(commands.Cog):
     @commands.command(
         aliases=("tr", "trans"),
         help=(
-            "All-way translate any language to any language (text + voice): "
-            "?translate 喉糖 (auto->English), ?translate japanese hello, "
-            "?translate yue->ja 喉糖, or reply to a message with ?translate."
+            "All-way translate natural & fictional languages "
+            "(text + IPA + gloss + voice): "
+            "?translate 喉糖 / ?translate nuqneH (auto->English), "
+            "?translate klingon today is a good day, "
+            "?translate high valyrian -> klingon Valar morghulis, "
+            "or reply to a message with ?translate."
         ),
     )
     @commands.guild_only()

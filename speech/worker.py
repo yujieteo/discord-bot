@@ -16,6 +16,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+try:
+    from speech import conlang_g2p
+except ImportError:  # pragma: no cover - direct execution via `python speech/worker.py`
+    import conlang_g2p  # type: ignore[import-not-found,no-redef]
+
 
 def load_engine(assets: Path, threads: int) -> Any:
     runtime = importlib.import_module("onnxruntime")
@@ -39,7 +44,7 @@ MIN_SPEED = 0.5
 MAX_SPEED = 2
 MAX_PENDING = 4
 REQUEST_ID_PATTERN = re.compile(r'"id"\s*:\s*(?:"([^"\\]*)"|(-?\d+))')
-LANG_PATTERN = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$")
+LANG_PATTERN = re.compile(r"^[a-zA-Z]{1,3}(?:-[a-zA-Z0-9]{2,8})?$")
 ESPEAK_LANG_TAG_PATTERN = re.compile(r"\([a-z]{2,3}(?:-[a-z0-9]{2,8})?\)")
 VOICE_LANG_BY_PREFIX: dict[str, str] = {
     "a": "en-us",
@@ -510,10 +515,23 @@ class Worker:
             raise RuntimeError(msg)
         resolved_lang = lang_for_voice(voice, lang)
         started = time.perf_counter()
-        use_multilingual = (
-            has_cjk(text) or resolved_lang in {"cmn", "yue", "ja", "ko"}
-        ) and hasattr(self._engine, "tokenizer")
-        if use_multilingual:
+        if conlang_g2p.is_conlang_code(resolved_lang):
+            phonemes = conlang_g2p.text_to_kokoro_ipa(text, resolved_lang)
+            if phonemes:
+                samples, rate = self._engine.create(
+                    phonemes,
+                    voice=voice,
+                    speed=speed,
+                    lang="en-us",
+                    is_phonemes=True,
+                )
+            else:
+                samples, rate = self._engine.create(
+                    text, voice=voice, speed=speed, lang="en-us"
+                )
+        elif (has_cjk(text) or resolved_lang in {"cmn", "yue", "ja", "ko"}) and hasattr(
+            self._engine, "tokenizer"
+        ):
             phonemes = phonemize_multilingual(self._engine, text, resolved_lang)
             if phonemes:
                 samples, rate = self._engine.create(
