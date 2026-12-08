@@ -122,7 +122,6 @@ class KaraokeTrackAnalysis:
     alignment_offset_sec: float
     alignment_stretch: float
     backend: str = "dsp"
-    rosvot_notes: tuple[tuple[float, float, int], ...] = ()
 
 
 def _parse_ts(mins_s: str, secs_s: str, frac_s: str | None) -> float:
@@ -348,6 +347,176 @@ def _measure_lufs_and_peak(
     lufs = float(lufs_hits[-1]) if lufs_hits else -14.0
     peak = float(peak_hits[-1]) if peak_hits else -1.0
     return lufs, peak
+
+
+_NOTE_NAMES = ("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
+_PITCH_BARS = "▁▂▃▄▅▆▇█"
+
+
+def midi_to_note_name(midi: int) -> str:
+    """Format an integer MIDI pitch (e.g. 60 -> 'C4', 58 -> 'Bb3')."""
+    clamped = max(12, min(108, int(midi)))
+    octave = (clamped // 12) - 1
+    return f"{_NOTE_NAMES[clamped % 12]}{octave}"
+
+
+def format_pitch_shift(semitones: int) -> str:
+    if semitones == 0:
+        return "Original key (0 st)"
+    return f"{semitones:+d} st"
+
+
+def line_pitch_guide(
+    f0: F0Contour,
+    start_sec: float,
+    end_sec: float,
+    *,
+    pitch_shift: int = 0,
+    slots: int = 8,
+) -> str:
+    """Build a transposed melody pitch guide (notes + contour bar) for a lyric line."""
+    if not f0.hz or f0.hop_sec <= 0.0 or end_sec <= start_sec:
+        return ""
+    i0 = max(0, math.floor(start_sec / f0.hop_sec))
+    i1 = min(len(f0.hz), math.ceil(end_sec / f0.hop_sec))
+    if i1 <= i0:
+        return ""
+    midis = [
+        69.0 + 12.0 * math.log2(hz / 440.0) + pitch_shift
+        for hz in f0.hz[i0:i1]
+        if hz >= 70.0
+    ]
+    if len(midis) < 2:
+        return ""
+    sorted_m = sorted(midis)
+    lo_m = sorted_m[max(0, int(0.10 * (len(sorted_m) - 1)))]
+    hi_m = sorted_m[min(len(sorted_m) - 1, int(0.90 * (len(sorted_m) - 1)))]
+    med_m = sorted_m[len(sorted_m) // 2]
+    lo_name = midi_to_note_name(round(lo_m))
+    hi_name = midi_to_note_name(round(hi_m))
+    note_label = (
+        f"♪ {midi_to_note_name(round(med_m))}"
+        if round(hi_m) - round(lo_m) <= 1
+        else f"♪ {lo_name}-{hi_name}"
+    )
+
+    # Sample compact contour bar across the line's span
+    span_len = max(1, i1 - i0)
+    bar_chars: list[str] = []
+    span_range = max(4.0, hi_m - lo_m)
+    for s in range(max(4, slots)):
+        b0 = i0 + (s * span_len) // slots
+        b1 = max(b0 + 1, i0 + ((s + 1) * span_len) // slots)
+        bucket = [
+            69.0 + 12.0 * math.log2(hz / 440.0) + pitch_shift
+            for hz in f0.hz[b0:b1]
+            if hz >= 70.0
+        ]
+        if not bucket:
+            bar_chars.append("·")
+        else:
+            val = sorted(bucket)[len(bucket) // 2]
+            frac = max(0.0, min(1.0, (val - lo_m) / span_range))
+            bar_chars.append(_PITCH_BARS[round(frac * (len(_PITCH_BARS) - 1))])
+    return f"{note_label}  {''.join(bar_chars)}"
+
+
+def shift_lyric_lines(
+    lines: Sequence[LyricLine],
+    offset_sec: float,
+    *,
+    duration_sec: float = 0.0,
+) -> tuple[LyricLine, ...]:
+    """Shift every lyric line and word by ``offset_sec`` without dropping lines."""
+    if not lines or abs(offset_sec) < 1e-6:
+        return tuple(lines)
+    hi_cap = duration_sec if duration_sec > 0.0 else float("inf")
+    shifted: list[LyricLine] = []
+    for ln in lines:
+        ns = max(0.0, min(hi_cap, ln.start_sec + offset_sec))
+        ne = max(ns + 0.08, min(hi_cap, ln.end_sec + offset_sec))
+        words_out = tuple(
+            WordTiming(
+                text=w.text,
+                start_sec=max(0.0, min(hi_cap, w.start_sec + offset_sec)),
+                end_sec=max(
+                    max(0.0, min(hi_cap, w.start_sec + offset_sec)) + 0.03,
+                    min(hi_cap, w.end_sec + offset_sec),
+                ),
+                confidence=w.confidence,
+            )
+            for w in ln.words
+        )
+        shifted.append(
+            LyricLine(text=ln.text, start_sec=ns, end_sec=ne, words=words_out)
+        )
+    return tuple(shifted)
+
+
+def pitch_shift_wav_ffmpeg(
+    wav_bytes: bytes,
+    semitones: int,
+    *,
+    ffmpeg: str | None = None,
+) -> bytes:
+    """Tempo-preserving key/pitch shift (-12..+12 semitones) with exact 0 ms drift."""
+    semi = max(-12, min(12, int(semitones)))
+    if semi == 0 or not wav_bytes:
+        return wav_bytes
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        rate = wf.getframerate()
+        channels = wf.getnchannels()
+        width = wf.getsampwidth()
+        n_frames = wf.getnframes()
+    if rate <= 0 or n_frames == 0:
+        return wav_bytes
+    expected_bytes = n_frames * channels * width
+    ratio = 2.0 ** (semi / 12.0)
+    tempo = 1.0 / ratio
+    # Cascade atempo filters if ever outside [0.5, 2.0]
+    atempo_parts: list[str] = []
+    rem = tempo
+    while rem < 0.5:
+        atempo_parts.append("atempo=0.5")
+        rem /= 0.5
+    while rem > 2.0:
+        atempo_parts.append("atempo=2.0")
+        rem /= 2.0
+    atempo_parts.append(f"atempo={rem:.8f}")
+    af = (
+        f"asetrate={rate * ratio:.6f},"
+        f"aresample={rate},"
+        f"{','.join(atempo_parts)},"
+        "alimiter=limit=0.88:attack=5:release=50:level=false:latency=true"
+    )
+    shifted_pcm = _run_ffmpeg_sync(
+        [
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "wav",
+            "-i",
+            "pipe:0",
+            "-af",
+            af,
+            "-ac",
+            str(channels),
+            "-ar",
+            str(rate),
+            "-f",
+            "s16le",
+            "pipe:1",
+        ],
+        input_bytes=wav_bytes,
+        ffmpeg=ffmpeg,
+    )
+    # Lock exact byte length so lyrics timing has 0.0 ms drift across any key shift
+    if len(shifted_pcm) > expected_bytes:
+        shifted_pcm = shifted_pcm[:expected_bytes]
+    elif len(shifted_pcm) < expected_bytes:
+        shifted_pcm = shifted_pcm + b"\x00" * (expected_bytes - len(shifted_pcm))
+    return _wav_bytes_from_pcm16(shifted_pcm, rate, channels)
 
 
 def separate_stems_ffmpeg(
@@ -957,7 +1126,27 @@ def align_lyrics_to_vocal_stem(
             # On dense mastered tracks without Demucs, keep synced LRC bounds faithful
             rs = max(min_b, rough_s)
             re_ = min(max_b, max(rs + 0.10, rough_e))
-            words_t = _distribute_words_linearly(ln.text, rs, re_, confidence=0.8)
+            has_enhanced_words = bool(ln.words) and all(
+                w.confidence >= 0.80 for w in ln.words
+            )
+            if has_enhanced_words:
+                words_t = tuple(
+                    WordTiming(
+                        text=w.text,
+                        start_sec=max(
+                            rs, min(re_, w.start_sec * best_stretch + best_offset)
+                        ),
+                        end_sec=max(
+                            max(rs, min(re_, w.start_sec * best_stretch + best_offset))
+                            + 0.03,
+                            min(re_, w.end_sec * best_stretch + best_offset),
+                        ),
+                        confidence=w.confidence,
+                    )
+                    for w in ln.words
+                )
+            else:
+                words_t = _distribute_words_linearly(ln.text, rs, re_, confidence=0.8)
         else:
             rs, re_ = _refine_line_bounds(rough_s, rough_e, min_b, max_b, features)
             words_t = _align_words_in_span(ln.text.split(), rs, re_, features)
@@ -966,44 +1155,6 @@ def align_lyrics_to_vocal_stem(
         )
 
     return tuple(aligned), best_offset, best_stretch
-
-
-def build_analysis_from_stems(
-    vocal_wav: bytes,
-    inst_wav: bytes,
-    duration_sec: float,
-    lyrics_raw: str,
-    *,
-    f0: F0Contour | None = None,
-    rosvot_notes: Sequence[tuple[float, float, int]] = (),
-    backend: str = "soulx-roformer+rmvpe",
-) -> KaraokeTrackAnalysis:
-    """Align canonical lyrics onto separated stems (e.g. Mel-Band RoFormer)."""
-    features = extract_vocal_features(vocal_wav)
-    effective_f0 = f0 if (f0 is not None and f0.hz) else features.f0
-    if effective_f0 is not features.f0:
-        features = VocalFeatures(
-            rate=features.rate,
-            duration_sec=features.duration_sec,
-            hop_sec=features.hop_sec,
-            rms=features.rms,
-            onset=features.onset,
-            activity=features.activity,
-            f0=effective_f0,
-        )
-    parsed = parse_lyrics_input(lyrics_raw, default_duration_sec=duration_sec)
-    aligned_lines, offset_sec, stretch = align_lyrics_to_vocal_stem(parsed, features)
-    return KaraokeTrackAnalysis(
-        duration_sec=duration_sec,
-        vocal_stem_wav=vocal_wav,
-        instrumental_wav=inst_wav,
-        lines=aligned_lines,
-        f0=effective_f0,
-        alignment_offset_sec=offset_sec,
-        alignment_stretch=stretch,
-        backend=backend,
-        rosvot_notes=tuple(rosvot_notes),
-    )
 
 
 def analyze_track_dsp(

@@ -34,7 +34,6 @@ from friendbot.party import Party
 from friendbot.profiles import Profiles
 from friendbot.quips import Quips
 from friendbot.review import Review
-from friendbot.singer_worker import SoulXSingerClient
 from friendbot.slash import Slash
 from friendbot.speech import Speech
 from friendbot.storage import Store
@@ -102,7 +101,6 @@ class FriendBot(commands.Bot):
         self._synced_commands = False
         self.vc_stage = VCStageHub()
         self.karaoke: Karaoke | None = None
-        self.singer: SoulXSingerClient | None = None
 
     @override
     async def setup_hook(self) -> None:
@@ -111,13 +109,6 @@ class FriendBot(commands.Bot):
         kokoro = Kokoro()
         gemini_api = GeminiApi()
         gemini_live = GeminiLive()
-        singer = SoulXSingerClient()
-        self.singer = singer
-        log.info(
-            "SoulX-Singer backend: available=%s command=%s",
-            singer.available(),
-            singer.command,
-        )
         hub = GuildAudioHub()
         ask = Ask(
             speech=Speech(kokoro),
@@ -130,7 +121,6 @@ class FriendBot(commands.Bot):
         tts = TTS(
             kokoro,
             gemini=gemini_live,
-            singer=singer,
             store=self.store,
             ask=ask,
             hub=hub,
@@ -139,7 +129,7 @@ class FriendBot(commands.Bot):
         await self.add_cog(tts)
         music = Music(tts, hub, stage=self.vc_stage)
         await self.add_cog(music)
-        karaoke = Karaoke(tts, hub, stage=self.vc_stage, singer=singer)
+        karaoke = Karaoke(tts, hub, stage=self.vc_stage)
         self.karaoke = karaoke
         await self.add_cog(karaoke)
         gameshow = GameShow(tts, ask, rng, stage=self.vc_stage)
@@ -216,8 +206,6 @@ class FriendBot(commands.Bot):
             self.maintenance_loop.cancel()
         if self.karaoke is not None:
             await self.karaoke.shutdown()
-        if self.singer is not None:
-            await self.singer.close()
         self.vc_stage.close()
         try:
             await super().close()

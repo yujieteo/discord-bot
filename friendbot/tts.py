@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast, override
 import discord
 from discord.ext import commands
 
-from friendbot import conlangs, kokoro, midi_score, skit, ui, voice_filters
+from friendbot import conlangs, kokoro, skit, ui, voice_filters
 from friendbot.ask_errors import LlmError
 from friendbot.autotune import (
     DEFAULT_STYLE,
@@ -30,7 +30,6 @@ from friendbot.gemini_live import (
     gemini_voice_for,
 )
 from friendbot.limits import can_post, can_use_super
-from friendbot.midi_score import ScoreSegment
 from friendbot.personas import Voice, persona_of
 from friendbot.speech import (
     Clip,
@@ -231,35 +230,6 @@ class SuperWorker(Protocol):
     async def close(self) -> None: ...
 
 
-class SoulXWorker(Protocol):
-    def available(self) -> bool: ...
-    async def synthesize_score_pcm(
-        self,
-        segments: Sequence[ScoreSegment | dict[str, Any]],
-        *,
-        voice: str = "en",
-        control: str = "score",
-        auto_shift: bool = False,
-        pitch_shift: int = 0,
-        octave_lock: bool = False,
-        filter_name: str = "",
-        n_steps: int | None = None,
-    ) -> bytes: ...
-    async def synthesize_score_ogg(
-        self,
-        segments: Sequence[ScoreSegment | dict[str, Any]],
-        *,
-        voice: str = "en",
-        control: str = "score",
-        auto_shift: bool = False,
-        pitch_shift: int = 0,
-        octave_lock: bool = False,
-        filter_name: str = "",
-        n_steps: int | None = None,
-    ) -> Clip: ...
-    async def close(self) -> None: ...
-
-
 @dataclass(frozen=True)
 class Utterance:
     text: str
@@ -268,8 +238,6 @@ class Utterance:
     enqueued_at: float
     sing_style: SingStyle | None = None
     sing_notes: tuple[int, ...] | None = None
-    score_segments: tuple[ScoreSegment, ...] | None = None
-    score_auto_shift: bool = False
     use_super: bool = False
     super_sing: bool = False
     translate_to: str = ""
@@ -887,12 +855,11 @@ def filter_picker_card(current_filter: str = "") -> ui.Card:
 
 def sing_help_card(current_voice: str) -> ui.Card:
     lines = [
-        "🎵 **Singing mode (SoulX-Singer exact MIDI + DSP fallback)**",
-        "Use `?sing <lyrics>`, `?sing <style> <lyrics>`, attach a `.mid` file, "
-        "or write exact MIDI scores like "
-        "`?sing bpm=120 C4/0.5:hap D4/0.5:py E4-D4/1:birth R/0.5 C4:day`.",
+        "🎵 **Singing mode (DSP pitch-contour autotune)**",
+        "Use `?sing <lyrics>`, `?sing <style> <lyrics>`, or explicit notes "
+        "like `?sing C4:hap D4:py E4:birth C4:day`.",
         "Works in VC and text channels (posts a voice note when not in VC; "
-        "supports `--note`, `--both`, `--local`, and `--filter` flags).",
+        "supports `--note`, `--both`, and `--filter` flags).",
         f"Your current voice: **{current_voice}**.",
         "",
         *(
@@ -965,7 +932,6 @@ class TTS(commands.Cog):
         worker: PcmWorker,
         *,
         gemini: SuperWorker | None = None,
-        singer: SoulXWorker | None = None,
         idle_seconds: float = IDLE_SECONDS,
         store: Store | None = None,
         ask: "Ask | None" = None,
@@ -975,7 +941,6 @@ class TTS(commands.Cog):
         super().__init__()
         self.worker = worker
         self.gemini = gemini
-        self.singer = singer
         self.idle_seconds = idle_seconds
         self.store = store
         self.ask = ask
@@ -1812,46 +1777,6 @@ class TTS(commands.Cog):
         if item.use_super:
             await self._speak_super(guild, state, item)
             return
-        if item.score_segments and self.singer is not None and self.singer.available():
-            state.skip_requested = False
-            try:
-                voice_key = "zh" if item.voice.name.startswith("z") else "en"
-                pcm = await self.singer.synthesize_score_pcm(
-                    item.score_segments,
-                    voice=voice_key,
-                    control="score",
-                    auto_shift=item.score_auto_shift,
-                    filter_name=item.filter_name,
-                )
-                if state.skip_requested:
-                    state.skip_requested = False
-                    return
-                vc = guild_voice_client(guild)
-                if vc is None or not vc.is_connected():
-                    return
-                ttfa_ms = (time.perf_counter() - item.enqueued_at) * 1000
-                await self._play_pcm(vc, pcm)
-                dave_ver, can_encrypt = dave_telemetry(vc)
-                log.info(
-                    "TTS sang (SoulX-Singer) guild=%s voice=%s segs=%d ttfa_ms=%.1f "
-                    "duration_ms=%.1f dave_ver=%d can_encrypt=%s",
-                    guild.id,
-                    voice_key,
-                    len(item.score_segments),
-                    ttfa_ms,
-                    (len(pcm) / PCM_BYTES_PER_SEC) * 1000,
-                    dave_ver,
-                    can_encrypt,
-                )
-                return
-            except Exception:
-                log.warning(
-                    "SoulX-Singer VC synthesis failed in guild %s; falling back",
-                    guild.id,
-                    exc_info=True,
-                )
-                if item.sing_style is None:
-                    return
         if item.sing_style is not None:
             state.skip_requested = False
             pcm = await self._synth_sing_pcm_with_filter(
@@ -2183,20 +2108,7 @@ class TTS(commands.Cog):
         active_filter = self._effective_filter(guild.id, ctx.author.id, flags)
         label, voice = self.voice_for(guild.id, ctx.author.id)
         gemini_ready = self.gemini is not None and self.gemini.available()
-        soulx_ready = self.singer is not None and self.singer.available()
-
-        # Optional attached Standard MIDI File (.mid / .midi)
-        midi_bytes: bytes | None = None
-        if ctx.message.attachments:
-            for att in ctx.message.attachments:
-                if (
-                    att.filename.lower().endswith((".mid", ".midi"))
-                    and att.size <= 512_000
-                ):
-                    midi_bytes = await att.read()
-                    break
-
-        if not flags.text and midi_bytes is None:
+        if not flags.text:
             if choir:
                 await ui.show(
                     ctx,
@@ -2217,20 +2129,8 @@ class TTS(commands.Cog):
             else:
                 await ui.show(ctx, sing_help_card(label))
             return
-
-        # Strip optional --local / --kokoro flag to bypass SoulX-Singer when desired
-        raw_tokens = flags.text.split()
-        force_local = False
-        kept_tokens: list[str] = []
-        for tok in raw_tokens:
-            if tok.casefold() in ("--local", "--kokoro"):
-                force_local = True
-            else:
-                kept_tokens.append(tok)
-        clean_text = " ".join(kept_tokens).strip()
-
-        use_gemini = use_super and gemini_ready and midi_bytes is None
-        if use_super and not gemini_ready and not choir and midi_bytes is None:
+        use_gemini = use_super and gemini_ready
+        if use_super and not gemini_ready and not choir:
             await ui.show(
                 ctx,
                 super_help_card(
@@ -2241,60 +2141,22 @@ class TTS(commands.Cog):
                 ),
             )
             return
-
-        use_soulx = not use_gemini and not force_local and not choir and soulx_ready
-        score_segments: tuple[ScoreSegment, ...] | None = None
-        score_auto_shift = False
-
-        if midi_bytes is not None:
-            try:
-                parsed_segs = midi_score.parse_midi_bytes(midi_bytes)
-            except Exception as exc:
-                await ui.show(
-                    ctx,
-                    ui.card(f"Could not parse MIDI file: `{exc}`", ui.CAPY),
-                )
-                return
-            if not parsed_segs:
-                await ui.show(
-                    ctx,
-                    ui.card("That MIDI file has no sung notes.", ui.CAPY),
-                )
-                return
-            score_segments = tuple(parsed_segs)
-            score_auto_shift = False
-            style = STYLES_BY_KEY[DEFAULT_STYLE]
-            explicit_notes: tuple[int, ...] | None = None
-            spoken = (
-                " ".join(
-                    n.text for seg in parsed_segs for n in seg.notes if n.text != "<SP>"
-                )[:MAX_SING_CHARS]
-                or "MIDI score"
-            )
-        elif use_gemini:
-            spoken = speech_text(clean_text, names_in(ctx, clean_text))
+        if use_gemini:
+            spoken = speech_text(flags.text, names_in(ctx, flags.text))
             style = STYLES_BY_KEY["opera" if choir else DEFAULT_STYLE]
-            explicit_notes = None
+            explicit_notes: tuple[int, ...] | None = None
         elif choir:
-            spoken = speech_text(clean_text, names_in(ctx, clean_text))
+            spoken = speech_text(flags.text, names_in(ctx, flags.text))
             style = STYLES_BY_KEY["opera"]
             explicit_notes = None
             active_filter = active_filter or "choir"
         else:
-            if use_soulx:
-                seg, _bpm, has_explicit = midi_score.parse_inline_score(clean_text)
-                score_segments = (seg,)
-                score_auto_shift = not has_explicit
-            style, raw_lyrics, explicit_notes = parse_sing_input(clean_text)
+            style, raw_lyrics, explicit_notes = parse_sing_input(flags.text)
             spoken = speech_text(raw_lyrics, names_in(ctx, raw_lyrics))
-            if not spoken and score_segments:
-                spoken = " ".join(
-                    n.text for s in score_segments for n in s.notes if n.text != "<SP>"
-                )
         if not spoken:
             await ui.show(ctx, ui.card("Give me some lyrics to sing.", ui.CAPY))
             return
-        if len(spoken) > MAX_SING_CHARS and midi_bytes is None:
+        if len(spoken) > MAX_SING_CHARS:
             await ui.show(
                 ctx,
                 ui.card(
@@ -2326,8 +2188,6 @@ class TTS(commands.Cog):
                         time.perf_counter(),
                         sing_style=None if use_gemini else style,
                         sing_notes=None if use_gemini else explicit_notes,
-                        score_segments=score_segments if use_soulx else None,
-                        score_auto_shift=score_auto_shift,
                         use_super=use_gemini,
                         super_sing=use_gemini and not choir,
                         choir=choir,
@@ -2354,22 +2214,7 @@ class TTS(commands.Cog):
                 msg = "Local singing voice-note encoder is unavailable"
                 raise RuntimeError(msg)
 
-            if use_soulx and score_segments and self.singer is not None:
-                singer = self.singer
-                segs_to_sing = score_segments
-                v_key = "zh" if voice.name.startswith("z") else "en"
-
-                async def soulx_sing() -> Clip:
-                    return await singer.synthesize_score_ogg(
-                        segs_to_sing,
-                        voice=v_key,
-                        control="score",
-                        auto_shift=score_auto_shift,
-                        filter_name=active_filter,
-                    )
-
-                await self._send_voice_note(ctx, soulx_sing, fallback=local_sing)
-            elif use_gemini and self.gemini is not None:
+            if use_gemini and self.gemini is not None:
                 gem_ogg = cast(
                     Callable[..., Awaitable[Clip]] | None,
                     getattr(self.gemini, "synthesize_ogg", None),

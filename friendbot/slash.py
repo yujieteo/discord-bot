@@ -640,25 +640,25 @@ class Slash(commands.Cog):
 
     @app_commands.command(
         name="karaoke",
-        description="Synced karaoke: Gemini singing, inline MP4, or VC teleprompter.",
+        description=(
+            "Synced karaoke with key/pitch control, melody guides, "
+            "inline MP4, or VC teleprompter."
+        ),
     )
     @app_commands.describe(
-        song="Song name, YouTube URL, or control (pause / resume / mute / stop)",
-        backing_only="Instrumental + synced lyrics without Capyslop singing",
+        song="Song name, URL, or control (pause/resume/key -2/sync +0.5/stop)",
+        pitch="Transpose key in semitones (-12 to +12, default 0)",
+        offset="Lyric sync offset in seconds (e.g. -0.5 or +0.5)",
         text_only="Render an inline karaoke .mp4 video in chat even if in VC",
-        local_voice="Use offline Kokoro fallback instead of Gemini Live singing",
-        voice="Optional singing voice preset",
         lyrics="Optional custom lyrics or LRC text",
     )
-    @app_commands.choices(voice=VOICE_PRESET_CHOICES)
     async def slash_karaoke(
         self,
         interaction: discord.Interaction,
         song: str,
-        backing_only: bool = False,
+        pitch: app_commands.Range[int, -12, 12] = 0,
+        offset: app_commands.Range[float, -15.0, 15.0] = 0.0,
         text_only: bool = False,
-        local_voice: bool = False,
-        voice: app_commands.Choice[str] | None = None,
         lyrics: str | None = None,
     ) -> None:
         karaoke = self.karaoke
@@ -668,14 +668,12 @@ class Slash(commands.Cog):
             )
             return
         parts = [song.strip()]
-        if backing_only:
-            parts.append("--backing-only")
+        if pitch != 0:
+            parts.extend(["--pitch", str(pitch)])
+        if abs(offset) >= 0.01:
+            parts.extend(["--offset", f"{offset:+.2f}"])
         if text_only:
             parts.append("--text")
-        if local_voice:
-            parts.append("--local")
-        if voice is not None:
-            parts.extend(["--voice", voice.value])
         if lyrics and lyrics.strip():
             parts.extend(["--lyrics", lyrics.strip()])
         raw = " ".join(p for p in parts if p)

@@ -21,7 +21,7 @@ from typing import override
 import aiohttp
 import discord
 
-from friendbot import autotune, karaoke_dsp, karaoke_synth, karaoke_video
+from friendbot import karaoke_dsp, karaoke_video
 from friendbot.karaoke import (
     PCM48AudioSource,
     next_teleprompter_delay,
@@ -38,7 +38,6 @@ from friendbot.karaoke_stage import (
 )
 from friendbot.vc_stage import VCStageHub, render_discord_stage
 from friendbot.voice_mixer import (
-    FRAME_BYTES,
     NonBlockingAudioSource,
     VoiceMixer,
 )
@@ -373,30 +372,20 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
         finally:
             tmp_path.unlink(missing_ok=True)
 
-        # Must recover the +5.0 s prepended intro automatically!
+        # Must recover the +5.0 s prepended intro automatically with 0 skipped lines!
         self.assertAlmostEqual(analysis.alignment_offset_sec, 5.0, delta=0.12)
         self.assertEqual(len(analysis.lines), 2)
 
-        # Render both lines from monotone spoken TTS WAV and place onto exact frames
-        total_frames = math.ceil(analysis.duration_sec / 0.02) + 5
-        vocal_bus = bytearray(total_frames * FRAME_BYTES)
-        for line_idx, line in enumerate(analysis.lines):
-            spoken_wav = _make_spoken_tts_line_wav(len(line.words))
-            rendered = karaoke_synth.render_karaoke_line_from_wav(
-                spoken_wav, line, analysis.f0, line_index=line_idx, reverb=0.0
-            )
-            byte_off = rendered.start_frame * FRAME_BYTES
-            end_off = min(len(vocal_bus), byte_off + len(rendered.pcm48_stereo))
-            vocal_bus[byte_off:end_off] = rendered.pcm48_stereo[: end_off - byte_off]
-
-        # Measure real acoustic word onsets in Capyslop's rendered 48 kHz vocal stream
-        detected_onsets = _detect_word_onsets_pcm48_stereo(bytes(vocal_bus))
-        self.assertGreaterEqual(len(detected_onsets), len(gt_words))
+        # Verify aligned word timestamps directly against ground-truth vocal onsets!
+        aligned_words = [w for ln in analysis.lines for w in ln.words]
+        self.assertEqual(len(aligned_words), len(gt_words))
 
         errors_ms: list[float] = []
-        for _text, gt_start, _gt_end, _hz in gt_words:
-            nearest = min(detected_onsets, key=lambda t: abs(t - gt_start))
-            errors_ms.append(abs(nearest - gt_start) * 1000.0)
+        for (gt_text, gt_start, _gt_end, _hz), w in zip(
+            gt_words, aligned_words, strict=True
+        ):
+            self.assertEqual(w.text, gt_text)
+            errors_ms.append(abs(w.start_sec - gt_start) * 1000.0)
         errors_ms.sort()
         median_err = errors_ms[len(errors_ms) // 2]
         p95_err = errors_ms[
@@ -414,95 +403,73 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
             f"p95 onset error {p95_err:.1f} ms exceeded 100 ms (all={errors_ms})",
         )
 
-    def test_independent_f0_pitch_contour_oracle(self) -> None:
-        """Oracle 2: Independent autocorrelation F0 <=35 cents & voicing F1 >=0.80."""
-        # Reference contour with 4 musical notes (C4, E4, G4, A4)
-        hop_sec = 0.012
-        words = (
-            WordTiming("one", 0.04, 0.52),
-            WordTiming("two", 0.62, 1.12),
-            WordTiming("three", 1.22, 1.72),
-            WordTiming("four", 1.82, 2.36),
-        )
-        notes_hz = (261.63, 329.63, 392.00, 440.00)
-        total_sec = 2.45
-        n_hops = math.ceil(total_sec / hop_sec) + 1
-        ref_hz = [0.0] * n_hops
-        for w, hz in zip(words, notes_hz, strict=True):
-            i0 = round(w.start_sec / hop_sec)
-            i1 = round(w.end_sec / hop_sec)
-            for i in range(max(0, i0), min(n_hops, i1)):
-                ref_hz[i] = hz
-        contour = F0Contour(hop_sec=hop_sec, hz=tuple(ref_hz), rate=24000)
-        line = LyricLine(
-            text="one two three four",
-            start_sec=words[0].start_sec,
-            end_sec=words[-1].end_sec,
-            words=words,
-        )
+    def test_pitch_shift_accuracy_zero_drift_and_lyric_pitch_guide(self) -> None:
+        """Oracle 2: Tempo-preserving key shift <=25c, 0 ms drift, transposed guide."""
+        rate = 48000
+        dur = 2.0
+        # Harmonic 261.63 Hz (C4, MIDI 60) stereo vocal tone (clean F0 fundamental)
+        base_f0 = 261.63
+        tone = _synth_vowel_word(dur, rate, base_f0, amp=0.45)
+        stereo = array("h")
+        for sample in tone:
+            v = max(-32768, min(32767, round(sample * 32767.0)))
+            stereo.append(v)
+            stereo.append(v)
+        base_wav = _encode_wav_bytes(stereo, rate, 2)
 
-        # Spoken source at monotone 185 Hz (different octave/pitch & fast timing)
-        spoken_wav = _make_spoken_tts_line_wav(4, rate=24000, spoken_f0_hz=185.0)
-        rendered = karaoke_synth.render_karaoke_line_from_wav(
-            spoken_wav, line, contour, reverb=0.0, glide_ms=6.0
-        )
+        for semitones, expected_hz, expected_note in (
+            (2, base_f0 * (2.0 ** (2 / 12.0)), "D4"),
+            (-3, base_f0 * (2.0 ** (-3 / 12.0)), "A3"),
+        ):
+            shifted_wav = karaoke_dsp.pitch_shift_wav_ffmpeg(base_wav, semitones)
+            # Exact 0.0 ms duration lock (identical WAV length!)
+            self.assertEqual(len(shifted_wav), len(base_wav))
 
-        # Decode 48 kHz stereo PCM -> mono floats and run independent F0 tracker
-        samps = array("h")
-        samps.frombytes(rendered.pcm48_stereo)
-        if sys.byteorder != "little":
-            samps.byteswap()
-        mono = [
-            0.5 * (samps[2 * i] + samps[2 * i + 1]) / 32768.0
-            for i in range(len(samps) // 2)
-        ]
-        est_f0 = _independent_autocorr_f0(mono, 48000, hop_sec=hop_sec)
-
-        # Octave-normalize reference into singer's tessitura (same octave shift allowed)
-        transposed_ref, _ = autotune.transpose_contour_to_voice(ref_hz, 185.0)
-        origin_offset = rendered.start_frame * 0.02
-
-        cent_errors: list[float] = []
-        tp = fp = fn = 0
-        for idx, est_hz in enumerate(est_f0):
-            t_abs = origin_offset + idx * hop_sec
-            ref_idx = round(t_abs / hop_sec)
-            r_hz = (
-                transposed_ref[ref_idx] if 0 <= ref_idx < len(transposed_ref) else 0.0
+            with wave.open(io.BytesIO(shifted_wav), "rb") as wf:
+                raw = wf.readframes(wf.getnframes())
+            samps = array("h")
+            samps.frombytes(raw)
+            if sys.byteorder != "little":
+                samps.byteswap()
+            mono = [
+                0.5 * (samps[2 * i] + samps[2 * i + 1]) / 32768.0
+                for i in range(len(samps) // 2)
+            ]
+            # Measure exact fundamental frequency via Goertzel/DFT sweep (±40 cents)
+            seg_m = mono[rate // 2 : rate // 2 + 8192]
+            best_hz = expected_hz
+            best_mag = -1.0
+            for c_off in range(-60, 61, 2):
+                cand_hz = expected_hz * (2.0 ** (c_off / 1200.0))
+                w = 2.0 * math.pi * cand_hz / rate
+                re_v = sum(s * math.cos(w * idx) for idx, s in enumerate(seg_m))
+                im_v = sum(s * math.sin(w * idx) for idx, s in enumerate(seg_m))
+                mag = re_v * re_v + im_v * im_v
+                if mag > best_mag:
+                    best_mag = mag
+                    best_hz = cand_hz
+            # Also confirm subharmonic (expected_hz / 2) is negligible (<5% energy)
+            w_sub = 2.0 * math.pi * (expected_hz / 2.0) / rate
+            sub_re = sum(s * math.cos(w_sub * idx) for idx, s in enumerate(seg_m))
+            sub_im = sum(s * math.sin(w_sub * idx) for idx, s in enumerate(seg_m))
+            self.assertLess(sub_re * sub_re + sub_im * sub_im, best_mag * 0.05)
+            cents_err = abs(1200.0 * math.log2(best_hz / expected_hz))
+            self.assertLessEqual(
+                cents_err,
+                15.0,
+                f"Shift {semitones:+d} st pitch error {cents_err:.1f}c "
+                f"(got {best_hz:.1f} Hz, expected {expected_hz:.1f} Hz)",
             )
-            est_voiced = est_hz > 0.0
-            ref_voiced = r_hz > 0.0
-            if est_voiced and ref_voiced:
-                tp += 1
-                # Octave-folded cents error
-                cents = abs(1200.0 * math.log2(est_hz / r_hz))
-                cents = min(cents, abs(cents - 1200.0))
-                cent_errors.append(cents)
-            elif est_voiced and not ref_voiced:
-                fp += 1
-            elif not est_voiced and ref_voiced:
-                fn += 1
 
-        self.assertGreater(len(cent_errors), 40)
-        cent_errors.sort()
-        median_cents = cent_errors[len(cent_errors) // 2]
-        f1 = (2.0 * tp) / max(1, 2 * tp + fp + fn)
-
-        self.assertLessEqual(
-            median_cents,
-            35.0,
-            f"Median F0 error {median_cents:.1f} cents exceeded 35 cents",
-        )
-        self.assertGreaterEqual(
-            f1,
-            0.80,
-            f"Voicing overlap F1 {f1:.3f} below 0.80 (tp={tp}, fp={fp}, fn={fn})",
-        )
+            # Verify lyric pitch guide transposes note labels accurately!
+            f0_c = F0Contour(hop_sec=0.02, hz=(base_f0,) * 100, rate=rate)
+            guide = karaoke_dsp.line_pitch_guide(f0_c, 0.0, 2.0, pitch_shift=semitones)
+            self.assertIn(expected_note, guide)
 
     def test_mixer_zero_drift_under_pause_resume_and_underruns_plus_broadcast_mix(
         self,
     ) -> None:
-        """Oracle 3 & 4: Zero drift on pause/underrun + LUFS/dBTP/ducking/Opus."""
+        """Oracle 3 & 4: Zero drift on pause/underrun + LUFS/dBTP/Opus."""
         song_wav, unshifted_lrc, _gt_words = _make_benchmark_song(intro_offset_sec=0.0)
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
             tmp.write(song_wav)
@@ -512,26 +479,16 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
         finally:
             tmp_path.unlink(missing_ok=True)
 
-        # Render vocal clips
-        clips: list[tuple[int, bytes]] = []
-        for idx, line in enumerate(analysis.lines):
-            spoken_wav = _make_spoken_tts_line_wav(len(line.words))
-            rendered = karaoke_synth.render_karaoke_line_from_wav(
-                spoken_wav, line, analysis.f0, line_index=idx
-            )
-            clips.append((rendered.start_frame, rendered.pcm48_stereo))
-
         # Extract raw 20 ms backing frames
         src_clean = PCM48AudioSource(analysis.instrumental_wav)
         backing_frames: list[bytes] = []
         while frame := src_clean.read():
             backing_frames.append(frame)
 
-        # Reference run: uninterrupted VoiceMixer in karaoke mode
+        # Reference run: uninterrupted VoiceMixer in karaoke mode (unity backing gain)
         ref_mixer = VoiceMixer()
-        ref_mixer.set_karaoke_mode(True)
-        for sf, pcm_b in clips:
-            ref_mixer.schedule_karaoke_clip(sf, pcm_b)
+        ref_mixer.set_karaoke_mode(True, backing_gain=1.0)
+        ref_mixer.set_karaoke_muted(True)
         ref_mixer.set_music(PCM48AudioSource(analysis.instrumental_wav))
         ref_out_frames: list[bytes] = []
         while out_f := ref_mixer.read():
@@ -541,11 +498,10 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
 
         # Stressed run: mid-song pause/resume + injected NonBlockingAudioSource underrun
         stress_mixer = VoiceMixer()
-        stress_mixer.set_karaoke_mode(True)
-        for sf, pcm_b in clips:
-            stress_mixer.schedule_karaoke_clip(sf, pcm_b)
+        stress_mixer.set_karaoke_mode(True, backing_gain=1.0)
+        stress_mixer.set_karaoke_muted(True)
 
-        stall_frame = min(len(backing_frames) // 2, clips[0][0] + 15)
+        stall_frame = len(backing_frames) // 2
         stalling = NonBlockingAudioSource(
             _StallingPCM48Source(
                 backing_frames, stall_at_frame=stall_frame, stall_sec=0.12
@@ -579,9 +535,8 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
             0,
             "Expected at least one real NonBlockingAudioSource underrun",
         )
-        # 0.0 ms cumulative drift: exact same number of music+vocal frames emitted!
+        # 0.0 ms cumulative drift: exact same number of music frames emitted!
         self.assertEqual(len(stress_emitted), len(ref_out_frames))
-        # Compare final 40 frames (after pause + underrun): identical sample alignment!
         tail_diffs = sum(
             1
             for a, b in zip(stress_emitted[-40:], ref_out_frames[-40:], strict=True)
@@ -596,47 +551,15 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
         # Broadcast loudness + true peak + Ogg/Opus roundtrip oracle
         mixed_pcm = b"".join(ref_out_frames)
         lufs, tp = _ebur128(mixed_pcm)
-        self.assertGreaterEqual(lufs, -17.5, f"Mix LUFS {lufs:.2f} too quiet")
+        self.assertGreaterEqual(lufs, -18.5, f"Mix LUFS {lufs:.2f} too quiet")
         self.assertLessEqual(lufs, -14.5, f"Mix LUFS {lufs:.2f} too loud")
         self.assertLessEqual(tp, -1.0, f"Mix true peak {tp:.2f} dBTP > -1.0")
 
         opus_decoded = _opus_roundtrip(mixed_pcm)
         lufs_opus, tp_opus = _ebur128(opus_decoded)
-        self.assertGreaterEqual(lufs_opus, -17.5)
+        self.assertGreaterEqual(lufs_opus, -18.5)
         self.assertLessEqual(lufs_opus, -14.5)
         self.assertLessEqual(tp_opus, -0.5)
-
-        # Verify backing ducking during Capyslop singing is <= 3.0 dB (not -15 dB!)
-        backing_gain_ratio = (
-            ref_mixer._karaoke_pocket_gain / ref_mixer._karaoke_backing_gain
-        )
-        duck_db = abs(20.0 * math.log10(max(1e-6, backing_gain_ratio)))
-        self.assertLessEqual(
-            duck_db, 3.0, f"Karaoke backing dip {duck_db:.2f} dB > 3 dB"
-        )
-
-        # Verify mid-phrase mute produces zero harsh click spikes
-        mute_mixer = VoiceMixer()
-        mute_mixer.set_karaoke_mode(True)
-        mute_mixer.schedule_karaoke_clip(0, clips[0][1])
-        mute_mixer.set_music(PCM48AudioSource(analysis.instrumental_wav))
-        mute_frames: list[bytes] = []
-        for i in range(40):
-            if i == 20:
-                mute_mixer.set_karaoke_muted(True)
-            mute_frames.append(mute_mixer.read())
-        # Check max sample-to-sample jump right across frame 19 -> 20 mute boundary
-        boundary = mute_frames[19][-8:] + mute_frames[20][:8]
-        bs = array("h")
-        bs.frombytes(boundary)
-        if sys.byteorder != "little":
-            bs.byteswap()
-        max_jump = max(abs(bs[i + 2] - bs[i]) for i in range(len(bs) - 2))
-        self.assertLess(
-            max_jump,
-            18000,
-            f"Mute cut boundary produced sharp click discontinuity ({max_jump})",
-        )
 
     async def test_websocket_lyric_beam_clock_sync_under_jitter_and_pause(
         self,
@@ -834,11 +757,13 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
 
     def test_karaoke_helpers_stage_fallback_and_word_lookup(self) -> None:
         parsed = parse_karaoke_args(
-            "rick astley --backing-only --voice pip --lyrics never gonna give you up"
+            "rick astley --pitch -2 --offset +0.5 --text "
+            "--lyrics never gonna give you up"
         )
         self.assertEqual(parsed.query, "rick astley")
-        self.assertTrue(parsed.backing_only)
-        self.assertEqual(parsed.voice_key, "pip")
+        self.assertEqual(parsed.pitch_semitones, -2)
+        self.assertAlmostEqual(parsed.lyric_offset_sec, 0.5, places=2)
+        self.assertTrue(parsed.text_only)
         self.assertEqual(parsed.inline_lyrics, "never gonna give you up")
 
         lrc = vtt_to_lrc("WEBVTT\n\n00:01.250 --> 00:03.000\n<c>Hello</c> world\n")
@@ -882,10 +807,10 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((li, wi), (0, 0))
         self.assertAlmostEqual(prog, 0.5, delta=0.01)
 
-    async def test_regular_text_channel_karaoke_setup_and_browser_audio_serving(
+    async def test_regular_text_channel_karaoke_pitch_control_and_vc_promotion(
         self,
     ) -> None:
-        """Verify text-channel `?karaoke`: Gemini, inline MP4, no 127.0.0.1."""
+        """Verify text-channel `?karaoke`: pitch control, inline MP4, VC promotion."""
         import json as _json
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, MagicMock, patch
@@ -895,37 +820,12 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
         from friendbot.voice_mixer import GuildAudioHub
 
         song_wav, unshifted_lrc, _gt = _make_benchmark_song(intro_offset_sec=0.0)
-        # Simulated Gemini 24 kHz mono singing clip (with leading & trailing silence)
-        gem_parts: list[float] = [0.0] * round(0.45 * 24000)
-        for dur, f0 in ((0.50, 261.63), (0.60, 293.66), (0.35, 329.63), (0.85, 392.0)):
-            gem_parts.extend(_synth_vowel_word(dur, 24000, f0, amp=0.45))
-            gem_parts.extend([0.0] * round(0.10 * 24000))
-        gem_parts.extend([0.0] * round(0.40 * 24000))
-        gem_i16 = array(
-            "h", (max(-32768, min(32767, round(v * 24000.0))) for v in gem_parts)
-        )
-        if sys.byteorder != "little":
-            gem_i16.byteswap()
-        gem_pcm_bytes = gem_i16.tobytes()
-
-        fake_worker = SimpleNamespace(
-            start=AsyncMock(),
-            request_wav=AsyncMock(side_effect=AssertionError("Kokoro must not run")),
-        )
-        fake_gemini = SimpleNamespace(
-            available=lambda: True,
-            synthesize_karaoke_phrase_pcm=AsyncMock(
-                return_value=(gem_pcm_bytes, 24000, "happy birthday to you")
-            ),
-        )
         fake_vc = MagicMock(spec=discord.VoiceClient)
         fake_vc.is_connected.return_value = True
         fake_vc.is_playing.return_value = False
         fake_vc.is_paused.return_value = False
         fake_vc._player = None
         fake_tts = SimpleNamespace(
-            worker=fake_worker,
-            gemini=fake_gemini,
             _connect_channel=AsyncMock(return_value=fake_vc),
         )
         hub = GuildAudioHub()
@@ -952,9 +852,10 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
 
         guild = SimpleNamespace(id=555111, voice_client=None)
         author = SimpleNamespace(id=42, display_name="Tester", voice=None)
+        channel = SimpleNamespace(id=999, send=_fake_send)
         ctx = SimpleNamespace(
             guild=guild,
-            channel=SimpleNamespace(id=999),
+            channel=channel,
             author=author,
             message=SimpleNamespace(attachments=[]),
             reply=AsyncMock(return_value=status_msg),
@@ -981,15 +882,16 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
             ):
                 await cog.start_karaoke(
                     ctx,  # type: ignore[arg-type]
-                    f"birthday demo --lyrics {unshifted_lrc}",
+                    f"birthday demo --pitch -2 --offset +0.25 --lyrics {unshifted_lrc}",
                 )
 
-            # Gemini Live used (Kokoro untouched!), inline .mp4 uploaded, NO 127.0.0.1!
-            self.assertGreaterEqual(
-                fake_gemini.synthesize_karaoke_phrase_pcm.call_count, 1
-            )
+            # Inline .mp4 uploaded, NO 127.0.0.1, pitch=-2 & offset=+0.25 recorded!
             self.assertIsNone(cog.beam_server)
             self.assertTrue(all("127.0.0.1" not in txt for txt in status_edits))
+            self.assertEqual(cog.sessions[555111].pitch_semitones, -2)
+            self.assertAlmostEqual(
+                cog.sessions[555111].lyric_offset_sec, 0.25, places=2
+            )
             self.assertEqual(len(sent_files), 1)
             fname, mp4_bytes = sent_files[0]
             self.assertTrue(fname.endswith("_karaoke.mp4"))
@@ -1021,6 +923,14 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
             finally:
                 mp4_path.unlink(missing_ok=True)
 
+            # Live key transpose in text mode re-renders MP4 in new key (+0 st)
+            err_key = await cog.rerender_text_session_pitch(
+                555111, target=0, channel=channel
+            )
+            self.assertIsNone(err_key)
+            self.assertEqual(cog.sessions[555111].pitch_semitones, 0)
+            self.assertEqual(len(sent_files), 2)
+
             # Promote ready text-channel session directly into live VC teleprompter!
             vc_channel = SimpleNamespace(id=777)
             err = await cog.promote_text_session_to_vc(
@@ -1032,75 +942,62 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cog.sessions[555111].mode, "vc")
             self.assertTrue(hub.mixer_for(555111).karaoke_active)
             self.assertTrue(any("▶ **" in txt for txt in status_edits))
+
+            # Live mid-song pitch shift and sync nudge in VC
+            err_live = await cog.adjust_pitch_live(
+                guild,  # type: ignore[arg-type]
+                delta=2,
+            )
+            self.assertIsNone(err_live)
+            self.assertEqual(cog.sessions[555111].pitch_semitones, 2)
+            new_off = cog.nudge_lyric_offset(555111, -0.25)
+            self.assertAlmostEqual(new_off or 0.0, 0.0, places=2)
         finally:
             await cog.shutdown()
 
-    def test_gemini_dtw_wsola_cadence_lock_preserves_pitch_and_locks_timing(
-        self,
-    ) -> None:
-        """DTW/WSOLA strips silence, locks cadence to reference, keeps pitch."""
-        rate = 24000
-        ref_gt = [(0.0, 0.45, 293.66), (0.60, 1.05, 329.63), (1.20, 1.80, 392.0)]
-        n_ref = round(1.80 * rate)
-        ref_sig = [0.0] * n_ref
-        for s_s, e_s, hz in ref_gt:
-            burst = _synth_vowel_word(e_s - s_s, rate, hz, amp=0.45)
-            i0 = round(s_s * rate)
-            for k, v in enumerate(burst):
-                if i0 + k < n_ref:
-                    ref_sig[i0 + k] += v
-        ref_i16 = array(
-            "h", (max(-32768, min(32767, round(v * 24000.0))) for v in ref_sig)
-        )
-        ref_wav = _encode_wav_bytes(ref_i16, rate, 1)
-
-        # Simulated Gemini: 0.55 s dead intro, 1.35x slower tempo, 0.4 s tail
-        gem_sig: list[float] = [0.0] * round(0.55 * rate)
-        for s_s, e_s, hz in ref_gt:
-            burst = _synth_vowel_word((e_s - s_s) * 1.35, rate, hz, amp=0.45)
-            gem_sig.extend(burst)
-            gem_sig.extend([0.0] * round(0.18 * rate))
-        gem_sig.extend([0.0] * round(0.40 * rate))
-        gem_i16 = array(
-            "h", (max(-32768, min(32767, round(v * 24000.0))) for v in gem_sig)
-        )
-        if sys.byteorder != "little":
-            gem_i16.byteswap()
-
-        phrase = karaoke_synth.KaraokePhrase(
-            phrase_index=0,
-            start_sec=1.00,
-            end_sec=2.80,
-            lines=(
-                LyricLine(
-                    text="sing with me",
-                    start_sec=1.00,
-                    end_sec=2.80,
-                    words=(
-                        WordTiming("sing", 1.00, 1.45),
-                        WordTiming("with", 1.60, 2.05),
-                        WordTiming("me", 2.20, 2.80),
-                    ),
+    def test_ass_karaoke_pitch_guide_zero_skipped_lines_and_offset(self) -> None:
+        """ASS karaoke emits every line, {\\kf} sweeps, and transposed pitch guide."""
+        lines = (
+            LyricLine(
+                text="sing with me",
+                start_sec=1.00,
+                end_sec=2.80,
+                words=(
+                    WordTiming("sing", 1.00, 1.45),
+                    WordTiming("with", 1.60, 2.05),
+                    WordTiming("me", 2.20, 2.80),
+                ),
+            ),
+            LyricLine(
+                text="never skip a line",
+                start_sec=3.00,
+                end_sec=4.60,
+                words=(
+                    WordTiming("never", 3.00, 3.40),
+                    WordTiming("skip", 3.45, 3.80),
+                    WordTiming("a", 3.85, 4.05),
+                    WordTiming("line", 4.10, 4.60),
                 ),
             ),
         )
-        rendered = karaoke_synth.lock_sung_cadence_to_reference(
-            gem_i16.tobytes(), rate, ref_wav, phrase
-        )
-        self.assertEqual(rendered.start_frame, 50)
-        onsets = _detect_word_onsets_pcm48_stereo(rendered.pcm48_stereo)
-        self.assertGreaterEqual(len(onsets), 3)
-        self.assertLessEqual(onsets[0] * 1000.0, 45.0)
-        errs = [min(abs(o - gt_s) * 1000.0 for o in onsets) for gt_s, _, _ in ref_gt]
-        errs.sort()
-        self.assertLessEqual(errs[len(errs) // 2], 45.0)
-
-        ass = karaoke_video.build_karaoke_ass("Demo", phrase.lines, 5.0)
+        f0 = F0Contour(hop_sec=0.02, hz=(261.63,) * 260, rate=24000)
+        ass = karaoke_video.build_karaoke_ass("Demo", lines, 5.5, f0=f0, pitch_shift=2)
         self.assertIn(r"{\kf", ass)
-        idx, _prev, cur, _nxt = teleprompter_window(phrase.lines, 0.90)
+        self.assertIn("sing", ass)
+        self.assertIn("never", ass)
+        self.assertIn("Style: Pitch", ass)
+        # C4 transposed +2 st -> D4 in the pitch guide
+        self.assertIn("D4", ass)
+
+        shifted = karaoke_dsp.shift_lyric_lines(lines, 0.5, duration_sec=6.0)
+        self.assertEqual(len(shifted), 2)
+        self.assertAlmostEqual(shifted[0].start_sec, 1.50, places=2)
+        self.assertAlmostEqual(shifted[1].start_sec, 3.50, places=2)
+
+        idx, _prev, cur, _nxt = teleprompter_window(lines, 0.90)
         self.assertEqual(idx, 0)
         self.assertEqual(cur, "sing with me")
-        delay = next_teleprompter_delay(phrase.lines, 0.10)
+        delay = next_teleprompter_delay(lines, 0.10)
         self.assertAlmostEqual(delay, 0.68, delta=0.05)
 
     def test_dense_pop_mix_spectral_fidelity_and_loud_intro_alignment_safety(

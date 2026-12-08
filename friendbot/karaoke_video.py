@@ -6,7 +6,13 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from friendbot.karaoke_dsp import BACKING_RATE, FFMPEG_BIN, LyricLine
+from friendbot.karaoke_dsp import (
+    BACKING_RATE,
+    FFMPEG_BIN,
+    F0Contour,
+    LyricLine,
+    line_pitch_guide,
+)
 
 VIDEO_WIDTH = 1280
 VIDEO_HEIGHT = 720
@@ -46,7 +52,9 @@ def build_karaoke_ass(
     lines: Sequence[LyricLine],
     duration_sec: float,
     *,
-    singing_label: str = "Capyslop singing in sync",
+    singing_label: str = "Synced Karaoke · Original key (0 st)",
+    f0: F0Contour | None = None,
+    pitch_shift: int = 0,
     font_name: str = "DejaVu Sans",
 ) -> str:
     """Build an ASS subtitle script with smooth ``{\\kf}`` word-sweep karaoke tags."""
@@ -80,6 +88,11 @@ def build_karaoke_ass(
             (
                 f"Style: Countdown,{font_name},26,&H003CB7F6,&H003CB7F6,"
                 "&H0012101A,&H80000000,-1,0,0,0,100,100,6,0,1,1,0,5,60,60,130,1"
+            ),
+            # Transposed melody pitch guide above active lyric line
+            (
+                f"Style: Pitch,{font_name},24,&H00D4F5A8,&H00D4F5A8,"
+                "&H0012101A,&H80000000,0,0,0,0,100,100,1,0,1,2,0,8,60,60,185,1"
             ),
             # Primary active karaoke line (gold fill sweeping over soft cream)
             (
@@ -168,6 +181,18 @@ def build_karaoke_ass(
             f"Karaoke,,0,0,0,,{''.join(parts)}"
         )
 
+        # Render transposed melody pitch guide above the active lyric line
+        if f0 is not None and f0.hz:
+            guide = line_pitch_guide(
+                f0, ln.start_sec, ln.end_sec, pitch_shift=pitch_shift
+            )
+            if guide:
+                t_s = _fmt_ass_time(disp_start)
+                t_e = _fmt_ass_time(disp_end)
+                events.append(
+                    f"Dialogue: 1,{t_s},{t_e},Pitch,,0,0,0,,{_ass_escape(guide)}"
+                )
+
         # Show upcoming line below while this line plays
         if idx + 1 < n:
             nxt_text = _ass_escape(lines[idx + 1].text)
@@ -184,7 +209,9 @@ async def render_karaoke_mp4(
     title: str,
     lines: Sequence[LyricLine],
     *,
-    singing_label: str = "Capyslop singing in sync",
+    singing_label: str = "Synced Karaoke · Original key (0 st)",
+    f0: F0Contour | None = None,
+    pitch_shift: int = 0,
     ffmpeg: str | None = None,
 ) -> bytes:
     """Render an inline-playable H.264/AAC MP4 with ``{\\kf}`` karaoke lyrics."""
@@ -195,6 +222,8 @@ async def render_karaoke_mp4(
         lines,
         duration_sec,
         singing_label=singing_label,
+        f0=f0,
+        pitch_shift=pitch_shift,
     )
     with tempfile.TemporaryDirectory(prefix="capyslop-kar-mp4-") as td:
         tmp_dir = Path(td)
