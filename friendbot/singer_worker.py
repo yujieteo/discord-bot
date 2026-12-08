@@ -48,19 +48,39 @@ def _soulx_env_enabled() -> bool:
     return raw not in ("0", "false", "no", "off")
 
 
+def _soulx_home() -> Path:
+    return Path(os.environ.get("SOULX_HOME", str(DEFAULT_SOULX_HOME))).expanduser()
+
+
 def _default_worker_command() -> list[str]:
     custom = os.environ.get("SOULX_COMMAND", "").strip()
     if custom:
         return shlex.split(custom)
+    # Invoke the venv Python directly so systemd units with minimal PATH
+    # (without bash or /usr/bin/env) can always launch the worker cleanly.
+    py_bin = _soulx_home() / ".venv/bin/python"
+    worker_py = ROOT / "singer/worker.py"
+    if py_bin.is_file() and worker_py.is_file():
+        return [str(py_bin), str(worker_py)]
     return [str(ROOT / "singer/run.sh")]
 
 
+def _default_worker_env() -> dict[str, str]:
+    home = _soulx_home()
+    env = dict(os.environ)
+    env.setdefault("SOULX_HOME", str(home))
+    env.setdefault("SOULX_REPO", str(home / "repo"))
+    env.setdefault("NLTK_DATA", str(home / "nltk_data"))
+    env.setdefault("SSL_CERT_FILE", "/etc/ssl/certs/ca-bundle.crt")
+    return env
+
+
 def _default_assets_present() -> bool:
-    home = Path(os.environ.get("SOULX_HOME", str(DEFAULT_SOULX_HOME))).expanduser()
+    home = _soulx_home()
     py_bin = home / ".venv/bin/python"
     model_pt = home / "repo/pretrained_models/SoulX-Singer/model.pt"
-    run_sh = ROOT / "singer/run.sh"
-    return run_sh.is_file() and py_bin.is_file() and model_pt.is_file()
+    worker_py = ROOT / "singer/worker.py"
+    return worker_py.is_file() and py_bin.is_file() and model_pt.is_file()
 
 
 class SoulXSingerClient:
@@ -129,6 +149,7 @@ class SoulXSingerClient:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=_default_worker_env(),
             limit=MAX_RESPONSE_BYTES,
             start_new_session=True,
         )

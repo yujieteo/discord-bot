@@ -113,6 +113,11 @@ class FriendBot(commands.Bot):
         gemini_live = GeminiLive()
         singer = SoulXSingerClient()
         self.singer = singer
+        log.info(
+            "SoulX-Singer backend: available=%s command=%s",
+            singer.available(),
+            singer.command,
+        )
         hub = GuildAudioHub()
         ask = Ask(
             speech=Speech(kokoro),
