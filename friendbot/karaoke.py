@@ -61,6 +61,7 @@ LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
 LYRICS_HTTP_TIMEOUT = 10.0
 DOWNLOAD_TIMEOUT = 45.0
 LOOKAHEAD_SECONDS = 12.0
+SOULX_LOOKAHEAD_SECONDS = 40.0
 PREBUFFER_PHRASES = 2
 TELEPROMPTER_ANTICIPATION_SEC = 0.22
 TELEPROMPTER_MIN_EDIT_INTERVAL = 1.25
@@ -884,12 +885,17 @@ class Karaoke(commands.Cog):
         start_phrase_index: int,
     ) -> None:
         phrases = state.phrases
+        lookahead = (
+            SOULX_LOOKAHEAD_SECONDS
+            if state.vocal_engine == "soulx"
+            else LOOKAHEAD_SECONDS
+        )
         for idx in range(start_phrase_index, len(phrases)):
             phrase = phrases[idx]
             while (
                 not state.done_event.is_set()
                 and mixer.has_music
-                and (phrase.start_sec - mixer.music_elapsed_seconds) > LOOKAHEAD_SECONDS
+                and (phrase.start_sec - mixer.music_elapsed_seconds) > lookahead
             ):
                 await asyncio.sleep(0.25)
             if state.done_event.is_set() or not mixer.has_music:
@@ -1242,6 +1248,13 @@ class Karaoke(commands.Cog):
             await download_stream_to_wav(track, audio_path)
             analysis: KaraokeTrackAnalysis | None = None
             if soulx_singer is not None and not parsed.use_local_kokoro:
+                with contextlib.suppress(discord.HTTPException):
+                    await status_msg.edit(
+                        content=(
+                            f"🎤 Transcribing melody & MIDI for **{track.title}**…"
+                        ),
+                        allowed_mentions=ui.NONE,
+                    )
                 try:
                     lang = midi_score.detect_score_language(lyrics_raw)
                     prep = await soulx_singer.preprocess_karaoke(
@@ -1286,7 +1299,16 @@ class Karaoke(commands.Cog):
 
         self.stop_guild(session_key)
         voice = self._resolve_voice(session_key, ctx.author.id, parsed.voice_key)
-        phrases = group_lyric_phrases(analysis.lines)
+        if use_soulx:
+            # Batch 15-18 s musical sections for SoulX-Singer (3x fewer calls on CPU)
+            phrases = group_lyric_phrases(
+                analysis.lines,
+                max_gap_sec=2.0,
+                max_phrase_sec=18.0,
+                max_lines=6,
+            )
+        else:
+            phrases = group_lyric_phrases(analysis.lines)
         # Song-level integer-octave harmonic key lock (no mid-song octave jumps)
         song_pitches = sorted(p for _, _, p in analysis.rosvot_notes if p > 0)
         if not song_pitches and analysis.f0.hz:
@@ -1303,7 +1325,20 @@ class Karaoke(commands.Cog):
         if guild is None or vc is None or not vc.is_connected():
             rendered_all: list[RenderedKaraokeLine] = []
             if not parsed.backing_only:
-                for phrase in phrases:
+                total_p = len(phrases)
+                last_progress_edit = 0.0
+                for idx, phrase in enumerate(phrases):
+                    now_m = time.monotonic()
+                    if total_p > 1 and (idx == 0 or now_m - last_progress_edit >= 2.0):
+                        last_progress_edit = now_m
+                        with contextlib.suppress(discord.HTTPException):
+                            await status_msg.edit(
+                                content=(
+                                    f"🎹 Rendering vocals **{idx + 1}/{total_p}** "
+                                    f"for **{track.title}** ({singer_hint})…"
+                                ),
+                                allowed_mentions=ui.NONE,
+                            )
                     try:
                         clips = await self._synthesize_phrase(
                             phrase,
@@ -1319,6 +1354,13 @@ class Karaoke(commands.Cog):
                             phrase.phrase_index,
                             exc_info=True,
                         )
+            with contextlib.suppress(discord.HTTPException):
+                await status_msg.edit(
+                    content=(
+                        f"🎬 Mixing & encoding karaoke video for **{track.title}**…"
+                    ),
+                    allowed_mentions=ui.NONE,
+                )
             try:
                 mixed_pcm = await asyncio.to_thread(
                     mix_offline_karaoke_pcm48,
@@ -1459,10 +1501,16 @@ class Karaoke(commands.Cog):
         mixer.set_karaoke_mode(True)
         mixer.set_karaoke_muted(parsed.backing_only)
 
-        pre_count = min(PREBUFFER_PHRASES, len(phrases))
+        pre_target = 1 if use_soulx else PREBUFFER_PHRASES
+        pre_count = min(pre_target, len(phrases))
         pre_clips: list[RenderedKaraokeLine] = []
         if not parsed.backing_only:
             for idx in range(pre_count):
+                with contextlib.suppress(discord.HTTPException):
+                    await status_msg.edit(
+                        content=(f"🎹 Rendering opening vocals for **{track.title}**…"),
+                        allowed_mentions=ui.NONE,
+                    )
                 try:
                     clips = await self._synthesize_phrase(
                         phrases[idx],

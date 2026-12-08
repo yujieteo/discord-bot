@@ -60,6 +60,18 @@ def _release_memory() -> None:
         pass
 
 
+def _parse_float_seq(val: Any) -> list[float]:
+    if isinstance(val, (list, tuple)):
+        return [float(x) for x in val]
+    return [float(x) for x in str(val or "").split()]
+
+
+def _parse_int_seq(val: Any) -> list[int]:
+    if isinstance(val, (list, tuple)):
+        return [int(x) for x in val]
+    return [int(x) for x in str(val or "").split()]
+
+
 def _float32_to_wav_bytes(audio: Any, sample_rate: int) -> bytes:
     import numpy as np  # type: ignore[import-not-found]
 
@@ -97,7 +109,7 @@ class SoulXSingerWorker:
             torch.set_num_threads(max(1, min(cpu_threads, os.cpu_count() or 4)))
         self.use_fp16 = self.device.startswith("cuda")
         self.default_n_steps = (
-            n_steps if n_steps is not None else (32 if self.use_fp16 else 16)
+            n_steps if n_steps is not None else (32 if self.use_fp16 else 8)
         )
 
         self.models_dir = self.repo_dir / "pretrained_models"
@@ -234,6 +246,9 @@ class SoulXSingerWorker:
 
         for seg in segments:
             seg_copy = dict(seg)
+            # Capture durations/types BEFORE processor.process mutates seg_copy in-place
+            durs_s = _parse_float_seq(seg_copy.get("duration"))
+            types_i = _parse_int_seq(seg_copy.get("note_type"))
             lang = str(seg_copy.get("language") or "English")
             # Populate exact SoulX-Singer phonemes via official g2p_transform
             raw_words = str(seg_copy.get("text") or "").split()
@@ -260,8 +275,6 @@ class SoulXSingerWorker:
             audio_np = gen.squeeze().detach().cpu().numpy().astype(np.float32)
             # Gently gate interior of explicit long <SP> rests (middle 50%, 25 ms ramp)
             # so breath noise never exceeds -40 dBFS during written rests.
-            durs_s = [float(x) for x in str(seg_copy.get("duration") or "").split()]
-            types_i = [int(x) for x in str(seg_copy.get("note_type") or "").split()]
             cur_s = 0.0
             ramp = max(1, round(0.025 * sr))
             for d_val, t_val in zip(durs_s, types_i, strict=False):
@@ -314,9 +327,6 @@ class SoulXSingerWorker:
         out_dir.mkdir(parents=True, exist_ok=True)
         run_rosvot = bool(req.get("transcribe_notes", True))
 
-        # Unload SVS model first so peak RAM/VRAM stays strictly bounded
-        self._unload_svs()
-
         prep_root = self.models_dir / "SoulX-Singer-Preprocess"
         sep_model_path = (
             prep_root
@@ -332,39 +342,62 @@ class SoulXSingerWorker:
         rosvot_path = prep_root / "rosvot/rosvot/model.pt"
         rwbd_path = prep_root / "rosvot/rwbd/model.pt"
 
-        # Stage 1: Mel-Band RoFormer vocal separation + dereverberation
-        from preprocess.tools.vocal_separation.model import (  # type: ignore[import-not-found]
-            VocalSeparator,
+        src_info = sf.info(str(audio_path))
+        cpu_roformer_max = float(os.environ.get("SOULX_CPU_ROFORMER_MAX_SEC", "20"))
+        use_roformer = (
+            self.device.startswith("cuda")
+            or bool(req.get("force_roformer", False))
+            or src_info.duration <= cpu_roformer_max
         )
 
-        use_der = (
-            bool(req["use_dereverb"])
-            if "use_dereverb" in req and req["use_dereverb"] is not None
-            else self.use_fp16
-        )
-        separator = VocalSeparator(
-            sep_model_path=str(sep_model_path),
-            sep_config_path=str(sep_cfg_path),
-            der_model_path=str(der_model_path),
-            der_config_path=str(der_cfg_path),
-            use_der=use_der,
-            device=self.device,
-            verbose=False,
-        )
-        if self.device == "cpu":
-            separator.sep_model = separator.sep_model.float()
-            if hasattr(separator.sep_config, "training"):
-                separator.sep_config.training.use_amp = False
-            if separator.dereverb_model is not None:
-                separator.dereverb_model = separator.dereverb_model.float()
-                if hasattr(separator.dereverb_config, "training"):
-                    separator.dereverb_config.training.use_amp = False
-        sep_res = separator.process(str(audio_path), verbose=False)
-        vocal_np = sep_res.vocals_dereverbed.T
-        acc_np = sep_res.accompaniment.T
-        sep_sr = int(sep_res.sample_rate)
-        del separator
-        _release_memory()
+        # Stage 1: Vocal separation
+        # Use Mel-Band RoFormer on CUDA or short clips; for full-length songs on CPU,
+        # use clean linear-gain backing + center vocal extraction (~1 s vs ~15 min)
+        # while still running neural RMVPE F0 extraction (~3-4 s for a full song).
+        if use_roformer:
+            self._unload_svs()
+            from preprocess.tools.vocal_separation.model import (  # type: ignore[import-not-found]
+                VocalSeparator,
+            )
+
+            use_der = (
+                bool(req["use_dereverb"])
+                if "use_dereverb" in req and req["use_dereverb"] is not None
+                else self.use_fp16
+            )
+            separator = VocalSeparator(
+                sep_model_path=str(sep_model_path),
+                sep_config_path=str(sep_cfg_path),
+                der_model_path=str(der_model_path),
+                der_config_path=str(der_cfg_path),
+                use_der=use_der,
+                device=self.device,
+                verbose=False,
+            )
+            if self.device == "cpu":
+                separator.sep_model = separator.sep_model.float()
+                if hasattr(separator.sep_config, "training"):
+                    separator.sep_config.training.use_amp = False
+                if separator.dereverb_model is not None:
+                    separator.dereverb_model = separator.dereverb_model.float()
+                    if hasattr(separator.dereverb_config, "training"):
+                        separator.dereverb_config.training.use_amp = False
+            sep_res = separator.process(str(audio_path), verbose=False)
+            vocal_np = sep_res.vocals_dereverbed.T
+            acc_np = sep_res.accompaniment.T
+            sep_sr = int(sep_res.sample_rate)
+            del separator
+            _release_memory()
+            sep_tag = "roformer"
+        else:
+            raw_audio, sep_sr = sf.read(str(audio_path), dtype="float32")
+            if raw_audio.ndim == 1:
+                vocal_np = raw_audio
+                acc_np = np.stack([raw_audio, raw_audio], axis=1)
+            else:
+                vocal_np = raw_audio.mean(axis=1)
+                acc_np = raw_audio[:, :2].copy()
+            sep_tag = "fast"
 
         # Save 24 kHz mono dry vocal stem and 48 kHz stereo instrumental backing
         vocal_mono = (
@@ -429,7 +462,7 @@ class SoulXSingerWorker:
 
         # Stage 3: MIDI note transcription (ROSVOT when word_durs provided, else RMVPE)
         rosvot_notes: list[list[float | int]] = []
-        backend_tag = "soulx-roformer+rmvpe"
+        backend_tag = f"soulx-{sep_tag}+rmvpe"
         word_durs_req = req.get("word_durs")
         if run_rosvot and word_durs_req and rosvot_path.exists() and rwbd_path.exists():
             try:

@@ -367,6 +367,20 @@ class SoulXClientAndWiringTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(analysis.f0.hz), 100)
         self.assertEqual(len(analysis.lines), 2)
 
+    def test_worker_seq_parsers_handle_str_and_mutated_lists(self) -> None:
+        from singer import worker as singer_worker_mod
+
+        self.assertEqual(
+            singer_worker_mod._parse_float_seq("0.16 0.25 0.50"),
+            [0.16, 0.25, 0.50],
+        )
+        self.assertEqual(
+            singer_worker_mod._parse_float_seq([0.16, 0.25, 0.50]),
+            [0.16, 0.25, 0.50],
+        )
+        self.assertEqual(singer_worker_mod._parse_int_seq("1 2 3"), [1, 2, 3])
+        self.assertEqual(singer_worker_mod._parse_int_seq([1, 2, 3]), [1, 2, 3])
+
 
 if __name__ == "__main__":
     unittest.main()
