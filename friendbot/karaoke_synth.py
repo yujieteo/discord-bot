@@ -2,11 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import math
+import sys
+import wave
+from array import array
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from friendbot import autotune, kokoro_audio
+from friendbot import autotune, karaoke_dsp, kokoro_audio
 from friendbot.karaoke_dsp import F0Contour, LyricLine
 from friendbot.personas import Voice
 
@@ -22,6 +27,36 @@ class WavSynthesizer(Protocol):
     ) -> dict[str, object]: ...
 
 
+class GeminiKaraokeSynthesizer(Protocol):
+    def available(self) -> bool: ...
+
+    async def synthesize_karaoke_phrase_pcm(
+        self,
+        lyrics: str,
+        voice: Voice,
+        *,
+        reference_wav: bytes = b"",
+        target_duration_sec: float = 3.0,
+        style: str = "",
+    ) -> tuple[bytes, int, str]: ...
+
+
+@dataclass(frozen=True)
+class KaraokePhrase:
+    phrase_index: int
+    start_sec: float
+    end_sec: float
+    lines: tuple[LyricLine, ...]
+
+    @property
+    def text(self) -> str:
+        return " / ".join(ln.text for ln in self.lines)
+
+    @property
+    def spoken_text(self) -> str:
+        return ", ".join(ln.text for ln in self.lines)
+
+
 @dataclass(frozen=True)
 class RenderedKaraokeLine:
     line_index: int
@@ -34,6 +69,413 @@ class RenderedKaraokeLine:
     @property
     def frame_count(self) -> int:
         return len(self.pcm48_stereo) // FRAME_BYTES
+
+
+def group_lyric_phrases(
+    lines: Sequence[LyricLine],
+    *,
+    max_gap_sec: float = 0.75,
+    max_phrase_sec: float = 7.5,
+    max_lines: int = 2,
+) -> tuple[KaraokePhrase, ...]:
+    """Group tight consecutive lyric lines into musical phrases for natural cadence."""
+    if not lines:
+        return ()
+    phrases: list[KaraokePhrase] = []
+    buf: list[LyricLine] = [lines[0]]
+    for ln in lines[1:]:
+        gap = ln.start_sec - buf[-1].end_sec
+        combined_dur = ln.end_sec - buf[0].start_sec
+        if (
+            len(buf) < max_lines
+            and gap <= max_gap_sec
+            and combined_dur <= max_phrase_sec
+        ):
+            buf.append(ln)
+        else:
+            phrases.append(
+                KaraokePhrase(
+                    phrase_index=len(phrases),
+                    start_sec=buf[0].start_sec,
+                    end_sec=buf[-1].end_sec,
+                    lines=tuple(buf),
+                )
+            )
+            buf = [ln]
+    phrases.append(
+        KaraokePhrase(
+            phrase_index=len(phrases),
+            start_sec=buf[0].start_sec,
+            end_sec=buf[-1].end_sec,
+            lines=tuple(buf),
+        )
+    )
+    return tuple(phrases)
+
+
+def slice_wav_segment(
+    wav_bytes: bytes,
+    start_sec: float,
+    end_sec: float,
+    *,
+    pad_sec: float = 0.0,
+) -> bytes:
+    """Slice ``[start_sec - pad_sec, end_sec + pad_sec]`` from a mono/stereo WAV."""
+    if not wav_bytes or end_sec <= start_sec:
+        return b""
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        rate = wf.getframerate()
+        channels = wf.getnchannels()
+        width = wf.getsampwidth()
+        n_frames = wf.getnframes()
+        raw = wf.readframes(n_frames)
+    if rate <= 0 or n_frames == 0:
+        return b""
+    f0 = max(0, round((start_sec - pad_sec) * rate))
+    f1 = min(n_frames, max(f0 + 1, round((end_sec + pad_sec) * rate)))
+    frame_stride = channels * width
+    sliced = raw[f0 * frame_stride : f1 * frame_stride]
+    out = io.BytesIO()
+    with wave.open(out, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(width)
+        wf.setframerate(rate)
+        wf.writeframes(sliced)
+    return out.getvalue()
+
+
+def _pcm16_bytes_to_floats(raw: bytes) -> list[float]:
+    if not raw:
+        return []
+    usable = len(raw) - (len(raw) % 2)
+    samps = array("h")
+    samps.frombytes(raw[:usable])
+    if sys.byteorder != "little":
+        samps.byteswap()
+    scale = 1.0 / 32768.0
+    return [v * scale for v in samps]
+
+
+def _floats_to_wav_mono(samples: Sequence[float], rate: int) -> bytes:
+    pcm16 = array(
+        "h",
+        (max(-32768, min(32767, round(v * 32767.0))) for v in samples),
+    )
+    if sys.byteorder != "little":
+        pcm16.byteswap()
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(pcm16.tobytes())
+    return buf.getvalue()
+
+
+def _formant_rms_envelope(
+    samples: Sequence[float], rate: int, *, hop_sec: float = 0.012
+) -> tuple[list[float], int]:
+    """Compute normalized vocal-formant-band (>=260 Hz) RMS energy envelope."""
+    hop = max(16, round(rate * hop_sec))
+    win = max(64, round(rate * 0.024))
+    if len(samples) < win:
+        return [0.0], hop
+    hp = karaoke_dsp._biquad_highpass(samples, rate, 260.0)
+    env: list[float] = []
+    for s0 in range(0, len(hp) - win + 1, hop):
+        seg = hp[s0 : s0 + win]
+        env.append(math.sqrt(sum(v * v for v in seg) / win))
+    if not env:
+        return [0.0], hop
+    ordered = sorted(env)
+    p95 = ordered[int(0.95 * (len(ordered) - 1))]
+    scale = max(1e-4, p95)
+    return [min(1.5, v / scale) for v in env], hop
+
+
+def _trim_silence(
+    samples: list[float], rate: int, *, pad_sec: float = 0.015
+) -> list[float]:
+    """Strip leading and trailing dead silence while keeping a tiny natural breath."""
+    if not samples:
+        return []
+    env, hop = _formant_rms_envelope(samples, rate)
+    peak = max(env) if env else 0.0
+    if peak < 1e-4:
+        return samples
+    gate = max(0.06, peak * 0.08)
+    first_i = next((i for i, v in enumerate(env) if v >= gate), 0)
+    last_i = next(
+        (i for i in range(len(env) - 1, -1, -1) if env[i] >= gate),
+        len(env) - 1,
+    )
+    pad = round(pad_sec * rate)
+    s0 = max(0, first_i * hop - pad)
+    s1 = min(len(samples), (last_i + 1) * hop + pad)
+    return samples[s0:s1] if s1 > s0 else samples
+
+
+def _dtw_warp_path(ref_env: Sequence[float], src_env: Sequence[float]) -> list[float]:
+    """Sakoe-Chiba constrained DTW mapping each reference frame i -> source frame j."""
+    m = len(ref_env)
+    n = len(src_env)
+    if m <= 1 or n <= 1:
+        return [0.0] * max(1, m)
+
+    band = max(10, int(0.38 * max(m, n)))
+    inf = 1e18
+    dp = [[inf] * n for _ in range(m)]
+    bp = [[0] * n for _ in range(m)]  # 0=diag, 1=up (ref adv), 2=left (src adv)
+    dp[0][0] = abs(ref_env[0] - src_env[0])
+
+    ratio = (n - 1) / float(max(1, m - 1))
+    for i in range(m):
+        center = round(i * ratio)
+        j_lo = max(0, center - band)
+        j_hi = min(n - 1, center + band)
+        for j in range(j_lo, j_hi + 1):
+            if i == 0 and j == 0:
+                continue
+            cost = abs(ref_env[i] - src_env[j])
+            best = inf
+            move = 0
+            if i > 0 and j > 0 and dp[i - 1][j - 1] < best:
+                best = dp[i - 1][j - 1]
+                move = 0
+            if i > 0 and dp[i - 1][j] + 0.035 < best:
+                best = dp[i - 1][j] + 0.035
+                move = 1
+            if j > 0 and dp[i][j - 1] + 0.035 < best:
+                best = dp[i][j - 1] + 0.035
+                move = 2
+            dp[i][j] = best + cost
+            bp[i][j] = move
+
+    # Backtrack from (m-1, n-1) to (0, 0)
+    buckets: list[list[int]] = [[] for _ in range(m)]
+    i, j = m - 1, n - 1
+    while i > 0 or j > 0:
+        buckets[i].append(j)
+        move = bp[i][j]
+        if move == 0 and i > 0 and j > 0:
+            i -= 1
+            j -= 1
+        elif move == 1 and i > 0:
+            i -= 1
+        elif j > 0:
+            j -= 1
+        elif i > 0:
+            i -= 1
+    buckets[0].append(0)
+
+    raw_map = [
+        (sum(b) / len(b)) if b else (idx * ratio) for idx, b in enumerate(buckets)
+    ]
+
+    # Smooth with 5-frame moving average while enforcing strict monotonicity
+    smoothed: list[float] = []
+    for idx in range(m):
+        lo = max(0, idx - 2)
+        hi = min(m, idx + 3)
+        val = sum(raw_map[lo:hi]) / (hi - lo)
+        if smoothed and val < smoothed[-1]:
+            val = smoothed[-1]
+        smoothed.append(min(float(n - 1), max(0.0, val)))
+    return smoothed
+
+
+def _wsola_nonuniform_warp(
+    src: Sequence[float],
+    rate: int,
+    out_len: int,
+    ref_to_src_samples: Sequence[float],
+    ref_hop: int,
+) -> list[float]:
+    """Phase-coherent correlation-aligned WSOLA along a monotonic DTW warp path.
+
+    Preserves natural singing pitch, vibrato, and timbre while aligning syllable
+    and phrase cadence directly onto the reference song timeline.
+    """
+    n_src = len(src)
+    if out_len <= 0:
+        return []
+    if n_src == 0:
+        return [0.0] * out_len
+    if n_src == out_len and len(ref_to_src_samples) <= 1:
+        return list(src)
+
+    win = max(128, min(round(rate * 0.028), n_src, out_len))
+    hop = max(32, win // 2)
+    search_rad = max(16, round(rate * 0.006))
+    hann = [0.5 * (1.0 - math.cos(2.0 * math.pi * k / win)) for k in range(win)]
+
+    def _mapped_src(out_sample: int) -> int:
+        if not ref_to_src_samples or ref_hop <= 0:
+            return round(out_sample * (n_src / float(max(1, out_len))))
+        pos = out_sample / float(ref_hop)
+        lo = max(0, min(len(ref_to_src_samples) - 1, int(pos)))
+        hi = min(len(ref_to_src_samples) - 1, lo + 1)
+        frac = pos - lo
+        val = ref_to_src_samples[lo] + frac * (
+            ref_to_src_samples[hi] - ref_to_src_samples[lo]
+        )
+        return max(0, min(max(0, n_src - win), round(val)))
+
+    out = [0.0] * out_len
+    norm = [0.0] * out_len
+
+    # Seed first grain at sample 0
+    prev_src = _mapped_src(0)
+    for k in range(win):
+        if k < out_len and prev_src + k < n_src:
+            w = hann[k]
+            out[k] += src[prev_src + k] * w
+            norm[k] += w
+
+    out_pos = hop
+    while out_pos < out_len:
+        ideal = _mapped_src(out_pos)
+        nat = prev_src + hop
+        best_src = ideal
+        # Search +/- 6 ms around ideal source position for phase continuity
+        if nat + hop <= n_src:
+            ref_overlap = src[nat : nat + hop]
+            ref_energy = sum(v * v for v in ref_overlap)
+            if ref_energy > 1e-7:
+                lo_s = max(0, ideal - search_rad)
+                hi_s = min(max(0, n_src - win), ideal + search_rad)
+                best_corr = -1e9
+                # Stride 2 samples for fast, accurate phase alignment
+                for cand in range(lo_s, hi_s + 1, 2):
+                    dot = 0.0
+                    c_e = 0.0
+                    for k in range(0, hop, 2):
+                        a = ref_overlap[k]
+                        b = src[cand + k]
+                        dot += a * b
+                        c_e += b * b
+                    denom = math.sqrt(ref_energy * c_e) if c_e > 1e-9 else 0.0
+                    score = dot / denom if denom > 1e-9 else 0.0
+                    if score > best_corr:
+                        best_corr = score
+                        best_src = cand
+
+        for k in range(win):
+            dst_i = out_pos + k
+            src_i = best_src + k
+            if dst_i < out_len and src_i < n_src:
+                w = hann[k]
+                out[dst_i] += src[src_i] * w
+                norm[dst_i] += w
+        prev_src = best_src
+        out_pos += hop
+
+    for i in range(out_len):
+        if norm[i] > 1e-4:
+            out[i] /= norm[i]
+    return out
+
+
+def lock_sung_cadence_to_reference(
+    sung_pcm: bytes,
+    sung_rate: int,
+    reference_wav: bytes,
+    phrase: KaraokePhrase,
+) -> RenderedKaraokeLine:
+    """Lock Gemini's natural singing onto the reference vocal phrase via DTW + WSOLA.
+
+    Preserves Gemini's natural singing voice, vibrato, and melody while aligning
+    phrase onset, held vowels, and rhythmic accents to exact ``VoiceMixer`` frames.
+    """
+    start_frame = max(0, math.floor(phrase.start_sec / FRAME_SECONDS))
+    origin_sec = start_frame * FRAME_SECONDS
+    sub_offset_sec = max(0.0, phrase.start_sec - origin_sec)
+    phrase_dur = max(0.16, phrase.end_sec - phrase.start_sec)
+    total_dur = sub_offset_sec + phrase_dur + 0.02
+
+    sung_samples = autotune._dc_block(_pcm16_bytes_to_floats(sung_pcm), sung_rate)
+    trimmed = _trim_silence(sung_samples, sung_rate)
+    target_phrase_samples = max(1, round(phrase_dur * sung_rate))
+
+    if not trimmed:
+        warped_phrase = [0.0] * target_phrase_samples
+    else:
+        src_env, src_hop = _formant_rms_envelope(trimmed, sung_rate)
+        if reference_wav:
+            ref_samples, ref_rate = karaoke_dsp._decode_mono_floats(reference_wav)
+            ref_env, _ = _formant_rms_envelope(ref_samples, ref_rate)
+            dtw_frames = _dtw_warp_path(ref_env, src_env)
+            ref_to_src_samples = [j * src_hop for j in dtw_frames]
+            ref_hop_in_out = max(
+                1, round(target_phrase_samples / float(max(1, len(ref_to_src_samples))))
+            )
+            warped_phrase = _wsola_nonuniform_warp(
+                trimmed,
+                sung_rate,
+                target_phrase_samples,
+                ref_to_src_samples,
+                ref_hop_in_out,
+            )
+        else:
+            # Uniform WSOLA time-scale lock when no reference stem slice is provided
+            warped_phrase = _wsola_nonuniform_warp(
+                trimmed, sung_rate, target_phrase_samples, [], 1
+            )
+
+    # Embed exact sub-20 ms onset offset with smooth 10 ms edge fades
+    total_samples = max(1, round(total_dur * sung_rate))
+    sub_offset_samples = round(sub_offset_sec * sung_rate)
+    fade = max(16, round(sung_rate * 0.010))
+    autotune._apply_edge_fades(warped_phrase, fade)
+    out = [0.0] * total_samples
+    for idx, val in enumerate(warped_phrase):
+        dst = sub_offset_samples + idx
+        if dst < total_samples:
+            out[dst] = val
+
+    wav_out = _floats_to_wav_mono(out, sung_rate)
+    pcm48 = _pad_to_frame_boundary(kokoro_audio.to_voice_pcm(wav_out))
+    return RenderedKaraokeLine(
+        line_index=phrase.phrase_index,
+        start_frame=start_frame,
+        start_sec=phrase.start_sec,
+        end_sec=phrase.end_sec,
+        pcm48_stereo=pcm48,
+        text=phrase.text,
+    )
+
+
+async def synthesize_karaoke_phrase_gemini(
+    gemini: GeminiKaraokeSynthesizer,
+    phrase: KaraokePhrase,
+    vocal_stem_wav: bytes,
+    voice: Voice,
+    *,
+    style: str = "",
+) -> RenderedKaraokeLine:
+    """Synthesize a full musical phrase with Gemini 4 Live + DTW/WSOLA cadence lock."""
+    ref_slice = await asyncio.to_thread(
+        slice_wav_segment,
+        vocal_stem_wav,
+        phrase.start_sec,
+        phrase.end_sec,
+        pad_sec=0.05,
+    )
+    target_dur = max(0.35, phrase.end_sec - phrase.start_sec)
+    raw_pcm, rate, _transcript = await gemini.synthesize_karaoke_phrase_pcm(
+        phrase.spoken_text,
+        voice,
+        reference_wav=ref_slice,
+        target_duration_sec=target_dur,
+        style=style,
+    )
+    return await asyncio.to_thread(
+        lock_sung_cadence_to_reference,
+        raw_pcm,
+        rate,
+        ref_slice,
+        phrase,
+    )
 
 
 def _sample_contour_from_origin(
@@ -61,12 +503,7 @@ def render_karaoke_line_from_wav(
     reverb: float = 0.12,
     glide_ms: float = 18.0,
 ) -> RenderedKaraokeLine:
-    """Warp & pitch-lock a spoken WAV onto exact frame-aligned 48 kHz stereo PCM.
-
-    Anchors the clip to ``floor(line.start_sec / 0.02)`` and embeds the exact
-    sub-20 ms offset directly in the sample buffer for sample-accurate onset
-    alignment on ``VoiceMixer``.
-    """
+    """Offline fallback: warp & pitch-lock a spoken WAV onto exact 48 kHz frames."""
     start_frame = max(0, math.floor(line.start_sec / FRAME_SECONDS))
     origin_sec = start_frame * FRAME_SECONDS
     clip_dur = max(0.12, (line.end_sec - origin_sec) + 0.02)
@@ -122,7 +559,7 @@ async def synthesize_karaoke_line(
     lang: str | None = None,
     reverb: float = 0.12,
 ) -> RenderedKaraokeLine:
-    """Synthesize spoken line via Kokoro and render melody-locked karaoke PCM."""
+    """Offline Kokoro fallback when Gemini Live is unavailable or --local is passed."""
     from friendbot.kokoro import resolve_voice_and_lang
 
     await worker.start()

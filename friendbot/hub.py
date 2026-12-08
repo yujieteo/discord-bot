@@ -76,8 +76,8 @@ def menu_card(
                 "or start a live voice-hosted game show.",
                 "",
                 "- **🎵 Play (`?play <song>` / `/play`)** — YouTube search or URL",
-                "- **🎤 Karaoke (`?karaoke <song>` / `/karaoke`)** — stem-separated "
-                "backing, forced-aligned 60 fps lyrics & synced Capyslop singing",
+                "- **🎤 Karaoke (`?karaoke <song>` / `/karaoke`)** — Gemini Live "
+                "singing, inline karaoke `.mp4` video, & live VC teleprompter",
                 "- **📜 Queue / ⏸️ Pause / ⏭️ Skip (`?skip` or `?skip all`) / ⏹️ Stop** "
                 "— live player & TTS queue controls",
                 "- **🎤 Game Show (`?gameshow` / `/gameshow`)** — Trivia, Would You "

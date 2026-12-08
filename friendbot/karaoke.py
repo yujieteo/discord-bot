@@ -4,11 +4,13 @@ import asyncio
 import contextlib
 import io
 import logging
+import os
 import re
 import tempfile
 import time
 import uuid
 import wave
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast, override
@@ -17,7 +19,7 @@ import aiohttp
 import discord
 from discord.ext import commands
 
-from friendbot import music, ui
+from friendbot import karaoke_video, music, ui
 from friendbot.karaoke_dsp import (
     BACKING_RATE,
     FFMPEG_BIN,
@@ -26,9 +28,13 @@ from friendbot.karaoke_dsp import (
 )
 from friendbot.karaoke_stage import KaraokeBeamServer, KaraokeBeamSession
 from friendbot.karaoke_synth import (
+    GeminiKaraokeSynthesizer,
+    KaraokePhrase,
     RenderedKaraokeLine,
     WavSynthesizer,
+    group_lyric_phrases,
     synthesize_karaoke_line,
+    synthesize_karaoke_phrase_gemini,
 )
 from friendbot.karaoke_worker import analyze_track
 from friendbot.limits import can_post
@@ -47,9 +53,12 @@ log = logging.getLogger(__name__)
 LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
 LYRICS_HTTP_TIMEOUT = 10.0
 DOWNLOAD_TIMEOUT = 45.0
-LOOKAHEAD_SECONDS = 8.0
-PREBUFFER_LINES = 2
-DISCORD_STAGE_TICK_SECONDS = 2.0
+LOOKAHEAD_SECONDS = 12.0
+PREBUFFER_PHRASES = 2
+TELEPROMPTER_ANTICIPATION_SEC = 0.22
+TELEPROMPTER_MIN_EDIT_INTERVAL = 1.25
+TELEPROMPTER_IDLE_TICK_SEC = 4.0
+DISCORD_MAX_UPLOAD_BYTES = 24 * 1024 * 1024
 
 _VTT_TIME_RE = re.compile(
     r"^(?:(\d{2}):)?(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(?:(\d{2}):)?(\d{2}):(\d{2})\.(\d{3})"
@@ -100,12 +109,13 @@ class KaraokeArgs:
     query: str
     backing_only: bool = False
     text_only: bool = False
+    use_local_kokoro: bool = False
     voice_key: str = ""
     inline_lyrics: str = ""
 
 
 def parse_karaoke_args(raw: str) -> KaraokeArgs:
-    """Parse `?karaoke <query> [--backing-only] [--text] [--voice V] [--lyrics T]`."""
+    """Parse `?karaoke <query> [--backing-only] [--text] [--local] [--voice V]`."""
     text = raw.strip()
     inline_lyrics = ""
     lyrics_split = re.split(r"\s+--lyrics\s+", text, maxsplit=1)
@@ -115,6 +125,7 @@ def parse_karaoke_args(raw: str) -> KaraokeArgs:
     tokens = text.split()
     backing_only = False
     text_only = False
+    use_local_kokoro = False
     voice_key = ""
     query_tokens: list[str] = []
     idx = 0
@@ -124,8 +135,11 @@ def parse_karaoke_args(raw: str) -> KaraokeArgs:
         if low in ("--backing-only", "--instrumental", "--no-sing"):
             backing_only = True
             idx += 1
-        elif low in ("--text", "--note", "--web"):
+        elif low in ("--text", "--note", "--video", "--mp4"):
             text_only = True
+            idx += 1
+        elif low in ("--local", "--kokoro"):
+            use_local_kokoro = True
             idx += 1
         elif low == "--voice" and idx + 1 < len(tokens):
             voice_key = tokens[idx + 1].strip()
@@ -138,6 +152,7 @@ def parse_karaoke_args(raw: str) -> KaraokeArgs:
         query=" ".join(query_tokens).strip(),
         backing_only=backing_only,
         text_only=text_only,
+        use_local_kokoro=use_local_kokoro,
         voice_key=voice_key,
         inline_lyrics=inline_lyrics,
     )
@@ -282,29 +297,29 @@ async def download_stream_to_wav(track: music.Track, dest_path: Path) -> None:
         raise RuntimeError(msg)
 
 
-async def render_offline_karaoke_ogg(
+def mix_offline_karaoke_pcm48(
     instrumental_wav: bytes,
     rendered_clips: list[RenderedKaraokeLine],
     *,
     muted: bool = False,
 ) -> bytes:
-    """Mix instrumental + frame-locked karaoke vocals offline and encode to Ogg/Opus."""
+    """Mix instrumental backing + frame-locked karaoke vocals offline to 48 kHz PCM."""
+    mixer = VoiceMixer()
+    mixer.set_karaoke_mode(True)
+    mixer.set_karaoke_muted(muted)
+    for clip in rendered_clips:
+        mixer.schedule_karaoke_clip(clip.start_frame, clip.pcm48_stereo)
+    mixer.set_music(PCM48AudioSource(instrumental_wav))
+    chunks: list[bytes] = []
+    while frame := mixer.read():
+        chunks.append(frame)
+        if not mixer.has_music:
+            break
+    return b"".join(chunks)
 
-    def _mix_sync() -> bytes:
-        mixer = VoiceMixer()
-        mixer.set_karaoke_mode(True)
-        mixer.set_karaoke_muted(muted)
-        for clip in rendered_clips:
-            mixer.schedule_karaoke_clip(clip.start_frame, clip.pcm48_stereo)
-        mixer.set_music(PCM48AudioSource(instrumental_wav))
-        chunks: list[bytes] = []
-        while frame := mixer.read():
-            chunks.append(frame)
-            if not mixer.has_music:
-                break
-        return b"".join(chunks)
 
-    pcm48 = await asyncio.to_thread(_mix_sync)
+async def encode_pcm48_to_ogg(pcm48: bytes) -> bytes:
+    """Encode 48 kHz stereo PCM16 to broadcast Ogg/Opus."""
     proc = await asyncio.create_subprocess_exec(
         FFMPEG_BIN,
         "-hide_banner",
@@ -339,6 +354,19 @@ async def render_offline_karaoke_ogg(
     return stdout
 
 
+async def render_offline_karaoke_ogg(
+    instrumental_wav: bytes,
+    rendered_clips: list[RenderedKaraokeLine],
+    *,
+    muted: bool = False,
+) -> bytes:
+    """Mix instrumental + frame-locked karaoke vocals offline and encode to Ogg/Opus."""
+    pcm48 = await asyncio.to_thread(
+        mix_offline_karaoke_pcm48, instrumental_wav, rendered_clips, muted=muted
+    )
+    return await encode_pcm48_to_ogg(pcm48)
+
+
 DEFAULT_KARAOKE_VOICE = PRESETS[0].voice
 
 
@@ -348,32 +376,73 @@ class GuildKaraokeState:
     track_id: str
     title: str
     analysis: KaraokeTrackAnalysis
+    phrases: tuple[KaraokePhrase, ...]
     backing_only: bool
     done_event: asyncio.Event
     voice: Voice = field(default_factory=lambda: DEFAULT_KARAOKE_VOICE)
+    vocal_engine: str = "gemini"
     mode: str = "vc"
     rendered_clips: list[RenderedKaraokeLine] = field(default_factory=list)
+    teleprompter_wake: asyncio.Event = field(default_factory=asyncio.Event)
     synth_task: asyncio.Task[None] | None = None
-    stage_task: asyncio.Task[None] | None = None
+    teleprompter_task: asyncio.Task[None] | None = None
     controller_msg: discord.Message | None = None
     controller_view: discord.ui.View | None = None
     temp_dir: Path | None = None
     started_at: float = field(default_factory=time.monotonic)
 
 
-def _active_and_next_line(
-    lines: tuple[LyricLine, ...], elapsed_sec: float
-) -> tuple[str, str]:
+def teleprompter_window(
+    lines: Sequence[LyricLine],
+    elapsed_sec: float,
+    *,
+    anticipation_sec: float = TELEPROMPTER_ANTICIPATION_SEC,
+) -> tuple[int, str, str, tuple[str, ...]]:
+    """Return ``(active_idx, prev_line, current_line, next_lines)``."""
     if not lines:
-        return "", ""
+        return -1, "", "", ()
+    t = elapsed_sec + anticipation_sec
     for idx, ln in enumerate(lines):
-        if ln.start_sec - 0.3 <= elapsed_sec <= ln.end_sec + 0.25:
-            nxt = lines[idx + 1].text if idx + 1 < len(lines) else ""
-            return ln.text, nxt
-        if elapsed_sec < ln.start_sec - 0.3:
-            nxt = lines[idx + 1].text if idx + 1 < len(lines) else ""
-            return f"… {ln.text}", nxt
-    return lines[-1].text, ""
+        if ln.start_sec <= t <= ln.end_sec + 0.25:
+            prev_t = lines[idx - 1].text if idx > 0 else ""
+            nxt = tuple(x.text for x in lines[idx + 1 : idx + 3])
+            return idx, prev_t, ln.text, nxt
+        if t < ln.start_sec:
+            prev_t = lines[idx - 1].text if idx > 0 else ""
+            wait = ln.start_sec - elapsed_sec
+            cur = f"⏳ ({wait:.0f}s) {ln.text}" if wait >= 1.5 else f"… {ln.text}"
+            nxt = tuple(x.text for x in lines[idx + 1 : idx + 3])
+            return idx - 1 if idx > 0 else -1, prev_t, cur, nxt
+    prev_t = lines[-2].text if len(lines) >= 2 else ""
+    return len(lines) - 1, prev_t, lines[-1].text, ()
+
+
+def next_teleprompter_delay(
+    lines: tuple[LyricLine, ...],
+    elapsed_sec: float,
+    *,
+    anticipation_sec: float = TELEPROMPTER_ANTICIPATION_SEC,
+) -> float:
+    """Compute seconds until the next lyric line transition for event-driven edits."""
+    for ln in lines:
+        trigger = max(0.0, ln.start_sec - anticipation_sec)
+        if trigger > elapsed_sec + 0.04:
+            return min(TELEPROMPTER_IDLE_TICK_SEC, trigger - elapsed_sec)
+    return TELEPROMPTER_IDLE_TICK_SEC
+
+
+def _fmt_mmss(seconds: float) -> str:
+    total = max(0, int(seconds))
+    mins, secs = divmod(total, 60)
+    return f"{mins}:{secs:02d}"
+
+
+def _progress_bar(elapsed: float, duration: float, width: int = 14) -> str:
+    if duration <= 0.0:
+        return "░" * width
+    frac = max(0.0, min(1.0, elapsed / duration))
+    filled = round(width * frac)
+    return "█" * filled + "░" * (width - filled)
 
 
 class KaraokeControlView(discord.ui.View):
@@ -391,9 +460,9 @@ class KaraokeControlView(discord.ui.View):
 
         pause_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
             label="▶️ Resume" if paused else "⏸️ Pause",
-            style=discord.ButtonStyle.primary
-            if paused
-            else discord.ButtonStyle.secondary,
+            style=(
+                discord.ButtonStyle.primary if paused else discord.ButtonStyle.secondary
+            ),
         )
 
         async def on_pause(interaction: discord.Interaction) -> None:
@@ -406,9 +475,9 @@ class KaraokeControlView(discord.ui.View):
 
         sing_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
             label="🔇 Capyslop: OFF" if muted else "🎤 Capyslop: ON",
-            style=discord.ButtonStyle.secondary
-            if muted
-            else discord.ButtonStyle.success,
+            style=(
+                discord.ButtonStyle.secondary if muted else discord.ButtonStyle.success
+            ),
         )
 
         async def on_sing(interaction: discord.Interaction) -> None:
@@ -478,7 +547,7 @@ class KaraokeTextView(discord.ui.View):
         self.add_item(join_btn)
 
         stop_btn: discord.ui.Button[KaraokeTextView] = discord.ui.Button(
-            label="⏹️ Clear Stage",
+            label="⏹️ Clear",
             style=discord.ButtonStyle.danger,
         )
 
@@ -486,7 +555,7 @@ class KaraokeTextView(discord.ui.View):
             self.cog.stop_guild(self.session_key)
             with contextlib.suppress(discord.HTTPException):
                 await interaction.response.edit_message(
-                    content="🎤 Karaoke stage cleared.", view=None
+                    content="🎤 Karaoke session cleared.", view=None
                 )
 
         stop_btn.callback = on_clear
@@ -498,7 +567,7 @@ class KaraokeTextView(discord.ui.View):
 
 
 class Karaoke(commands.Cog):
-    """Sample-accurate synchronized karaoke with vocal alignment and lyric beaming."""
+    """Synced karaoke: Gemini singing, inline MP4 video, and Discord teleprompter."""
 
     def __init__(
         self,
@@ -512,13 +581,37 @@ class Karaoke(commands.Cog):
         self.tts = tts
         self.hub = hub
         self.stage = stage
-        self.beam_server = beam_server or KaraokeBeamServer()
+        self._explicit_beam_server = beam_server is not None
+        self.beam_server = beam_server
         self.sessions: dict[int, GuildKaraokeState] = {}
 
     async def shutdown(self) -> None:
         for gid in list(self.sessions):
             self.stop_guild(gid)
-        await self.beam_server.stop()
+        if self.beam_server is not None:
+            await self.beam_server.stop()
+
+    def _public_beam_url(self, session_key: int) -> str:
+        """Return a browser stage URL ONLY if explicitly configured publicly."""
+        if self.beam_server is None:
+            return ""
+        if (
+            self._explicit_beam_server
+            or os.environ.get("KARAOKE_STAGE_PUBLIC_URL", "").strip()
+        ):
+            return self.beam_server.url_for(session_key) or ""
+        return ""
+
+    async def _ensure_optional_beam_server(self) -> KaraokeBeamServer | None:
+        """Start the optional web stage ONLY when a public URL or server is given."""
+        if self.beam_server is None:
+            if not os.environ.get("KARAOKE_STAGE_PUBLIC_URL", "").strip():
+                return None
+            self.beam_server = KaraokeBeamServer()
+        if not self.beam_server.is_running:
+            with contextlib.suppress(OSError):
+                await self.beam_server.start()
+        return self.beam_server if self.beam_server.is_running else None
 
     def _resolve_voice(self, guild_id: int, user_id: int, voice_key: str) -> Voice:
         if voice_key:
@@ -537,24 +630,83 @@ class Karaoke(commands.Cog):
     def _wav_worker(self) -> WavSynthesizer:
         return cast(WavSynthesizer, self.tts.worker)
 
-    def _render_card_text(self, state: GuildKaraokeState, mixer: VoiceMixer) -> str:
+    def _gemini_singer(self) -> GeminiKaraokeSynthesizer | None:
+        gem = getattr(self.tts, "gemini", None)
+        if gem is None:
+            return None
+        avail = getattr(gem, "available", None)
+        if callable(avail) and avail():
+            return cast(GeminiKaraokeSynthesizer, gem)
+        return None
+
+    async def _synthesize_phrase(
+        self,
+        phrase: KaraokePhrase,
+        analysis: KaraokeTrackAnalysis,
+        voice: Voice,
+        *,
+        use_gemini: bool,
+    ) -> list[RenderedKaraokeLine]:
+        """Render one musical phrase via Gemini 4 Live (or Kokoro fallback)."""
+        if use_gemini:
+            gem = self._gemini_singer()
+            if gem is not None:
+                try:
+                    clip = await synthesize_karaoke_phrase_gemini(
+                        gem,
+                        phrase,
+                        analysis.vocal_stem_wav,
+                        voice,
+                    )
+                    return [clip]
+                except Exception:
+                    log.warning(
+                        "Gemini karaoke phrase %d failed; falling back to local synth",
+                        phrase.phrase_index,
+                        exc_info=True,
+                    )
+        rendered: list[RenderedKaraokeLine] = []
+        for idx, ln in enumerate(phrase.lines):
+            clip = await synthesize_karaoke_line(
+                self._wav_worker(),
+                ln,
+                analysis.f0,
+                voice,
+                line_index=phrase.phrase_index * 10 + idx,
+            )
+            rendered.append(clip)
+        return rendered
+
+    def _render_teleprompter_text(
+        self, state: GuildKaraokeState, mixer: VoiceMixer
+    ) -> str:
         elapsed = mixer.music_elapsed_seconds
-        cur, nxt = _active_and_next_line(state.analysis.lines, elapsed)
-        status = "⏸️ Paused" if mixer.music_paused else "🎤 Live"
-        vocal = "🔇 Backing only" if mixer.karaoke_muted else "🦫 Capyslop singing"
-        beam_url = self.beam_server.url_for(state.guild_id) or ""
-        offset_ms = round(state.analysis.alignment_offset_sec * 1000.0)
+        dur = state.analysis.duration_sec
+        _idx, prev_ln, cur_ln, next_lns = teleprompter_window(
+            state.analysis.lines, elapsed
+        )
+        status = "⏸️ Paused" if mixer.music_paused else "🎤 Live in VC"
+        if mixer.karaoke_muted:
+            vocal = "🔇 Backing only"
+        elif state.vocal_engine == "gemini":
+            vocal = "✨ Capyslop singing (Gemini Live)"
+        else:
+            vocal = "🦫 Capyslop singing (local)"
+        bar = _progress_bar(elapsed, dur)
         lines_out = [
             f"## 🎤 Karaoke · **{state.title}**",
-            f"{status} · {vocal} · `{state.analysis.backend}` "
-            f"(align `{offset_ms:+d} ms`)",
+            f"{status} · {vocal}",
+            f"`{bar}` `{_fmt_mmss(elapsed)} / {_fmt_mmss(dur)}`",
         ]
-        if cur:
-            lines_out.append(f"> **{cur}**")
-        if nxt:
+        if prev_ln:
+            lines_out.append(f"-# {prev_ln}")
+        if cur_ln:
+            lines_out.append(f"> ### ▶ **{cur_ln}**")
+        for nxt in next_lns:
             lines_out.append(f"-# Next: {nxt}")
+        beam_url = self._public_beam_url(state.guild_id)
         if beam_url:
-            lines_out.append(f"📺 60 fps synced lyrics: {beam_url}")
+            lines_out.append(f"📺 Synced web stage: {beam_url}")
         return "\n".join(lines_out)
 
     def _publish_discord_stage(
@@ -563,7 +715,9 @@ class Karaoke(commands.Cog):
         if self.stage is None:
             return
         elapsed = mixer.music_elapsed_seconds
-        cur, nxt = _active_and_next_line(state.analysis.lines, elapsed)
+        _idx, _prev_ln, cur_ln, next_lns = teleprompter_window(
+            state.analysis.lines, elapsed
+        )
         self.stage.publish(
             state.guild_id,
             activity="karaoke",
@@ -576,9 +730,9 @@ class Karaoke(commands.Cog):
                 "duration": round(state.analysis.duration_sec, 1),
                 "paused": mixer.music_paused,
                 "singing": not mixer.karaoke_muted,
-                "current_line": cur,
-                "next_line": nxt,
-                "beam_url": self.beam_server.url_for(state.guild_id) or "",
+                "current_line": cur_ln,
+                "next_line": next_lns[0] if next_lns else "",
+                "beam_url": self._public_beam_url(state.guild_id),
             },
         )
 
@@ -593,8 +747,9 @@ class Karaoke(commands.Cog):
                 )
             return
         mixer = self.hub.mixer_for(guild.id)
+        state.teleprompter_wake.set()
         self._publish_discord_stage(state, mixer)
-        text = self._render_card_text(state, mixer)
+        text = self._render_teleprompter_text(state, mixer)
         with contextlib.suppress(discord.HTTPException):
             await interaction.response.edit_message(
                 content=text,
@@ -608,14 +763,16 @@ class Karaoke(commands.Cog):
         mixer.set_clock_callback(None)
         mixer.set_karaoke_mode(False)
         stopped = mixer.stop_music()
-        self.beam_server.clear_session(guild_id)
+        if self.beam_server is not None:
+            self.beam_server.clear_session(guild_id)
         if state is None:
             return stopped
         state.done_event.set()
+        state.teleprompter_wake.set()
         if state.synth_task is not None and not state.synth_task.done():
             state.synth_task.cancel()
-        if state.stage_task is not None and not state.stage_task.done():
-            state.stage_task.cancel()
+        if state.teleprompter_task is not None and not state.teleprompter_task.done():
+            state.teleprompter_task.cancel()
         if state.controller_view is not None:
             state.controller_view.stop()
         if state.temp_dir is not None:
@@ -639,80 +796,126 @@ class Karaoke(commands.Cog):
         state: GuildKaraokeState,
         mixer: VoiceMixer,
         voice: Voice,
-        start_index: int,
+        start_phrase_index: int,
+        *,
+        use_gemini: bool,
     ) -> None:
-        lines = state.analysis.lines
-        for idx in range(start_index, len(lines)):
-            ln = lines[idx]
+        phrases = state.phrases
+        for idx in range(start_phrase_index, len(phrases)):
+            phrase = phrases[idx]
             while (
                 not state.done_event.is_set()
                 and mixer.has_music
-                and (ln.start_sec - mixer.music_elapsed_seconds) > LOOKAHEAD_SECONDS
+                and (phrase.start_sec - mixer.music_elapsed_seconds) > LOOKAHEAD_SECONDS
             ):
                 await asyncio.sleep(0.25)
             if state.done_event.is_set() or not mixer.has_music:
                 return
-            if mixer.music_elapsed_seconds > ln.end_sec:
+            if mixer.music_elapsed_seconds > phrase.end_sec:
                 continue
             try:
-                rendered = await synthesize_karaoke_line(
-                    self._wav_worker(),
-                    ln,
-                    state.analysis.f0,
-                    voice,
-                    line_index=idx,
+                clips = await self._synthesize_phrase(
+                    phrase, state.analysis, voice, use_gemini=use_gemini
                 )
-                mixer.schedule_karaoke_clip(rendered.start_frame, rendered.pcm48_stereo)
+                for clip in clips:
+                    state.rendered_clips.append(clip)
+                    mixer.schedule_karaoke_clip(clip.start_frame, clip.pcm48_stereo)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 log.warning(
-                    "Karaoke line %d synthesis failed (%r)",
+                    "Karaoke phrase %d synthesis failed (%r)",
                     idx,
-                    ln.text,
+                    phrase.text,
                     exc_info=True,
                 )
 
-    async def _stage_fallback_loop(
+    async def _teleprompter_loop(
         self, state: GuildKaraokeState, mixer: VoiceMixer
     ) -> None:
+        """Event-driven in-Discord teleprompter synced to VoiceMixer's frame clock."""
+        last_edit_mono = 0.0
+        last_rendered = ""
         try:
             while not state.done_event.is_set() and mixer.has_music:
+                state.teleprompter_wake.clear()
                 self._publish_discord_stage(state, mixer)
-                await asyncio.sleep(DISCORD_STAGE_TICK_SECONDS)
+                text = self._render_teleprompter_text(state, mixer)
+                msg = state.controller_msg
+                if msg is not None and text != last_rendered:
+                    since = time.monotonic() - last_edit_mono
+                    if since < TELEPROMPTER_MIN_EDIT_INTERVAL:
+                        await asyncio.sleep(TELEPROMPTER_MIN_EDIT_INTERVAL - since)
+                        if state.done_event.is_set() or not mixer.has_music:
+                            break
+                        text = self._render_teleprompter_text(state, mixer)
+                    with contextlib.suppress(discord.HTTPException):
+                        await msg.edit(
+                            content=text,
+                            view=state.controller_view,
+                            allowed_mentions=ui.NONE,
+                        )
+                    last_edit_mono = time.monotonic()
+                    last_rendered = text
+
+                if mixer.music_paused:
+                    wait_sec = TELEPROMPTER_IDLE_TICK_SEC
+                else:
+                    wait_sec = next_teleprompter_delay(
+                        state.analysis.lines, mixer.music_elapsed_seconds
+                    )
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(
+                        state.teleprompter_wake.wait(),
+                        timeout=max(0.08, wait_sec),
+                    )
         except asyncio.CancelledError:
             raise
         finally:
+            msg = state.controller_msg
+            if msg is not None and self.sessions.get(state.guild_id) is state:
+                with contextlib.suppress(discord.HTTPException):
+                    await msg.edit(
+                        content=f"🎤 Karaoke finished: **{state.title}**.",
+                        view=None,
+                        allowed_mentions=ui.NONE,
+                    )
             if self.sessions.get(state.guild_id) is state:
                 self.stop_guild(state.guild_id)
 
-    def _render_text_mode_card(self, state: GuildKaraokeState) -> str:
-        vocal = "🔇 Backing only" if state.backing_only else "🦫 Capyslop singing"
-        beam_url = self.beam_server.url_for(state.guild_id) or ""
+    def _render_text_mode_card(
+        self, state: GuildKaraokeState, *, media_kind: str
+    ) -> str:
+        if state.backing_only:
+            vocal = "🔇 Backing only"
+        elif state.vocal_engine == "gemini":
+            vocal = "✨ Capyslop singing (Gemini Live)"
+        else:
+            vocal = "🦫 Capyslop singing (local)"
+        badge = (
+            "🎬 Inline karaoke video ready"
+            if media_kind == "mp4"
+            else "📻 Karaoke `.ogg` mix ready"
+        )
         offset_ms = round(state.analysis.alignment_offset_sec * 1000.0)
-        preview_lines = [ln.text for ln in state.analysis.lines[:3]]
+        preview = [ln.text for ln in state.analysis.lines[:3]]
         lines_out = [
-            f"## 🎤 Karaoke Ready (Text Channel) · **{state.title}**",
-            f"📻 Browser & `.ogg` mix ready · {vocal} · `{state.analysis.backend}` "
-            f"(align `{offset_ms:+d} ms`)",
+            f"## 🎤 Karaoke · **{state.title}**",
+            f"{badge} · {vocal} · align `{offset_ms:+d} ms`",
         ]
-        if preview_lines:
-            lines_out.append(
-                "> "
-                + "\n> ".join(preview_lines)
-                + (
-                    f"\n-# … +{len(state.analysis.lines) - 3} more aligned lines"
-                    if len(state.analysis.lines) > 3
-                    else ""
-                )
+        if preview:
+            more = (
+                f"\n-# … +{len(state.analysis.lines) - 3} more aligned lines"
+                if len(state.analysis.lines) > 3
+                else ""
             )
+            lines_out.append("> " + "\n> ".join(preview) + more)
+        beam_url = self._public_beam_url(state.guild_id)
         if beam_url:
-            lines_out.append(
-                f"📺 Open 60 fps synced lyrics + built-in player: {beam_url}"
-            )
+            lines_out.append(f"📺 Synced web stage: {beam_url}")
         lines_out.append(
-            "-# Play the `.ogg` here, open the synced stage link, "
-            "or join a VC and press **Play Live in VC**."
+            "-# Watch and sing right inline below, or join a VC and click "
+            "**Play Live in VC**."
         )
         return "\n".join(lines_out)
 
@@ -738,24 +941,33 @@ class Karaoke(commands.Cog):
         for clip in state.rendered_clips:
             mixer.schedule_karaoke_clip(clip.start_frame, clip.pcm48_stereo)
 
-        beam_session = KaraokeBeamSession.from_lines(
-            guild_id=guild.id,
-            track_id=state.track_id,
-            title=state.title,
-            duration_sec=state.analysis.duration_sec,
-            lines=state.analysis.lines,
-            karaoke_muted=state.backing_only,
-            backend=state.analysis.backend,
-            alignment_offset_sec=state.analysis.alignment_offset_sec,
-            mode="vc",
-            audio_ogg=None,
-        )
-        self.beam_server.set_session(beam_session)
-        mixer.set_clock_callback(
-            lambda snap: self.beam_server.update_clock(guild.id, snap)
-        )
+        beam = await self._ensure_optional_beam_server()
+        if beam is not None:
+            beam.set_session(
+                KaraokeBeamSession.from_lines(
+                    guild_id=guild.id,
+                    track_id=state.track_id,
+                    title=state.title,
+                    duration_sec=state.analysis.duration_sec,
+                    lines=state.analysis.lines,
+                    karaoke_muted=state.backing_only,
+                    backend=state.analysis.backend,
+                    alignment_offset_sec=state.analysis.alignment_offset_sec,
+                    mode="vc",
+                    audio_ogg=None,
+                )
+            )
 
         loop = asyncio.get_running_loop()
+
+        def _on_clock(snap: MixerClockSnapshot) -> None:
+            if beam is not None:
+                beam.update_clock(guild.id, snap)
+            if snap.paused != mixer.music_paused or not snap.has_music:
+                loop.call_soon_threadsafe(state.teleprompter_wake.set)
+
+        mixer.set_clock_callback(_on_clock)
+
         done_event = asyncio.Event()
         state.done_event = done_event
         state.mode = "vc"
@@ -766,23 +978,31 @@ class Karaoke(commands.Cog):
             source,
             on_done=lambda: loop.call_soon_threadsafe(done_event.set),
         )
-        start_idx = len(state.rendered_clips)
-        if start_idx < len(state.analysis.lines):
+        if not state.rendered_clips and not state.backing_only:
             state.synth_task = asyncio.create_task(
-                self._lookahead_synth_loop(state, mixer, state.voice, start_idx)
+                self._lookahead_synth_loop(
+                    state,
+                    mixer,
+                    state.voice,
+                    0,
+                    use_gemini=(state.vocal_engine == "gemini"),
+                )
             )
-        state.stage_task = asyncio.create_task(self._stage_fallback_loop(state, mixer))
 
         if state.controller_view is not None:
             state.controller_view.stop()
         view = KaraokeControlView(self, guild)
         state.controller_view = view
-        self._publish_discord_stage(state, mixer)
         if controller_msg is not None:
             state.controller_msg = controller_msg
+        state.teleprompter_task = asyncio.create_task(
+            self._teleprompter_loop(state, mixer)
+        )
+        self._publish_discord_stage(state, mixer)
+        if controller_msg is not None:
             with contextlib.suppress(discord.HTTPException):
                 await controller_msg.edit(
-                    content=self._render_card_text(state, mixer),
+                    content=self._render_teleprompter_text(state, mixer),
                     view=view,
                     allowed_mentions=ui.NONE,
                 )
@@ -807,20 +1027,23 @@ class Karaoke(commands.Cog):
                 )
             return
         if low in ("pause", "resume"):
-            if guild is None or session_key not in self.sessions:
+            state = self.sessions.get(session_key)
+            if guild is None or state is None:
                 await ctx.reply(
                     "No live VC karaoke session is running.", allowed_mentions=ui.NONE
                 )
                 return
             mixer = self.hub.mixer_for(guild.id)
             mixer.set_music_paused(paused=(low == "pause"))
+            state.teleprompter_wake.set()
             await ctx.reply(
                 "⏸️ Karaoke paused." if low == "pause" else "▶️ Karaoke resumed.",
                 allowed_mentions=ui.NONE,
             )
             return
         if low in ("mute", "unmute", "toggle"):
-            if guild is None or session_key not in self.sessions:
+            state = self.sessions.get(session_key)
+            if guild is None or state is None:
                 await ctx.reply(
                     "No live VC karaoke session is running.", allowed_mentions=ui.NONE
                 )
@@ -832,6 +1055,7 @@ class Karaoke(commands.Cog):
                 else (False if low == "unmute" else not mixer.karaoke_muted)
             )
             mixer.set_karaoke_muted(new_muted)
+            state.teleprompter_wake.set()
             await ctx.reply(
                 "🔇 Capyslop singing muted (backing + lyrics continue)."
                 if new_muted
@@ -843,15 +1067,15 @@ class Karaoke(commands.Cog):
         parsed = parse_karaoke_args(stripped)
         if not parsed.query:
             await ctx.reply(
-                "Usage: `?karaoke <song or URL> [--backing-only] [--text] "
-                "[--voice <name>] [--lyrics <text>]` (works in VC or any "
-                "regular text channel; attach `.lrc`/`.txt` if desired). "
-                "Control with `?karaoke pause|resume|mute|stop`.",
+                "Usage: `?karaoke <song or URL> [--backing-only] [--text] [--local] "
+                "[--voice <name>] [--lyrics <text>]` (works in VC with a live Discord "
+                "teleprompter, or in any text channel as an inline karaoke `.mp4` "
+                "video). Control with `?karaoke pause|resume|mute|stop`.",
                 allowed_mentions=ui.NONE,
             )
             return
 
-        # Determine whether to launch live in VC or set up in regular text-channel mode
+        # Determine VC live mode vs regular text-channel inline video mode
         vc: discord.VoiceClient | None = None
         if guild is not None and not parsed.text_only:
             vc = guild_voice_client(guild)
@@ -873,14 +1097,20 @@ class Karaoke(commands.Cog):
                     lyrics_raw = data.decode("utf-8", errors="replace").strip()
                     break
 
+        use_gemini = not parsed.use_local_kokoro and self._gemini_singer() is not None
+        vocal_engine = "gemini" if use_gemini else "kokoro"
         mode_hint = (
-            "live VC"
+            "live VC teleprompter"
             if (vc is not None and vc.is_connected())
-            else "text-channel & browser stage"
+            else "inline karaoke video"
+        )
+        singer_hint = (
+            "backing-only"
+            if parsed.backing_only
+            else ("Gemini Live singing" if use_gemini else "local singing")
         )
         status_msg = await ctx.reply(
-            f"🎤 Preparing synced karaoke ({mode_hint}) for **{parsed.query}** "
-            "(extracting audio, separating stems, forced-aligning lyrics & melody)…",
+            f"🎤 Preparing **{parsed.query}** ({mode_hint} · {singer_hint})…",
             allowed_mentions=ui.NONE,
         )
 
@@ -920,69 +1150,105 @@ class Karaoke(commands.Cog):
                 temp_dir.rmdir()
             return
 
-        if not self.beam_server.is_running:
-            with contextlib.suppress(OSError):
-                await self.beam_server.start()
-
         self.stop_guild(session_key)
         voice = self._resolve_voice(session_key, ctx.author.id, parsed.voice_key)
+        phrases = group_lyric_phrases(analysis.lines)
         track_id = uuid.uuid4().hex[:12]
+        beam = await self._ensure_optional_beam_server()
 
-        # Text-channel mode (no VC or --text): render full Ogg mix + browser player
+        # Regular text-channel mode: render inline-playable ASS karaoke .mp4 video!
         if guild is None or vc is None or not vc.is_connected():
             rendered_all: list[RenderedKaraokeLine] = []
             if not parsed.backing_only:
-                for idx, ln in enumerate(analysis.lines):
+                for phrase in phrases:
                     try:
-                        rendered = await synthesize_karaoke_line(
-                            self._wav_worker(),
-                            ln,
-                            analysis.f0,
-                            voice,
-                            line_index=idx,
+                        clips = await self._synthesize_phrase(
+                            phrase, analysis, voice, use_gemini=use_gemini
                         )
-                        rendered_all.append(rendered)
+                        rendered_all.extend(clips)
                     except Exception:
                         log.warning(
-                            "Text-channel karaoke line %d synth failed",
-                            idx,
+                            "Text-channel karaoke phrase %d synth failed",
+                            phrase.phrase_index,
                             exc_info=True,
                         )
             try:
-                ogg_bytes = await render_offline_karaoke_ogg(
+                mixed_pcm = await asyncio.to_thread(
+                    mix_offline_karaoke_pcm48,
                     analysis.instrumental_wav,
                     rendered_all,
                     muted=parsed.backing_only,
                 )
             except Exception as exc:
                 await status_msg.edit(
-                    content=f"⚠️ Karaoke mix encoding failed: `{exc}`",
+                    content=f"⚠️ Karaoke mix failed: `{exc}`",
                     allowed_mentions=ui.NONE,
                 )
                 return
 
-            beam_session = KaraokeBeamSession.from_lines(
-                guild_id=session_key,
-                track_id=track_id,
-                title=track.title,
-                duration_sec=analysis.duration_sec,
-                lines=analysis.lines,
-                karaoke_muted=parsed.backing_only,
-                backend=analysis.backend,
-                alignment_offset_sec=analysis.alignment_offset_sec,
-                mode="text",
-                audio_ogg=ogg_bytes,
+            singing_label = (
+                "Backing only · sing along!"
+                if parsed.backing_only
+                else (
+                    "Capyslop singing (Gemini Live)"
+                    if use_gemini
+                    else "Capyslop singing"
+                )
             )
-            self.beam_server.set_session(beam_session)
+            media_bytes: bytes
+            media_ext: str
+            try:
+                mp4_bytes = await karaoke_video.render_karaoke_mp4(
+                    mixed_pcm,
+                    track.title,
+                    analysis.lines,
+                    singing_label=singing_label,
+                )
+                if len(mp4_bytes) <= DISCORD_MAX_UPLOAD_BYTES:
+                    media_bytes = mp4_bytes
+                    media_ext = "mp4"
+                else:
+                    media_bytes = await encode_pcm48_to_ogg(mixed_pcm)
+                    media_ext = "ogg"
+            except Exception:
+                log.warning(
+                    "Karaoke MP4 render failed; falling back to Ogg/Opus",
+                    exc_info=True,
+                )
+                media_bytes = await encode_pcm48_to_ogg(mixed_pcm)
+                media_ext = "ogg"
+
+            if beam is not None:
+                ogg_for_web = (
+                    media_bytes
+                    if media_ext == "ogg"
+                    else await encode_pcm48_to_ogg(mixed_pcm)
+                )
+                beam.set_session(
+                    KaraokeBeamSession.from_lines(
+                        guild_id=session_key,
+                        track_id=track_id,
+                        title=track.title,
+                        duration_sec=analysis.duration_sec,
+                        lines=analysis.lines,
+                        karaoke_muted=parsed.backing_only,
+                        backend=analysis.backend,
+                        alignment_offset_sec=analysis.alignment_offset_sec,
+                        mode="text",
+                        audio_ogg=ogg_for_web,
+                    )
+                )
 
             state = GuildKaraokeState(
                 guild_id=session_key,
                 track_id=track_id,
                 title=track.title,
                 analysis=analysis,
+                phrases=phrases,
                 backing_only=parsed.backing_only,
                 done_event=asyncio.Event(),
                 voice=voice,
+                vocal_engine=vocal_engine,
                 mode="text",
                 rendered_clips=rendered_all,
                 temp_dir=temp_dir,
@@ -1000,7 +1266,7 @@ class Karaoke(commands.Cog):
                     activity="karaoke",
                     phase="ready",
                     title="Capyslop Synced Karaoke",
-                    subtitle=f"{track.title} (Text-Channel Stage)",
+                    subtitle=f"{track.title} (Inline Karaoke Video)",
                     payload={
                         "track": track.title,
                         "elapsed": 0.0,
@@ -1013,71 +1279,90 @@ class Karaoke(commands.Cog):
                         "next_line": analysis.lines[1].text
                         if len(analysis.lines) > 1
                         else "",
-                        "beam_url": self.beam_server.url_for(session_key) or "",
+                        "beam_url": self._public_beam_url(session_key),
                     },
                 )
 
             await status_msg.edit(
-                content=self._render_text_mode_card(state),
+                content=self._render_text_mode_card(state, media_kind=media_ext),
                 view=text_view,
                 allowed_mentions=ui.NONE,
             )
-            # Attach the rendered karaoke Ogg/Opus mix directly in the text channel
-            if len(ogg_bytes) <= 24 * 1024 * 1024:
+            if len(media_bytes) <= DISCORD_MAX_UPLOAD_BYTES:
                 safe_name = (
                     re.sub(r"[^a-zA-Z0-9_-]+", "_", track.title).strip("_")[:48]
                     or "karaoke"
                 )
                 await ctx.send(
                     file=discord.File(
-                        io.BytesIO(ogg_bytes), filename=f"{safe_name}_karaoke.ogg"
+                        io.BytesIO(media_bytes),
+                        filename=f"{safe_name}_karaoke.{media_ext}",
                     ),
                     allowed_mentions=ui.NONE,
                 )
             return
 
-        # Live VC karaoke mode
+        # Live VC karaoke mode with event-driven in-Discord teleprompter
         mixer = self.hub.mixer_for(guild.id)
         mixer.set_karaoke_mode(True)
         mixer.set_karaoke_muted(parsed.backing_only)
 
-        # Pre-render initial lines so frame-0 starts with zero vocal startup lag
-        pre_count = min(PREBUFFER_LINES, len(analysis.lines))
+        pre_count = min(PREBUFFER_PHRASES, len(phrases))
         pre_clips: list[RenderedKaraokeLine] = []
-        for idx in range(pre_count):
-            try:
-                rendered = await synthesize_karaoke_line(
-                    self._wav_worker(),
-                    analysis.lines[idx],
-                    analysis.f0,
-                    voice,
-                    line_index=idx,
+        if not parsed.backing_only:
+            for idx in range(pre_count):
+                try:
+                    clips = await self._synthesize_phrase(
+                        phrases[idx], analysis, voice, use_gemini=use_gemini
+                    )
+                    for clip in clips:
+                        pre_clips.append(clip)
+                        mixer.schedule_karaoke_clip(clip.start_frame, clip.pcm48_stereo)
+                except Exception:
+                    log.warning(
+                        "Initial karaoke phrase %d synth failed", idx, exc_info=True
+                    )
+
+        if beam is not None:
+            beam.set_session(
+                KaraokeBeamSession.from_lines(
+                    guild_id=guild.id,
+                    track_id=track_id,
+                    title=track.title,
+                    duration_sec=analysis.duration_sec,
+                    lines=analysis.lines,
+                    karaoke_muted=parsed.backing_only,
+                    backend=analysis.backend,
+                    alignment_offset_sec=analysis.alignment_offset_sec,
+                    mode="vc",
                 )
-                pre_clips.append(rendered)
-                mixer.schedule_karaoke_clip(rendered.start_frame, rendered.pcm48_stereo)
-            except Exception:
-                log.warning("Initial karaoke line %d synth failed", idx, exc_info=True)
-
-        beam_session = KaraokeBeamSession.from_lines(
-            guild_id=guild.id,
-            track_id=track_id,
-            title=track.title,
-            duration_sec=analysis.duration_sec,
-            lines=analysis.lines,
-            karaoke_muted=parsed.backing_only,
-            backend=analysis.backend,
-            alignment_offset_sec=analysis.alignment_offset_sec,
-            mode="vc",
-        )
-        self.beam_server.set_session(beam_session)
-
-        def _on_clock(snap: MixerClockSnapshot) -> None:
-            self.beam_server.update_clock(guild.id, snap)
-
-        mixer.set_clock_callback(_on_clock)
+            )
 
         loop = asyncio.get_running_loop()
         done_event = asyncio.Event()
+        state = GuildKaraokeState(
+            guild_id=guild.id,
+            track_id=track_id,
+            title=track.title,
+            analysis=analysis,
+            phrases=phrases,
+            backing_only=parsed.backing_only,
+            done_event=done_event,
+            voice=voice,
+            vocal_engine=vocal_engine,
+            mode="vc",
+            rendered_clips=pre_clips,
+            temp_dir=temp_dir,
+        )
+
+        def _on_clock(snap: MixerClockSnapshot) -> None:
+            if beam is not None:
+                beam.update_clock(guild.id, snap)
+            if not snap.has_music:
+                loop.call_soon_threadsafe(state.teleprompter_wake.set)
+
+        mixer.set_clock_callback(_on_clock)
+
         source = PCM48AudioSource(analysis.instrumental_wav)
         self.hub.play_music(
             guild.id,
@@ -1086,40 +1371,33 @@ class Karaoke(commands.Cog):
             on_done=lambda: loop.call_soon_threadsafe(done_event.set),
         )
 
-        state = GuildKaraokeState(
-            guild_id=guild.id,
-            track_id=track_id,
-            title=track.title,
-            analysis=analysis,
-            backing_only=parsed.backing_only,
-            done_event=done_event,
-            voice=voice,
-            mode="vc",
-            rendered_clips=pre_clips,
-            temp_dir=temp_dir,
-        )
         self.sessions[guild.id] = state
-        state.synth_task = asyncio.create_task(
-            self._lookahead_synth_loop(state, mixer, voice, pre_count)
-        )
-        state.stage_task = asyncio.create_task(self._stage_fallback_loop(state, mixer))
+        if not parsed.backing_only and pre_count < len(phrases):
+            state.synth_task = asyncio.create_task(
+                self._lookahead_synth_loop(
+                    state, mixer, voice, pre_count, use_gemini=use_gemini
+                )
+            )
 
         view = KaraokeControlView(self, guild)
         state.controller_view = view
         state.controller_msg = status_msg
         self._publish_discord_stage(state, mixer)
         await status_msg.edit(
-            content=self._render_card_text(state, mixer),
+            content=self._render_teleprompter_text(state, mixer),
             view=view,
             allowed_mentions=ui.NONE,
+        )
+        state.teleprompter_task = asyncio.create_task(
+            self._teleprompter_loop(state, mixer)
         )
 
     @commands.command(
         name="karaoke",
         aliases=("kar",),
         help=(
-            "Start synced karaoke with stem-separated backing, forced-aligned lyrics, "
-            "and melody-locked Capyslop singing."
+            "Start synced karaoke with Gemini Live singing, inline MP4 lyric video "
+            "(text channel), or live in-Discord teleprompter (VC)."
         ),
     )
     async def karaoke_cmd(

@@ -640,13 +640,14 @@ class Slash(commands.Cog):
 
     @app_commands.command(
         name="karaoke",
-        description="Start synced karaoke (works in VC or any regular text channel).",
+        description="Synced karaoke: Gemini singing, inline MP4, or VC teleprompter.",
     )
     @app_commands.describe(
         song="Song name, YouTube URL, or control (pause / resume / mute / stop)",
         backing_only="Instrumental + synced lyrics without Capyslop singing",
-        text_only="Set up in text channel with browser audio + .ogg mix even if in VC",
-        voice="Optional Kokoro singing voice preset",
+        text_only="Render an inline karaoke .mp4 video in chat even if in VC",
+        local_voice="Use offline Kokoro fallback instead of Gemini Live singing",
+        voice="Optional singing voice preset",
         lyrics="Optional custom lyrics or LRC text",
     )
     @app_commands.choices(voice=VOICE_PRESET_CHOICES)
@@ -656,6 +657,7 @@ class Slash(commands.Cog):
         song: str,
         backing_only: bool = False,
         text_only: bool = False,
+        local_voice: bool = False,
         voice: app_commands.Choice[str] | None = None,
         lyrics: str | None = None,
     ) -> None:
@@ -670,6 +672,8 @@ class Slash(commands.Cog):
             parts.append("--backing-only")
         if text_only:
             parts.append("--text")
+        if local_voice:
+            parts.append("--local")
         if voice is not None:
             parts.extend(["--voice", voice.value])
         if lyrics and lyrics.strip():

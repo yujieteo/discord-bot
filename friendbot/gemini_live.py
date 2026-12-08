@@ -62,6 +62,12 @@ SPEAK_INSTRUCTION = (
 )
 SING_INSTRUCTION = "Sing only the exact lyrics provided, in {style} style."
 CHOIR_INSTRUCTION = "Sing only the exact lyrics provided, in {style} style."
+KARAOKE_SING_INSTRUCTION = (
+    "Sing only the exact lyrics provided ONCE and stop right after the last word. "
+    "Sing acapella in {style} style with no background music, no spoken intro, and "
+    "no commentary, matching the exact tempo, rhythm, syllable cadence, held vowels, "
+    "and melody of the reference audio clip."
+)
 DEFAULT_SING_STYLE = "expressive melodic"
 DEFAULT_CHOIR_STYLE = "majestic cathedral choir"
 LEADING_CUE_PATTERN = re.compile(r"^\s*[\(\[]([^\)\]]{1,60})[\)\]]\s*(.+)$", re.DOTALL)
@@ -435,6 +441,100 @@ def pcm_to_wav(raw: bytes, rate: int) -> bytes:
         audio.setframerate(rate)
         audio.writeframes(raw)
     return buf.getvalue()
+
+
+def wav_to_pcm16_16k_mono(wav_bytes: bytes) -> bytes:
+    """Convert a mono/stereo PCM16 WAV into 16 kHz mono PCM16 for Gemini Live."""
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        rate = wf.getframerate()
+        channels = wf.getnchannels()
+        raw = wf.readframes(wf.getnframes())
+    if not raw or rate <= 0:
+        return b""
+    samps = array("h")
+    samps.frombytes(raw)
+    if sys.byteorder != "little":
+        samps.byteswap()
+    if channels > 1:
+        mono = [
+            sum(samps[i : i + channels]) / channels
+            for i in range(0, len(samps) - channels + 1, channels)
+        ]
+    else:
+        mono = [float(v) for v in samps]
+    if rate == 16000:
+        out_i16 = array("h", (max(-32768, min(32767, round(v))) for v in mono))
+    else:
+        n_in = len(mono)
+        n_out = max(1, round(n_in * 16000.0 / rate))
+        step = n_in / float(n_out)
+        out_i16 = array("h", (0,)) * n_out
+        for i in range(n_out):
+            pos = i * step
+            lo = int(pos)
+            hi = min(n_in - 1, lo + 1)
+            frac = pos - lo
+            val = mono[lo] + frac * (mono[hi] - mono[lo])
+            out_i16[i] = max(-32768, min(32767, round(val)))
+    if sys.byteorder != "little":
+        out_i16.byteswap()
+    return out_i16.tobytes()
+
+
+def build_karaoke_setup_payload(
+    model: str,
+    voice_name: str,
+    *,
+    style: str = "",
+) -> dict[str, Any]:
+    instruction = KARAOKE_SING_INSTRUCTION.format(
+        style=style.strip() or "expressive pop karaoke"
+    )
+    return {
+        "setup": {
+            "model": normalize_model(model),
+            "systemInstruction": {"parts": [{"text": instruction}]},
+            "outputAudioTranscription": {},
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "thinkingConfig": {"thinkingLevel": "MINIMAL"},
+                "speechConfig": {
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {
+                            "voiceName": voice_name,
+                        }
+                    }
+                },
+            },
+        }
+    }
+
+
+def build_karaoke_turn_payload(
+    lyrics: str,
+    ref_pcm16_16k: bytes,
+    target_duration_sec: float,
+) -> dict[str, Any]:
+    parts: list[dict[str, Any]] = []
+    if ref_pcm16_16k:
+        parts.append(
+            {
+                "inlineData": {
+                    "mimeType": "audio/pcm;rate=16000",
+                    "data": base64.b64encode(ref_pcm16_16k).decode("ascii"),
+                }
+            }
+        )
+    clean_lyrics = " ".join(lyrics.split()).strip()
+    parts.append(
+        {"text": (f"Sing once ({max(0.4, target_duration_sec):.1f}s): {clean_lyrics}")}
+    )
+    return {
+        "clientContent": {
+            "turns": [{"role": "user", "parts": parts}],
+            "turnComplete": True,
+        }
+    }
 
 
 def is_quota_reason(code: object, extra: object) -> bool:
@@ -887,6 +987,125 @@ class GeminiLive:
             raise GeminiLiveError(msg)
         assert last_result is not None
         return last_result
+
+    async def synthesize_karaoke_phrase_pcm(
+        self,
+        lyrics: str,
+        voice: Voice,
+        *,
+        reference_wav: bytes = b"",
+        target_duration_sec: float = 3.0,
+        style: str = "",
+    ) -> tuple[bytes, int, str]:
+        """Audio-conditioned acapella singing via Gemini 4 Live matching cadence."""
+        api_key = load_api_key()
+        if not api_key:
+            msg = "Gemini API key is not configured"
+            raise GeminiConfigError(msg)
+        voice_name = gemini_voice_for(voice)
+        ref_pcm16 = (
+            await asyncio.to_thread(wav_to_pcm16_16k_mono, reference_wav)
+            if reference_wav
+            else b""
+        )
+        max_secs = min(MAX_SING_SECONDS, max(6, int(target_duration_sec * 2.4) + 3))
+        max_bytes = DEFAULT_RATE * 2 * max_secs
+        expected_tokens = _spoken_tokens(lyrics)
+        best_result: tuple[bytes, int, str] | None = None
+
+        for attempt in range(2):
+            raw_chunks = bytearray()
+            transcript_parts: list[str] = []
+            sample_rate = DEFAULT_RATE
+            session = self._client()
+            headers = {"x-goog-api-key": api_key}
+            try:
+                ws_ctx = session.ws_connect(
+                    self.endpoint,
+                    headers=headers,
+                    heartbeat=20.0,
+                )
+                ws = await ws_ctx.__aenter__()
+            except aiohttp.WSServerHandshakeError as exc:
+                if exc.status == 429:
+                    msg = f"Gemini Live quota exceeded (HTTP {exc.status})"
+                    raise GeminiQuotaError(msg) from exc
+                raise
+            try:
+                await ws.send_json(
+                    build_karaoke_setup_payload(self.model, voice_name, style=style)
+                )
+                await self._wait_setup(ws)
+                await ws.send_json(
+                    build_karaoke_turn_payload(lyrics, ref_pcm16, target_duration_sec)
+                )
+                deadline = time.perf_counter() + TURN_TIMEOUT
+                while True:
+                    remaining = deadline - time.perf_counter()
+                    if remaining <= 0:
+                        break
+                    msg = await asyncio.wait_for(ws.receive(), timeout=remaining)
+                    payload = parse_ws_json(msg)
+                    if payload is None:
+                        continue
+                    server = payload.get("serverContent")
+                    if not isinstance(server, dict):
+                        continue
+                    ot = server.get("outputTranscription")
+                    if isinstance(ot, dict) and isinstance(ot.get("text"), str):
+                        transcript_parts.append(ot["text"])
+                    turn = server.get("modelTurn")
+                    if isinstance(turn, dict):
+                        for part in turn.get("parts") or ():
+                            if not isinstance(part, dict) or part.get("thought"):
+                                continue
+                            inline = part.get("inlineData")
+                            if not isinstance(inline, dict):
+                                continue
+                            mime = str(inline.get("mimeType", ""))
+                            raw_b64 = inline.get("data")
+                            if "audio/pcm" not in mime or not isinstance(raw_b64, str):
+                                continue
+                            sample_rate = parse_sample_rate(mime)
+                            decoded = base64.b64decode(raw_b64)
+                            budget = max_bytes - len(raw_chunks)
+                            if budget <= 0:
+                                break
+                            if len(decoded) > budget:
+                                decoded = decoded[: budget - (budget % 2)]
+                            raw_chunks.extend(decoded)
+                    if (
+                        len(raw_chunks) >= max_bytes
+                        or server.get("turnComplete") is True
+                    ):
+                        break
+            finally:
+                await ws_ctx.__aexit__(None, None, None)
+
+            if not raw_chunks:
+                continue
+            transcript = "".join(transcript_parts).strip()
+            result = (bytes(raw_chunks), sample_rate, transcript)
+            best_result = result
+            leaked = looks_like_meta_leak(transcript, lyrics)
+            spoken = _spoken_tokens(transcript)
+            repeated = bool(expected_tokens) and len(spoken) > max(
+                len(expected_tokens) * 2, len(expected_tokens) + 6
+            )
+            if not leaked and not repeated:
+                return result
+            if attempt == 0:
+                log.warning(
+                    "Gemini karaoke phrase retry (leaked=%s repeated=%s transcript=%r)",
+                    leaked,
+                    repeated,
+                    transcript[:100],
+                )
+
+        if best_result is None:
+            msg = "Gemini Live returned no karaoke singing audio"
+            raise GeminiLiveError(msg)
+        return best_result
 
     async def _collect_mono_pcm_once(
         self,

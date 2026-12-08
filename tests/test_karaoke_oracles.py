@@ -21,10 +21,12 @@ from typing import override
 import aiohttp
 import discord
 
-from friendbot import autotune, karaoke_dsp, karaoke_synth
+from friendbot import autotune, karaoke_dsp, karaoke_synth, karaoke_video
 from friendbot.karaoke import (
     PCM48AudioSource,
+    next_teleprompter_delay,
     parse_karaoke_args,
+    teleprompter_window,
     vtt_to_lrc,
 )
 from friendbot.karaoke_dsp import F0Contour, LyricLine, WordTiming
@@ -883,8 +885,8 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
     async def test_regular_text_channel_karaoke_setup_and_browser_audio_serving(
         self,
     ) -> None:
-        """Verify text-channel `?karaoke` (no VC): Ogg mix + browser player + VC."""
-        import base64
+        """Verify text-channel `?karaoke`: Gemini, inline MP4, no 127.0.0.1."""
+        import json as _json
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -893,12 +895,28 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
         from friendbot.voice_mixer import GuildAudioHub
 
         song_wav, unshifted_lrc, _gt = _make_benchmark_song(intro_offset_sec=0.0)
-        spoken_wav = _make_spoken_tts_line_wav(4)
-        spoken_b64 = base64.b64encode(spoken_wav).decode("ascii")
+        # Simulated Gemini 24 kHz mono singing clip (with leading & trailing silence)
+        gem_parts: list[float] = [0.0] * round(0.45 * 24000)
+        for dur, f0 in ((0.50, 261.63), (0.60, 293.66), (0.35, 329.63), (0.85, 392.0)):
+            gem_parts.extend(_synth_vowel_word(dur, 24000, f0, amp=0.45))
+            gem_parts.extend([0.0] * round(0.10 * 24000))
+        gem_parts.extend([0.0] * round(0.40 * 24000))
+        gem_i16 = array(
+            "h", (max(-32768, min(32767, round(v * 24000.0))) for v in gem_parts)
+        )
+        if sys.byteorder != "little":
+            gem_i16.byteswap()
+        gem_pcm_bytes = gem_i16.tobytes()
 
         fake_worker = SimpleNamespace(
             start=AsyncMock(),
-            request_wav=AsyncMock(return_value={"wav_base64": spoken_b64}),
+            request_wav=AsyncMock(side_effect=AssertionError("Kokoro must not run")),
+        )
+        fake_gemini = SimpleNamespace(
+            available=lambda: True,
+            synthesize_karaoke_phrase_pcm=AsyncMock(
+                return_value=(gem_pcm_bytes, 24000, "happy birthday to you")
+            ),
         )
         fake_vc = MagicMock(spec=discord.VoiceClient)
         fake_vc.is_connected.return_value = True
@@ -907,20 +925,29 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
         fake_vc._player = None
         fake_tts = SimpleNamespace(
             worker=fake_worker,
+            gemini=fake_gemini,
             _connect_channel=AsyncMock(return_value=fake_vc),
         )
         hub = GuildAudioHub()
         stage = VCStageHub()
-        beam_server = KaraokeBeamServer(host="127.0.0.1", port=0)
-        cog = Karaoke(fake_tts, hub, stage=stage, beam_server=beam_server)  # type: ignore[arg-type]
+        # No beam_server and no KARAOKE_STAGE_PUBLIC_URL -> zero localhost URL!
+        cog = Karaoke(fake_tts, hub, stage=stage)  # type: ignore[arg-type]
 
-        status_msg = SimpleNamespace(edit=AsyncMock())
-        sent_files: list[discord.File] = []
+        status_edits: list[str] = []
+
+        async def _fake_edit(*_args: object, **kwargs: object) -> None:
+            content = kwargs.get("content")
+            if isinstance(content, str):
+                status_edits.append(content)
+
+        status_msg = SimpleNamespace(edit=_fake_edit)
+        sent_files: list[tuple[str, bytes]] = []
 
         async def _fake_send(*_args: object, **kwargs: object) -> SimpleNamespace:
             f = kwargs.get("file")
             if isinstance(f, discord.File):
-                sent_files.append(f)
+                data = f.fp.read()
+                sent_files.append((f.filename, bytes(data)))
             return SimpleNamespace()
 
         guild = SimpleNamespace(id=555111, voice_client=None)
@@ -946,6 +973,7 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
         )
         try:
             with (
+                patch.dict(os.environ, {"KARAOKE_STAGE_PUBLIC_URL": ""}, clear=False),
                 patch(
                     "friendbot.music.extract_track", AsyncMock(return_value=fake_track)
                 ),
@@ -956,32 +984,44 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
                     f"birthday demo --lyrics {unshifted_lrc}",
                 )
 
-            # Text-channel setup works without VC, attaches .ogg, hosts browser player
+            # Gemini Live used (Kokoro untouched!), inline .mp4 uploaded, NO 127.0.0.1!
+            self.assertGreaterEqual(
+                fake_gemini.synthesize_karaoke_phrase_pcm.call_count, 1
+            )
+            self.assertIsNone(cog.beam_server)
+            self.assertTrue(all("127.0.0.1" not in txt for txt in status_edits))
             self.assertEqual(len(sent_files), 1)
-            self.assertTrue(sent_files[0].filename.endswith("_karaoke.ogg"))
-            self.assertIn(555111, cog.sessions)
-            self.assertEqual(cog.sessions[555111].mode, "text")
-            self.assertTrue(beam_server.is_running)
+            fname, mp4_bytes = sent_files[0]
+            self.assertTrue(fname.endswith("_karaoke.mp4"))
+            self.assertGreater(len(mp4_bytes), 4096)
 
-            async with aiohttp.ClientSession() as http:
-                async with http.get(
-                    f"{beam_server.base_url}/api/karaoke/555111"
-                ) as resp:
-                    self.assertEqual(resp.status, 200)
-                    api_state = await resp.json()
-                    self.assertEqual(api_state["mode"], "text")
-                    self.assertTrue(api_state["has_browser_audio"])
-                    audio_url = api_state["audio_url"]
-                async with http.get(
-                    f"{beam_server.base_url}{audio_url}",
-                    headers={"Range": "bytes=0-1023"},
-                ) as resp:
-                    self.assertEqual(resp.status, 206)
-                    chunk = await resp.read()
-                    self.assertEqual(len(chunk), 1024)
-                    self.assertTrue(chunk.startswith(b"OggS"))
+            # Verify MP4 streams with ffprobe: H.264 video + AAC stereo audio!
+            with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
+                tf.write(mp4_bytes)
+                mp4_path = Path(tf.name)
+            try:
+                ffprobe = os.environ.get("KOKORO_FFPROBE", "ffprobe")
+                probe = subprocess.run(
+                    [
+                        ffprobe,
+                        "-v",
+                        "error",
+                        "-show_streams",
+                        "-of",
+                        "json",
+                        str(mp4_path),
+                    ],
+                    capture_output=True,
+                    check=True,
+                )
+                streams = _json.loads(probe.stdout.decode("utf-8"))["streams"]
+                codecs = {s["codec_type"]: s["codec_name"] for s in streams}
+                self.assertEqual(codecs.get("video"), "h264")
+                self.assertEqual(codecs.get("audio"), "aac")
+            finally:
+                mp4_path.unlink(missing_ok=True)
 
-            # Promote text-channel session directly into live VC without re-analysis
+            # Promote ready text-channel session directly into live VC teleprompter!
             vc_channel = SimpleNamespace(id=777)
             err = await cog.promote_text_session_to_vc(
                 guild,  # type: ignore[arg-type]
@@ -991,12 +1031,77 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(err)
             self.assertEqual(cog.sessions[555111].mode, "vc")
             self.assertTrue(hub.mixer_for(555111).karaoke_active)
-            live_session = beam_server.current_session(555111)
-            self.assertIsNotNone(live_session)
-            assert live_session is not None
-            self.assertEqual(live_session.mode, "vc")
+            self.assertTrue(any("▶ **" in txt for txt in status_edits))
         finally:
             await cog.shutdown()
+
+    def test_gemini_dtw_wsola_cadence_lock_preserves_pitch_and_locks_timing(
+        self,
+    ) -> None:
+        """DTW/WSOLA strips silence, locks cadence to reference, keeps pitch."""
+        rate = 24000
+        ref_gt = [(0.0, 0.45, 293.66), (0.60, 1.05, 329.63), (1.20, 1.80, 392.0)]
+        n_ref = round(1.80 * rate)
+        ref_sig = [0.0] * n_ref
+        for s_s, e_s, hz in ref_gt:
+            burst = _synth_vowel_word(e_s - s_s, rate, hz, amp=0.45)
+            i0 = round(s_s * rate)
+            for k, v in enumerate(burst):
+                if i0 + k < n_ref:
+                    ref_sig[i0 + k] += v
+        ref_i16 = array(
+            "h", (max(-32768, min(32767, round(v * 24000.0))) for v in ref_sig)
+        )
+        ref_wav = _encode_wav_bytes(ref_i16, rate, 1)
+
+        # Simulated Gemini: 0.55 s dead intro, 1.35x slower tempo, 0.4 s tail
+        gem_sig: list[float] = [0.0] * round(0.55 * rate)
+        for s_s, e_s, hz in ref_gt:
+            burst = _synth_vowel_word((e_s - s_s) * 1.35, rate, hz, amp=0.45)
+            gem_sig.extend(burst)
+            gem_sig.extend([0.0] * round(0.18 * rate))
+        gem_sig.extend([0.0] * round(0.40 * rate))
+        gem_i16 = array(
+            "h", (max(-32768, min(32767, round(v * 24000.0))) for v in gem_sig)
+        )
+        if sys.byteorder != "little":
+            gem_i16.byteswap()
+
+        phrase = karaoke_synth.KaraokePhrase(
+            phrase_index=0,
+            start_sec=1.00,
+            end_sec=2.80,
+            lines=(
+                LyricLine(
+                    text="sing with me",
+                    start_sec=1.00,
+                    end_sec=2.80,
+                    words=(
+                        WordTiming("sing", 1.00, 1.45),
+                        WordTiming("with", 1.60, 2.05),
+                        WordTiming("me", 2.20, 2.80),
+                    ),
+                ),
+            ),
+        )
+        rendered = karaoke_synth.lock_sung_cadence_to_reference(
+            gem_i16.tobytes(), rate, ref_wav, phrase
+        )
+        self.assertEqual(rendered.start_frame, 50)
+        onsets = _detect_word_onsets_pcm48_stereo(rendered.pcm48_stereo)
+        self.assertGreaterEqual(len(onsets), 3)
+        self.assertLessEqual(onsets[0] * 1000.0, 45.0)
+        errs = [min(abs(o - gt_s) * 1000.0 for o in onsets) for gt_s, _, _ in ref_gt]
+        errs.sort()
+        self.assertLessEqual(errs[len(errs) // 2], 45.0)
+
+        ass = karaoke_video.build_karaoke_ass("Demo", phrase.lines, 5.0)
+        self.assertIn(r"{\kf", ass)
+        idx, _prev, cur, _nxt = teleprompter_window(phrase.lines, 0.90)
+        self.assertEqual(idx, 0)
+        self.assertEqual(cur, "sing with me")
+        delay = next_teleprompter_delay(phrase.lines, 0.10)
+        self.assertAlmostEqual(delay, 0.68, delta=0.05)
 
 
 if __name__ == "__main__":
