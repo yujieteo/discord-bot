@@ -566,6 +566,38 @@ class KaraokeTextView(discord.ui.View):
         return can_post(interaction.channel)
 
 
+_ADLIB_WORDS = frozenset(
+    {
+        "yeah",
+        "yea",
+        "yes",
+        "oh",
+        "ooh",
+        "oooh",
+        "ah",
+        "aah",
+        "uh",
+        "hey",
+        "mm",
+        "mmm",
+        "hmm",
+        "woah",
+        "whoa",
+        "la",
+        "na",
+        "da",
+        "ayy",
+        "aye",
+    }
+)
+
+
+def _is_short_adlib(text: str) -> bool:
+    words = [re.sub(r"[^a-zA-Z']", "", w).casefold() for w in text.split()]
+    words = [w for w in words if w]
+    return len(words) <= 1 and (not words or words[0] in _ADLIB_WORDS)
+
+
 class Karaoke(commands.Cog):
     """Synced karaoke: Gemini singing, inline MP4 video, and Discord teleprompter."""
 
@@ -647,8 +679,10 @@ class Karaoke(commands.Cog):
         *,
         use_gemini: bool,
     ) -> list[RenderedKaraokeLine]:
-        """Render one musical phrase via Gemini 4 Live (or Kokoro fallback)."""
+        """Render one musical phrase via Gemini 4 Live (or explicit Kokoro fallback)."""
         if use_gemini:
+            if _is_short_adlib(phrase.spoken_text):
+                return []
             gem = self._gemini_singer()
             if gem is not None:
                 try:
@@ -661,10 +695,11 @@ class Karaoke(commands.Cog):
                     return [clip]
                 except Exception:
                     log.warning(
-                        "Gemini karaoke phrase %d failed; falling back to local synth",
+                        "Gemini karaoke phrase %d skipped after error",
                         phrase.phrase_index,
                         exc_info=True,
                     )
+                    return []
         rendered: list[RenderedKaraokeLine] = []
         for idx, ln in enumerate(phrase.lines):
             clip = await synthesize_karaoke_line(
