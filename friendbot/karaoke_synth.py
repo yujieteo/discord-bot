@@ -12,8 +12,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from friendbot import autotune, karaoke_dsp, kokoro_audio
+from friendbot import autotune, karaoke_dsp, kokoro_audio, midi_score
 from friendbot.karaoke_dsp import F0Contour, LyricLine
+from friendbot.midi_score import ScoreSegment
 from friendbot.personas import Voice
 
 FRAME_SECONDS = 0.02
@@ -40,6 +41,23 @@ class GeminiKaraokeSynthesizer(Protocol):
         target_duration_sec: float = 3.0,
         style: str = "",
     ) -> tuple[bytes, int, str]: ...
+
+
+class SoulXKaraokeSynthesizer(Protocol):
+    def available(self) -> bool: ...
+
+    async def synthesize_score_wav(
+        self,
+        segments: Sequence[ScoreSegment | dict[str, object]],
+        *,
+        voice: str = "en",
+        control: str = "score",
+        auto_shift: bool = False,
+        pitch_shift: int = 0,
+        octave_lock: bool = False,
+        n_steps: int | None = None,
+        cfg: float = 3.0,
+    ) -> tuple[bytes, dict[str, object]]: ...
 
 
 @dataclass(frozen=True)
@@ -524,6 +542,99 @@ def lock_sung_cadence_to_reference(
         start_frame=start_frame,
         start_sec=phrase.start_sec,
         end_sec=phrase.end_sec,
+        pcm48_stereo=pcm48,
+        text=phrase.text,
+    )
+
+
+async def synthesize_karaoke_phrase_soulx(
+    singer: SoulXKaraokeSynthesizer,
+    phrase: KaraokePhrase,
+    f0: F0Contour,
+    rosvot_notes: Sequence[tuple[float, float, int]],
+    *,
+    voice_key: str = "en",
+    language: str = "",
+    pitch_shift: int = 0,
+    octave_lock: bool = True,
+) -> RenderedKaraokeLine | None:
+    """Synthesize a karaoke phrase via SoulX-Singer MIDI score with ZERO atempo warping.
+
+    Maps canonical aligned lyrics onto ROSVOT/RMVPE MIDI notes, enforces
+    integer-octave-only harmonic key lock (`auto_shift=False`), and rebases the
+    rendered 24 kHz WAV onto exact 20 ms `VoiceMixer` frames.
+    """
+    lyric_tuples: list[tuple[str, float, float, list[tuple[str, float, float]]]] = []
+    all_text_parts: list[str] = []
+    for ln in phrase.lines:
+        all_text_parts.append(ln.text)
+        if ln.words:
+            words = [(w.text, w.start_sec, w.end_sec) for w in ln.words]
+        else:
+            toks = ln.text.split()
+            if not toks:
+                continue
+            step = max(0.05, (ln.end_sec - ln.start_sec) / len(toks))
+            words = [
+                (t, ln.start_sec + k * step, ln.start_sec + (k + 1) * step)
+                for k, t in enumerate(toks)
+            ]
+        lyric_tuples.append((ln.text, ln.start_sec, ln.end_sec, words))
+    if not lyric_tuples:
+        return None
+
+    lang = midi_score.detect_score_language(" ".join(all_text_parts), language)
+    effective_notes = list(rosvot_notes)
+    if not effective_notes and f0.hz and f0.hop_sec > 0.0:
+        # Derive quantized MIDI notes directly from F0 contour when ROSVOT is absent
+        cur_p = 0
+        s_i = 0
+        for i, hz in enumerate(f0.hz):
+            p = round(69.0 + 12.0 * math.log2(hz / 440.0)) if hz >= 70.0 else 0
+            if p != cur_p:
+                if cur_p > 0 and (i - s_i) * f0.hop_sec >= 0.05:
+                    effective_notes.append((s_i * f0.hop_sec, i * f0.hop_sec, cur_p))
+                cur_p = p
+                s_i = i
+        if cur_p > 0 and (len(f0.hz) - s_i) * f0.hop_sec >= 0.05:
+            effective_notes.append((s_i * f0.hop_sec, len(f0.hz) * f0.hop_sec, cur_p))
+
+    segs = midi_score.segments_from_rosvot_and_lyrics(
+        effective_notes,
+        lyric_tuples,
+        language=lang,
+        max_segment_sec=28.0,
+    )
+    if not segs:
+        return None
+
+    seg = segs[0]
+    start_frame = max(0, math.floor(seg.start_ms / 20.0))
+    origin_ms = start_frame * 20
+    rebased = ScoreSegment(
+        index=f"kar_p{phrase.phrase_index}",
+        language=seg.language,
+        start_ms=max(0, seg.start_ms - origin_ms),
+        end_ms=max(20, seg.end_ms - origin_ms),
+        notes=seg.notes,
+    )
+    wav_bytes, _meta = await singer.synthesize_score_wav(
+        [rebased],
+        voice=voice_key,
+        control="score",
+        auto_shift=False,
+        pitch_shift=pitch_shift,
+        octave_lock=octave_lock and pitch_shift == 0,
+    )
+    pcm48 = await asyncio.to_thread(
+        lambda data: _pad_to_frame_boundary(kokoro_audio.to_voice_pcm(data)),
+        wav_bytes,
+    )
+    return RenderedKaraokeLine(
+        line_index=phrase.phrase_index,
+        start_frame=start_frame,
+        start_sec=origin_ms / 1000.0,
+        end_sec=seg.end_ms / 1000.0,
         pcm48_stereo=pcm48,
         text=phrase.text,
     )

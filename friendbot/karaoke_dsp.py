@@ -122,6 +122,7 @@ class KaraokeTrackAnalysis:
     alignment_offset_sec: float
     alignment_stretch: float
     backend: str = "dsp"
+    rosvot_notes: tuple[tuple[float, float, int], ...] = ()
 
 
 def _parse_ts(mins_s: str, secs_s: str, frac_s: str | None) -> float:
@@ -965,6 +966,44 @@ def align_lyrics_to_vocal_stem(
         )
 
     return tuple(aligned), best_offset, best_stretch
+
+
+def build_analysis_from_stems(
+    vocal_wav: bytes,
+    inst_wav: bytes,
+    duration_sec: float,
+    lyrics_raw: str,
+    *,
+    f0: F0Contour | None = None,
+    rosvot_notes: Sequence[tuple[float, float, int]] = (),
+    backend: str = "soulx-roformer+rmvpe",
+) -> KaraokeTrackAnalysis:
+    """Align canonical lyrics onto separated stems (e.g. Mel-Band RoFormer)."""
+    features = extract_vocal_features(vocal_wav)
+    effective_f0 = f0 if (f0 is not None and f0.hz) else features.f0
+    if effective_f0 is not features.f0:
+        features = VocalFeatures(
+            rate=features.rate,
+            duration_sec=features.duration_sec,
+            hop_sec=features.hop_sec,
+            rms=features.rms,
+            onset=features.onset,
+            activity=features.activity,
+            f0=effective_f0,
+        )
+    parsed = parse_lyrics_input(lyrics_raw, default_duration_sec=duration_sec)
+    aligned_lines, offset_sec, stretch = align_lyrics_to_vocal_stem(parsed, features)
+    return KaraokeTrackAnalysis(
+        duration_sec=duration_sec,
+        vocal_stem_wav=vocal_wav,
+        instrumental_wav=inst_wav,
+        lines=aligned_lines,
+        f0=effective_f0,
+        alignment_offset_sec=offset_sec,
+        alignment_stretch=stretch,
+        backend=backend,
+        rosvot_notes=tuple(rosvot_notes),
+    )
 
 
 def analyze_track_dsp(

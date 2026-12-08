@@ -4,8 +4,10 @@ import asyncio
 import contextlib
 import io
 import logging
+import math
 import os
 import re
+import shutil
 import tempfile
 import time
 import uuid
@@ -19,26 +21,31 @@ import aiohttp
 import discord
 from discord.ext import commands
 
-from friendbot import karaoke_video, music, ui
+from friendbot import karaoke_video, midi_score, music, ui
 from friendbot.karaoke_dsp import (
     BACKING_RATE,
     FFMPEG_BIN,
+    F0Contour,
     KaraokeTrackAnalysis,
     LyricLine,
+    build_analysis_from_stems,
 )
 from friendbot.karaoke_stage import KaraokeBeamServer, KaraokeBeamSession
 from friendbot.karaoke_synth import (
     GeminiKaraokeSynthesizer,
     KaraokePhrase,
     RenderedKaraokeLine,
+    SoulXKaraokeSynthesizer,
     WavSynthesizer,
     group_lyric_phrases,
     synthesize_karaoke_line,
     synthesize_karaoke_phrase_gemini,
+    synthesize_karaoke_phrase_soulx,
 )
 from friendbot.karaoke_worker import analyze_track
 from friendbot.limits import can_post
 from friendbot.personas import Voice
+from friendbot.singer_worker import SoulXSingerClient
 from friendbot.tts import PRESETS, TTS, guild_voice_client
 from friendbot.vc_stage import VCStageHub
 from friendbot.voice_mixer import (
@@ -110,12 +117,13 @@ class KaraokeArgs:
     backing_only: bool = False
     text_only: bool = False
     use_local_kokoro: bool = False
+    use_gemini_flag: bool = False
     voice_key: str = ""
     inline_lyrics: str = ""
 
 
 def parse_karaoke_args(raw: str) -> KaraokeArgs:
-    """Parse `?karaoke <query> [--backing-only] [--text] [--local] [--voice V]`."""
+    """Parse `?karaoke <query>` flags (`--backing-only`, `--text`, `--local`, etc.)."""
     text = raw.strip()
     inline_lyrics = ""
     lyrics_split = re.split(r"\s+--lyrics\s+", text, maxsplit=1)
@@ -126,6 +134,7 @@ def parse_karaoke_args(raw: str) -> KaraokeArgs:
     backing_only = False
     text_only = False
     use_local_kokoro = False
+    use_gemini_flag = False
     voice_key = ""
     query_tokens: list[str] = []
     idx = 0
@@ -141,6 +150,9 @@ def parse_karaoke_args(raw: str) -> KaraokeArgs:
         elif low in ("--local", "--kokoro"):
             use_local_kokoro = True
             idx += 1
+        elif low == "--gemini":
+            use_gemini_flag = True
+            idx += 1
         elif low == "--voice" and idx + 1 < len(tokens):
             voice_key = tokens[idx + 1].strip()
             idx += 2
@@ -153,6 +165,7 @@ def parse_karaoke_args(raw: str) -> KaraokeArgs:
         backing_only=backing_only,
         text_only=text_only,
         use_local_kokoro=use_local_kokoro,
+        use_gemini_flag=use_gemini_flag,
         voice_key=voice_key,
         inline_lyrics=inline_lyrics,
     )
@@ -380,7 +393,8 @@ class GuildKaraokeState:
     backing_only: bool
     done_event: asyncio.Event
     voice: Voice = field(default_factory=lambda: DEFAULT_KARAOKE_VOICE)
-    vocal_engine: str = "gemini"
+    vocal_engine: str = "soulx"
+    soulx_pitch_shift: int = 0
     mode: str = "vc"
     rendered_clips: list[RenderedKaraokeLine] = field(default_factory=list)
     teleprompter_wake: asyncio.Event = field(default_factory=asyncio.Event)
@@ -608,6 +622,7 @@ class Karaoke(commands.Cog):
         *,
         stage: VCStageHub | None = None,
         beam_server: KaraokeBeamServer | None = None,
+        singer: SoulXSingerClient | None = None,
     ) -> None:
         super().__init__()
         self.tts = tts
@@ -615,6 +630,7 @@ class Karaoke(commands.Cog):
         self.stage = stage
         self._explicit_beam_server = beam_server is not None
         self.beam_server = beam_server
+        self.singer = singer
         self.sessions: dict[int, GuildKaraokeState] = {}
 
     async def shutdown(self) -> None:
@@ -671,16 +687,51 @@ class Karaoke(commands.Cog):
             return cast(GeminiKaraokeSynthesizer, gem)
         return None
 
+    def _soulx_singer(self) -> SoulXSingerClient | None:
+        cand = (
+            self.singer
+            if self.singer is not None
+            else getattr(self.tts, "singer", None)
+        )
+        if cand is None:
+            return None
+        avail = getattr(cand, "available", None)
+        if callable(avail) and avail():
+            return cast(SoulXSingerClient, cand)
+        return None
+
     async def _synthesize_phrase(
         self,
         phrase: KaraokePhrase,
         analysis: KaraokeTrackAnalysis,
         voice: Voice,
         *,
-        use_gemini: bool,
+        vocal_engine: str,
+        soulx_pitch_shift: int = 0,
     ) -> list[RenderedKaraokeLine]:
-        """Render one musical phrase via Gemini 4 Live (or explicit Kokoro fallback)."""
-        if use_gemini:
+        """Render one musical phrase via SoulX-Singer MIDI, Gemini Live, or Kokoro."""
+        if vocal_engine == "soulx":
+            singer = self._soulx_singer()
+            if singer is not None:
+                try:
+                    clip = await synthesize_karaoke_phrase_soulx(
+                        cast(SoulXKaraokeSynthesizer, singer),
+                        phrase,
+                        analysis.f0,
+                        analysis.rosvot_notes,
+                        voice_key="zh" if voice.name.startswith("z") else "en",
+                        pitch_shift=soulx_pitch_shift,
+                        octave_lock=True,
+                    )
+                    return [clip] if clip is not None else []
+                except Exception:
+                    log.warning(
+                        "SoulX-Singer karaoke phrase %d failed",
+                        phrase.phrase_index,
+                        exc_info=True,
+                    )
+                    return []
+        if vocal_engine == "gemini":
             if _is_short_adlib(phrase.spoken_text):
                 return []
             gem = self._gemini_singer()
@@ -723,6 +774,8 @@ class Karaoke(commands.Cog):
         status = "⏸️ Paused" if mixer.music_paused else "🎤 Live in VC"
         if mixer.karaoke_muted:
             vocal = "🔇 Backing only"
+        elif state.vocal_engine == "soulx":
+            vocal = "🎹 Capyslop singing (SoulX-Singer MIDI)"
         elif state.vocal_engine == "gemini":
             vocal = "✨ Capyslop singing (Gemini Live)"
         else:
@@ -811,10 +864,7 @@ class Karaoke(commands.Cog):
         if state.controller_view is not None:
             state.controller_view.stop()
         if state.temp_dir is not None:
-            with contextlib.suppress(OSError):
-                for child in state.temp_dir.iterdir():
-                    child.unlink(missing_ok=True)
-                state.temp_dir.rmdir()
+            shutil.rmtree(state.temp_dir, ignore_errors=True)
         if self.stage is not None:
             self.stage.publish(
                 guild_id,
@@ -832,8 +882,6 @@ class Karaoke(commands.Cog):
         mixer: VoiceMixer,
         voice: Voice,
         start_phrase_index: int,
-        *,
-        use_gemini: bool,
     ) -> None:
         phrases = state.phrases
         for idx in range(start_phrase_index, len(phrases)):
@@ -850,7 +898,11 @@ class Karaoke(commands.Cog):
                 continue
             try:
                 clips = await self._synthesize_phrase(
-                    phrase, state.analysis, voice, use_gemini=use_gemini
+                    phrase,
+                    state.analysis,
+                    voice,
+                    vocal_engine=state.vocal_engine,
+                    soulx_pitch_shift=state.soulx_pitch_shift,
                 )
                 for clip in clips:
                     state.rendered_clips.append(clip)
@@ -923,6 +975,8 @@ class Karaoke(commands.Cog):
     ) -> str:
         if state.backing_only:
             vocal = "🔇 Backing only"
+        elif state.vocal_engine == "soulx":
+            vocal = "🎹 Capyslop singing (SoulX-Singer MIDI)"
         elif state.vocal_engine == "gemini":
             vocal = "✨ Capyslop singing (Gemini Live)"
         else:
@@ -1020,7 +1074,6 @@ class Karaoke(commands.Cog):
                     mixer,
                     state.voice,
                     0,
-                    use_gemini=(state.vocal_engine == "gemini"),
                 )
             )
 
@@ -1132,8 +1185,18 @@ class Karaoke(commands.Cog):
                     lyrics_raw = data.decode("utf-8", errors="replace").strip()
                     break
 
-        use_gemini = not parsed.use_local_kokoro and self._gemini_singer() is not None
-        vocal_engine = "gemini" if use_gemini else "kokoro"
+        soulx_singer = self._soulx_singer()
+        use_soulx = (
+            not parsed.use_local_kokoro
+            and not parsed.use_gemini_flag
+            and soulx_singer is not None
+        )
+        use_gemini = (
+            not use_soulx
+            and not parsed.use_local_kokoro
+            and self._gemini_singer() is not None
+        )
+        vocal_engine = "soulx" if use_soulx else ("gemini" if use_gemini else "kokoro")
         mode_hint = (
             "live VC teleprompter"
             if (vc is not None and vc.is_connected())
@@ -1142,7 +1205,11 @@ class Karaoke(commands.Cog):
         singer_hint = (
             "backing-only"
             if parsed.backing_only
-            else ("Gemini Live singing" if use_gemini else "local singing")
+            else (
+                "SoulX-Singer MIDI singing"
+                if use_soulx
+                else ("Gemini Live singing" if use_gemini else "local singing")
+            )
         )
         status_msg = await ctx.reply(
             f"🎤 Preparing **{parsed.query}** ({mode_hint} · {singer_hint})…",
@@ -1173,21 +1240,62 @@ class Karaoke(commands.Cog):
         audio_path = temp_dir / "source.wav"
         try:
             await download_stream_to_wav(track, audio_path)
-            analysis = await analyze_track(audio_path, lyrics_raw)
+            analysis: KaraokeTrackAnalysis | None = None
+            if soulx_singer is not None and not parsed.use_local_kokoro:
+                try:
+                    lang = midi_score.detect_score_language(lyrics_raw)
+                    prep = await soulx_singer.preprocess_karaoke(
+                        audio_path,
+                        temp_dir / "soulx_prep",
+                        language=lang,
+                        transcribe_notes=True,
+                    )
+                    vocal_wav = await asyncio.to_thread(prep.vocal_path.read_bytes)
+                    inst_wav = await asyncio.to_thread(
+                        prep.instrumental_path.read_bytes
+                    )
+                    contour = F0Contour(
+                        hop_sec=prep.f0_hop_sec, hz=prep.f0_hz, rate=24000
+                    )
+                    analysis = await asyncio.to_thread(
+                        build_analysis_from_stems,
+                        vocal_wav,
+                        inst_wav,
+                        prep.duration_sec,
+                        lyrics_raw,
+                        f0=contour,
+                        rosvot_notes=prep.rosvot_notes,
+                        backend=prep.backend,
+                    )
+                except Exception:
+                    log.warning(
+                        "SoulX preprocessing failed for %r; falling back to DSP",
+                        track.title,
+                        exc_info=True,
+                    )
+            if analysis is None:
+                analysis = await analyze_track(audio_path, lyrics_raw)
         except Exception as exc:
             log.warning("Karaoke preparation failed for %r", track.title, exc_info=True)
             await status_msg.edit(
                 content=f"⚠️ Karaoke preparation failed: `{exc}`",
                 allowed_mentions=ui.NONE,
             )
-            with contextlib.suppress(OSError):
-                audio_path.unlink(missing_ok=True)
-                temp_dir.rmdir()
+            shutil.rmtree(temp_dir, ignore_errors=True)
             return
 
         self.stop_guild(session_key)
         voice = self._resolve_voice(session_key, ctx.author.id, parsed.voice_key)
         phrases = group_lyric_phrases(analysis.lines)
+        # Song-level integer-octave harmonic key lock (no mid-song octave jumps)
+        song_pitches = sorted(p for _, _, p in analysis.rosvot_notes if p > 0)
+        if not song_pitches and analysis.f0.hz:
+            med_hz = analysis.f0.median_voiced_hz()
+            if med_hz >= 70.0:
+                song_pitches = [round(69.0 + 12.0 * math.log2(med_hz / 440.0))]
+        song_pitch_shift = (
+            midi_score.compute_octave_shift(song_pitches, 65.0) if song_pitches else 0
+        )
         track_id = uuid.uuid4().hex[:12]
         beam = await self._ensure_optional_beam_server()
 
@@ -1198,7 +1306,11 @@ class Karaoke(commands.Cog):
                 for phrase in phrases:
                     try:
                         clips = await self._synthesize_phrase(
-                            phrase, analysis, voice, use_gemini=use_gemini
+                            phrase,
+                            analysis,
+                            voice,
+                            vocal_engine=vocal_engine,
+                            soulx_pitch_shift=song_pitch_shift,
                         )
                         rendered_all.extend(clips)
                     except Exception:
@@ -1225,9 +1337,13 @@ class Karaoke(commands.Cog):
                 "Backing only · sing along!"
                 if parsed.backing_only
                 else (
-                    "Capyslop singing (Gemini Live)"
-                    if use_gemini
-                    else "Capyslop singing"
+                    "Capyslop singing (SoulX-Singer MIDI)"
+                    if use_soulx
+                    else (
+                        "Capyslop singing (Gemini Live)"
+                        if use_gemini
+                        else "Capyslop singing"
+                    )
                 )
             )
             media_bytes: bytes
@@ -1284,6 +1400,7 @@ class Karaoke(commands.Cog):
                 done_event=asyncio.Event(),
                 voice=voice,
                 vocal_engine=vocal_engine,
+                soulx_pitch_shift=song_pitch_shift,
                 mode="text",
                 rendered_clips=rendered_all,
                 temp_dir=temp_dir,
@@ -1348,7 +1465,11 @@ class Karaoke(commands.Cog):
             for idx in range(pre_count):
                 try:
                     clips = await self._synthesize_phrase(
-                        phrases[idx], analysis, voice, use_gemini=use_gemini
+                        phrases[idx],
+                        analysis,
+                        voice,
+                        vocal_engine=vocal_engine,
+                        soulx_pitch_shift=song_pitch_shift,
                     )
                     for clip in clips:
                         pre_clips.append(clip)
@@ -1385,6 +1506,7 @@ class Karaoke(commands.Cog):
             done_event=done_event,
             voice=voice,
             vocal_engine=vocal_engine,
+            soulx_pitch_shift=song_pitch_shift,
             mode="vc",
             rendered_clips=pre_clips,
             temp_dir=temp_dir,
@@ -1409,9 +1531,7 @@ class Karaoke(commands.Cog):
         self.sessions[guild.id] = state
         if not parsed.backing_only and pre_count < len(phrases):
             state.synth_task = asyncio.create_task(
-                self._lookahead_synth_loop(
-                    state, mixer, voice, pre_count, use_gemini=use_gemini
-                )
+                self._lookahead_synth_loop(state, mixer, voice, pre_count)
             )
 
         view = KaraokeControlView(self, guild)
