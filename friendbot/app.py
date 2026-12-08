@@ -26,6 +26,7 @@ from friendbot.hanabi import Hanabi
 from friendbot.help import Help
 from friendbot.hub import Hub
 from friendbot.imagegen import Draw
+from friendbot.karaoke import Karaoke
 from friendbot.kokoro import Kokoro
 from friendbot.limits import can_post
 from friendbot.music import Music
@@ -99,6 +100,7 @@ class FriendBot(commands.Bot):
         self.store = store
         self._synced_commands = False
         self.vc_stage = VCStageHub()
+        self.karaoke: Karaoke | None = None
 
     @override
     async def setup_hook(self) -> None:
@@ -127,6 +129,9 @@ class FriendBot(commands.Bot):
         await self.add_cog(tts)
         music = Music(tts, hub, stage=self.vc_stage)
         await self.add_cog(music)
+        karaoke = Karaoke(tts, hub, stage=self.vc_stage)
+        self.karaoke = karaoke
+        await self.add_cog(karaoke)
         gameshow = GameShow(tts, ask, rng, stage=self.vc_stage)
         await self.add_cog(gameshow)
         tts.music_skip = music.skip_track
@@ -178,6 +183,7 @@ class FriendBot(commands.Bot):
                 draw=draw,
                 tts=tts,
                 music=music,
+                karaoke=karaoke,
                 gameshow=gameshow,
                 wordle=wordle,
             )
@@ -198,6 +204,8 @@ class FriendBot(commands.Bot):
     async def close(self) -> None:
         if self.maintenance_loop.is_running():
             self.maintenance_loop.cancel()
+        if self.karaoke is not None:
+            await self.karaoke.shutdown()
         self.vc_stage.close()
         try:
             await super().close()

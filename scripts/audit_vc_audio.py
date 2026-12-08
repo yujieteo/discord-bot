@@ -32,12 +32,15 @@ sys.path.insert(0, str(ROOT))
 from friendbot import (  # noqa: E402
     autotune,
     gemini_live,
+    karaoke_dsp,
+    karaoke_synth,
     kokoro,
     kokoro_audio,
     sfx,
     speech,
     voice_filters,
 )
+from friendbot.karaoke import PCM48AudioSource  # noqa: E402
 from friendbot.personas import Voice  # noqa: E402
 from friendbot.voice_mixer import VoiceMixer  # noqa: E402
 
@@ -436,6 +439,98 @@ def audit_autotune_accuracy() -> dict[str, Any]:
     }
 
 
+def audit_karaoke_pipeline() -> dict[str, Any]:
+    """Audit stem separation, +5 s intro alignment, melody tracking, and karaoke mix."""
+    rate = 48000
+    intro_s = 5.0
+    base_words = [
+        ("happy", 0.60, 1.02, 261.63),
+        ("birthday", 1.12, 1.68, 293.66),
+        ("to", 1.78, 2.08, 329.63),
+        ("you", 2.18, 2.95, 392.00),
+    ]
+    unshifted_lrc = "[00:00.60] happy birthday to you\n"
+    gt = [(w, s + intro_s, e + intro_s, hz) for w, s, e, hz in base_words]
+    total_s = gt[-1][2] + 0.8
+    n = round(total_s * rate)
+    left = [0.0] * n
+    right = [0.0] * n
+    for i in range(n):
+        t = i / rate
+        bass = 0.14 * math.sin(2.0 * math.pi * 110.0 * t)
+        pad_l = 0.09 * math.sin(2.0 * math.pi * 220.0 * t)
+        pad_r = -0.09 * math.sin(2.0 * math.pi * 220.0 * t + 0.15)
+        left[i] = bass + pad_l
+        right[i] = bass + pad_r
+
+    for _w, s_sec, e_sec, hz in gt:
+        dur_n = round((e_sec - s_sec) * rate)
+        s0 = round(s_sec * rate)
+        phase = 0.0
+        for k in range(dur_n):
+            env = min(1.0, k / 600.0, (dur_n - 1 - k) / 600.0)
+            phase += 2.0 * math.pi * hz / rate
+            val = (
+                sum((0.45 / (h**0.7)) * math.sin(h * phase) for h in range(1, 8)) * env
+            )
+            if s0 + k < n:
+                left[s0 + k] += val
+                right[s0 + k] += val
+
+    interleaved = array("h", (0,)) * (2 * n)
+    for i in range(n):
+        interleaved[2 * i] = max(-32768, min(32767, round(left[i] * 22000.0)))
+        interleaved[2 * i + 1] = max(-32768, min(32767, round(right[i] * 22000.0)))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(interleaved.tobytes())
+
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+        tmp.write(buf.getvalue())
+        tmp_path = Path(tmp.name)
+    try:
+        analysis = karaoke_dsp.analyze_track_dsp(tmp_path, unshifted_lrc, ffmpeg=FFMPEG)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    spoken_wav = make_speech_like_wav(seconds=1.2, rate=24000, base_f0=175.0, amp=0.38)
+    rendered = karaoke_synth.render_karaoke_line_from_wav(
+        spoken_wav, analysis.lines[0], analysis.f0, reverb=0.1
+    )
+    mixer = VoiceMixer()
+    mixer.set_karaoke_mode(True)
+    mixer.schedule_karaoke_clip(rendered.start_frame, rendered.pcm48_stereo)
+    mixer.set_music(PCM48AudioSource(analysis.instrumental_wav))
+    mixed_chunks: list[bytes] = []
+    while frame := mixer.read():
+        mixed_chunks.append(frame)
+        if not mixer.has_music:
+            break
+    mix_metrics = measure_pcm_ebur128(b"".join(mixed_chunks))
+    duck_db = abs(
+        20.0 * math.log10(mixer._karaoke_pocket_gain / mixer._karaoke_backing_gain)
+    )
+    onset_errs_ms = [
+        abs(w.start_sec - gt_s) * 1000.0
+        for w, (_t, gt_s, _gt_e, _hz) in zip(analysis.lines[0].words, gt, strict=True)
+    ]
+    onset_errs_ms.sort()
+    return {
+        "intro_offset_sec": round(analysis.alignment_offset_sec, 3),
+        "intro_offset_err_ms": round(
+            abs(analysis.alignment_offset_sec - intro_s) * 1000.0, 1
+        ),
+        "median_word_onset_err_ms": round(onset_errs_ms[len(onset_errs_ms) // 2], 1),
+        "mix_lufs": round(mix_metrics["lufs"], 2),
+        "mix_true_peak_dbtp": round(mix_metrics["true_peak_dbtp"], 2),
+        "karaoke_backing_duck_db": round(duck_db, 2),
+        "karaoke_frames_mixed": mixer.karaoke_frames_mixed,
+    }
+
+
 async def main() -> None:
     report: dict[str, Any] = {}
     base_wav = make_speech_like_wav(seconds=2.0, rate=24000, base_f0=165.0, amp=0.35)
@@ -502,7 +597,10 @@ async def main() -> None:
     # 7. Autotune F0 accuracy
     report["autotune"] = audit_autotune_accuracy()
 
-    # 8. Text normalization sample
+    # 8. Synced karaoke pipeline audit
+    report["karaoke"] = audit_karaoke_pipeline()
+
+    # 9. Text normalization sample
     sample_txt = "Meet Dr. Smith at 3:30pm for $42.50 (95% off) vs. 1st place!"
     report["text_norm_sample"] = speech.speech_text(sample_txt, {})
 

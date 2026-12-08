@@ -9,6 +9,7 @@ import time
 from array import array
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import override
 
 import discord
@@ -30,6 +31,28 @@ SPEECH_MIX_GAIN = 0.92
 MASTER_CEILING = kokoro_audio.LIMITER_CEILING  # -1.41 dBFS -> <= -1.0 dBTP
 FADE_TAIL_SAMPLES = 288  # 6 ms raised-cosine de-click tail on mid-speech skip/cut
 NONBLOCKING_BUFFER_FRAMES = 25  # 500 ms producer ring buffer for blocking sources
+KARAOKE_BACKING_GAIN = 0.80
+KARAOKE_BACKING_POCKET_GAIN = 0.72  # ~0.9 dB gentle vocal pocket (well under 3 dB)
+KARAOKE_VOCAL_GAIN = 0.92
+CLOCK_HEARTBEAT_FRAMES = 10  # 200 ms clock anchor callback interval
+
+
+@dataclass(frozen=True)
+class MixerClockSnapshot:
+    music_frames: int
+    monotonic_ms: float
+    paused: bool
+    has_music: bool
+    karaoke_active: bool
+    karaoke_muted: bool
+
+
+@dataclass(frozen=True)
+class _KaraokeClip:
+    clip_id: int
+    start_frame: int
+    pcm48: bytes
+    frame_count: int
 
 
 def _pad_frame(chunk: bytes) -> bytes:
@@ -262,6 +285,19 @@ class VoiceMixer(discord.AudioSource):
         self._speech_fade_tail: tuple[float, float] | None = None
         self._speech_fade_in_needed = False
 
+        # Frame-locked karaoke vocal bus + sample-accurate clock callbacks
+        self._karaoke_mode = False
+        self._karaoke_muted = False
+        self._karaoke_backing_gain = KARAOKE_BACKING_GAIN
+        self._karaoke_pocket_gain = KARAOKE_BACKING_POCKET_GAIN
+        self._karaoke_vocal_gain = KARAOKE_VOCAL_GAIN
+        self._karaoke_clips: list[_KaraokeClip] = []
+        self._karaoke_next_id = 1
+        self._last_karaoke_l: float = 0.0
+        self._last_karaoke_r: float = 0.0
+        self._karaoke_fade_tail: tuple[float, float] | None = None
+        self._clock_callback: Callable[[MixerClockSnapshot], object] | None = None
+
         # Master bus stereo true-peak limiter
         self._limiter = _MasterStereoLimiter(ceiling=MASTER_CEILING)
 
@@ -270,6 +306,7 @@ class VoiceMixer(discord.AudioSource):
         self.speech_underruns = 0
         self.music_underruns = 0
         self.max_read_ms = 0.0
+        self.karaoke_frames_mixed = 0
 
     def set_speech(
         self,
@@ -351,6 +388,8 @@ class VoiceMixer(discord.AudioSource):
     def stop_music(self) -> bool:
         old: discord.AudioSource | None = None
         old_done: Callable[[], object] | None = None
+        cb: Callable[[MixerClockSnapshot], object] | None = None
+        snap: MixerClockSnapshot | None = None
         with self._lock:
             if self._music is None:
                 return False
@@ -358,9 +397,17 @@ class VoiceMixer(discord.AudioSource):
             self._music = None
             self._music_done = None
             self._music_paused = False
+            self._karaoke_clips.clear()
+            self._karaoke_mode = False
+            cb = self._clock_callback
+            if cb is not None:
+                snap = self._snapshot_locked()
         _cleanup_async(
             old, old_done, async_cleanup=old is not None and _is_blocking_source(old)
         )
+        if cb is not None and snap is not None:
+            with contextlib.suppress(Exception):
+                cb(snap)
         return True
 
     def stop_music_if(self, expected: discord.AudioSource) -> bool:
@@ -379,18 +426,147 @@ class VoiceMixer(discord.AudioSource):
         return True
 
     def toggle_music_pause(self) -> bool | None:
+        cb: Callable[[MixerClockSnapshot], object] | None = None
+        snap: MixerClockSnapshot | None = None
         with self._lock:
             if self._music is None:
                 return None
             self._music_paused = not self._music_paused
-            return self._music_paused
+            paused = self._music_paused
+            if paused and (
+                abs(self._last_karaoke_l) > 64.0 or abs(self._last_karaoke_r) > 64.0
+            ):
+                self._karaoke_fade_tail = (self._last_karaoke_l, self._last_karaoke_r)
+                self._last_karaoke_l = 0.0
+                self._last_karaoke_r = 0.0
+            cb = self._clock_callback
+            if cb is not None:
+                snap = self._snapshot_locked()
+        if cb is not None and snap is not None:
+            with contextlib.suppress(Exception):
+                cb(snap)
+        return paused
 
     def set_music_paused(self, *, paused: bool) -> bool:
+        cb: Callable[[MixerClockSnapshot], object] | None = None
+        snap: MixerClockSnapshot | None = None
         with self._lock:
             if self._music is None:
                 return False
             self._music_paused = paused
-            return True
+            if paused and (
+                abs(self._last_karaoke_l) > 64.0 or abs(self._last_karaoke_r) > 64.0
+            ):
+                self._karaoke_fade_tail = (self._last_karaoke_l, self._last_karaoke_r)
+                self._last_karaoke_l = 0.0
+                self._last_karaoke_r = 0.0
+            cb = self._clock_callback
+            if cb is not None:
+                snap = self._snapshot_locked()
+        if cb is not None and snap is not None:
+            with contextlib.suppress(Exception):
+                cb(snap)
+        return True
+
+    def set_karaoke_mode(
+        self,
+        enabled: bool,
+        *,
+        backing_gain: float = KARAOKE_BACKING_GAIN,
+        vocal_gain: float = KARAOKE_VOCAL_GAIN,
+        pocket_gain: float = KARAOKE_BACKING_POCKET_GAIN,
+    ) -> None:
+        cb: Callable[[MixerClockSnapshot], object] | None = None
+        snap: MixerClockSnapshot | None = None
+        with self._lock:
+            self._karaoke_mode = enabled
+            self._karaoke_backing_gain = max(0.0, min(1.2, backing_gain))
+            self._karaoke_vocal_gain = max(0.0, min(1.5, vocal_gain))
+            self._karaoke_pocket_gain = max(
+                0.0, min(self._karaoke_backing_gain, pocket_gain)
+            )
+            if enabled:
+                self._current_music_gain = self._karaoke_backing_gain
+            else:
+                self._karaoke_clips.clear()
+                self._karaoke_muted = False
+            cb = self._clock_callback
+            if cb is not None:
+                snap = self._snapshot_locked()
+        if cb is not None and snap is not None:
+            with contextlib.suppress(Exception):
+                cb(snap)
+
+    def set_karaoke_muted(self, muted: bool) -> None:
+        cb: Callable[[MixerClockSnapshot], object] | None = None
+        snap: MixerClockSnapshot | None = None
+        with self._lock:
+            if (
+                muted
+                and not self._karaoke_muted
+                and (
+                    abs(self._last_karaoke_l) > 64.0 or abs(self._last_karaoke_r) > 64.0
+                )
+            ):
+                self._karaoke_fade_tail = (self._last_karaoke_l, self._last_karaoke_r)
+                self._last_karaoke_l = 0.0
+                self._last_karaoke_r = 0.0
+            self._karaoke_muted = muted
+            cb = self._clock_callback
+            if cb is not None:
+                snap = self._snapshot_locked()
+        if cb is not None and snap is not None:
+            with contextlib.suppress(Exception):
+                cb(snap)
+
+    def schedule_karaoke_clip(self, start_frame: int, pcm48_stereo: bytes) -> int:
+        if not pcm48_stereo:
+            return 0
+        rem = len(pcm48_stereo) % FRAME_BYTES
+        padded = (
+            pcm48_stereo if rem == 0 else pcm48_stereo + b"\x00" * (FRAME_BYTES - rem)
+        )
+        frame_count = len(padded) // FRAME_BYTES
+        with self._lock:
+            clip_id = self._karaoke_next_id
+            self._karaoke_next_id += 1
+            self._karaoke_clips.append(
+                _KaraokeClip(
+                    clip_id=clip_id,
+                    start_frame=max(0, start_frame),
+                    pcm48=padded,
+                    frame_count=frame_count,
+                )
+            )
+            return clip_id
+
+    def clear_karaoke_clips(self) -> None:
+        with self._lock:
+            self._karaoke_clips.clear()
+            if abs(self._last_karaoke_l) > 64.0 or abs(self._last_karaoke_r) > 64.0:
+                self._karaoke_fade_tail = (self._last_karaoke_l, self._last_karaoke_r)
+                self._last_karaoke_l = 0.0
+                self._last_karaoke_r = 0.0
+
+    def _snapshot_locked(self) -> MixerClockSnapshot:
+        return MixerClockSnapshot(
+            music_frames=self._music_frames,
+            monotonic_ms=time.monotonic() * 1000.0,
+            paused=self._music is not None and self._music_paused,
+            has_music=self._music is not None,
+            karaoke_active=self._karaoke_mode,
+            karaoke_muted=self._karaoke_muted,
+        )
+
+    def get_clock_snapshot(self) -> MixerClockSnapshot:
+        with self._lock:
+            return self._snapshot_locked()
+
+    def set_clock_callback(
+        self, callback: Callable[[MixerClockSnapshot], object] | None
+    ) -> None:
+        with self._lock:
+            self._clock_callback = callback
 
     @property
     def has_speech(self) -> bool:
@@ -417,6 +593,16 @@ class VoiceMixer(discord.AudioSource):
         return self.music_frames * 0.02
 
     @property
+    def karaoke_active(self) -> bool:
+        with self._lock:
+            return self._karaoke_mode
+
+    @property
+    def karaoke_muted(self) -> bool:
+        with self._lock:
+            return self._karaoke_muted
+
+    @property
     def limiter_engaged_frames(self) -> int:
         return self._limiter.engaged_frames
 
@@ -424,8 +610,27 @@ class VoiceMixer(discord.AudioSource):
         with self._lock:
             self._closed = True
             self._speech_fade_tail = None
+            self._karaoke_fade_tail = None
+            self._karaoke_clips.clear()
+            self._karaoke_mode = False
         self.stop_speech()
         self.stop_music()
+
+    def _pull_karaoke_frame_locked(self, frame_idx: int) -> list[bytes]:
+        if not self._karaoke_clips:
+            return []
+        slices: list[bytes] = []
+        keep: list[_KaraokeClip] = []
+        for clip in self._karaoke_clips:
+            end_frame = clip.start_frame + clip.frame_count
+            if end_frame <= frame_idx:
+                continue
+            keep.append(clip)
+            if clip.start_frame <= frame_idx and not self._karaoke_muted:
+                off = (frame_idx - clip.start_frame) * FRAME_BYTES
+                slices.append(clip.pcm48[off : off + FRAME_BYTES])
+        self._karaoke_clips = keep
+        return slices
 
     def _mix_frame(
         self,
@@ -434,9 +639,20 @@ class VoiceMixer(discord.AudioSource):
         start_gain: float,
         end_gain: float,
         fade_tail: tuple[float, float] | None,
+        *,
+        karaoke_slices: list[bytes] | None = None,
+        karaoke_gain: float = KARAOKE_VOCAL_GAIN,
+        karaoke_fade_tail: tuple[float, float] | None = None,
     ) -> bytes:
-        # Fast passthrough when clean, unclipped speech plays with no fade tail
-        if speech_frame and not music_frame and fade_tail is None:
+        has_karaoke = bool(karaoke_slices)
+        # Fast passthrough when clean, unclipped speech plays alone with no fade tail
+        if (
+            speech_frame
+            and not music_frame
+            and not has_karaoke
+            and fade_tail is None
+            and karaoke_fade_tail is None
+        ):
             padded = _pad_frame(speech_frame)
             samps = _bytes_to_pcm16(padded)
             self._last_speech_l = float(samps[-2])
@@ -491,9 +707,26 @@ class VoiceMixer(discord.AudioSource):
             for i in range(n_pairs * 2):
                 mixed[i] = float(sp_samps[i])
 
-        # Add smooth 6 ms raised-cosine decay from any interrupted speech sample
-        if fade_tail is not None:
-            tl, tr = fade_tail
+        if karaoke_slices:
+            last_kl = 0.0
+            last_kr = 0.0
+            for k_raw in karaoke_slices:
+                k_samps = _bytes_to_pcm16(k_raw)
+                for i in range(n_pairs * 2):
+                    mixed[i] += k_samps[i] * karaoke_gain
+                last_kl += k_samps[-2] * karaoke_gain
+                last_kr += k_samps[-1] * karaoke_gain
+            self._last_karaoke_l = last_kl
+            self._last_karaoke_r = last_kr
+        else:
+            self._last_karaoke_l = 0.0
+            self._last_karaoke_r = 0.0
+
+        # Smooth 6 ms raised-cosine decay from any interrupted speech or karaoke cut
+        for tail in (fade_tail, karaoke_fade_tail):
+            if tail is None:
+                continue
+            tl, tr = tail
             tail_n = min(FADE_TAIL_SAMPLES, n_pairs)
             inv_tail = 1.0 / tail_n
             for s in range(tail_n):
@@ -507,6 +740,8 @@ class VoiceMixer(discord.AudioSource):
     @override
     def read(self) -> bytes:
         t0 = time.perf_counter()
+        clock_cb: Callable[[MixerClockSnapshot], object] | None = None
+        clock_snap: MixerClockSnapshot | None = None
         try:
             with self._lock:
                 if self._closed:
@@ -515,9 +750,20 @@ class VoiceMixer(discord.AudioSource):
                 music = self._music
                 paused = self._music_paused
                 vol = self._music_volume
+                karaoke_mode = self._karaoke_mode
+                karaoke_backing = self._karaoke_backing_gain
+                karaoke_pocket = self._karaoke_pocket_gain
+                karaoke_vocal_gain = self._karaoke_vocal_gain
                 fade_tail = self._speech_fade_tail
                 self._speech_fade_tail = None
-            if speech is None and music is None and fade_tail is None:
+                karaoke_fade_tail = self._karaoke_fade_tail
+                self._karaoke_fade_tail = None
+            if (
+                speech is None
+                and music is None
+                and fade_tail is None
+                and karaoke_fade_tail is None
+            ):
                 with self._lock:
                     if (
                         not self._closed
@@ -555,9 +801,27 @@ class VoiceMixer(discord.AudioSource):
                 elif not music_frame:
                     self.music_underruns += 1
 
+            karaoke_slices: list[bytes] = []
             if music_frame:
                 with self._lock:
+                    frame_idx = self._music_frames
                     self._music_frames += 1
+                    if self._karaoke_mode:
+                        karaoke_slices = self._pull_karaoke_frame_locked(frame_idx)
+                        if karaoke_slices:
+                            self.karaoke_frames_mixed += 1
+                    if self._clock_callback is not None and (
+                        frame_idx == 0 or frame_idx % CLOCK_HEARTBEAT_FRAMES == 0
+                    ):
+                        clock_cb = self._clock_callback
+                        clock_snap = MixerClockSnapshot(
+                            music_frames=frame_idx,
+                            monotonic_ms=time.monotonic() * 1000.0,
+                            paused=self._music is not None and self._music_paused,
+                            has_music=self._music is not None,
+                            karaoke_active=self._karaoke_mode,
+                            karaoke_muted=self._karaoke_muted,
+                        )
             if speech_frame or music_frame:
                 with self._lock:
                     self._idle_remaining = self._idle_grace_frames
@@ -575,6 +839,16 @@ class VoiceMixer(discord.AudioSource):
                     DUCK_MUSIC_VOLUME,
                     self._current_music_gain - DUCK_ATTACK_STEP,
                 )
+            elif karaoke_mode:
+                target_gain = karaoke_pocket if karaoke_slices else karaoke_backing
+                if self._current_music_gain > target_gain:
+                    self._current_music_gain = max(
+                        target_gain, self._current_music_gain - 0.04
+                    )
+                else:
+                    self._current_music_gain = min(
+                        target_gain, self._current_music_gain + 0.04
+                    )
             else:
                 self._current_music_gain = min(
                     vol,
@@ -582,9 +856,22 @@ class VoiceMixer(discord.AudioSource):
                 )
             end_gain = self._current_music_gain
 
-            if speech_frame or music_frame or fade_tail is not None:
+            if (
+                speech_frame
+                or music_frame
+                or karaoke_slices
+                or fade_tail is not None
+                or karaoke_fade_tail is not None
+            ):
                 return self._mix_frame(
-                    speech_frame, music_frame, start_gain, end_gain, fade_tail
+                    speech_frame,
+                    music_frame,
+                    start_gain,
+                    end_gain,
+                    fade_tail,
+                    karaoke_slices=karaoke_slices,
+                    karaoke_gain=karaoke_vocal_gain,
+                    karaoke_fade_tail=karaoke_fade_tail,
                 )
 
             with self._lock:
@@ -601,6 +888,9 @@ class VoiceMixer(discord.AudioSource):
             dt_ms = (time.perf_counter() - t0) * 1000.0
             if dt_ms > self.max_read_ms:
                 self.max_read_ms = dt_ms
+            if clock_cb is not None and clock_snap is not None:
+                with contextlib.suppress(Exception):
+                    clock_cb(clock_snap)
 
     def _finish_speech(self, expected: discord.AudioSource) -> None:
         done: Callable[[], object] | None = None
@@ -614,6 +904,8 @@ class VoiceMixer(discord.AudioSource):
 
     def _finish_music(self, expected: discord.AudioSource) -> None:
         done: Callable[[], object] | None = None
+        cb: Callable[[MixerClockSnapshot], object] | None = None
+        snap: MixerClockSnapshot | None = None
         with self._lock:
             if self._music is not expected:
                 return
@@ -621,7 +913,15 @@ class VoiceMixer(discord.AudioSource):
             done = self._music_done
             self._music_done = None
             self._music_paused = False
+            self._karaoke_clips.clear()
+            self._karaoke_mode = False
+            cb = self._clock_callback
+            if cb is not None:
+                snap = self._snapshot_locked()
         _cleanup_async(expected, done, async_cleanup=_is_blocking_source(expected))
+        if cb is not None and snap is not None:
+            with contextlib.suppress(Exception):
+                cb(snap)
 
     @override
     def is_opus(self) -> bool:

@@ -12,6 +12,7 @@ from friendbot.ask import Ask
 from friendbot.gameshow import GameShow
 from friendbot.hub import Hub
 from friendbot.imagegen import Draw
+from friendbot.karaoke import Karaoke
 from friendbot.limits import can_post
 from friendbot.music import Music
 from friendbot.tts import PRESETS, TTS
@@ -145,6 +146,7 @@ class Slash(commands.Cog):
         draw: Draw,
         tts: TTS,
         music: Music,
+        karaoke: Karaoke | None = None,
         gameshow: GameShow,
         wordle: Wordle,
     ) -> None:
@@ -155,6 +157,7 @@ class Slash(commands.Cog):
         self.draw = draw
         self.tts = tts
         self.music = music
+        self.karaoke = karaoke
         self.gameshow = gameshow
         self.wordle = wordle
 
@@ -633,6 +636,49 @@ class Slash(commands.Cog):
         await self._run(
             interaction,
             lambda ctx: self.tts._run_autotts(ctx, arg, use_super=False),
+        )
+
+    @app_commands.command(
+        name="karaoke",
+        description="Start synced karaoke (works in VC or any regular text channel).",
+    )
+    @app_commands.describe(
+        song="Song name, YouTube URL, or control (pause / resume / mute / stop)",
+        backing_only="Instrumental + synced lyrics without Capyslop singing",
+        text_only="Set up in text channel with browser audio + .ogg mix even if in VC",
+        voice="Optional Kokoro singing voice preset",
+        lyrics="Optional custom lyrics or LRC text",
+    )
+    @app_commands.choices(voice=VOICE_PRESET_CHOICES)
+    async def slash_karaoke(
+        self,
+        interaction: discord.Interaction,
+        song: str,
+        backing_only: bool = False,
+        text_only: bool = False,
+        voice: app_commands.Choice[str] | None = None,
+        lyrics: str | None = None,
+    ) -> None:
+        karaoke = self.karaoke
+        if karaoke is None:
+            await interaction.response.send_message(
+                "Karaoke is not enabled on this bot.", ephemeral=True
+            )
+            return
+        parts = [song.strip()]
+        if backing_only:
+            parts.append("--backing-only")
+        if text_only:
+            parts.append("--text")
+        if voice is not None:
+            parts.extend(["--voice", voice.value])
+        if lyrics and lyrics.strip():
+            parts.extend(["--lyrics", lyrics.strip()])
+        raw = " ".join(p for p in parts if p)
+        await self._run(
+            interaction,
+            lambda ctx: karaoke.start_karaoke(ctx, raw),
+            guild_only=False,
         )
 
     @commands.command(hidden=True, help="Sync Discord slash commands (owner only).")

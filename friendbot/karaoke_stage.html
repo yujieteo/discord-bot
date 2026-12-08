@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Capyslop Synced Karaoke</title>
+<style>
+  :root {
+    --bg: #0f0e15;
+    --surface: #191724;
+    --text: #f3efe6;
+    --muted: #8a8599;
+    --accent: #f6b73c;
+    --sung: #ffd166;
+    --border: #2b273c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(circle at top, #1d1a2c 0%, var(--bg) 68%);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    padding: 16px 24px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+    align-items: center;
+    justify-content: space-between;
+    background: rgba(25, 23, 36, 0.8);
+  }
+  .title { font-size: 1.1rem; font-weight: 700; letter-spacing: -0.01em; }
+  .meta { font-size: 0.85rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 32px 24px;
+    gap: 24px;
+    text-align: center;
+  }
+  #lead-in {
+    height: 24px;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    justify-content: center;
+  }
+  .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--border);
+    transition: transform 0.1s ease, background 0.1s ease;
+  }
+  .dot.lit { background: var(--accent); transform: scale(1.25); }
+  #current-line {
+    font-size: clamp(1.8rem, 4.4vw, 3.6rem);
+    font-weight: 800;
+    line-height: 1.3;
+    max-width: 1100px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.28em;
+  }
+  .word {
+    position: relative;
+    display: inline-block;
+    color: rgba(243, 239, 230, 0.34);
+    white-space: pre;
+  }
+  .word .fill {
+    position: absolute;
+    inset: 0;
+    color: var(--sung);
+    overflow: hidden;
+    clip-path: inset(0 100% 0 0);
+    will-change: clip-path;
+  }
+  #next-line {
+    font-size: clamp(1.1rem, 2.2vw, 1.65rem);
+    color: var(--muted);
+    max-width: 960px;
+    min-height: 2em;
+  }
+  footer {
+    padding: 14px 24px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px 20px;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.85rem;
+  }
+  .cal {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  input[type="range"] { width: 180px; accent-color: var(--accent); }
+  button {
+    background: #28243a;
+    color: var(--text);
+    border: 1px solid #3c3656;
+    border-radius: 6px;
+    padding: 4px 10px;
+    cursor: pointer;
+    font-size: 0.82rem;
+  }
+  button:hover { border-color: var(--accent); }
+  .pill {
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #242038;
+    font-variant-numeric: tabular-nums;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <div class="title" id="track-title">Capyslop Karaoke Stage</div>
+    <div class="meta" id="track-sub">Connecting to audio-frame clock…</div>
+  </div>
+  <div class="meta" id="sync-hud">RTT — ms · Offset — ms · Frame 0</div>
+</header>
+<main>
+  <div id="lead-in"></div>
+  <div id="current-line"><span class="meta">Waiting for karaoke track…</span></div>
+  <div id="next-line"></div>
+  <div id="browser-audio-wrap" style="display:none;margin-top:8px;">
+    <audio id="browser-audio" controls preload="auto" style="width:min(520px,88vw);"></audio>
+  </div>
+</main>
+<footer>
+  <div class="cal">
+    <span>Discord VC Playout Offset:</span>
+    <button id="dec-btn" type="button">-20 ms</button>
+    <input id="latency-slider" type="range" min="-400" max="600" step="10" value="140" />
+    <button id="inc-btn" type="button">+20 ms</button>
+    <span class="pill" id="latency-val">+140 ms</span>
+  </div>
+  <div class="meta" id="time-hud">0:00 / 0:00</div>
+</footer>
+<script>
+(() => {
+  const GUILD_ID = "__GUILD_ID__";
+  const STORAGE_KEY = "capyslop_karaoke_playout_ms";
+
+  const titleEl = document.getElementById("track-title");
+  const subEl = document.getElementById("track-sub");
+  const hudEl = document.getElementById("sync-hud");
+  const timeEl = document.getElementById("time-hud");
+  const leadEl = document.getElementById("lead-in");
+  const curEl = document.getElementById("current-line");
+  const nextEl = document.getElementById("next-line");
+  const slider = document.getElementById("latency-slider");
+  const latVal = document.getElementById("latency-val");
+  const audioWrap = document.getElementById("browser-audio-wrap");
+  const audioEl = document.getElementById("browser-audio");
+
+  let playoutLatencyMs = Number(localStorage.getItem(STORAGE_KEY) ?? 140);
+  if (!Number.isFinite(playoutLatencyMs)) playoutLatencyMs = 140;
+  function setLatency(v) {
+    playoutLatencyMs = Math.max(-400, Math.min(600, Math.round(v)));
+    slider.value = String(playoutLatencyMs);
+    latVal.textContent = `${playoutLatencyMs >= 0 ? "+" : ""}${playoutLatencyMs} ms`;
+    localStorage.setItem(STORAGE_KEY, String(playoutLatencyMs));
+  }
+  setLatency(playoutLatencyMs);
+  slider.addEventListener("input", () => setLatency(Number(slider.value)));
+  document.getElementById("dec-btn").addEventListener("click", () => setLatency(playoutLatencyMs - 20));
+  document.getElementById("inc-btn").addEventListener("click", () => setLatency(playoutLatencyMs + 20));
+
+  // Cristian/NTP clock-sync state
+  const rttSamples = [];
+  let clockOffsetMs = 0;
+  let bestRttMs = 0;
+  let frameMs = 20;
+  let anchorFrame = 0;
+  let anchorServerMs = 0;
+  let hasAnchor = false;
+  let paused = true;
+  let durationMs = 0;
+  let lines = [];
+  let renderedLineIdx = -999;
+  let wordFillEls = [];
+  let trackId = "";
+  let mode = "vc";
+  let loadedAudioUrl = "";
+
+  function recordPong(t0, t1, serverMs) {
+    const rtt = Math.max(0, t1 - t0);
+    const offset = serverMs - (t0 + 0.5 * rtt);
+    rttSamples.push({ rtt, offset });
+    if (rttSamples.length > 8) rttSamples.shift();
+    const sorted = [...rttSamples].sort((a, b) => a.rtt - b.rtt);
+    const keep = Math.max(1, Math.ceil(sorted.length / 2));
+    const offs = sorted.slice(0, keep).map(s => s.offset).sort((a, b) => a - b);
+    clockOffsetMs = offs[Math.floor(offs.length / 2)];
+    bestRttMs = sorted[0].rtt;
+  }
+
+  function applyAnchor(frame, serverMs, isPaused) {
+    if (!hasAnchor || isPaused !== paused) {
+      anchorFrame = frame;
+      anchorServerMs = serverMs;
+      paused = isPaused;
+      hasAnchor = true;
+      return;
+    }
+    const predicted = anchorFrame * frameMs + Math.max(0, serverMs - anchorServerMs);
+    const measured = frame * frameMs;
+    const err = measured - predicted;
+    if (Math.abs(err) >= 45) {
+      anchorFrame = frame;
+      anchorServerMs = serverMs;
+    } else {
+      const blended = predicted + 0.35 * err;
+      anchorFrame = frame;
+      anchorServerMs = serverMs + (measured - blended);
+    }
+  }
+
+  function estimateAudioMs(nowMs) {
+    if (mode === "text" && audioEl && loadedAudioUrl) {
+      return Math.max(0, audioEl.currentTime * 1000);
+    }
+    if (!hasAnchor) return 0;
+    const base = anchorFrame * frameMs;
+    if (paused) return Math.max(0, base - playoutLatencyMs);
+    const estServerNow = nowMs + clockOffsetMs;
+    return Math.max(0, base + Math.max(0, estServerNow - anchorServerMs) - playoutLatencyMs);
+  }
+
+  function fmtTime(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, "0")}`;
+  }
+
+  function mountLine(idx) {
+    renderedLineIdx = idx;
+    curEl.innerHTML = "";
+    wordFillEls = [];
+    if (idx < 0 || idx >= lines.length) {
+      const span = document.createElement("span");
+      span.className = "meta";
+      span.textContent = lines.length ? "…" : "Waiting for karaoke track…";
+      curEl.appendChild(span);
+      nextEl.textContent = lines.length ? (lines[0]?.text || "") : "";
+      return;
+    }
+    const ln = lines[idx];
+    const words = ln.words || [];
+    for (const w of words) {
+      const wrap = document.createElement("span");
+      wrap.className = "word";
+      wrap.textContent = w.text;
+      const fill = document.createElement("span");
+      fill.className = "fill";
+      fill.textContent = w.text;
+      wrap.appendChild(fill);
+      curEl.appendChild(wrap);
+      wordFillEls.push({ el: fill, start: w.start_ms, end: w.end_ms });
+    }
+    nextEl.textContent = idx + 1 < lines.length ? lines[idx + 1].text : "";
+  }
+
+  function renderFrame() {
+    const nowMs = performance.now();
+    const audioMs = estimateAudioMs(nowMs);
+    timeEl.textContent = `${fmtTime(audioMs)} / ${fmtTime(durationMs)}`;
+    hudEl.textContent = mode === "text" && loadedAudioUrl
+      ? `Browser Audio Mode · Local Sync 0.0 ms${audioEl.paused ? " · PAUSED" : " · PLAYING"}`
+      : `RTT ${bestRttMs.toFixed(1)} ms · Offset ${clockOffsetMs.toFixed(1)} ms · ` +
+        `Frame ${anchorFrame}${paused ? " · PAUSED" : ""}`;
+
+    if (lines.length > 0) {
+      // Choose active or upcoming line (advance 350 ms early for anticipation)
+      let activeIdx = -1;
+      for (let i = 0; i < lines.length; i++) {
+        if (audioMs >= lines[i].start_ms - 350 && audioMs <= lines[i].end_ms + 300) {
+          activeIdx = i;
+          break;
+        }
+        if (audioMs < lines[i].start_ms - 350) {
+          activeIdx = i;
+          break;
+        }
+      }
+      if (activeIdx === -1) activeIdx = lines.length - 1;
+      if (activeIdx !== renderedLineIdx) mountLine(activeIdx);
+
+      // Lead-in countdown dots before line entry
+      const ln = lines[activeIdx];
+      const leadMs = ln ? ln.start_ms - audioMs : -1;
+      if (leadMs > 0 && leadMs <= 2400) {
+        const lit = 4 - Math.min(4, Math.ceil(leadMs / 600));
+        leadEl.innerHTML = [0, 1, 2, 3]
+          .map(k => `<span class="dot${k <= lit ? " lit" : ""}"></span>`)
+          .join("");
+      } else {
+        leadEl.innerHTML = "";
+      }
+
+      for (const wf of wordFillEls) {
+        let p = 0;
+        if (audioMs >= wf.end) p = 1;
+        else if (audioMs > wf.start) p = (audioMs - wf.start) / Math.max(1, wf.end - wf.start);
+        const rightPct = (1 - p) * 100;
+        wf.el.style.clipPath = `inset(0 ${rightPct.toFixed(2)}% 0 0)`;
+      }
+    }
+    requestAnimationFrame(renderFrame);
+  }
+  requestAnimationFrame(renderFrame);
+
+  function handleMessage(msg) {
+    if (msg.type === "pong") {
+      recordPong(msg.t0, performance.now(), msg.server_monotonic_ms);
+      return;
+    }
+    if (msg.type === "state") {
+      frameMs = msg.frame_ms || 20;
+      durationMs = msg.duration_ms || 0;
+      mode = msg.mode || "vc";
+      titleEl.textContent = msg.title || "Capyslop Karaoke";
+      const vocalTag = msg.karaoke_muted ? "Backing only" : "Capyslop singing in sync";
+      if (mode === "text" && msg.has_browser_audio && msg.audio_url) {
+        audioWrap.style.display = "block";
+        if (loadedAudioUrl !== msg.audio_url) {
+          loadedAudioUrl = msg.audio_url;
+          audioEl.src = msg.audio_url;
+        }
+        subEl.textContent = `${vocalTag} · Text-channel browser player · ${msg.backend}`;
+      } else {
+        audioWrap.style.display = "none";
+        if (audioEl && !audioEl.paused) audioEl.pause();
+        loadedAudioUrl = "";
+        subEl.textContent = msg.active
+          ? `${vocalTag} · ${msg.backend} · align ${msg.alignment_offset_ms >= 0 ? "+" : ""}${msg.alignment_offset_ms} ms`
+          : "Idle — run ?karaoke <song> in Discord";
+      }
+      if (msg.track_id !== trackId || lines.length !== (msg.lines || []).length) {
+        trackId = msg.track_id || "";
+        lines = msg.lines || [];
+        renderedLineIdx = -999;
+      }
+      applyAnchor(msg.emitted_music_frame || 0, msg.server_monotonic_ms || 0, !!msg.paused);
+    } else if (msg.type === "clock") {
+      applyAnchor(msg.emitted_music_frame || 0, msg.server_monotonic_ms || 0, !!msg.paused);
+      if (!msg.active) {
+        subEl.textContent = "Track finished — run ?karaoke <song> in Discord";
+      } else {
+        subEl.textContent = msg.karaoke_muted ? "Backing only" : "Capyslop singing in sync";
+      }
+    }
+  }
+
+  let ws = null;
+  let pingTimer = null;
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(`${proto}//${location.host}/ws/karaoke/${GUILD_ID}`);
+    ws.addEventListener("open", () => {
+      const sendPing = () => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "ping", t0: performance.now() }));
+        }
+      };
+      sendPing();
+      setTimeout(sendPing, 250);
+      setTimeout(sendPing, 600);
+      pingTimer = setInterval(sendPing, 2000);
+    });
+    ws.addEventListener("message", ev => {
+      try { handleMessage(JSON.parse(ev.data)); } catch {}
+    });
+    ws.addEventListener("close", () => {
+      if (pingTimer) clearInterval(pingTimer);
+      setTimeout(connect, 1200);
+    });
+  }
+  connect();
+})();
+</script>
+</body>
+</html>

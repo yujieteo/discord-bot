@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 import discord
 
-StageActivity = Literal["idle", "music", "trivia", "wyr", "quip"]
+StageActivity = Literal["idle", "music", "karaoke", "trivia", "wyr", "quip"]
 
 DEFAULT_DISCORD_EDIT_INTERVAL = 1.5
 
@@ -82,6 +82,27 @@ def render_discord_stage(snap: StageSnapshot) -> str:
             preview = ", ".join(str(q) for q in queue[:3])
             more = f" (+{len(queue) - 3} more)" if len(queue) > 3 else ""
             lines.append(f"Up next: {preview}{more}")
+    elif snap.activity == "karaoke":
+        track = str(p.get("track") or "Karaoke idle")
+        elapsed = float(p.get("elapsed", 0.0))
+        duration = float(p.get("duration", 0.0))
+        paused = bool(p.get("paused", False))
+        singing = bool(p.get("singing", True))
+        badge = "⏸️ Paused" if paused else "🎤 Karaoke Live"
+        vocal_tag = "🦫 Capyslop singing" if singing else "🎹 Backing only"
+        lines.append(f"{badge}: **{track}** · {vocal_tag}")
+        if duration > 0:
+            bar = _bar(elapsed, duration, 14)
+            lines.append(f"`{bar}` `{_fmt_mmss(elapsed)} / {_fmt_mmss(duration)}`")
+        current_line = str(p.get("current_line") or "")
+        next_line = str(p.get("next_line") or "")
+        if current_line:
+            lines.append(f"> **{current_line}**")
+        if next_line:
+            lines.append(f"-# Next: {next_line}")
+        beam_url = str(p.get("beam_url") or "")
+        if beam_url:
+            lines.append(f"📺 60 fps synced lyrics: {beam_url}")
     elif snap.activity == "trivia":
         question = str(p.get("question") or "")
         if question:
