@@ -62,12 +62,7 @@ SPEAK_INSTRUCTION = (
 )
 SING_INSTRUCTION = "Sing only the exact lyrics provided, in {style} style."
 CHOIR_INSTRUCTION = "Sing only the exact lyrics provided, in {style} style."
-KARAOKE_SING_INSTRUCTION = (
-    "Sing only the exact lyrics provided ONCE and stop right after the last word. "
-    "Sing acapella in {style} style with no background music, no spoken intro, and "
-    "no commentary, matching the exact tempo, rhythm, syllable cadence, held vowels, "
-    "and melody of the reference audio clip."
-)
+KARAOKE_SING_INSTRUCTION = "Sing only the exact lyrics provided, in {style} style."
 DEFAULT_SING_STYLE = "expressive melodic"
 DEFAULT_CHOIR_STYLE = "majestic cathedral choir"
 LEADING_CUE_PATTERN = re.compile(r"^\s*[\(\[]([^\)\]]{1,60})[\)\]]\s*(.+)$", re.DOTALL)
@@ -481,6 +476,20 @@ def wav_to_pcm16_16k_mono(wav_bytes: bytes) -> bytes:
     return out_i16.tobytes()
 
 
+def _karaoke_pace_style(lyrics: str, target_duration_sec: float, style: str) -> str:
+    """Choose a terse musical style cue matching the phrase's syllable cadence."""
+    if style.strip():
+        return style.strip()
+    words = lyrics.split()
+    syllables = sum(max(1, len(re.findall(r"[aeiouy]+", w, re.I))) for w in words)
+    sps = syllables / max(0.4, target_duration_sec)
+    if sps >= 4.0:
+        return "fast upbeat pop acapella"
+    if sps >= 2.6:
+        return "upbeat melodic pop acapella"
+    return "smooth expressive ballad acapella"
+
+
 def build_karaoke_setup_payload(
     model: str,
     voice_name: str,
@@ -488,7 +497,7 @@ def build_karaoke_setup_payload(
     style: str = "",
 ) -> dict[str, Any]:
     instruction = KARAOKE_SING_INSTRUCTION.format(
-        style=style.strip() or "expressive pop karaoke"
+        style=style.strip() or "upbeat melodic pop acapella"
     )
     return {
         "setup": {
@@ -512,26 +521,15 @@ def build_karaoke_setup_payload(
 
 def build_karaoke_turn_payload(
     lyrics: str,
-    ref_pcm16_16k: bytes,
-    target_duration_sec: float,
+    ref_pcm16_16k: bytes = b"",
+    target_duration_sec: float = 3.0,
 ) -> dict[str, Any]:
-    parts: list[dict[str, Any]] = []
-    if ref_pcm16_16k:
-        parts.append(
-            {
-                "inlineData": {
-                    "mimeType": "audio/pcm;rate=16000",
-                    "data": base64.b64encode(ref_pcm16_16k).decode("ascii"),
-                }
-            }
-        )
+    """Send bare lyrics only (terse turn avoids Gemini Live meta-commentary leaks)."""
+    _ = ref_pcm16_16k, target_duration_sec
     clean_lyrics = " ".join(lyrics.split()).strip()
-    parts.append(
-        {"text": (f"Sing once ({max(0.4, target_duration_sec):.1f}s): {clean_lyrics}")}
-    )
     return {
         "clientContent": {
-            "turns": [{"role": "user", "parts": parts}],
+            "turns": [{"role": "user", "parts": [{"text": clean_lyrics}]}],
             "turnComplete": True,
         }
     }
@@ -997,21 +995,19 @@ class GeminiLive:
         target_duration_sec: float = 3.0,
         style: str = "",
     ) -> tuple[bytes, int, str]:
-        """Audio-conditioned acapella singing via Gemini 4 Live matching cadence."""
+        """Terse-prompt acapella singing via Gemini 4 Live with strict leak guard."""
         api_key = load_api_key()
         if not api_key:
             msg = "Gemini API key is not configured"
             raise GeminiConfigError(msg)
+        _ = reference_wav
         voice_name = gemini_voice_for(voice)
-        ref_pcm16 = (
-            await asyncio.to_thread(wav_to_pcm16_16k_mono, reference_wav)
-            if reference_wav
-            else b""
-        )
+        chosen_style = _karaoke_pace_style(lyrics, target_duration_sec, style)
         max_secs = min(MAX_SING_SECONDS, max(6, int(target_duration_sec * 2.4) + 3))
         max_bytes = DEFAULT_RATE * 2 * max_secs
         expected_tokens = _spoken_tokens(lyrics)
-        best_result: tuple[bytes, int, str] | None = None
+        clean_result: tuple[bytes, int, str] | None = None
+        last_leaked = False
 
         for attempt in range(2):
             raw_chunks = bytearray()
@@ -1033,11 +1029,15 @@ class GeminiLive:
                 raise
             try:
                 await ws.send_json(
-                    build_karaoke_setup_payload(self.model, voice_name, style=style)
+                    build_karaoke_setup_payload(
+                        self.model, voice_name, style=chosen_style
+                    )
                 )
                 await self._wait_setup(ws)
                 await ws.send_json(
-                    build_karaoke_turn_payload(lyrics, ref_pcm16, target_duration_sec)
+                    build_karaoke_turn_payload(
+                        lyrics, target_duration_sec=target_duration_sec
+                    )
                 )
                 deadline = time.perf_counter() + TURN_TIMEOUT
                 while True:
@@ -1085,15 +1085,16 @@ class GeminiLive:
             if not raw_chunks:
                 continue
             transcript = "".join(transcript_parts).strip()
-            result = (bytes(raw_chunks), sample_rate, transcript)
-            best_result = result
             leaked = looks_like_meta_leak(transcript, lyrics)
             spoken = _spoken_tokens(transcript)
             repeated = bool(expected_tokens) and len(spoken) > max(
                 len(expected_tokens) * 2, len(expected_tokens) + 6
             )
-            if not leaked and not repeated:
-                return result
+            last_leaked = leaked
+            if not leaked:
+                clean_result = (bytes(raw_chunks), sample_rate, transcript)
+                if not repeated:
+                    return clean_result
             if attempt == 0:
                 log.warning(
                     "Gemini karaoke phrase retry (leaked=%s repeated=%s transcript=%r)",
@@ -1102,10 +1103,13 @@ class GeminiLive:
                     transcript[:100],
                 )
 
-        if best_result is None:
-            msg = "Gemini Live returned no karaoke singing audio"
+        if clean_result is not None:
+            return clean_result
+        if last_leaked:
+            msg = "Gemini Live produced off-script meta commentary instead of singing"
             raise GeminiLiveError(msg)
-        return best_result
+        msg = "Gemini Live returned no karaoke singing audio"
+        raise GeminiLiveError(msg)
 
     async def _collect_mono_pcm_once(
         self,

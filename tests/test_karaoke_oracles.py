@@ -1103,6 +1103,116 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
         delay = next_teleprompter_delay(phrase.lines, 0.10)
         self.assertAlmostEqual(delay, 0.68, delta=0.05)
 
+    def test_dense_pop_mix_spectral_fidelity_and_loud_intro_alignment_safety(
+        self,
+    ) -> None:
+        """Dense hot pop mix (center synth+snare intro): zero combing or drift."""
+        rate = 48000
+        dur_sec = 10.0
+        n = round(dur_sec * rate)
+        rng = random.Random(42)
+        left = [0.0] * n
+        right = [0.0] * n
+        # Loud center-panned synth hook + kick + 171 BPM snare across the ENTIRE track!
+        beat_s = 60.0 / 171.0
+        for i in range(n):
+            t = i / rate
+            kick = 0.28 * math.sin(2.0 * math.pi * 95.0 * t)
+            # Center-panned bright saw-like synth hook in vocal band (500-3500 Hz)
+            synth = (
+                0.22 * math.sin(2.0 * math.pi * 660.0 * t)
+                + 0.16 * math.sin(2.0 * math.pi * 1320.0 * t)
+                + 0.10 * math.sin(2.0 * math.pi * 2640.0 * t)
+                + 0.06 * math.sin(2.0 * math.pi * 5280.0 * t)
+            )
+            in_beat = (t % beat_s) / beat_s
+            snare = (
+                0.22 * rng.uniform(-1.0, 1.0) * math.exp(-in_beat * 18.0)
+                if in_beat < 0.25
+                else 0.0
+            )
+            pad_l = 0.12 * math.sin(2.0 * math.pi * 440.0 * t)
+            pad_r = -0.12 * math.sin(2.0 * math.pi * 440.0 * t + 0.2)
+            left[i] = kick + synth + snare + pad_l
+            right[i] = kick + synth + snare + pad_r
+
+        # Add center lead vocal AFTER a loud 5.0 s synth intro!
+        for s_s, e_s, hz in ((5.0, 6.2, 330.0), (6.4, 8.2, 392.0)):
+            burst = _synth_vowel_word(e_s - s_s, rate, hz, amp=0.35)
+            i0 = round(s_s * rate)
+            for k, val in enumerate(burst):
+                if i0 + k < n:
+                    left[i0 + k] += val
+                    right[i0 + k] += val
+
+        inter = array("h", (0,)) * (2 * n)
+        for i in range(n):
+            inter[2 * i] = max(-32768, min(32767, round(left[i] * 28000.0)))
+            inter[2 * i + 1] = max(-32768, min(32767, round(right[i] * 28000.0)))
+        hot_pop_wav = _encode_wav_bytes(inter, rate, 2)
+        synced_lrc = (
+            "[00:05.00] I have been tryna call\n[00:06.40] on my own for long enough\n"
+        )
+
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+            tf.write(hot_pop_wav)
+            src_path = Path(tf.name)
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf2:
+            inst_path = Path(tf2.name)
+        try:
+            analysis = karaoke_dsp.analyze_track_dsp(src_path, synced_lrc)
+            # Loud 5 s center synth+snare intro MUST NOT hijack synced LRC backward!
+            self.assertAlmostEqual(analysis.alignment_offset_sec, 0.0, delta=0.25)
+            self.assertAlmostEqual(analysis.lines[0].start_sec, 5.0, delta=0.25)
+
+            inst_path.write_bytes(analysis.instrumental_wav)
+            # Measure tonal balance across 5 octave bands vs original (no comb crater)
+            bands = [(20, 180), (180, 400), (400, 1500), (1500, 3500), (3500, 8000)]
+
+            def _band_dbs(p: Path) -> list[float]:
+                out_db: list[float] = []
+                for lo, hi in bands:
+                    proc = subprocess.run(
+                        [
+                            FFMPEG,
+                            "-hide_banner",
+                            "-loglevel",
+                            "error",
+                            "-i",
+                            str(p),
+                            "-af",
+                            f"highpass=f={lo},lowpass=f={hi}",
+                            "-ac",
+                            "2",
+                            "-ar",
+                            "48000",
+                            "-f",
+                            "s16le",
+                            "pipe:1",
+                        ],
+                        capture_output=True,
+                        check=True,
+                    )
+                    s = array("h")
+                    s.frombytes(proc.stdout)
+                    rms = math.sqrt(sum(v * v for v in s) / max(1, len(s))) / 32768.0
+                    out_db.append(20.0 * math.log10(max(1e-6, rms)))
+                return out_db
+
+            orig_db = _band_dbs(src_path)
+            inst_db = _band_dbs(inst_path)
+            base_shift = inst_db[0] - orig_db[0]
+            for (lo, hi), o_v, i_v in zip(bands, orig_db, inst_db, strict=True):
+                tilt = (i_v - o_v) - base_shift
+                self.assertLessEqual(
+                    abs(tilt),
+                    4.5,
+                    f"Band {lo}-{hi} Hz distorted by {tilt:+.1f} dB (comb/crater!)",
+                )
+        finally:
+            src_path.unlink(missing_ok=True)
+            inst_path.unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

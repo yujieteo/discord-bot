@@ -4,6 +4,7 @@ import asyncio
 import base64
 import io
 import math
+import subprocess
 import sys
 import wave
 from array import array
@@ -376,16 +377,81 @@ def _wsola_nonuniform_warp(
     return out
 
 
+def _atempo_stretch_ffmpeg(
+    samples: Sequence[float],
+    rate: int,
+    tempo: float,
+    *,
+    ffmpeg: str | None = None,
+) -> list[float]:
+    """Studio-clean pitch-preserving time-scale modification via ffmpeg atempo."""
+    if not samples or abs(tempo - 1.0) < 0.03:
+        return list(samples)
+    # Chain atempo filters to stay within ffmpeg's clean [0.5, 2.0] per-stage window
+    rem = max(0.5, min(2.2, tempo))
+    stages: list[str] = []
+    while rem > 2.0:
+        stages.append("atempo=2.0")
+        rem /= 2.0
+    while rem < 0.5:
+        stages.append("atempo=0.5")
+        rem /= 0.5
+    stages.append(f"atempo={rem:.6f}")
+    af = ",".join(stages)
+
+    pcm16 = array(
+        "h",
+        (max(-32768, min(32767, round(v * 32767.0))) for v in samples),
+    )
+    if sys.byteorder != "little":
+        pcm16.byteswap()
+    binary = ffmpeg or karaoke_dsp.FFMPEG_BIN
+    proc = subprocess.run(
+        [
+            binary,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "s16le",
+            "-ar",
+            str(rate),
+            "-ac",
+            "1",
+            "-i",
+            "pipe:0",
+            "-af",
+            af,
+            "-f",
+            "s16le",
+            "-ar",
+            str(rate),
+            "-ac",
+            "1",
+            "pipe:1",
+        ],
+        input=pcm16.tobytes(),
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        return list(samples)
+    return _pcm16_bytes_to_floats(proc.stdout)
+
+
 def lock_sung_cadence_to_reference(
     sung_pcm: bytes,
     sung_rate: int,
     reference_wav: bytes,
     phrase: KaraokePhrase,
+    *,
+    clean_vocal_stem: bool = False,
 ) -> RenderedKaraokeLine:
-    """Lock Gemini's natural singing onto the reference vocal phrase via DTW + WSOLA.
+    """Lock Gemini's natural singing onto exact phrase timing without distortion.
 
-    Preserves Gemini's natural singing voice, vibrato, and melody while aligning
-    phrase onset, held vowels, and rhythmic accents to exact ``VoiceMixer`` frames.
+    Strips leading/trailing silence, caps runaway repeats, and applies studio-clean
+    pitch-preserving ``ffmpeg atempo`` so Gemini's natural singing timbre, vibrato,
+    and melody stay crisp (never warped onto background drum hits or synth riffs).
     """
     start_frame = max(0, math.floor(phrase.start_sec / FRAME_SECONDS))
     origin_sec = start_frame * FRAME_SECONDS
@@ -399,28 +465,46 @@ def lock_sung_cadence_to_reference(
 
     if not trimmed:
         warped_phrase = [0.0] * target_phrase_samples
-    else:
+    elif clean_vocal_stem and reference_wav:
         src_env, src_hop = _formant_rms_envelope(trimmed, sung_rate)
-        if reference_wav:
-            ref_samples, ref_rate = karaoke_dsp._decode_mono_floats(reference_wav)
-            ref_env, _ = _formant_rms_envelope(ref_samples, ref_rate)
-            dtw_frames = _dtw_warp_path(ref_env, src_env)
-            ref_to_src_samples = [j * src_hop for j in dtw_frames]
-            ref_hop_in_out = max(
-                1, round(target_phrase_samples / float(max(1, len(ref_to_src_samples))))
-            )
-            warped_phrase = _wsola_nonuniform_warp(
-                trimmed,
-                sung_rate,
-                target_phrase_samples,
-                ref_to_src_samples,
-                ref_hop_in_out,
-            )
+        ref_samples, ref_rate = karaoke_dsp._decode_mono_floats(reference_wav)
+        ref_env, _ = _formant_rms_envelope(ref_samples, ref_rate)
+        dtw_frames = _dtw_warp_path(ref_env, src_env)
+        ref_to_src_samples = [j * src_hop for j in dtw_frames]
+        ref_hop_in_out = max(
+            1, round(target_phrase_samples / float(max(1, len(ref_to_src_samples))))
+        )
+        warped_phrase = _wsola_nonuniform_warp(
+            trimmed,
+            sung_rate,
+            target_phrase_samples,
+            ref_to_src_samples,
+            ref_hop_in_out,
+        )
+    else:
+        # Guard against runaway extra chorus lines before applying clean atempo.
+        # Avoid over-stretching natural shorter phrases into sluggish slow-mo:
+        # leave natural breathing space at the end when Gemini finishes cleanly.
+        max_trimmed = round(target_phrase_samples * 1.60)
+        if len(trimmed) > max_trimmed:
+            trimmed = trimmed[:max_trimmed]
+            autotune._apply_edge_fades(trimmed, max(64, round(sung_rate * 0.035)))
+        tempo = len(trimmed) / float(max(1, target_phrase_samples))
+        if tempo > 1.03:
+            # Slightly faster to fit phrase window cleanly without overlapping next line
+            stretched = _atempo_stretch_ffmpeg(trimmed, sung_rate, min(1.60, tempo))
+        elif tempo < 0.72:
+            # Gently slow down only if markedly too fast, never dragging past 0.80x
+            stretched = _atempo_stretch_ffmpeg(trimmed, sung_rate, max(0.80, tempo))
         else:
-            # Uniform WSOLA time-scale lock when no reference stem slice is provided
-            warped_phrase = _wsola_nonuniform_warp(
-                trimmed, sung_rate, target_phrase_samples, [], 1
-            )
+            # Already in natural musical pocket (0.72x..1.03x) — keep 100% pristine!
+            stretched = list(trimmed)
+        if len(stretched) > target_phrase_samples:
+            warped_phrase = stretched[:target_phrase_samples]
+        elif len(stretched) < target_phrase_samples:
+            warped_phrase = stretched + [0.0] * (target_phrase_samples - len(stretched))
+        else:
+            warped_phrase = stretched
 
     # Embed exact sub-20 ms onset offset with smooth 10 ms edge fades
     total_samples = max(1, round(total_dur * sung_rate))

@@ -321,27 +321,58 @@ def _run_ffmpeg_sync(
     return proc.stdout
 
 
+def _measure_lufs_and_peak(
+    source_path: str | Path, *, ffmpeg: str | None = None
+) -> tuple[float, float]:
+    """Measure integrated LUFS and sample peak (dBFS) via ffmpeg ebur128."""
+    binary = ffmpeg or FFMPEG_BIN
+    proc = subprocess.run(
+        [
+            binary,
+            "-hide_banner",
+            "-i",
+            str(source_path),
+            "-af",
+            "ebur128=peak=true",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    err = proc.stderr.decode("utf-8", errors="replace")
+    lufs_hits = re.findall(r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS", err)
+    peak_hits = re.findall(r"Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS", err)
+    lufs = float(lufs_hits[-1]) if lufs_hits else -14.0
+    peak = float(peak_hits[-1]) if peak_hits else -1.0
+    return lufs, peak
+
+
 def separate_stems_ffmpeg(
     source_path: str | Path,
     *,
     ffmpeg: str | None = None,
 ) -> tuple[bytes, bytes, float]:
-    """Separate stereo audio into vocal 24 kHz mono + instrumental 48 kHz stereo WAVs.
+    """Produce a distortion-free karaoke backing (48 kHz stereo) and vocal analysis WAV.
 
-    Uses band-split mid/side center-channel vocal attenuation (preserving stereo
-    bass <180 Hz, highs >6.5 kHz, and side accompaniment) for the karaoke backing,
-    and center-extracted vocal-band filtering (85-3800 Hz) for acoustic analysis.
+    Avoids destructive multi-band IIR mid/side phase combing on mastered stereo
+    tracks: computes a single constant linear gain to target -16.5 LUFS (with
+    headroom for Capyslop's singing bus and zero dynamic loudnorm pumping) plus
+    a gentle -3.0 dB vocal-presence EQ pocket. For full neural vocal removal,
+    configure ``KARAOKE_WORKER_CMD`` (Demucs ``htdemucs``).
     """
     src = str(source_path)
+    lufs, peak_dbfs = _measure_lufs_and_peak(src, ffmpeg=ffmpeg)
+    # Constant linear gain targeting -16.5 LUFS while preserving >= 1.5 dB headroom
+    target_gain_db = -16.5 - lufs
+    max_safe_gain_db = -1.5 - peak_dbfs
+    gain_db = max(-24.0, min(12.0, min(target_gain_db, max_safe_gain_db)))
     inst_filter = (
-        f"aresample={BACKING_RATE},asplit=3[lo][mid][hi];"
-        "[lo]lowpass=f=180:poles=2[lo_out];"
-        "[mid]bandpass=f=1200:width_type=h:w=3600,"
-        "stereotools=mlev=0.08:slev=1.0[mid_out];"
-        "[hi]highpass=f=6500:poles=2[hi_out];"
-        "[lo_out][mid_out][hi_out]amix=inputs=3:normalize=0,"
-        "loudnorm=I=-16:TP=-1.5:LRA=11,"
-        "alimiter=limit=0.85:attack=5:release=50:level=false:latency=true[out]"
+        f"aresample={BACKING_RATE},"
+        f"volume={gain_db:.2f}dB,"
+        "equalizer=f=2000:t=q:w=1.2:g=-3.0,"
+        "alimiter=limit=0.85:attack=5:release=50:level=false:latency=true"
     )
     inst_raw = _run_ffmpeg_sync(
         [
@@ -350,10 +381,8 @@ def separate_stems_ffmpeg(
             "error",
             "-i",
             src,
-            "-filter_complex",
+            "-af",
             inst_filter,
-            "-map",
-            "[out]",
             "-ac",
             "2",
             "-ar",
@@ -598,34 +627,36 @@ def _score_alignment(
     features: VocalFeatures,
     offset_sec: float,
     stretch: float,
-) -> float:
-    """Score correlation between warped lyric template and acoustic vocal activity."""
+) -> tuple[float, float]:
+    """Return ``(correlation_score, mean_line_activity)`` across in-range lines."""
     act = features.activity
     onset = features.onset
     n = len(act)
     hop = features.hop_sec
     if n == 0 or hop <= 0.0 or not lines:
-        return -1e9
+        return -1e9, 0.0
 
     mean_act = sum(act) / n
     score = 0.0
+    act_sum = 0.0
     active_bins = 0
+    in_range_lines = 0
     for ln in lines:
         s_sec = ln.start_sec * stretch + offset_sec
         e_sec = ln.end_sec * stretch + offset_sec
         i0 = round(s_sec / hop)
         i1 = round(e_sec / hop)
         if i1 <= 0 or i0 >= n:
-            score -= 2.0
             continue
         clamped_0 = max(0, i0)
         clamped_1 = min(n, i1)
         if clamped_1 <= clamped_0:
             continue
+        in_range_lines += 1
         for i in range(clamped_0, clamped_1):
             score += act[i] - mean_act
+            act_sum += act[i]
             active_bins += 1
-        # Reward landing line start right on an acoustic vocal onset peak
         if 0 <= i0 < n:
             lo = max(0, i0 - 2)
             hi = min(n, i0 + 3)
@@ -636,7 +667,9 @@ def _score_alignment(
                 else 0.0
             )
             score += 3.5 * onset_peak + 1.8 * max(0.0, act[i0] - prev_quiet)
-    return score / math.sqrt(max(1, active_bins))
+    if in_range_lines == 0 or active_bins == 0:
+        return -1e9, 0.0
+    return score / math.sqrt(active_bins), act_sum / active_bins
 
 
 def _align_words_in_span(
@@ -851,21 +884,25 @@ def align_lyrics_to_vocal_stem(
             )
         return tuple(aligned_plain), 0.0, 1.0
 
-    # LRC prior: coarse-to-fine global offset + tempo-stretch search
+    # LRC prior: evaluate zero-offset baseline first so already-synced studio LRC
+    # is never hijacked by loud instrumental/synth intros.
+    zero_score, zero_act = _score_alignment(parsed.lines, features, 0.0, 1.0)
     search_bound = min(max_offset_sec, max(6.0, dur * 0.6))
     best_offset = 0.0
     best_stretch = 1.0
-    best_score = -1e12
+    best_score = zero_score
+    best_act = zero_act
 
     # Coarse offset sweep (40 ms step)
     step_coarse = 0.04
     n_steps = round((2.0 * search_bound) / step_coarse)
     for k in range(n_steps + 1):
         off = -search_bound + k * step_coarse
-        sc = _score_alignment(parsed.lines, features, off, 1.0)
+        sc, mean_a = _score_alignment(parsed.lines, features, off, 1.0)
         if sc > best_score:
             best_score = sc
             best_offset = off
+            best_act = mean_a
 
     # Fine 2D refinement around best offset (12 ms step, stretch in [0.96, 1.04])
     base_off = best_offset
@@ -873,18 +910,35 @@ def align_lyrics_to_vocal_stem(
         stretch = 1.0 + stretch_idx * 0.005
         for delta_idx in range(-8, 9):
             off = base_off + delta_idx * features.hop_sec
-            sc = _score_alignment(parsed.lines, features, off, stretch)
+            sc, mean_a = _score_alignment(parsed.lines, features, off, stretch)
             # Gentle regularization toward stretch=1.0 to avoid overfitting short clips
             sc -= 0.08 * abs(stretch - 1.0)
             if sc > best_score:
                 best_score = sc
                 best_offset = off
                 best_stretch = stretch
+                best_act = mean_a
 
-    # Refine each line & word against the vocal stem waveform
+    # Keep synced LRC anchored at 0 unless a shifted offset shows decisive evidence
+    # of real misalignment (e.g., a quiet/silent video intro where offset=0 misses).
+    if abs(best_offset) > 0.35:
+        decisive_gain = (best_score > zero_score + 1.8) and (
+            best_act > max(0.25, zero_act * 1.45)
+        )
+        if not decisive_gain:
+            best_offset = 0.0
+            best_stretch = 1.0
+
+    # Refine each in-range line & word against the vocal stem waveform
     aligned: list[LyricLine] = []
-    n_lines = len(parsed.lines)
-    for idx, ln in enumerate(parsed.lines):
+    in_range = [
+        ln
+        for ln in parsed.lines
+        if (ln.start_sec * best_stretch + best_offset) < (dur - 0.15)
+    ]
+    n_lines = len(in_range)
+    dense_mix = zero_act > 0.35 and abs(best_offset) <= 0.35
+    for idx, ln in enumerate(in_range):
         rough_s = max(0.0, ln.start_sec * best_stretch + best_offset)
         rough_e = min(dur, ln.end_sec * best_stretch + best_offset)
         if rough_e <= rough_s + 0.05:
@@ -893,13 +947,19 @@ def align_lyrics_to_vocal_stem(
         if idx + 1 < n_lines:
             next_rough_s = max(
                 rough_e,
-                parsed.lines[idx + 1].start_sec * best_stretch + best_offset,
+                in_range[idx + 1].start_sec * best_stretch + best_offset,
             )
             max_b = min(dur, next_rough_s)
         else:
             max_b = dur
-        rs, re_ = _refine_line_bounds(rough_s, rough_e, min_b, max_b, features)
-        words_t = _align_words_in_span(ln.text.split(), rs, re_, features)
+        if dense_mix:
+            # On dense mastered tracks without Demucs, keep synced LRC bounds faithful
+            rs = max(min_b, rough_s)
+            re_ = min(max_b, max(rs + 0.10, rough_e))
+            words_t = _distribute_words_linearly(ln.text, rs, re_, confidence=0.8)
+        else:
+            rs, re_ = _refine_line_bounds(rough_s, rough_e, min_b, max_b, features)
+            words_t = _align_words_in_span(ln.text.split(), rs, re_, features)
         aligned.append(
             LyricLine(text=ln.text, start_sec=rs, end_sec=re_, words=words_t)
         )
