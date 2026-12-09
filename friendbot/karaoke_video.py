@@ -11,13 +11,19 @@ from friendbot.karaoke_dsp import (
     FFMPEG_BIN,
     F0Contour,
     LyricLine,
-    line_pitch_guide,
+    extract_line_pitch_segments,
 )
 
 VIDEO_WIDTH = 1280
 VIDEO_HEIGHT = 720
 VIDEO_FPS = 24
 RENDER_TIMEOUT = 120.0
+
+# KTV / SingStar-style pitch lane geometry (1280x720 canvas)
+LANE_X = 160
+LANE_Y = 130
+LANE_W = 960
+LANE_H = 140
 
 
 def _fmt_ass_time(seconds: float) -> str:
@@ -47,17 +53,22 @@ def _ffmpeg_filter_path(path: Path) -> str:
     return raw.replace(":", r"\:").replace("'", r"\'")
 
 
+def _ass_rect(w: int, h: int) -> str:
+    return f"m 0 0 l {max(1, w)} 0 {max(1, w)} {max(1, h)} 0 {max(1, h)}"
+
+
 def build_karaoke_ass(
     title: str,
     lines: Sequence[LyricLine],
     duration_sec: float,
     *,
-    singing_label: str = "Synced Karaoke · Original key (0 st)",
+    singing_label: str = "Synced Karaoke · Original pitch",
     f0: F0Contour | None = None,
     pitch_shift: int = 0,
     font_name: str = "DejaVu Sans",
 ) -> str:
-    """Build an ASS subtitle script with smooth ``{\\kf}`` word-sweep karaoke tags."""
+    """Build an ASS subtitle script with {\\kf} word sweeps and KTV pitch lane."""
+    has_pitch = bool(f0 is not None and f0.hz)
     header = "\n".join(
         [
             "[Script Info]",
@@ -77,32 +88,37 @@ def build_karaoke_ass(
             # Title banner (top-center)
             (
                 f"Style: Title,{font_name},28,&H0066D1FF,&H0066D1FF,"
-                "&H0012101A,&H80000000,-1,0,0,0,100,100,0,0,1,2,0,8,48,48,34,1"
+                "&H0012101A,&H80000000,-1,0,0,0,100,100,0,0,1,2,0,8,48,48,28,1"
             ),
             # Subtitle badge (top-center under title)
             (
                 f"Style: Sub,{font_name},20,&H00B5AFC4,&H00B5AFC4,"
-                "&H0012101A,&H80000000,0,0,0,0,100,100,0,0,1,1,0,8,48,48,70,1"
+                "&H0012101A,&H80000000,0,0,0,0,100,100,0,0,1,1,0,8,48,48,66,1"
+            ),
+            # Pitch lane side labels (High / Mid / Low)
+            (
+                f"Style: LaneLabel,{font_name},16,&H008D86A6,&H008D86A6,"
+                "&H0012101A,&H00000000,0,0,0,0,100,100,0,0,1,0,0,6,0,0,0,1"
+            ),
+            # Vector drawing style for pitch lane & moving playhead
+            (
+                f"Style: PitchDraw,{font_name},16,&H00FFFFFF,&H00FFFFFF,"
+                "&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1"
             ),
             # Lead-in countdown dots above main line
             (
                 f"Style: Countdown,{font_name},26,&H003CB7F6,&H003CB7F6,"
-                "&H0012101A,&H80000000,-1,0,0,0,100,100,6,0,1,1,0,5,60,60,130,1"
-            ),
-            # Transposed melody pitch guide above active lyric line
-            (
-                f"Style: Pitch,{font_name},24,&H00D4F5A8,&H00D4F5A8,"
-                "&H0012101A,&H80000000,0,0,0,0,100,100,1,0,1,2,0,8,60,60,185,1"
+                "&H0012101A,&H80000000,-1,0,0,0,100,100,6,0,1,1,0,8,60,60,295,1"
             ),
             # Primary active karaoke line (gold fill sweeping over soft cream)
             (
-                f"Style: Karaoke,{font_name},54,&H0066D1FF,&H55E6EFF3,"
-                "&H0012101A,&H90000000,-1,0,0,0,100,100,0,0,1,3,1,5,72,72,20,1"
+                f"Style: Karaoke,{font_name},52,&H0066D1FF,&H55E6EFF3,"
+                "&H0012101A,&H90000000,-1,0,0,0,100,100,0,0,1,3,1,2,72,72,215,1"
             ),
             # Next-line preview (lower center)
             (
                 f"Style: Next,{font_name},30,&H009A95AD,&H009A95AD,"
-                "&H0012101A,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,72,72,115,1"
+                "&H0012101A,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,72,72,95,1"
             ),
             "",
             "[Events]",
@@ -121,6 +137,25 @@ def build_karaoke_ass(
     events.append(
         f"Dialogue: 0,0:00:00.00,{end_all},Sub,,0,0,0,,{_ass_escape(singing_label)}"
     )
+
+    # Draw persistent KTV pitch lane background + High / Mid / Low guide lines
+    if has_pitch:
+        events.append(
+            f"Dialogue: 0,0:00:00.00,{end_all},PitchDraw,,0,0,0,,"
+            f"{{\\an7\\pos({LANE_X},{LANE_Y})\\1c&H241E34&\\1a&H38&\\p1}}"
+            f"{_ass_rect(LANE_W, LANE_H)}"
+        )
+        for label, frac in (("High", 0.20), ("Mid", 0.50), ("Low", 0.80)):
+            gy = LANE_Y + round(LANE_H * frac)
+            events.append(
+                f"Dialogue: 1,0:00:00.00,{end_all},PitchDraw,,0,0,0,,"
+                f"{{\\an7\\pos({LANE_X},{gy})\\1c&H484062&\\1a&H70&\\p1}}"
+                f"{_ass_rect(LANE_W, 1)}"
+            )
+            events.append(
+                f"Dialogue: 1,0:00:00.00,{end_all},LaneLabel,,0,0,0,,"
+                f"{{\\an6\\pos({LANE_X - 12},{gy})}}{label}"
+            )
 
     n = len(lines)
     if n > 0 and lines[0].start_sec > 0.6:
@@ -176,30 +211,40 @@ def build_karaoke_ass(
             dur_cs = max(10, round(max(0.1, ln.end_sec - ln.start_sec) * 100.0))
             parts.append(f"{{\\kf{dur_cs}}}{_ass_escape(ln.text)}")
 
+        t_disp_s = _fmt_ass_time(disp_start)
+        t_disp_e = _fmt_ass_time(disp_end)
         events.append(
-            f"Dialogue: 2,{_fmt_ass_time(disp_start)},{_fmt_ass_time(disp_end)},"
-            f"Karaoke,,0,0,0,,{''.join(parts)}"
+            f"Dialogue: 3,{t_disp_s},{t_disp_e},Karaoke,,0,0,0,,{''.join(parts)}"
         )
 
-        # Render transposed melody pitch guide above the active lyric line
-        if f0 is not None and f0.hz:
-            guide = line_pitch_guide(
+        # Render KTV pitch bars + moving playhead for the active line
+        if has_pitch and f0 is not None:
+            segs = extract_line_pitch_segments(
                 f0, ln.start_sec, ln.end_sec, pitch_shift=pitch_shift
             )
-            if guide:
-                t_s = _fmt_ass_time(disp_start)
-                t_e = _fmt_ass_time(disp_end)
+            for rel_s, rel_e, norm_h in segs:
+                bx = LANE_X + round(rel_s * LANE_W)
+                bw = max(10, round((rel_e - rel_s) * LANE_W) - 4)
+                by = LANE_Y + LANE_H - 18 - round(norm_h * (LANE_H - 30))
                 events.append(
-                    f"Dialogue: 1,{t_s},{t_e},Pitch,,0,0,0,,{_ass_escape(guide)}"
+                    f"Dialogue: 2,{t_disp_s},{t_disp_e},PitchDraw,,0,0,0,,"
+                    f"{{\\an7\\pos({bx},{by})\\1c&HA8F5B4&\\1a&H18&\\p1}}"
+                    f"{_ass_rect(bw, 12)}"
                 )
+            # Moving playhead sweeps left-to-right across the lane during singing
+            play_s = _fmt_ass_time(ln.start_sec)
+            play_e = _fmt_ass_time(max(ln.start_sec + 0.1, ln.end_sec))
+            events.append(
+                f"Dialogue: 4,{play_s},{play_e},PitchDraw,,0,0,0,,"
+                f"{{\\an7\\move({LANE_X},{LANE_Y},{LANE_X + LANE_W - 4},{LANE_Y})"
+                f"\\1c&H66D1FF&\\1a&H10&\\p1}}"
+                f"{_ass_rect(4, LANE_H)}"
+            )
 
         # Show upcoming line below while this line plays
         if idx + 1 < n:
             nxt_text = _ass_escape(lines[idx + 1].text)
-            events.append(
-                f"Dialogue: 1,{_fmt_ass_time(disp_start)},{_fmt_ass_time(disp_end)},"
-                f"Next,,0,0,0,,{nxt_text}"
-            )
+            events.append(f"Dialogue: 1,{t_disp_s},{t_disp_e},Next,,0,0,0,,{nxt_text}")
 
     return header + "\n" + "\n".join(events) + "\n"
 
@@ -209,12 +254,12 @@ async def render_karaoke_mp4(
     title: str,
     lines: Sequence[LyricLine],
     *,
-    singing_label: str = "Synced Karaoke · Original key (0 st)",
+    singing_label: str = "Synced Karaoke · Original pitch",
     f0: F0Contour | None = None,
     pitch_shift: int = 0,
     ffmpeg: str | None = None,
 ) -> bytes:
-    """Render an inline-playable H.264/AAC MP4 with ``{\\kf}`` karaoke lyrics."""
+    """Render an inline-playable H.264/AAC MP4 with {\\kf} lyrics and KTV pitch lane."""
     binary = ffmpeg or FFMPEG_BIN
     duration_sec = max(0.5, len(pcm48_stereo) / float(BACKING_RATE * 4))
     ass_text = build_karaoke_ass(

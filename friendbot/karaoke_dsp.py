@@ -361,9 +361,144 @@ def midi_to_note_name(midi: int) -> str:
 
 
 def format_pitch_shift(semitones: int) -> str:
+    """Human-readable pitch shift label (no music-theory jargon)."""
     if semitones == 0:
-        return "Original key (0 st)"
-    return f"{semitones:+d} st"
+        return "Original pitch"
+    steps = abs(semitones)
+    unit = "step" if steps == 1 else "steps"
+    direction = "higher" if semitones > 0 else "lower"
+    return f"{steps} {unit} {direction}"
+
+
+def format_sync_offset(offset_sec: float) -> str:
+    """Human-readable lyrics timing offset label."""
+    if abs(offset_sec) < 0.01:
+        return "On time"
+    direction = "earlier" if offset_sec < 0 else "later"
+    return f"{abs(offset_sec):.2f}s {direction}"
+
+
+def _song_midi_bounds(f0: F0Contour) -> tuple[float, float]:
+    voiced = sorted(69.0 + 12.0 * math.log2(hz / 440.0) for hz in f0.hz if hz >= 70.0)
+    if len(voiced) < 4:
+        return 52.0, 72.0
+    lo = voiced[max(0, int(0.08 * (len(voiced) - 1)))]
+    hi = voiced[min(len(voiced) - 1, int(0.92 * (len(voiced) - 1)))]
+    if hi - lo < 8.0:
+        mid = 0.5 * (lo + hi)
+        return mid - 4.0, mid + 4.0
+    return lo, hi
+
+
+def _register_name(norm_height: float) -> str:
+    if norm_height < 0.34:
+        return "Low"
+    if norm_height > 0.67:
+        return "High"
+    return "Mid"
+
+
+def human_melody_cue(
+    f0: F0Contour,
+    start_sec: float,
+    end_sec: float,
+    *,
+    pitch_shift: int = 0,
+) -> str:
+    """Plain-English melody height & direction cue for live VC karaoke."""
+    if not f0.hz or f0.hop_sec <= 0.0 or end_sec <= start_sec:
+        return ""
+    i0 = max(0, math.floor(start_sec / f0.hop_sec))
+    i1 = min(len(f0.hz), math.ceil(end_sec / f0.hop_sec))
+    if i1 <= i0:
+        return ""
+    midis = [
+        69.0 + 12.0 * math.log2(hz / 440.0) + pitch_shift
+        for hz in f0.hz[i0:i1]
+        if hz >= 70.0
+    ]
+    if len(midis) < 3:
+        return ""
+    song_lo, song_hi = _song_midi_bounds(f0)
+    span = max(8.0, song_hi - song_lo)
+    third = max(1, len(midis) // 3)
+    start_m = sorted(midis[:third])[third // 2]
+    end_m = sorted(midis[-third:])[third // 2]
+    med_m = sorted(midis)[len(midis) // 2]
+    start_reg = _register_name((start_m - song_lo) / span)
+    end_reg = _register_name((end_m - song_lo) / span)
+    mid_reg = _register_name((med_m - song_lo) / span)
+    delta = end_m - start_m
+    if delta >= 2.2:
+        shape = "rising ↗"
+    elif delta <= -2.2:
+        shape = "falling ↘"
+    elif max(midis) - min(midis) >= 4.5:
+        shape = "wave 〜"
+    else:
+        shape = "steady →"
+    reg = f"{start_reg} → {end_reg}" if start_reg != end_reg else mid_reg
+    return f"Melody: {reg} ({shape})"
+
+
+def extract_line_pitch_segments(
+    f0: F0Contour,
+    start_sec: float,
+    end_sec: float,
+    *,
+    pitch_shift: int = 0,
+    buckets: int = 16,
+) -> list[tuple[float, float, float]]:
+    """Return ``(rel_start, rel_end, norm_height_0_1)`` bars for KTV pitch lanes."""
+    if not f0.hz or f0.hop_sec <= 0.0 or end_sec <= start_sec:
+        return []
+    i0 = max(0, math.floor(start_sec / f0.hop_sec))
+    i1 = min(len(f0.hz), math.ceil(end_sec / f0.hop_sec))
+    if i1 <= i0:
+        return []
+    song_lo, song_hi = _song_midi_bounds(f0)
+    # Expand lane range slightly so ±pitch shifts stay visibly inside the lane
+    lane_lo = song_lo - 4.0
+    lane_hi = song_hi + 4.0
+    lane_span = max(12.0, lane_hi - lane_lo)
+
+    n_b = max(6, buckets)
+    span_len = max(1, i1 - i0)
+    raw_heights: list[float | None] = []
+    for b in range(n_b):
+        b0 = i0 + (b * span_len) // n_b
+        b1 = max(b0 + 1, i0 + ((b + 1) * span_len) // n_b)
+        vals = [
+            69.0 + 12.0 * math.log2(hz / 440.0) + pitch_shift
+            for hz in f0.hz[b0:b1]
+            if hz >= 70.0
+        ]
+        if not vals:
+            raw_heights.append(None)
+        else:
+            med = sorted(vals)[len(vals) // 2]
+            raw_heights.append(max(0.05, min(0.95, (med - lane_lo) / lane_span)))
+
+    # Merge adjacent buckets at similar pitch height into smooth KTV phrase bars
+    segments: list[tuple[float, float, float]] = []
+    idx = 0
+    while idx < n_b:
+        h = raw_heights[idx]
+        if h is None:
+            idx += 1
+            continue
+        start_b = idx
+        acc = [h]
+        idx += 1
+        while idx < n_b:
+            nxt = raw_heights[idx]
+            if nxt is None or abs(nxt - (sum(acc) / len(acc))) > 0.14:
+                break
+            acc.append(nxt)
+            idx += 1
+        avg_h = sum(acc) / len(acc)
+        segments.append((start_b / n_b, idx / n_b, avg_h))
+    return segments
 
 
 def line_pitch_guide(

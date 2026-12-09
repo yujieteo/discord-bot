@@ -39,6 +39,14 @@ class MusicError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class SearchCandidate:
+    title: str
+    url: str
+    duration: int
+    channel: str = ""
+
+
+@dataclass(frozen=True)
 class Track:
     title: str
     webpage_url: str
@@ -105,29 +113,63 @@ def sanitize_query(raw: str) -> str:
     return f"ytsearch1:{cleaned}"
 
 
-def pick_playable_search_urls(raw_json: str) -> list[str]:
+def pick_playable_search_candidates(raw_json: str) -> list[SearchCandidate]:
     data: Any = json.loads(raw_json)
     if not isinstance(data, dict):
         return []
     entries = data.get("entries")
     if not isinstance(entries, list):
         return []
-    found: list[str] = []
+    found: list[SearchCandidate] = []
     for entry in entries:
         if not isinstance(entry, dict):
             continue
         if entry.get("is_live") is True or entry.get("live_status") == "is_live":
             continue
-        dur = entry.get("duration")
-        if isinstance(dur, int | float) and dur > MAX_TRACK_SECONDS:
+        dur_raw = entry.get("duration")
+        dur = int(dur_raw) if isinstance(dur_raw, int | float) and dur_raw > 0 else 0
+        if dur > MAX_TRACK_SECONDS:
             continue
         url = str(entry.get("webpage_url") or entry.get("url") or "").strip()
-        if url:
-            if "://" not in url and entry.get("id"):
-                found.append(f"https://www.youtube.com/watch?v={entry['id']}")
-            else:
-                found.append(url)
+        if not url:
+            continue
+        if "://" not in url and entry.get("id"):
+            url = f"https://www.youtube.com/watch?v={entry['id']}"
+        title = str(entry.get("title") or "").strip()
+        channel = str(entry.get("channel") or entry.get("uploader") or "").strip()
+        found.append(
+            SearchCandidate(title=title, url=url, duration=dur, channel=channel)
+        )
     return found
+
+
+def pick_playable_search_urls(raw_json: str) -> list[str]:
+    return [c.url for c in pick_playable_search_candidates(raw_json)]
+
+
+async def search_track_candidates(
+    query: str, *, limit: int = 8, ytdlp: str | None = None
+) -> list[SearchCandidate]:
+    """Return lightweight YouTube search candidates with titles, channels, durations."""
+    cleaned = " ".join(query.split()).strip()
+    if not cleaned or "://" in cleaned:
+        return []
+    n = max(1, min(12, limit))
+    try:
+        flat = await _run_ytdlp(
+            [
+                "--flat-playlist",
+                "--no-warnings",
+                "--ignore-config",
+                "--dump-single-json",
+                "--",
+                f"ytsearch{n}:{cleaned}",
+            ],
+            ytdlp=ytdlp,
+        )
+        return pick_playable_search_candidates(flat.decode("utf-8", "replace"))
+    except (MusicError, ValueError, KeyError, TypeError):
+        return []
 
 
 def pick_playable_search_url(raw_json: str) -> str | None:

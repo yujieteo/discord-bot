@@ -956,7 +956,7 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
             await cog.shutdown()
 
     def test_ass_karaoke_pitch_guide_zero_skipped_lines_and_offset(self) -> None:
-        """ASS karaoke emits every line, {\\kf} sweeps, and transposed pitch guide."""
+        """ASS karaoke emits every line, {\\kf} sweeps, KTV pitch lane & playhead."""
         lines = (
             LyricLine(
                 text="sing with me",
@@ -980,14 +980,25 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
                 ),
             ),
         )
-        f0 = F0Contour(hop_sec=0.02, hz=(261.63,) * 260, rate=24000)
-        ass = karaoke_video.build_karaoke_ass("Demo", lines, 5.5, f0=f0, pitch_shift=2)
+        rising_hz = tuple(
+            261.63 * (2.0 ** ((7.0 * i / 259.0) / 12.0)) for i in range(260)
+        )
+        f0 = F0Contour(hop_sec=0.02, hz=rising_hz, rate=24000)
+        ass = karaoke_video.build_karaoke_ass("Demo", lines, 5.5, f0=f0, pitch_shift=-2)
         self.assertIn(r"{\kf", ass)
         self.assertIn("sing", ass)
         self.assertIn("never", ass)
-        self.assertIn("Style: Pitch", ass)
-        # C4 transposed +2 st -> D4 in the pitch guide
-        self.assertIn("D4", ass)
+        self.assertIn("Style: PitchDraw", ass)
+        self.assertIn("High", ass)
+        self.assertIn("Low", ass)
+        self.assertIn(r"\move(", ass)
+
+        cue = karaoke_dsp.human_melody_cue(f0, 0.0, 5.0)
+        self.assertIn("rising", cue)
+        self.assertEqual(karaoke_dsp.format_pitch_shift(-2), "2 steps lower")
+        self.assertEqual(karaoke_dsp.format_pitch_shift(1), "1 step higher")
+        self.assertEqual(karaoke_dsp.format_sync_offset(-0.25), "0.25s earlier")
+        self.assertEqual(karaoke_dsp.format_sync_offset(0.5), "0.50s later")
 
         shifted = karaoke_dsp.shift_lyric_lines(lines, 0.5, duration_sec=6.0)
         self.assertEqual(len(shifted), 2)
@@ -999,6 +1010,96 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cur, "sing with me")
         delay = next_teleprompter_delay(lines, 0.10)
         self.assertAlmostEqual(delay, 0.68, delta=0.05)
+
+    def test_smart_version_search_picker_and_youtube_scoring(self) -> None:
+        """Generic queries like 'Jingle Bells' offer version picker & score YT."""
+        from friendbot import karaoke, music
+
+        raw_jingle = [
+            {
+                "trackName": "Jingle Bells",
+                "artistName": "Frank Sinatra",
+                "albumName": "A Jolly Christmas",
+                "duration": 120.0,
+                "syncedLyrics": "[00:05.00] Dashing through the snow",
+                "plainLyrics": "Dashing through the snow",
+            },
+            {
+                "trackName": "Jingle Bells",
+                "artistName": "Michael Bublé",
+                "albumName": "Christmas",
+                "duration": 160.0,
+                "syncedLyrics": "[00:08.00] Dashing through the snow",
+                "plainLyrics": "Dashing through the snow",
+            },
+            {
+                "trackName": "Jingle Bells",
+                "artistName": "Pentatonix",
+                "albumName": "That's Christmas to Me",
+                "duration": 156.0,
+                "syncedLyrics": "[00:06.00] Dashing through the snow",
+                "plainLyrics": "Dashing through the snow",
+            },
+        ]
+        cands = karaoke.deduplicate_lrc_candidates(raw_jingle)
+        self.assertEqual(len(cands), 3)
+        self.assertTrue(karaoke.should_offer_version_picker("Jingle Bells", cands))
+        self.assertFalse(
+            karaoke.should_offer_version_picker("Frank Sinatra Jingle Bells", cands)
+        )
+
+        blinding = [
+            karaoke.LrcCandidate(
+                "Blinding Lights",
+                "The Weeknd",
+                "After Hours",
+                200,
+                "[00:27.0] Yeah",
+                "",
+            ),
+            karaoke.LrcCandidate(
+                "Blinding Lights (Radio Edit)",
+                "The Weeknd",
+                "Single",
+                198,
+                "[00:27.0] Yeah",
+                "",
+            ),
+        ]
+        self.assertFalse(
+            karaoke.should_offer_version_picker("Blinding Lights", blinding)
+        )
+
+        yt_cands = [
+            music.SearchCandidate(
+                "Jingle Bells 1 Hour Kids Compilation",
+                "https://youtu.be/bad1",
+                3600,
+                "Kids TV",
+            ),
+            music.SearchCandidate(
+                "Jingle Bells (Slowed + Reverb) Frank Sinatra",
+                "https://youtu.be/bad2",
+                148,
+                "Aesthetic Beats",
+            ),
+            music.SearchCandidate(
+                "Jingle Bells (Remastered 1999)",
+                "https://youtu.be/good",
+                121,
+                "Frank Sinatra - Topic",
+            ),
+        ]
+        yt_cands.sort(
+            key=lambda c: karaoke.score_youtube_candidate(
+                c,
+                track_name="Jingle Bells",
+                artist_name="Frank Sinatra",
+                target_duration=120,
+            ),
+            reverse=True,
+        )
+        self.assertEqual(yt_cands[0].url, "https://youtu.be/good")
 
     def test_dense_pop_mix_spectral_fidelity_and_loud_intro_alignment_safety(
         self,

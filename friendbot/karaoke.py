@@ -27,7 +27,8 @@ from friendbot.karaoke_dsp import (
     KaraokeTrackAnalysis,
     LyricLine,
     format_pitch_shift,
-    line_pitch_guide,
+    format_sync_offset,
+    human_melody_cue,
     pitch_shift_wav_ffmpeg,
     shift_lyric_lines,
 )
@@ -55,6 +56,7 @@ DISCORD_MAX_UPLOAD_BYTES = 24 * 1024 * 1024
 MIN_PITCH_SEMITONES = -12
 MAX_PITCH_SEMITONES = 12
 SYNC_NUDGE_STEP_SEC = 0.25
+PICKER_TIMEOUT_SEC = 90.0
 
 _VTT_TIME_RE = re.compile(
     r"^(?:(\d{2}):)?(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(?:(\d{2}):)?(\d{2}):(\d{2})\.(\d{3})"
@@ -65,6 +67,57 @@ _TITLE_NOISE_RE = re.compile(
     r"hd|4k|mv|remastered|audio|visualizer|karaoke)[^\)\]]*[\)\]]",
     re.IGNORECASE,
 )
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]+")
+_BAD_YT_TERMS = (
+    "1 hour",
+    "10 hours",
+    "compilation",
+    "medley",
+    "megamix",
+    "sped up",
+    "speed up",
+    "slowed",
+    "reverb",
+    "nightcore",
+    "8d audio",
+    "bass boosted",
+    "reaction",
+    "tutorial",
+    "piano cover",
+    "guitar cover",
+    "drum cover",
+    "instrumental cover",
+    "live at",
+    "live from",
+    "concert",
+    "karaoke",
+)
+
+
+@dataclass(frozen=True)
+class LrcCandidate:
+    """A specific studio recording returned by LRCLIB with optional synced lyrics."""
+
+    track_name: str
+    artist_name: str
+    album_name: str
+    duration_sec: int
+    synced_lyrics: str
+    plain_lyrics: str
+
+    @property
+    def has_synced(self) -> bool:
+        return bool(self.synced_lyrics)
+
+    @property
+    def lyrics_text(self) -> str:
+        return self.synced_lyrics or self.plain_lyrics
+
+    @property
+    def display_title(self) -> str:
+        if self.artist_name:
+            return f"{self.artist_name} - {self.track_name}"
+        return self.track_name
 
 
 class PCM48AudioSource(discord.AudioSource):
@@ -113,6 +166,11 @@ def _clamp_semitones(value: int) -> int:
     return max(MIN_PITCH_SEMITONES, min(MAX_PITCH_SEMITONES, value))
 
 
+def _norm_tokens(text: str) -> set[str]:
+    cleaned = _NON_ALNUM_RE.sub(" ", text.casefold())
+    return {tok for tok in cleaned.split() if len(tok) >= 2}
+
+
 def parse_karaoke_args(raw: str) -> KaraokeArgs:
     """Parse `?karaoke <query> [--pitch N] [--offset S] [--text] [--lyrics ...]`."""
     text = raw.strip()
@@ -134,7 +192,6 @@ def parse_karaoke_args(raw: str) -> KaraokeArgs:
             text_only = True
             idx += 1
         elif low in ("--backing-only", "--instrumental", "--no-sing"):
-            # Accepted as no-op for backwards compatibility (karaoke is backing-first)
             idx += 1
         elif low in ("--pitch", "--key", "--transpose") and idx + 1 < len(tokens):
             with contextlib.suppress(ValueError):
@@ -199,52 +256,204 @@ def vtt_to_lrc(vtt_text: str) -> str:
     return "\n".join(out)
 
 
-async def fetch_lyrics_lrclib(title: str, duration_sec: int = 0) -> str | None:
-    """Search LRCLIB for synced or plain lyrics matching ``title``."""
-    query = _clean_title_for_search(title)
-    if not query:
-        return None
+def deduplicate_lrc_candidates(
+    items: Sequence[dict[str, Any]],
+    *,
+    duration_sec: int = 0,
+    limit: int = 8,
+) -> list[LrcCandidate]:
+    """Rank and deduplicate LRCLIB items into distinct (artist, track) versions."""
+    parsed: list[LrcCandidate] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        synced = str(it.get("syncedLyrics") or "").strip()
+        plain = str(it.get("plainLyrics") or "").strip()
+        if not synced and not plain:
+            continue
+        track_name = str(it.get("trackName") or it.get("name") or "").strip()
+        artist_name = str(it.get("artistName") or "").strip()
+        album_name = str(it.get("albumName") or "").strip()
+        dur = round(float(it.get("duration") or 0.0))
+        if not track_name:
+            continue
+        parsed.append(
+            LrcCandidate(
+                track_name=track_name,
+                artist_name=artist_name,
+                album_name=album_name,
+                duration_sec=dur,
+                synced_lyrics=synced,
+                plain_lyrics=plain,
+            )
+        )
+
+    def _rank(cand: LrcCandidate) -> tuple[int, int, float]:
+        has_synced = 0 if cand.has_synced else 1
+        # Prefer standard full song lengths (60s..540s) over 15s snippets/compilations
+        bad_len = 0 if (60 <= cand.duration_sec <= 540) else 1
+        dur_diff = (
+            abs(cand.duration_sec - duration_sec)
+            if (duration_sec > 0 and cand.duration_sec > 0)
+            else 0.0
+        )
+        return (has_synced, bad_len, dur_diff)
+
+    parsed.sort(key=_rank)
+    seen: set[tuple[str, str]] = set()
+    unique: list[LrcCandidate] = []
+    for cand in parsed:
+        key = (
+            _NON_ALNUM_RE.sub("", cand.artist_name.casefold()),
+            _NON_ALNUM_RE.sub("", cand.track_name.casefold()),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(cand)
+        if len(unique) >= limit:
+            break
+    return unique
+
+
+def should_offer_version_picker(query: str, candidates: Sequence[LrcCandidate]) -> bool:
+    """Return True when multiple distinct artists match and query didn't specify one."""
+    if len(candidates) < 2:
+        return False
+    distinct_artists = {
+        _NON_ALNUM_RE.sub("", c.artist_name.casefold())
+        for c in candidates[:6]
+        if c.artist_name
+    }
+    if len(distinct_artists) < 2:
+        return False
+    query_toks = _norm_tokens(query)
+    if not query_toks:
+        return False
+    # If the user already named the top candidate's artist, skip the picker!
+    top_artist_toks = _norm_tokens(candidates[0].artist_name)
+    if top_artist_toks and (top_artist_toks & query_toks):
+        return False
+    # If top 3 results share one dominant artist (e.g. "Blinding Lights" -> The Weeknd),
+    # don't bother the user with a picker for random covers at rank #4.
+    top3_artists = [
+        _NON_ALNUM_RE.sub("", c.artist_name.casefold())
+        for c in candidates[:3]
+        if c.artist_name
+    ]
+    return len(set(top3_artists)) >= 2
+
+
+def score_youtube_candidate(
+    cand: music.SearchCandidate,
+    *,
+    track_name: str,
+    artist_name: str,
+    target_duration: int = 0,
+) -> float:
+    """Score how closely a YouTube candidate matches a target studio recording."""
+    score = 0.0
+    title_low = cand.title.casefold()
+    chan_low = cand.channel.casefold()
+    combined = f"{title_low} {chan_low}"
+
+    # 1. Duration match is the strongest signal for identical studio arrangement!
+    if target_duration > 0 and cand.duration > 0:
+        diff = abs(cand.duration - target_duration)
+        if diff <= 5:
+            score += 55.0
+        elif diff <= 12:
+            score += 35.0
+        elif diff <= 25:
+            score += 12.0
+        elif diff >= 60:
+            score -= 45.0
+        else:
+            score -= 15.0
+    elif cand.duration > 600:
+        score -= 40.0
+
+    # 2. Artist + track token overlap
+    artist_toks = _norm_tokens(artist_name)
+    track_toks = _norm_tokens(track_name)
+    cand_toks = _norm_tokens(combined)
+    if artist_toks:
+        artist_ratio = len(artist_toks & cand_toks) / len(artist_toks)
+        score += 35.0 * artist_ratio
+        if artist_ratio == 0.0:
+            score -= 25.0
+    if track_toks:
+        track_ratio = len(track_toks & cand_toks) / len(track_toks)
+        score += 25.0 * track_ratio
+
+    # 3. Prefer official studio uploads; penalize covers/compilations/remixes
+    if "topic" in chan_low or "vevo" in chan_low:
+        score += 18.0
+    if "official audio" in title_low or "audio" in title_low:
+        score += 10.0
+    if "official" in title_low and "video" in title_low:
+        score += 4.0
+    for bad in _BAD_YT_TERMS:
+        if bad in title_low:
+            score -= 45.0
+    return score
+
+
+async def search_lrclib_candidates(
+    query: str, *, duration_sec: int = 0, limit: int = 8
+) -> list[LrcCandidate]:
+    """Search LRCLIB and return ranked, deduplicated studio recording candidates."""
+    cleaned = _clean_title_for_search(query)
+    if not cleaned:
+        return []
     timeout = aiohttp.ClientTimeout(total=LYRICS_HTTP_TIMEOUT)
     headers = {"User-Agent": "CapyslopKaraoke/2.0 (Discord Bot)"}
     try:
         async with (
             aiohttp.ClientSession(timeout=timeout, headers=headers) as session,
-            session.get(LRCLIB_SEARCH_URL, params={"q": query}) as resp,
+            session.get(LRCLIB_SEARCH_URL, params={"q": cleaned}) as resp,
         ):
             if resp.status != 200:
-                return None
+                return []
             items = await resp.json()
     except Exception:
-        log.debug("LRCLIB lookup failed for %r", query, exc_info=True)
-        return None
-
+        log.debug("LRCLIB lookup failed for %r", cleaned, exc_info=True)
+        return []
     if not isinstance(items, list) or not items:
-        return None
+        return []
+    return deduplicate_lrc_candidates(items, duration_sec=duration_sec, limit=limit)
 
-    def _rank(item: dict[str, Any]) -> tuple[int, float]:
-        has_synced = 0 if item.get("syncedLyrics") else 1
-        item_dur = float(item.get("duration") or 0.0)
-        dur_diff = (
-            abs(item_dur - duration_sec)
-            if (duration_sec > 0 and item_dur > 0)
-            else 30.0
+
+async def fetch_lyrics_lrclib(title: str, duration_sec: int = 0) -> str | None:
+    """Search LRCLIB for the single best matching lyrics text."""
+    cands = await search_lrclib_candidates(title, duration_sec=duration_sec, limit=1)
+    return cands[0].lyrics_text if cands else None
+
+
+async def extract_best_matched_track(lrc: LrcCandidate, requester: str) -> music.Track:
+    """Find and extract the YouTube audio matching a specific LRCLIB recording."""
+    search_q = (
+        f"{lrc.artist_name} - {lrc.track_name} official audio"
+        if lrc.artist_name
+        else f"{lrc.track_name} official audio"
+    )
+    yt_cands = await music.search_track_candidates(search_q, limit=8)
+    if yt_cands:
+        yt_cands.sort(
+            key=lambda c: score_youtube_candidate(
+                c,
+                track_name=lrc.track_name,
+                artist_name=lrc.artist_name,
+                target_duration=lrc.duration_sec,
+            ),
+            reverse=True,
         )
-        return (has_synced, dur_diff)
-
-    candidates = [
-        it
-        for it in items
-        if isinstance(it, dict) and (it.get("syncedLyrics") or it.get("plainLyrics"))
-    ]
-    if not candidates:
-        return None
-    candidates.sort(key=_rank)
-    best = candidates[0]
-    synced = str(best.get("syncedLyrics") or "").strip()
-    if synced:
-        return synced
-    plain = str(best.get("plainLyrics") or "").strip()
-    return plain or None
+        for cand in yt_cands[:3]:
+            try:
+                return await music.extract_track(cand.url, requester)
+            except music.MusicError:
+                continue
+    return await music.extract_track(search_q, requester)
 
 
 async def download_stream_to_wav(track: music.Track, dest_path: Path) -> None:
@@ -430,8 +639,94 @@ def _progress_bar(elapsed: float, duration: float, width: int = 14) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
+class KaraokeVersionPickerView(discord.ui.View):
+    """Disambiguation dropdown when a song has multiple artists/versions."""
+
+    def __init__(
+        self,
+        candidates: Sequence[LrcCandidate],
+        *,
+        requester_id: int,
+    ) -> None:
+        super().__init__(timeout=PICKER_TIMEOUT_SEC)
+        self.candidates = list(candidates[:8])
+        self.requester_id = requester_id
+        self.selected: LrcCandidate | None = None
+        self.cancelled = False
+        self.done_event = asyncio.Event()
+
+        options: list[discord.SelectOption] = []
+        for idx, cand in enumerate(self.candidates):
+            dur_txt = _fmt_mmss(cand.duration_sec) if cand.duration_sec > 0 else "?:??"
+            sync_tag = "synced" if cand.has_synced else "plain lyrics"
+            label = f"{cand.artist_name or 'Unknown'} - {cand.track_name}"[:100]
+            desc_parts = [dur_txt, sync_tag]
+            if cand.album_name:
+                desc_parts.append(cand.album_name)
+            desc = " · ".join(desc_parts)[:100]
+            options.append(
+                discord.SelectOption(label=label, value=str(idx), description=desc)
+            )
+
+        select: discord.ui.Select[KaraokeVersionPickerView] = discord.ui.Select(
+            placeholder="Pick the exact artist / version to sing…",
+            options=options,
+            row=0,
+        )
+
+        async def on_pick(interaction: discord.Interaction) -> None:
+            choice = int(select.values[0])
+            self.selected = self.candidates[choice]
+            self.done_event.set()
+            await interaction.response.defer()
+            self.stop()
+
+        select.callback = on_pick
+        self.add_item(select)
+
+        auto_btn: discord.ui.Button[KaraokeVersionPickerView] = discord.ui.Button(
+            label="⚡ Pick Top Match",
+            style=discord.ButtonStyle.primary,
+            row=1,
+        )
+
+        async def on_auto(interaction: discord.Interaction) -> None:
+            self.selected = self.candidates[0]
+            self.done_event.set()
+            await interaction.response.defer()
+            self.stop()
+
+        auto_btn.callback = on_auto
+        self.add_item(auto_btn)
+
+        cancel_btn: discord.ui.Button[KaraokeVersionPickerView] = discord.ui.Button(
+            label="Cancel",
+            style=discord.ButtonStyle.secondary,
+            row=1,
+        )
+
+        async def on_cancel(interaction: discord.Interaction) -> None:
+            self.cancelled = True
+            self.done_event.set()
+            await interaction.response.edit_message(
+                content="🎤 Karaoke cancelled.", view=None
+            )
+            self.stop()
+
+        cancel_btn.callback = on_cancel
+        self.add_item(cancel_btn)
+
+    @override
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return can_post(interaction.channel)
+
+    @override
+    async def on_timeout(self) -> None:
+        self.done_event.set()
+
+
 class KaraokeControlView(discord.ui.View):
-    """Live VC karaoke controller: pause, pitch/key shift, lyric sync nudge, stop."""
+    """Live VC karaoke controller with clear pitch & lyrics-timing buttons."""
 
     def __init__(self, cog: Karaoke, guild: discord.Guild) -> None:
         super().__init__(timeout=3600.0)
@@ -445,7 +740,9 @@ class KaraokeControlView(discord.ui.View):
         paused = mixer.music_paused
         state = self.cog.sessions.get(self.guild.id)
         semi = state.pitch_semitones if state is not None else 0
+        off = state.lyric_offset_sec if state is not None else 0.0
 
+        # Row 0: Playback + Pitch controls
         pause_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
             label="▶️ Resume" if paused else "⏸️ Pause",
             style=(
@@ -462,33 +759,47 @@ class KaraokeControlView(discord.ui.View):
         pause_btn.callback = on_pause
         self.add_item(pause_btn)
 
-        key_down_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
-            label="♭ Key -1",
+        pitch_down_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
+            label="🔽 Lower Pitch",
             style=discord.ButtonStyle.secondary,
             disabled=(semi <= MIN_PITCH_SEMITONES),
             row=0,
         )
 
-        async def on_key_down(interaction: discord.Interaction) -> None:
+        async def on_pitch_down(interaction: discord.Interaction) -> None:
             await interaction.response.defer()
             await self.cog.adjust_pitch_live(self.guild, delta=-1)
 
-        key_down_btn.callback = on_key_down
-        self.add_item(key_down_btn)
+        pitch_down_btn.callback = on_pitch_down
+        self.add_item(pitch_down_btn)
 
-        key_up_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
-            label="♯ Key +1",
+        reset_pitch_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
+            label=("Original Pitch" if semi == 0 else f"🔄 Reset Pitch ({semi:+d})"),
+            style=discord.ButtonStyle.secondary,
+            disabled=(semi == 0),
+            row=0,
+        )
+
+        async def on_reset_pitch(interaction: discord.Interaction) -> None:
+            await interaction.response.defer()
+            await self.cog.adjust_pitch_live(self.guild, target=0)
+
+        reset_pitch_btn.callback = on_reset_pitch
+        self.add_item(reset_pitch_btn)
+
+        pitch_up_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
+            label="🔼 Higher Pitch",
             style=discord.ButtonStyle.secondary,
             disabled=(semi >= MAX_PITCH_SEMITONES),
             row=0,
         )
 
-        async def on_key_up(interaction: discord.Interaction) -> None:
+        async def on_pitch_up(interaction: discord.Interaction) -> None:
             await interaction.response.defer()
             await self.cog.adjust_pitch_live(self.guild, delta=+1)
 
-        key_up_btn.callback = on_key_up
-        self.add_item(key_up_btn)
+        pitch_up_btn.callback = on_pitch_up
+        self.add_item(pitch_up_btn)
 
         stop_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
             label="⏹️ Stop",
@@ -506,31 +817,53 @@ class KaraokeControlView(discord.ui.View):
         stop_btn.callback = on_stop
         self.add_item(stop_btn)
 
-        sync_back_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
-            label="⏪ Sync -0.25s",
+        # Row 1: Crystal-clear Lyrics Timing controls
+        earlier_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
+            label="⏪ Lyrics Earlier (-0.25s)",
             style=discord.ButtonStyle.secondary,
             row=1,
         )
 
-        async def on_sync_back(interaction: discord.Interaction) -> None:
+        async def on_earlier(interaction: discord.Interaction) -> None:
             self.cog.nudge_lyric_offset(self.guild.id, -SYNC_NUDGE_STEP_SEC)
+            self.sync_items()
             await self.cog.refresh_controller_interaction(interaction, self.guild)
 
-        sync_back_btn.callback = on_sync_back
-        self.add_item(sync_back_btn)
+        earlier_btn.callback = on_earlier
+        self.add_item(earlier_btn)
 
-        sync_fwd_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
-            label="⏩ Sync +0.25s",
+        reset_sync_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
+            label=(
+                "Lyrics On Time"
+                if abs(off) < 0.01
+                else f"🎯 Reset Sync ({format_sync_offset(off)})"
+            ),
+            style=discord.ButtonStyle.secondary,
+            disabled=(abs(off) < 0.01),
+            row=1,
+        )
+
+        async def on_reset_sync(interaction: discord.Interaction) -> None:
+            self.cog.set_lyric_offset(self.guild.id, 0.0)
+            self.sync_items()
+            await self.cog.refresh_controller_interaction(interaction, self.guild)
+
+        reset_sync_btn.callback = on_reset_sync
+        self.add_item(reset_sync_btn)
+
+        later_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
+            label="⏩ Lyrics Later (+0.25s)",
             style=discord.ButtonStyle.secondary,
             row=1,
         )
 
-        async def on_sync_fwd(interaction: discord.Interaction) -> None:
+        async def on_later(interaction: discord.Interaction) -> None:
             self.cog.nudge_lyric_offset(self.guild.id, +SYNC_NUDGE_STEP_SEC)
+            self.sync_items()
             await self.cog.refresh_controller_interaction(interaction, self.guild)
 
-        sync_fwd_btn.callback = on_sync_fwd
-        self.add_item(sync_fwd_btn)
+        later_btn.callback = on_later
+        self.add_item(later_btn)
 
     @override
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -538,7 +871,7 @@ class KaraokeControlView(discord.ui.View):
 
 
 class KaraokeTextView(discord.ui.View):
-    """Controls for a karaoke session in a regular text channel."""
+    """Controls for a karaoke video session in a regular text channel."""
 
     def __init__(self, cog: Karaoke, session_key: int) -> None:
         super().__init__(timeout=3600.0)
@@ -546,22 +879,23 @@ class KaraokeTextView(discord.ui.View):
         self.session_key = session_key
 
         join_btn: discord.ui.Button[KaraokeTextView] = discord.ui.Button(
-            label="🎙️ Play Live in VC",
+            label="🎙️ Sing Live in VC",
             style=discord.ButtonStyle.success,
+            row=0,
         )
 
         async def on_join_vc(interaction: discord.Interaction) -> None:
             guild = interaction.guild
             if guild is None:
                 await interaction.response.send_message(
-                    "Join a server voice channel to play live in VC!", ephemeral=True
+                    "Join a server voice channel to sing live in VC!", ephemeral=True
                 )
                 return
             voice_state = getattr(interaction.user, "voice", None)
             channel = getattr(voice_state, "channel", None)
             if channel is None:
                 await interaction.response.send_message(
-                    "Join a voice channel first, then click **Play Live in VC**!",
+                    "Join a voice channel first, then click **Sing Live in VC**!",
                     ephemeral=True,
                 )
                 return
@@ -575,41 +909,44 @@ class KaraokeTextView(discord.ui.View):
         join_btn.callback = on_join_vc
         self.add_item(join_btn)
 
-        key_down_btn: discord.ui.Button[KaraokeTextView] = discord.ui.Button(
-            label="♭ Key -1",
+        pitch_down_btn: discord.ui.Button[KaraokeTextView] = discord.ui.Button(
+            label="🔽 Lower Pitch",
             style=discord.ButtonStyle.secondary,
+            row=0,
         )
 
-        async def on_key_down(interaction: discord.Interaction) -> None:
+        async def on_pitch_down(interaction: discord.Interaction) -> None:
             await interaction.response.defer()
-            err = await self.cog.rerender_text_session_pitch(
-                self.session_key, delta=-1, channel=interaction.channel
+            err = await self.cog.rerender_text_session(
+                self.session_key, pitch_delta=-1, channel=interaction.channel
             )
             if err:
                 await interaction.followup.send(err, ephemeral=True)
 
-        key_down_btn.callback = on_key_down
-        self.add_item(key_down_btn)
+        pitch_down_btn.callback = on_pitch_down
+        self.add_item(pitch_down_btn)
 
-        key_up_btn: discord.ui.Button[KaraokeTextView] = discord.ui.Button(
-            label="♯ Key +1",
+        pitch_up_btn: discord.ui.Button[KaraokeTextView] = discord.ui.Button(
+            label="🔼 Higher Pitch",
             style=discord.ButtonStyle.secondary,
+            row=0,
         )
 
-        async def on_key_up(interaction: discord.Interaction) -> None:
+        async def on_pitch_up(interaction: discord.Interaction) -> None:
             await interaction.response.defer()
-            err = await self.cog.rerender_text_session_pitch(
-                self.session_key, delta=+1, channel=interaction.channel
+            err = await self.cog.rerender_text_session(
+                self.session_key, pitch_delta=+1, channel=interaction.channel
             )
             if err:
                 await interaction.followup.send(err, ephemeral=True)
 
-        key_up_btn.callback = on_key_up
-        self.add_item(key_up_btn)
+        pitch_up_btn.callback = on_pitch_up
+        self.add_item(pitch_up_btn)
 
         stop_btn: discord.ui.Button[KaraokeTextView] = discord.ui.Button(
             label="⏹️ Clear",
             style=discord.ButtonStyle.danger,
+            row=0,
         )
 
         async def on_clear(interaction: discord.Interaction) -> None:
@@ -622,13 +959,51 @@ class KaraokeTextView(discord.ui.View):
         stop_btn.callback = on_clear
         self.add_item(stop_btn)
 
+        earlier_btn: discord.ui.Button[KaraokeTextView] = discord.ui.Button(
+            label="⏪ Lyrics Earlier (-0.25s)",
+            style=discord.ButtonStyle.secondary,
+            row=1,
+        )
+
+        async def on_earlier(interaction: discord.Interaction) -> None:
+            await interaction.response.defer()
+            err = await self.cog.rerender_text_session(
+                self.session_key,
+                offset_delta=-SYNC_NUDGE_STEP_SEC,
+                channel=interaction.channel,
+            )
+            if err:
+                await interaction.followup.send(err, ephemeral=True)
+
+        earlier_btn.callback = on_earlier
+        self.add_item(earlier_btn)
+
+        later_btn: discord.ui.Button[KaraokeTextView] = discord.ui.Button(
+            label="⏩ Lyrics Later (+0.25s)",
+            style=discord.ButtonStyle.secondary,
+            row=1,
+        )
+
+        async def on_later(interaction: discord.Interaction) -> None:
+            await interaction.response.defer()
+            err = await self.cog.rerender_text_session(
+                self.session_key,
+                offset_delta=+SYNC_NUDGE_STEP_SEC,
+                channel=interaction.channel,
+            )
+            if err:
+                await interaction.followup.send(err, ephemeral=True)
+
+        later_btn.callback = on_later
+        self.add_item(later_btn)
+
     @override
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return can_post(interaction.channel)
 
 
 class Karaoke(commands.Cog):
-    """Synced karaoke with key/pitch control, lyric pitch guides, and inline MP4."""
+    """Synced karaoke with version-locked search, KTV pitch lane, and clear controls."""
 
     def __init__(
         self,
@@ -674,15 +1049,19 @@ class Karaoke(commands.Cog):
                 await self.beam_server.start()
         return self.beam_server if self.beam_server.is_running else None
 
+    def set_lyric_offset(self, session_key: int, offset_sec: float) -> float | None:
+        state = self.sessions.get(session_key)
+        if state is None:
+            return None
+        state.lyric_offset_sec = round(max(-15.0, min(15.0, offset_sec)), 2)
+        state.teleprompter_wake.set()
+        return state.lyric_offset_sec
+
     def nudge_lyric_offset(self, session_key: int, delta_sec: float) -> float | None:
         state = self.sessions.get(session_key)
         if state is None:
             return None
-        state.lyric_offset_sec = round(
-            max(-15.0, min(15.0, state.lyric_offset_sec + delta_sec)), 2
-        )
-        state.teleprompter_wake.set()
-        return state.lyric_offset_sec
+        return self.set_lyric_offset(session_key, state.lyric_offset_sec + delta_sec)
 
     async def adjust_pitch_live(
         self,
@@ -743,42 +1122,61 @@ class Karaoke(commands.Cog):
                 )
         return None
 
-    async def rerender_text_session_pitch(
+    async def rerender_text_session(
         self,
         session_key: int,
         *,
-        delta: int | None = None,
-        target: int | None = None,
+        pitch_delta: int | None = None,
+        pitch_target: int | None = None,
+        offset_delta: float | None = None,
+        offset_target: float | None = None,
         channel: Any = None,
     ) -> str | None:
-        """Re-pitch a text-channel karaoke session and upload a fresh inline MP4."""
+        """Re-render a text-channel karaoke video after a pitch or sync change."""
         state = self.sessions.get(session_key)
         if state is None:
             return "That karaoke session is no longer active."
-        new_semi = _clamp_semitones(
-            target if target is not None else state.pitch_semitones + (delta or 0)
-        )
-        if new_semi == state.pitch_semitones:
+
+        new_semi = state.pitch_semitones
+        if pitch_target is not None:
+            new_semi = _clamp_semitones(pitch_target)
+        elif pitch_delta is not None:
+            new_semi = _clamp_semitones(state.pitch_semitones + pitch_delta)
+
+        new_off = state.lyric_offset_sec
+        if offset_target is not None:
+            new_off = round(max(-15.0, min(15.0, offset_target)), 2)
+        elif offset_delta is not None:
+            new_off = round(
+                max(-15.0, min(15.0, state.lyric_offset_sec + offset_delta)), 2
+            )
+
+        if (
+            new_semi == state.pitch_semitones
+            and abs(new_off - state.lyric_offset_sec) < 0.005
+        ):
             return None
 
         if state.controller_msg is not None:
             with contextlib.suppress(discord.HTTPException):
                 await state.controller_msg.edit(
                     content=(
-                        f"🎹 Transposing **{state.title}** to "
-                        f"**{format_pitch_shift(new_semi)}**…"
+                        f"🎬 Updating **{state.title}** "
+                        f"({format_pitch_shift(new_semi)} · "
+                        f"Lyrics: {format_sync_offset(new_off)})…"
                     ),
                     view=state.controller_view,
                     allowed_mentions=ui.NONE,
                 )
 
-        shifted_wav = await asyncio.to_thread(
-            pitch_shift_wav_ffmpeg, state.analysis.instrumental_wav, new_semi
-        )
-        state.pitch_semitones = new_semi
-        state.active_wav = shifted_wav
-        media_bytes, media_ext = await self._render_text_media(state)
+        if new_semi != state.pitch_semitones:
+            state.active_wav = await asyncio.to_thread(
+                pitch_shift_wav_ffmpeg, state.analysis.instrumental_wav, new_semi
+            )
+            state.pitch_semitones = new_semi
+        state.lyric_offset_sec = new_off
 
+        media_bytes, media_ext = await self._render_text_media(state)
         if state.controller_msg is not None:
             with contextlib.suppress(discord.HTTPException):
                 await state.controller_msg.edit(
@@ -791,22 +1189,39 @@ class Karaoke(commands.Cog):
                 re.sub(r"[^a-zA-Z0-9_-]+", "_", state.title).strip("_")[:40]
                 or "karaoke"
             )
-            key_tag = f"_key{new_semi:+d}" if new_semi != 0 else ""
+            tag = f"_p{new_semi:+d}" if new_semi != 0 else ""
             with contextlib.suppress(discord.HTTPException):
                 await channel.send(
                     file=discord.File(
                         io.BytesIO(media_bytes),
-                        filename=f"{safe_name}{key_tag}_karaoke.{media_ext}",
+                        filename=f"{safe_name}{tag}_karaoke.{media_ext}",
                     ),
                     allowed_mentions=ui.NONE,
                 )
         return None
 
+    async def rerender_text_session_pitch(
+        self,
+        session_key: int,
+        *,
+        delta: int | None = None,
+        target: int | None = None,
+        channel: Any = None,
+    ) -> str | None:
+        return await self.rerender_text_session(
+            session_key, pitch_delta=delta, pitch_target=target, channel=channel
+        )
+
     async def _render_text_media(self, state: GuildKaraokeState) -> tuple[bytes, str]:
         pcm48 = await asyncio.to_thread(wav_to_pcm48_stereo, state.active_wav)
         lines = state.effective_lines()
-        key_label = format_pitch_shift(state.pitch_semitones)
-        label = f"Synced Karaoke · {key_label}"
+        pitch_label = format_pitch_shift(state.pitch_semitones)
+        sync_label = (
+            f" · Lyrics {format_sync_offset(state.lyric_offset_sec)}"
+            if abs(state.lyric_offset_sec) >= 0.01
+            else ""
+        )
+        label = f"Synced Karaoke · {pitch_label}{sync_label}"
         try:
             mp4_bytes = await karaoke_video.render_karaoke_mp4(
                 pcm48,
@@ -833,28 +1248,28 @@ class Karaoke(commands.Cog):
         eff_lines = state.effective_lines()
         active_idx, prev_ln, cur_ln, next_lns = teleprompter_window(eff_lines, elapsed)
         status = "⏸️ Paused" if mixer.music_paused else "🎤 Live in VC"
-        key_str = f"🎹 {format_pitch_shift(state.pitch_semitones)}"
+        pitch_str = f"🎹 {format_pitch_shift(state.pitch_semitones)}"
         sync_str = (
-            f" · ⏱️ Sync `{state.lyric_offset_sec:+.2f}s`"
+            f" · ⏱️ Lyrics: {format_sync_offset(state.lyric_offset_sec)}"
             if abs(state.lyric_offset_sec) >= 0.01
             else ""
         )
         bar = _progress_bar(elapsed, dur)
         lines_out = [
             f"## 🎤 Karaoke · **{state.title}**",
-            f"{status} · {key_str}{sync_str}",
+            f"{status} · {pitch_str}{sync_str}",
             f"`{bar}` `{_fmt_mmss(elapsed)} / {_fmt_mmss(dur)}`",
         ]
         if 0 <= active_idx < len(eff_lines):
             ln = eff_lines[active_idx]
-            guide = line_pitch_guide(
+            cue = human_melody_cue(
                 state.analysis.f0,
                 max(0.0, ln.start_sec - state.lyric_offset_sec),
                 max(0.0, ln.end_sec - state.lyric_offset_sec),
                 pitch_shift=state.pitch_semitones,
             )
-            if guide:
-                lines_out.append(f"`{guide}`")
+            if cue:
+                lines_out.append(f"-# {cue}")
         if prev_ln:
             lines_out.append(f"-# {prev_ln}")
         if cur_ln:
@@ -1005,15 +1420,12 @@ class Karaoke(commands.Cog):
             else "📻 Karaoke `.ogg` ready"
         )
         eff_lines = state.effective_lines()
-        key_str = f"🎹 {format_pitch_shift(state.pitch_semitones)}"
-        total_offset_ms = round(
-            (state.analysis.alignment_offset_sec + state.lyric_offset_sec) * 1000.0
-        )
+        pitch_str = f"🎹 {format_pitch_shift(state.pitch_semitones)}"
+        sync_str = f" · ⏱️ Lyrics: {format_sync_offset(state.lyric_offset_sec)}"
         preview = [ln.text for ln in eff_lines[:3]]
         lines_out = [
             f"## 🎤 Karaoke · **{state.title}**",
-            f"{badge} · {key_str} · `{len(eff_lines)}` synced lines "
-            f"(align `{total_offset_ms:+d} ms`)",
+            f"{badge} · {pitch_str}{sync_str} · `{len(eff_lines)}` lines",
         ]
         if preview:
             more = (
@@ -1026,8 +1438,9 @@ class Karaoke(commands.Cog):
         if beam_url:
             lines_out.append(f"📺 Synced web stage: {beam_url}")
         lines_out.append(
-            "-# Sing along inline below, transpose with **♭ Key -1 / ♯ Key +1**, "
-            "or join a VC and click **Play Live in VC**."
+            "-# Follow the glowing pitch lane & lyrics below · use **Lower / Higher "
+            "Pitch** if the song feels too high/low, or **Lyrics Earlier / Later** "
+            "to nudge timing."
         )
         return "\n".join(lines_out)
 
@@ -1155,20 +1568,20 @@ class Karaoke(commands.Cog):
                 target_semi = _clamp_semitones(round(float(parts[1])))
             except ValueError:
                 await ctx.reply(
-                    "Usage: `?karaoke key <semitones>` "
-                    "(e.g. `?karaoke key -2` or `+3`).",
+                    "Usage: `?karaoke pitch <steps>` "
+                    "(e.g. `?karaoke pitch -2` for lower or `+2` for higher).",
                     allowed_mentions=ui.NONE,
                 )
                 return
             if state.mode == "vc" and guild is not None:
                 await self.adjust_pitch_live(guild, target=target_semi)
                 await ctx.reply(
-                    f"🎹 Transposed to **{format_pitch_shift(target_semi)}**.",
+                    f"🎹 Pitch set to **{format_pitch_shift(target_semi)}**.",
                     allowed_mentions=ui.NONE,
                 )
             else:
-                await self.rerender_text_session_pitch(
-                    session_key, target=target_semi, channel=ctx.channel
+                await self.rerender_text_session(
+                    session_key, pitch_target=target_semi, channel=ctx.channel
                 )
             return
         if len(parts) == 2 and parts[0].casefold() in ("offset", "sync"):
@@ -1180,26 +1593,29 @@ class Karaoke(commands.Cog):
                 new_off = max(-15.0, min(15.0, float(parts[1])))
             except ValueError:
                 await ctx.reply(
-                    "Usage: `?karaoke sync <seconds>` (e.g. `?karaoke sync -0.5`).",
+                    "Usage: `?karaoke sync <seconds>` "
+                    "(negative = lyrics earlier, positive = lyrics later).",
                     allowed_mentions=ui.NONE,
                 )
                 return
-            state.lyric_offset_sec = round(new_off, 2)
-            state.teleprompter_wake.set()
-            await ctx.reply(
-                f"⏱️ Lyric sync offset set to `{state.lyric_offset_sec:+.2f}s`.",
-                allowed_mentions=ui.NONE,
-            )
+            self.set_lyric_offset(session_key, new_off)
+            if state.mode == "text":
+                await self.rerender_text_session(
+                    session_key, offset_target=new_off, channel=ctx.channel
+                )
+            else:
+                await ctx.reply(
+                    f"⏱️ Lyrics timing set to **{format_sync_offset(new_off)}**.",
+                    allowed_mentions=ui.NONE,
+                )
             return
 
         parsed = parse_karaoke_args(stripped)
         if not parsed.query:
             await ctx.reply(
                 "Usage: `?karaoke <song or URL> [--pitch -12..+12] [--offset <sec>] "
-                "[--text] [--lyrics <text>]` (works in VC with a live teleprompter, "
-                "or in any text channel as an inline karaoke `.mp4` video with "
-                "melody pitch guides). Live controls: `?karaoke key <-6..+6>`, "
-                "`?karaoke sync <sec>`, `?karaoke pause|resume|stop`.",
+                "[--text] [--lyrics <text>]` — smart version matching, KTV pitch lane, "
+                "and live **Lower/Higher Pitch** + **Lyrics Earlier/Later** controls.",
                 allowed_mentions=ui.NONE,
             )
             return
@@ -1231,28 +1647,79 @@ class Karaoke(commands.Cog):
             if (vc is not None and vc.is_connected())
             else "inline karaoke video"
         )
-        key_hint = format_pitch_shift(parsed.pitch_semitones)
+        pitch_hint = format_pitch_shift(parsed.pitch_semitones)
         status_msg = await ctx.reply(
-            f"🎤 Preparing **{parsed.query}** ({mode_hint} · {key_hint})…",
+            f"🔎 Searching **{parsed.query}** ({mode_hint} · {pitch_hint})…",
             allowed_mentions=ui.NONE,
         )
 
-        try:
-            track = await music.extract_track(parsed.query, ctx.author.display_name)
-        except music.MusicError as exc:
-            await status_msg.edit(content=f"⚠️ {exc}", allowed_mentions=ui.NONE)
-            return
+        # Version-locked search: resolve exact artist/version first for text queries!
+        chosen_lrc: LrcCandidate | None = None
+        is_direct_url = "://" in parsed.query
+        if not is_direct_url and not lyrics_raw:
+            lrc_candidates = await search_lrclib_candidates(parsed.query, limit=8)
+            if should_offer_version_picker(parsed.query, lrc_candidates):
+                picker = KaraokeVersionPickerView(
+                    lrc_candidates, requester_id=ctx.author.id
+                )
+                await status_msg.edit(
+                    content=(
+                        f"🎤 Multiple versions of **{parsed.query}** found — "
+                        "pick the exact artist/version so the audio & lyrics match:"
+                    ),
+                    view=picker,
+                    allowed_mentions=ui.NONE,
+                )
+                await picker.done_event.wait()
+                if picker.cancelled:
+                    return
+                chosen_lrc = picker.selected or lrc_candidates[0]
+            elif lrc_candidates:
+                chosen_lrc = lrc_candidates[0]
 
-        if not lyrics_raw:
-            fetched = await fetch_lyrics_lrclib(track.title, track.duration)
-            if fetched:
-                lyrics_raw = fetched
+        if chosen_lrc is not None:
+            lyrics_raw = chosen_lrc.lyrics_text
+            with contextlib.suppress(discord.HTTPException):
+                await status_msg.edit(
+                    content=(
+                        f"🎤 Loading **{chosen_lrc.display_title}** "
+                        f"({mode_hint} · {pitch_hint})…"
+                    ),
+                    view=None,
+                    allowed_mentions=ui.NONE,
+                )
+            try:
+                track = await extract_best_matched_track(
+                    chosen_lrc, ctx.author.display_name
+                )
+            except music.MusicError as exc:
+                await status_msg.edit(
+                    content=f"⚠️ {exc}", view=None, allowed_mentions=ui.NONE
+                )
+                return
+            display_title = chosen_lrc.display_title
+        else:
+            try:
+                track = await music.extract_track(parsed.query, ctx.author.display_name)
+            except music.MusicError as exc:
+                await status_msg.edit(
+                    content=f"⚠️ {exc}", view=None, allowed_mentions=ui.NONE
+                )
+                return
+            display_title = track.title
+            if not lyrics_raw:
+                fetched = await fetch_lyrics_lrclib(track.title, track.duration)
+                if fetched:
+                    lyrics_raw = fetched
+
         if not lyrics_raw:
             await status_msg.edit(
                 content=(
-                    f"⚠️ Could not find lyrics for **{track.title}**. "
-                    "Retry with `--lyrics <lines>` or attach a `.lrc`/`.txt` file."
+                    f"⚠️ Could not find lyrics for **{display_title}**. "
+                    "Retry with an artist name, `--lyrics <lines>`, or attach a "
+                    "`.lrc`/`.txt` file."
                 ),
+                view=None,
                 allowed_mentions=ui.NONE,
             )
             return
@@ -1272,9 +1739,12 @@ class Karaoke(commands.Cog):
                 else analysis.instrumental_wav
             )
         except Exception as exc:
-            log.warning("Karaoke preparation failed for %r", track.title, exc_info=True)
+            log.warning(
+                "Karaoke preparation failed for %r", display_title, exc_info=True
+            )
             await status_msg.edit(
                 content=f"⚠️ Karaoke preparation failed: `{exc}`",
+                view=None,
                 allowed_mentions=ui.NONE,
             )
             shutil.rmtree(temp_dir, ignore_errors=True)
@@ -1289,7 +1759,7 @@ class Karaoke(commands.Cog):
             state = GuildKaraokeState(
                 guild_id=session_key,
                 track_id=track_id,
-                title=track.title,
+                title=display_title,
                 analysis=analysis,
                 done_event=asyncio.Event(),
                 pitch_semitones=parsed.pitch_semitones,
@@ -1301,8 +1771,9 @@ class Karaoke(commands.Cog):
             with contextlib.suppress(discord.HTTPException):
                 await status_msg.edit(
                     content=(
-                        f"🎬 Encoding inline karaoke video for **{track.title}**…"
+                        f"🎬 Encoding inline karaoke video for **{display_title}**…"
                     ),
+                    view=None,
                     allowed_mentions=ui.NONE,
                 )
             media_bytes, media_ext = await self._render_text_media(state)
@@ -1320,7 +1791,7 @@ class Karaoke(commands.Cog):
                     KaraokeBeamSession.from_lines(
                         guild_id=session_key,
                         track_id=track_id,
-                        title=track.title,
+                        title=display_title,
                         duration_sec=analysis.duration_sec,
                         lines=eff_lines,
                         karaoke_muted=True,
@@ -1346,9 +1817,9 @@ class Karaoke(commands.Cog):
                     activity="karaoke",
                     phase="ready",
                     title="Capyslop Synced Karaoke",
-                    subtitle=f"{track.title} ({key_hint})",
+                    subtitle=f"{display_title} ({pitch_hint})",
                     payload={
-                        "track": track.title,
+                        "track": display_title,
                         "elapsed": 0.0,
                         "duration": round(analysis.duration_sec, 1),
                         "paused": True,
@@ -1367,7 +1838,7 @@ class Karaoke(commands.Cog):
             )
             if len(media_bytes) <= DISCORD_MAX_UPLOAD_BYTES:
                 safe_name = (
-                    re.sub(r"[^a-zA-Z0-9_-]+", "_", track.title).strip("_")[:48]
+                    re.sub(r"[^a-zA-Z0-9_-]+", "_", display_title).strip("_")[:48]
                     or "karaoke"
                 )
                 await ctx.send(
@@ -1389,7 +1860,7 @@ class Karaoke(commands.Cog):
         state = GuildKaraokeState(
             guild_id=guild.id,
             track_id=track_id,
-            title=track.title,
+            title=display_title,
             analysis=analysis,
             done_event=done_event,
             pitch_semitones=parsed.pitch_semitones,
@@ -1405,7 +1876,7 @@ class Karaoke(commands.Cog):
                 KaraokeBeamSession.from_lines(
                     guild_id=guild.id,
                     track_id=track_id,
-                    title=track.title,
+                    title=display_title,
                     duration_sec=analysis.duration_sec,
                     lines=eff_lines,
                     karaoke_muted=True,
@@ -1451,8 +1922,8 @@ class Karaoke(commands.Cog):
         name="karaoke",
         aliases=("kar",),
         help=(
-            "Start synced karaoke with key/pitch control, melody pitch guides, "
-            "inline MP4 lyric video (text channel), or live teleprompter (VC)."
+            "Start synced karaoke with smart version matching, KTV pitch lane, "
+            "and Lower/Higher Pitch + Lyrics Earlier/Later controls."
         ),
     )
     async def karaoke_cmd(
