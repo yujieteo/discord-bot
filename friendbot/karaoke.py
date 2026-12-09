@@ -32,6 +32,13 @@ from friendbot.karaoke_dsp import (
     pitch_shift_wav_ffmpeg,
     shift_lyric_lines,
 )
+from friendbot.karaoke_ir import KaraokeDocument
+from friendbot.karaoke_phonetics import fold_for_search
+from friendbot.karaoke_search import (
+    IndexedTrack,
+    KaraokeSearchIndex,
+    LatencyHidingSearchCoordinator,
+)
 from friendbot.karaoke_stage import KaraokeBeamServer, KaraokeBeamSession
 from friendbot.karaoke_worker import analyze_track
 from friendbot.limits import can_post
@@ -167,8 +174,19 @@ def _clamp_semitones(value: int) -> int:
 
 
 def _norm_tokens(text: str) -> set[str]:
-    cleaned = _NON_ALNUM_RE.sub(" ", text.casefold())
-    return {tok for tok in cleaned.split() if len(tok) >= 2}
+    """Phonetic- and script-folded tokens (Latin, Japanese, Korean, accents)."""
+    folded = fold_for_search(text)
+    toks = {t for t in folded.tokens if len(t) >= 2}
+    toks |= {t for t in folded.phonetic_tokens if len(t) >= 2}
+    if not toks:
+        cleaned = _NON_ALNUM_RE.sub(" ", text.casefold())
+        toks = {tok for tok in cleaned.split() if len(tok) >= 2}
+    return toks
+
+
+def _norm_compact_key(text: str) -> str:
+    folded = fold_for_search(text)
+    return folded.phonetic_compact or _NON_ALNUM_RE.sub("", text.casefold())
 
 
 def parse_karaoke_args(raw: str) -> KaraokeArgs:
@@ -304,8 +322,8 @@ def deduplicate_lrc_candidates(
     unique: list[LrcCandidate] = []
     for cand in parsed:
         key = (
-            _NON_ALNUM_RE.sub("", cand.artist_name.casefold()),
-            _NON_ALNUM_RE.sub("", cand.track_name.casefold()),
+            _norm_compact_key(cand.artist_name),
+            _norm_compact_key(cand.track_name),
         )
         if key in seen:
             continue
@@ -321,9 +339,7 @@ def should_offer_version_picker(query: str, candidates: Sequence[LrcCandidate]) 
     if len(candidates) < 2:
         return False
     distinct_artists = {
-        _NON_ALNUM_RE.sub("", c.artist_name.casefold())
-        for c in candidates[:6]
-        if c.artist_name
+        _norm_compact_key(c.artist_name) for c in candidates[:6] if c.artist_name
     }
     if len(distinct_artists) < 2:
         return False
@@ -337,9 +353,7 @@ def should_offer_version_picker(query: str, candidates: Sequence[LrcCandidate]) 
     # If top 3 results share one dominant artist (e.g. "Blinding Lights" -> The Weeknd),
     # don't bother the user with a picker for random covers at rank #4.
     top3_artists = [
-        _NON_ALNUM_RE.sub("", c.artist_name.casefold())
-        for c in candidates[:3]
-        if c.artist_name
+        _norm_compact_key(c.artist_name) for c in candidates[:3] if c.artist_name
     ]
     return len(set(top3_artists)) >= 2
 
@@ -399,29 +413,74 @@ def score_youtube_candidate(
     return score
 
 
+def _lrc_to_indexed_track(cand: LrcCandidate) -> IndexedTrack:
+    a_key = _norm_compact_key(cand.artist_name)
+    t_key = _norm_compact_key(cand.track_name)
+    tid = f"lrc:{a_key}:{t_key}:{cand.duration_sec}"
+    return IndexedTrack(
+        track_id=tid,
+        title=cand.track_name,
+        artist=cand.artist_name,
+        album=cand.album_name,
+        duration_sec=cand.duration_sec,
+        synced_lyrics=cand.synced_lyrics,
+        plain_lyrics=cand.plain_lyrics,
+        source="lrclib",
+    )
+
+
+def _indexed_to_lrc_candidate(tr: IndexedTrack) -> LrcCandidate:
+    return LrcCandidate(
+        track_name=tr.title,
+        artist_name=tr.artist,
+        album_name=tr.album,
+        duration_sec=tr.duration_sec,
+        synced_lyrics=tr.synced_lyrics,
+        plain_lyrics=tr.plain_lyrics,
+    )
+
+
 async def search_lrclib_candidates(
-    query: str, *, duration_sec: int = 0, limit: int = 8
+    query: str,
+    *,
+    duration_sec: int = 0,
+    limit: int = 8,
+    search_index: KaraokeSearchIndex | None = None,
 ) -> list[LrcCandidate]:
-    """Search LRCLIB and return ranked, deduplicated studio recording candidates."""
+    """Search LRCLIB, warm the local FTS5 index, and fall back locally on misses."""
     cleaned = _clean_title_for_search(query)
     if not cleaned:
         return []
     timeout = aiohttp.ClientTimeout(total=LYRICS_HTTP_TIMEOUT)
     headers = {"User-Agent": "CapyslopKaraoke/2.0 (Discord Bot)"}
+    items: Any = None
     try:
         async with (
             aiohttp.ClientSession(timeout=timeout, headers=headers) as session,
             session.get(LRCLIB_SEARCH_URL, params={"q": cleaned}) as resp,
         ):
-            if resp.status != 200:
-                return []
-            items = await resp.json()
+            if resp.status == 200:
+                items = await resp.json()
     except Exception:
         log.debug("LRCLIB lookup failed for %r", cleaned, exc_info=True)
-        return []
-    if not isinstance(items, list) or not items:
-        return []
-    return deduplicate_lrc_candidates(items, duration_sec=duration_sec, limit=limit)
+
+    cands: list[LrcCandidate] = []
+    if isinstance(items, list) and items:
+        cands = deduplicate_lrc_candidates(
+            items, duration_sec=duration_sec, limit=limit
+        )
+        if search_index is not None:
+            for c in cands:
+                search_index.upsert_track(_lrc_to_indexed_track(c))
+    elif search_index is not None:
+        # Phonetic-folded local fallback for sloppy romanization / typos / offline hits
+        local_hits = search_index.search(cleaned, limit=limit)
+        cands = [
+            _indexed_to_lrc_candidate(h.track)
+            for h in local_hits
+            if h.track.lyrics_text
+        ]
+    return cands
 
 
 async def fetch_lyrics_lrclib(title: str, duration_sec: int = 0) -> str | None:
@@ -570,9 +629,12 @@ class GuildKaraokeState:
     controller_msg: discord.Message | None = None
     controller_view: discord.ui.View | None = None
     temp_dir: Path | None = None
+    doc: KaraokeDocument | None = None
     started_at: float = field(default_factory=time.monotonic)
 
     def effective_lines(self) -> tuple[LyricLine, ...]:
+        if self.doc is not None:
+            return self.doc.to_lyric_lines(offset_sec=self.lyric_offset_sec)
         return shift_lyric_lines(
             self.analysis.lines,
             self.lyric_offset_sec,
@@ -1012,20 +1074,27 @@ class Karaoke(commands.Cog):
         *,
         stage: VCStageHub | None = None,
         beam_server: KaraokeBeamServer | None = None,
+        search_index: KaraokeSearchIndex | None = None,
     ) -> None:
         super().__init__()
         self.tts = tts
         self.hub = hub
         self.stage = stage
+        self.search_index = search_index or KaraokeSearchIndex()
+        self.search_coordinator = LatencyHidingSearchCoordinator(self.search_index)
         self._explicit_beam_server = beam_server is not None
         self.beam_server = beam_server
+        if self.beam_server is not None and self.beam_server.search_index is None:
+            self.beam_server.search_index = self.search_index
         self.sessions: dict[int, GuildKaraokeState] = {}
 
     async def shutdown(self) -> None:
         for gid in list(self.sessions):
             self.stop_guild(gid)
+        await self.search_coordinator.close()
         if self.beam_server is not None:
             await self.beam_server.stop()
+        self.search_index.close()
 
     def _public_beam_url(self, session_key: int) -> str:
         """Return a browser stage URL ONLY if explicitly configured publicly."""
@@ -1043,7 +1112,7 @@ class Karaoke(commands.Cog):
         if self.beam_server is None:
             if not os.environ.get("KARAOKE_STAGE_PUBLIC_URL", "").strip():
                 return None
-            self.beam_server = KaraokeBeamServer()
+            self.beam_server = KaraokeBeamServer(search_index=self.search_index)
         if not self.beam_server.is_running:
             with contextlib.suppress(OSError):
                 await self.beam_server.start()
@@ -1054,6 +1123,12 @@ class Karaoke(commands.Cog):
         if state is None:
             return None
         state.lyric_offset_sec = round(max(-15.0, min(15.0, offset_sec)), 2)
+        if self.beam_server is not None and state.doc is not None:
+            self.beam_server.broadcast_document_patch(
+                session_key,
+                list(range(len(state.doc.phrases))),
+                lyric_offset_sec=state.lyric_offset_sec,
+            )
         state.teleprompter_wake.set()
         return state.lyric_offset_sec
 
@@ -1274,6 +1349,10 @@ class Karaoke(commands.Cog):
             lines_out.append(f"-# {prev_ln}")
         if cur_ln:
             lines_out.append(f"> ### ▶ **{cur_ln}**")
+            if 0 <= active_idx < len(eff_lines):
+                rom = eff_lines[active_idx].romaji
+                if rom and rom.casefold() != eff_lines[active_idx].text.casefold():
+                    lines_out.append(f"> *{rom}*")
         for nxt in next_lns:
             lines_out.append(f"-# Next: {nxt}")
         beam_url = self._public_beam_url(state.guild_id)
@@ -1422,7 +1501,12 @@ class Karaoke(commands.Cog):
         eff_lines = state.effective_lines()
         pitch_str = f"🎹 {format_pitch_shift(state.pitch_semitones)}"
         sync_str = f" · ⏱️ Lyrics: {format_sync_offset(state.lyric_offset_sec)}"
-        preview = [ln.text for ln in eff_lines[:3]]
+        preview: list[str] = []
+        for ln in eff_lines[:3]:
+            if ln.romaji and ln.romaji.casefold() != ln.text.casefold():
+                preview.append(f"{ln.text}  *({ln.romaji})*")
+            else:
+                preview.append(ln.text)
         lines_out = [
             f"## 🎤 Karaoke · **{state.title}**",
             f"{badge} · {pitch_str}{sync_str} · `{len(eff_lines)}` lines",
@@ -1467,22 +1551,38 @@ class Karaoke(commands.Cog):
         eff_lines = state.effective_lines()
         beam = await self._ensure_optional_beam_server()
         if beam is not None:
-            beam.set_session(
-                KaraokeBeamSession.from_lines(
-                    guild_id=guild.id,
-                    track_id=state.track_id,
-                    title=state.title,
-                    duration_sec=state.analysis.duration_sec,
-                    lines=eff_lines,
-                    karaoke_muted=True,
-                    backend=state.analysis.backend,
-                    alignment_offset_sec=(
-                        state.analysis.alignment_offset_sec + state.lyric_offset_sec
-                    ),
-                    mode="vc",
-                    audio_ogg=None,
+            if state.doc is not None:
+                beam.set_session(
+                    KaraokeBeamSession.from_document(
+                        guild_id=guild.id,
+                        doc=state.doc,
+                        karaoke_muted=True,
+                        backend=state.analysis.backend,
+                        alignment_offset_sec=(
+                            state.analysis.alignment_offset_sec + state.lyric_offset_sec
+                        ),
+                        lyric_offset_sec=state.lyric_offset_sec,
+                        mode="vc",
+                        audio_ogg=None,
+                    )
                 )
-            )
+            else:
+                beam.set_session(
+                    KaraokeBeamSession.from_lines(
+                        guild_id=guild.id,
+                        track_id=state.track_id,
+                        title=state.title,
+                        duration_sec=state.analysis.duration_sec,
+                        lines=eff_lines,
+                        karaoke_muted=True,
+                        backend=state.analysis.backend,
+                        alignment_offset_sec=(
+                            state.analysis.alignment_offset_sec + state.lyric_offset_sec
+                        ),
+                        mode="vc",
+                        audio_ogg=None,
+                    )
+                )
 
         loop = asyncio.get_running_loop()
 
@@ -1610,6 +1710,179 @@ class Karaoke(commands.Cog):
                 )
             return
 
+        # Live non-destructive lyric edits, reading pins, chorus folding, & undo/redo
+        if parts and parts[0].casefold() == "edit":
+            state = self.sessions.get(session_key)
+            if state is None or state.doc is None:
+                await ctx.reply("No active karaoke session.", allowed_mentions=ui.NONE)
+                return
+            if len(parts) < 3 or not parts[1].isdigit():
+                await ctx.reply(
+                    "Usage: `?karaoke edit <line#> [--all] <new lyric text>`",
+                    allowed_mentions=ui.NONE,
+                )
+                return
+            line_idx = int(parts[1]) - 1
+            rest_tokens = parts[2:]
+            propagate_fold = False
+            if rest_tokens and rest_tokens[0].casefold() in ("--all", "--fold"):
+                propagate_fold = True
+                rest_tokens = rest_tokens[1:]
+            new_text = " ".join(rest_tokens).strip()
+            if not new_text:
+                await ctx.reply(
+                    "Provide replacement lyric text.", allowed_mentions=ui.NONE
+                )
+                return
+            try:
+                patch = state.doc.edit_line(
+                    line_idx, new_text, propagate_fold=propagate_fold
+                )
+            except IndexError as exc:
+                await ctx.reply(f"⚠️ {exc}", allowed_mentions=ui.NONE)
+                return
+            self.search_index.upsert_document(state.doc)
+            if self.beam_server is not None:
+                self.beam_server.broadcast_document_patch(
+                    session_key,
+                    patch.touched_lines,
+                    lyric_offset_sec=state.lyric_offset_sec,
+                )
+            state.teleprompter_wake.set()
+            ph = state.doc.phrases[line_idx]
+            rom_note = f" → *{ph.romaji}*" if ph.romaji else ""
+            await ctx.reply(
+                f"✏️ {patch.summary}: **{ph.surface}**{rom_note} "
+                f"(`{patch.preserved_overrides}` pinned override(s) preserved).",
+                allowed_mentions=ui.NONE,
+            )
+            return
+
+        if parts and parts[0].casefold() in ("reading", "romaji", "pin"):
+            state = self.sessions.get(session_key)
+            if state is None or state.doc is None:
+                await ctx.reply("No active karaoke session.", allowed_mentions=ui.NONE)
+                return
+            if len(parts) < 4 or not parts[1].isdigit():
+                await ctx.reply(
+                    "Usage: `?karaoke reading <line#> <word> <reading> [--only]` "
+                    "(e.g. `?karaoke reading 1 明日 asu`).",
+                    allowed_mentions=ui.NONE,
+                )
+                return
+            line_idx = int(parts[1]) - 1
+            token_ref: int | str = int(parts[2]) - 1 if parts[2].isdigit() else parts[2]
+            propagate_fold = "--only" not in {p.casefold() for p in parts[4:]}
+            reading = parts[3]
+            try:
+                patch = state.doc.override_token_reading(
+                    line_idx,
+                    token_ref,
+                    reading,
+                    propagate_fold=propagate_fold,
+                )
+            except (IndexError, KeyError) as exc:
+                await ctx.reply(f"⚠️ {exc}", allowed_mentions=ui.NONE)
+                return
+            self.search_index.upsert_document(state.doc)
+            if self.beam_server is not None:
+                self.beam_server.broadcast_document_patch(
+                    session_key,
+                    patch.touched_lines,
+                    lyric_offset_sec=state.lyric_offset_sec,
+                )
+            state.teleprompter_wake.set()
+            await ctx.reply(f"📌 {patch.summary}.", allowed_mentions=ui.NONE)
+            return
+
+        if parts and parts[0].casefold() == "fold":
+            state = self.sessions.get(session_key)
+            if state is None or state.doc is None:
+                await ctx.reply("No active karaoke session.", allowed_mentions=ui.NONE)
+                return
+            if len(parts) >= 2:
+                try:
+                    patch = state.doc.toggle_fold_group(parts[1])
+                except KeyError as exc:
+                    await ctx.reply(f"⚠️ {exc}", allowed_mentions=ui.NONE)
+                    return
+                if self.beam_server is not None:
+                    self.beam_server.broadcast_document_patch(
+                        session_key, patch.touched_lines
+                    )
+                await ctx.reply(f"🗂️ {patch.summary}.", allowed_mentions=ui.NONE)
+                return
+            if not state.doc.fold_groups:
+                await ctx.reply(
+                    "No repeated chorus/refrain fold groups detected in this song.",
+                    allowed_mentions=ui.NONE,
+                )
+                return
+            summary_lines = ["🗂️ **Detected repeat fold groups:**"]
+            for gid, idxs in state.doc.fold_groups.items():
+                first = state.doc.phrases[idxs[0]].surface
+                nums = ", ".join(f"#{i + 1}" for i in idxs)
+                marker = " (folded)" if gid in state.doc.folded_groups else ""
+                summary_lines.append(
+                    f"- `{gid}`{marker}: lines {nums} — *{first[:50]}*"
+                )
+            await ctx.reply("\n".join(summary_lines), allowed_mentions=ui.NONE)
+            return
+
+        if low in ("undo", "redo"):
+            state = self.sessions.get(session_key)
+            if state is None or state.doc is None:
+                await ctx.reply("No active karaoke session.", allowed_mentions=ui.NONE)
+                return
+            ok = state.doc.undo() if low == "undo" else state.doc.redo()
+            if not ok:
+                await ctx.reply(f"Nothing to {low}.", allowed_mentions=ui.NONE)
+                return
+            self.search_index.upsert_document(state.doc)
+            if self.beam_server is not None:
+                self.beam_server.broadcast_document_patch(
+                    session_key,
+                    list(range(len(state.doc.phrases))),
+                    lyric_offset_sec=state.lyric_offset_sec,
+                )
+            state.teleprompter_wake.set()
+            await ctx.reply(
+                f"↩️ Applied `{low}` (doc v{state.doc.version}).",
+                allowed_mentions=ui.NONE,
+            )
+            return
+
+        if len(parts) >= 2 and parts[0].casefold() == "search":
+            q = " ".join(parts[1:]).strip()
+            snap = self.search_coordinator.search_local_immediate(
+                f"guild:{session_key}", q, limit=6
+            )
+            if not snap.hits:
+                remote = await search_lrclib_candidates(
+                    q, limit=6, search_index=self.search_index
+                )
+                if not remote:
+                    await ctx.reply(
+                        f"No phonetic or catalog matches for **{q}**.",
+                        allowed_mentions=ui.NONE,
+                    )
+                    return
+                lines_s = [f"🔎 Matches for **{q}**:"]
+                for idx, c in enumerate(remote[:5], start=1):
+                    lines_s.append(
+                        f"{idx}. **{c.display_title}** ({_fmt_mmss(c.duration_sec)})"
+                    )
+                await ctx.reply("\n".join(lines_s), allowed_mentions=ui.NONE)
+                return
+            lines_s = [
+                f"⚡ Instant phonetic matches for **{q}** ({snap.elapsed_ms:.1f} ms):"
+            ]
+            for idx, h in enumerate(snap.hits[:5], start=1):
+                who = f"{h.track.artist} - " if h.track.artist else ""
+                lines_s.append(f"{idx}. **{who}{h.track.title}** (`{h.match_kind}`)")
+            await ctx.reply("\n".join(lines_s), allowed_mentions=ui.NONE)
+            return
+
         parsed = parse_karaoke_args(stripped)
         if not parsed.query:
             await ctx.reply(
@@ -1653,12 +1926,24 @@ class Karaoke(commands.Cog):
             allowed_mentions=ui.NONE,
         )
 
-        # Version-locked search: resolve exact artist/version first for text queries!
+        # Version-locked search with phonetic index warming & speculative YT prefetch!
         chosen_lrc: LrcCandidate | None = None
+        prefetched_track: music.Track | None = None
         is_direct_url = "://" in parsed.query
         if not is_direct_url and not lyrics_raw:
-            lrc_candidates = await search_lrclib_candidates(parsed.query, limit=8)
+            lrc_candidates = await search_lrclib_candidates(
+                parsed.query, limit=8, search_index=self.search_index
+            )
             if should_offer_version_picker(parsed.query, lrc_candidates):
+                # Speculatively prefetch top-1 candidate while user picks a version
+                top_cand = lrc_candidates[0]
+                prefetch_key = f"yt:{session_key}:{top_cand.display_title}"
+                self.search_coordinator.prefetcher.prefetch(
+                    prefetch_key,
+                    lambda c=top_cand: extract_best_matched_track(
+                        c, ctx.author.display_name
+                    ),
+                )
                 picker = KaraokeVersionPickerView(
                     lrc_candidates, requester_id=ctx.author.id
                 )
@@ -1672,8 +1957,15 @@ class Karaoke(commands.Cog):
                 )
                 await picker.done_event.wait()
                 if picker.cancelled:
+                    self.search_coordinator.prefetcher.cancel_all()
                     return
                 chosen_lrc = picker.selected or lrc_candidates[0]
+                if chosen_lrc is top_cand:
+                    got = await self.search_coordinator.prefetcher.consume(prefetch_key)
+                    if isinstance(got, music.Track):
+                        prefetched_track = got
+                else:
+                    self.search_coordinator.prefetcher.cancel_all()
             elif lrc_candidates:
                 chosen_lrc = lrc_candidates[0]
 
@@ -1689,7 +1981,7 @@ class Karaoke(commands.Cog):
                     allowed_mentions=ui.NONE,
                 )
             try:
-                track = await extract_best_matched_track(
+                track = prefetched_track or await extract_best_matched_track(
                     chosen_lrc, ctx.author.display_name
                 )
             except music.MusicError as exc:
@@ -1754,6 +2046,18 @@ class Karaoke(commands.Cog):
         track_id = uuid.uuid4().hex[:12]
         beam = await self._ensure_optional_beam_server()
 
+        # Build canonical span-aligned phonetic IR and warm local FTS5 search index
+        artist_name = chosen_lrc.artist_name if chosen_lrc is not None else ""
+        doc = KaraokeDocument.from_lyric_lines(
+            track_id=track_id,
+            title=display_title,
+            artist=artist_name,
+            lines=analysis.lines,
+            duration_sec=analysis.duration_sec,
+        )
+        doc.disambiguate_with_vocal_timings()
+        self.search_index.upsert_document(doc)
+
         # Regular text-channel mode: render inline-playable ASS karaoke .mp4 video!
         if guild is None or vc is None or not vc.is_connected():
             state = GuildKaraokeState(
@@ -1767,6 +2071,7 @@ class Karaoke(commands.Cog):
                 active_wav=active_wav,
                 mode="text",
                 temp_dir=temp_dir,
+                doc=doc,
             )
             with contextlib.suppress(discord.HTTPException):
                 await status_msg.edit(
@@ -1788,17 +2093,15 @@ class Karaoke(commands.Cog):
                     )
                 )
                 beam.set_session(
-                    KaraokeBeamSession.from_lines(
+                    KaraokeBeamSession.from_document(
                         guild_id=session_key,
-                        track_id=track_id,
-                        title=display_title,
-                        duration_sec=analysis.duration_sec,
-                        lines=eff_lines,
+                        doc=doc,
                         karaoke_muted=True,
                         backend=analysis.backend,
                         alignment_offset_sec=(
                             analysis.alignment_offset_sec + parsed.lyric_offset_sec
                         ),
+                        lyric_offset_sec=parsed.lyric_offset_sec,
                         mode="text",
                         audio_ogg=ogg_for_web,
                     )
@@ -1868,22 +2171,21 @@ class Karaoke(commands.Cog):
             active_wav=active_wav,
             mode="vc",
             temp_dir=temp_dir,
+            doc=doc,
         )
 
         eff_lines = state.effective_lines()
         if beam is not None:
             beam.set_session(
-                KaraokeBeamSession.from_lines(
+                KaraokeBeamSession.from_document(
                     guild_id=guild.id,
-                    track_id=track_id,
-                    title=display_title,
-                    duration_sec=analysis.duration_sec,
-                    lines=eff_lines,
+                    doc=doc,
                     karaoke_muted=True,
                     backend=analysis.backend,
                     alignment_offset_sec=(
                         analysis.alignment_offset_sec + parsed.lyric_offset_sec
                     ),
+                    lyric_offset_sec=parsed.lyric_offset_sec,
                     mode="vc",
                 )
             )

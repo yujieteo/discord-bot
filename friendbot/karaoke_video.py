@@ -113,12 +113,17 @@ def build_karaoke_ass(
             # Primary active karaoke line (gold fill sweeping over soft cream)
             (
                 f"Style: Karaoke,{font_name},52,&H0066D1FF,&H55E6EFF3,"
-                "&H0012101A,&H90000000,-1,0,0,0,100,100,0,0,1,3,1,2,72,72,215,1"
+                "&H0012101A,&H90000000,-1,0,0,0,100,100,0,0,1,3,1,2,72,72,225,1"
+            ),
+            # Synchronized singing romanization guide (shown for Japanese/Korean)
+            (
+                f"Style: Romaji,{font_name},30,&H00A8F5B4,&H66D6D1E8,"
+                "&H0012101A,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,72,72,165,1"
             ),
             # Next-line preview (lower center)
             (
-                f"Style: Next,{font_name},30,&H009A95AD,&H009A95AD,"
-                "&H0012101A,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,72,72,95,1"
+                f"Style: Next,{font_name},28,&H009A95AD,&H009A95AD,"
+                "&H0012101A,&H80000000,0,0,0,0,100,100,0,0,1,2,0,2,72,72,92,1"
             ),
             "",
             "[Events]",
@@ -216,6 +221,30 @@ def build_karaoke_ass(
         events.append(
             f"Dialogue: 3,{t_disp_s},{t_disp_e},Karaoke,,0,0,0,,{''.join(parts)}"
         )
+
+        # Synchronized romanization {\kf} sweep for non-Latin (JA/KO) karaoke lines
+        if ln.romaji and ln.romaji.casefold() != ln.text.casefold():
+            rom_parts: list[str] = []
+            r_cursor = disp_start
+            if words and any(w.romaji for w in words):
+                for w_idx, w in enumerate(words):
+                    pre_cs = round(max(0.0, w.start_sec - r_cursor) * 100.0)
+                    if pre_cs > 0:
+                        rom_parts.append(f"{{\\k{pre_cs}}}")
+                    dur_cs = max(4, round(max(0.04, w.end_sec - w.start_sec) * 100.0))
+                    tok_rom = w.romaji or w.text
+                    suffix = " " if w_idx + 1 < len(words) else ""
+                    rom_parts.append(f"{{\\kf{dur_cs}}}{_ass_escape(tok_rom)}{suffix}")
+                    r_cursor = max(r_cursor, w.end_sec)
+            else:
+                pre_cs = round(max(0.0, ln.start_sec - disp_start) * 100.0)
+                if pre_cs > 0:
+                    rom_parts.append(f"{{\\k{pre_cs}}}")
+                dur_cs = max(10, round(max(0.1, ln.end_sec - ln.start_sec) * 100.0))
+                rom_parts.append(f"{{\\kf{dur_cs}}}{_ass_escape(ln.romaji)}")
+            events.append(
+                f"Dialogue: 3,{t_disp_s},{t_disp_e},Romaji,,0,0,0,,{''.join(rom_parts)}"
+            )
 
         # Render KTV pitch bars + moving playhead for the active line
         if has_pitch and f0 is not None:

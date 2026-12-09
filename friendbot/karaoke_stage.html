@@ -73,9 +73,15 @@
   }
   .word {
     position: relative;
-    display: inline-block;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
     color: rgba(243, 239, 230, 0.34);
     white-space: pre;
+  }
+  .word .base-wrap {
+    position: relative;
+    display: inline-block;
   }
   .word .fill {
     position: absolute;
@@ -84,6 +90,57 @@
     overflow: hidden;
     clip-path: inset(0 100% 0 0);
     will-change: clip-path;
+  }
+  .word .rom {
+    font-size: 0.38em;
+    font-weight: 500;
+    color: #9be8b8;
+    letter-spacing: 0.02em;
+    margin-top: 2px;
+    line-height: 1.1;
+  }
+  .word.ambiguous .rom {
+    border-bottom: 1px dotted var(--accent);
+    cursor: pointer;
+  }
+  .word.pinned .rom {
+    color: var(--accent);
+  }
+  #romaji-line {
+    font-size: clamp(1rem, 2vw, 1.45rem);
+    color: #9be8b8;
+    min-height: 1.4em;
+    max-width: 1000px;
+  }
+  .drawer {
+    width: min(760px, 94vw);
+    background: rgba(25, 23, 36, 0.92);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    text-align: left;
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .drawer.open { display: flex; }
+  .drawer-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .drawer input[type="text"] {
+    flex: 1;
+    min-width: 180px;
+    background: #12101c;
+    color: var(--text);
+    border: 1px solid #3c3656;
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 0.9rem;
+  }
+  #search-results {
+    font-size: 0.85rem;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
   }
   #next-line {
     font-size: clamp(1.1rem, 2.2vw, 1.65rem);
@@ -137,9 +194,22 @@
 <main>
   <div id="lead-in"></div>
   <div id="current-line"><span class="meta">Waiting for karaoke track…</span></div>
+  <div id="romaji-line"></div>
   <div id="next-line"></div>
   <div id="browser-audio-wrap" style="display:none;margin-top:8px;">
     <audio id="browser-audio" controls preload="auto" style="width:min(520px,88vw);"></audio>
+  </div>
+  <div id="tools-drawer" class="drawer">
+    <div class="drawer-row">
+      <input id="edit-line-input" type="text" placeholder="Edit active lyric line (preserves pinned readings & timing)…" />
+      <label class="meta"><input id="edit-fold-cb" type="checkbox" checked /> Fold repeats</label>
+      <button id="edit-apply-btn" type="button">Apply Edit</button>
+    </div>
+    <div class="drawer-row">
+      <input id="search-input" type="text" placeholder="Instant phonetic search (romaji, kana, hangul, typos)…" />
+      <span class="meta" id="search-meta"></span>
+    </div>
+    <div id="search-results"></div>
   </div>
 </main>
 <footer>
@@ -149,6 +219,7 @@
     <input id="latency-slider" type="range" min="-400" max="600" step="10" value="140" />
     <button id="inc-btn" type="button">+20 ms</button>
     <span class="pill" id="latency-val">+140 ms</span>
+    <button id="toggle-tools-btn" type="button">Edit / Search</button>
   </div>
   <div class="meta" id="time-hud">0:00 / 0:00</div>
 </footer>
@@ -163,11 +234,25 @@
   const timeEl = document.getElementById("time-hud");
   const leadEl = document.getElementById("lead-in");
   const curEl = document.getElementById("current-line");
+  const romEl = document.getElementById("romaji-line");
   const nextEl = document.getElementById("next-line");
   const slider = document.getElementById("latency-slider");
   const latVal = document.getElementById("latency-val");
   const audioWrap = document.getElementById("browser-audio-wrap");
   const audioEl = document.getElementById("browser-audio");
+  const drawerEl = document.getElementById("tools-drawer");
+  const editInput = document.getElementById("edit-line-input");
+  const editFoldCb = document.getElementById("edit-fold-cb");
+  const searchInput = document.getElementById("search-input");
+  const searchMeta = document.getElementById("search-meta");
+  const searchResults = document.getElementById("search-results");
+
+  document.getElementById("toggle-tools-btn").addEventListener("click", () => {
+    drawerEl.classList.toggle("open");
+    if (drawerEl.classList.contains("open") && renderedLineIdx >= 0 && lines[renderedLineIdx]) {
+      editInput.value = lines[renderedLineIdx].text || "";
+    }
+  });
 
   let playoutLatencyMs = Number(localStorage.getItem(STORAGE_KEY) ?? 140);
   if (!Number.isFinite(playoutLatencyMs)) playoutLatencyMs = 140;
@@ -194,6 +279,9 @@
   let durationMs = 0;
   let lines = [];
   let renderedLineIdx = -999;
+  let docVersion = 0;
+  let searchSeq = 0;
+  let searchAbort = null;
   let wordFillEls = [];
   let trackId = "";
   let mode = "vc";
@@ -250,9 +338,75 @@
     return `${m}:${String(r).padStart(2, "0")}`;
   }
 
+  async function cycleTokenReading(lineIdx, tokIdx, wordObj) {
+    const alts = wordObj.alternatives || [];
+    if (alts.length < 2) return;
+    const curIdx = alts.findIndex(a => a.romaji === wordObj.romaji);
+    const nextAlt = alts[(curIdx + 1) % alts.length];
+    // Optimistic local ruby update before server ack
+    wordObj.romaji = nextAlt.romaji;
+    wordObj.reading = nextAlt.reading;
+    wordObj.override_pinned = true;
+    mountLine(lineIdx);
+    try {
+      await fetch(`/api/karaoke/${GUILD_ID}/override`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          line_index: lineIdx,
+          token_ref: tokIdx,
+          reading: nextAlt.reading,
+          romaji: nextAlt.romaji,
+          propagate_fold: true,
+        }),
+      });
+    } catch {}
+  }
+
+  document.getElementById("edit-apply-btn").addEventListener("click", async () => {
+    const text = editInput.value.trim();
+    if (!text || renderedLineIdx < 0 || renderedLineIdx >= lines.length) return;
+    try {
+      await fetch(`/api/karaoke/${GUILD_ID}/edit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          line_index: renderedLineIdx,
+          text,
+          propagate_fold: !!editFoldCb.checked,
+        }),
+      });
+    } catch {}
+  });
+
+  searchInput.addEventListener("input", async () => {
+    const q = searchInput.value.trim();
+    const mySeq = ++searchSeq;
+    if (searchAbort) searchAbort.abort();
+    if (!q) {
+      searchMeta.textContent = "";
+      searchResults.innerHTML = "";
+      return;
+    }
+    searchAbort = new AbortController();
+    try {
+      const resp = await fetch(
+        `/api/karaoke/search?q=${encodeURIComponent(q)}&seq=${mySeq}`,
+        { signal: searchAbort.signal }
+      );
+      const data = await resp.json();
+      if (data.seq !== searchSeq) return; // Discard stale out-of-order response
+      searchMeta.textContent = `${data.elapsed_ms} ms · ${data.hits.length} hit(s)`;
+      searchResults.innerHTML = (data.hits || [])
+        .map(h => `<div>${h.artist ? h.artist + " — " : ""}<strong>${h.title}</strong> <span class="meta">(${h.match_kind}, ${h.score})</span></div>`)
+        .join("");
+    } catch {}
+  });
+
   function mountLine(idx) {
     renderedLineIdx = idx;
     curEl.innerHTML = "";
+    romEl.textContent = "";
     wordFillEls = [];
     if (idx < 0 || idx >= lines.length) {
       const span = document.createElement("span");
@@ -264,18 +418,40 @@
     }
     const ln = lines[idx];
     const words = ln.words || [];
-    for (const w of words) {
+    let hasPerWordRom = false;
+    words.forEach((w, wIdx) => {
       const wrap = document.createElement("span");
-      wrap.className = "word";
-      wrap.textContent = w.text;
+      const isAmbig = Array.isArray(w.alternatives) && w.alternatives.length > 1;
+      wrap.className = `word${isAmbig ? " ambiguous" : ""}${w.override_pinned ? " pinned" : ""}`;
+      const baseWrap = document.createElement("span");
+      baseWrap.className = "base-wrap";
+      baseWrap.textContent = w.text;
       const fill = document.createElement("span");
       fill.className = "fill";
       fill.textContent = w.text;
-      wrap.appendChild(fill);
+      baseWrap.appendChild(fill);
+      wrap.appendChild(baseWrap);
+      if (w.romaji && w.romaji.toLowerCase() !== (w.text || "").toLowerCase()) {
+        hasPerWordRom = true;
+        const rom = document.createElement("span");
+        rom.className = "rom";
+        rom.textContent = w.romaji;
+        if (isAmbig) {
+          rom.title = "Click to switch singing reading";
+          rom.addEventListener("click", () => cycleTokenReading(idx, wIdx, w));
+        }
+        wrap.appendChild(rom);
+      }
       curEl.appendChild(wrap);
       wordFillEls.push({ el: fill, start: w.start_ms, end: w.end_ms });
+    });
+    if (!hasPerWordRom && ln.romaji && ln.romaji.toLowerCase() !== (ln.text || "").toLowerCase()) {
+      romEl.textContent = ln.romaji;
     }
     nextEl.textContent = idx + 1 < lines.length ? lines[idx + 1].text : "";
+    if (document.activeElement !== editInput && drawerEl.classList.contains("open")) {
+      editInput.value = ln.text || "";
+    }
   }
 
   function renderFrame() {
@@ -353,12 +529,31 @@
           ? `${vocalTag} · ${msg.backend} · align ${msg.alignment_offset_ms >= 0 ? "+" : ""}${msg.alignment_offset_ms} ms`
           : "Idle — run ?karaoke <song> in Discord";
       }
-      if (msg.track_id !== trackId || lines.length !== (msg.lines || []).length) {
+      if (
+        msg.track_id !== trackId
+        || lines.length !== (msg.lines || []).length
+        || (msg.doc_version || 0) !== docVersion
+      ) {
         trackId = msg.track_id || "";
+        docVersion = msg.doc_version || 0;
         lines = msg.lines || [];
         renderedLineIdx = -999;
       }
       applyAnchor(msg.emitted_music_frame || 0, msg.server_monotonic_ms || 0, !!msg.paused);
+    } else if (msg.type === "patch") {
+      if (msg.track_id !== trackId) return;
+      if ((msg.doc_version || 0) < docVersion) return; // Ignore stale patch
+      docVersion = msg.doc_version || docVersion;
+      const lp = msg.lines_patch || {};
+      let activeTouched = false;
+      for (const [k, patchedLine] of Object.entries(lp)) {
+        const idx = Number(k);
+        if (Number.isInteger(idx) && idx >= 0 && idx < lines.length) {
+          lines[idx] = patchedLine;
+          if (idx === renderedLineIdx || idx === renderedLineIdx + 1) activeTouched = true;
+        }
+      }
+      if (activeTouched) mountLine(renderedLineIdx);
     } else if (msg.type === "clock") {
       applyAnchor(msg.emitted_music_frame || 0, msg.server_monotonic_ms || 0, !!msg.paused);
       if (!msg.active) {

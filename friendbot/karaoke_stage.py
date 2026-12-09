@@ -15,6 +15,8 @@ from typing import Any
 from aiohttp import WSMsgType, web
 
 from friendbot.karaoke_dsp import LyricLine
+from friendbot.karaoke_ir import KaraokeDocument
+from friendbot.karaoke_search import KaraokeSearchIndex
 from friendbot.voice_mixer import MixerClockSnapshot
 
 log = logging.getLogger(__name__)
@@ -43,6 +45,42 @@ class KaraokeBeamSession:
     alignment_offset_ms: float = 0.0
     mode: str = "vc"
     audio_ogg: bytes | None = None
+    doc: KaraokeDocument | None = None
+    doc_version: int = 1
+    lyric_offset_sec: float = 0.0
+
+    @classmethod
+    def from_document(
+        cls,
+        *,
+        guild_id: int,
+        doc: KaraokeDocument,
+        karaoke_muted: bool = False,
+        backend: str = "dsp",
+        alignment_offset_sec: float = 0.0,
+        lyric_offset_sec: float = 0.0,
+        mode: str = "vc",
+        audio_ogg: bytes | None = None,
+    ) -> KaraokeBeamSession:
+        return cls(
+            guild_id=guild_id,
+            track_id=doc.track_id,
+            title=doc.title,
+            duration_ms=round(doc.duration_sec * 1000.0, 1),
+            lines=doc.to_stage_lines(offset_sec=lyric_offset_sec),
+            emitted_music_frame=0,
+            server_monotonic_ms=time.monotonic() * 1000.0,
+            paused=mode != "vc",
+            karaoke_muted=karaoke_muted,
+            active=True,
+            backend=backend,
+            alignment_offset_ms=round(alignment_offset_sec * 1000.0, 1),
+            mode=mode,
+            audio_ogg=audio_ogg,
+            doc=doc,
+            doc_version=doc.version,
+            lyric_offset_sec=lyric_offset_sec,
+        )
 
     @classmethod
     def from_lines(
@@ -96,7 +134,32 @@ class KaraokeBeamSession:
             "audio_url": f"/audio/karaoke/{self.guild_id}.ogg?t={self.track_id}"
             if self.audio_ogg
             else "",
+            "doc_version": self.doc_version,
+            "fold_groups": (
+                {gid: list(indices) for gid, indices in self.doc.fold_groups.items()}
+                if self.doc is not None
+                else {}
+            ),
             "lines": self.lines,
+        }
+
+    def to_patch_payload(self, touched_lines: Sequence[int]) -> dict[str, object]:
+        patched: dict[str, object] = {}
+        for idx in touched_lines:
+            if 0 <= idx < len(self.lines):
+                patched[str(idx)] = self.lines[idx]
+        return {
+            "type": "patch",
+            "guild_id": self.guild_id,
+            "track_id": self.track_id,
+            "doc_version": self.doc_version,
+            "touched_lines": list(touched_lines),
+            "lines_patch": patched,
+            "fold_groups": (
+                {gid: list(indices) for gid, indices in self.doc.fold_groups.items()}
+                if self.doc is not None
+                else {}
+            ),
         }
 
     def to_clock_payload(self) -> dict[str, object]:
@@ -225,6 +288,7 @@ class KaraokeBeamServer:
         host: str | None = None,
         port: int | None = None,
         public_base_url: str | None = None,
+        search_index: KaraokeSearchIndex | None = None,
     ) -> None:
         self.host = host or os.environ.get("KARAOKE_STAGE_HOST", DEFAULT_STAGE_HOST)
         env_port = os.environ.get("KARAOKE_STAGE_PORT", "").strip()
@@ -239,13 +303,20 @@ class KaraokeBeamServer:
             if public_base_url is not None
             else os.environ.get("KARAOKE_STAGE_PUBLIC_URL", "").strip() or None
         )
+        self.search_index = search_index
         self._sessions: dict[int, KaraokeBeamSession] = {}
         self._ws_clients: dict[int, set[web.WebSocketResponse]] = {}
         self._sse_queues: dict[int, set[asyncio.Queue[str]]] = {}
         self._bg_tasks: set[asyncio.Task[None]] = set()
         self._app = web.Application()
         self._app.router.add_get("/karaoke/{guild_id}", self._page_handler)
+        self._app.router.add_get("/api/karaoke/search", self._search_handler)
         self._app.router.add_get("/api/karaoke/{guild_id}", self._api_handler)
+        self._app.router.add_post("/api/karaoke/{guild_id}/edit", self._edit_handler)
+        self._app.router.add_post(
+            "/api/karaoke/{guild_id}/override", self._override_handler
+        )
+        self._app.router.add_post("/api/karaoke/{guild_id}/fold", self._fold_handler)
         self._app.router.add_get("/audio/karaoke/{guild_id}.ogg", self._audio_handler)
         self._app.router.add_get("/ws/karaoke/{guild_id}", self._ws_handler)
         self._app.router.add_get("/sse/karaoke/{guild_id}", self._sse_handler)
@@ -313,6 +384,26 @@ class KaraokeBeamServer:
             session.to_state_payload(), ensure_ascii=False, separators=(",", ":")
         )
         self._broadcast_threadsafe(session.guild_id, payload)
+
+    def broadcast_document_patch(
+        self,
+        guild_id: int,
+        touched_lines: Sequence[int],
+        *,
+        lyric_offset_sec: float | None = None,
+    ) -> dict[str, object] | None:
+        """Refresh touched lines from ``session.doc`` and broadcast a WS patch."""
+        session = self._sessions.get(guild_id)
+        if session is None or session.doc is None:
+            return None
+        if lyric_offset_sec is not None:
+            session.lyric_offset_sec = lyric_offset_sec
+        session.doc_version = session.doc.version
+        session.lines = session.doc.to_stage_lines(offset_sec=session.lyric_offset_sec)
+        patch_obj = session.to_patch_payload(touched_lines)
+        payload = json.dumps(patch_obj, ensure_ascii=False, separators=(",", ":"))
+        self._broadcast_threadsafe(guild_id, payload)
+        return patch_obj
 
     def update_clock(self, guild_id: int, snapshot: MixerClockSnapshot) -> None:
         """Thread-safe update called directly from VoiceMixer.read() clock hook."""
@@ -467,6 +558,142 @@ class KaraokeBeamServer:
         )
         return web.Response(
             text=json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+            content_type="application/json",
+        )
+
+    async def _search_handler(self, request: web.Request) -> web.Response:
+        t0 = time.perf_counter()
+        q = request.query.get("q", "").strip()
+        seq_raw = request.query.get("seq", "0")
+        seq = int(seq_raw) if seq_raw.isdigit() else 0
+        hits_data: list[dict[str, object]] = []
+        if q and self.search_index is not None:
+            for h in self.search_index.search(q, limit=10):
+                hits_data.append(
+                    {
+                        "track_id": h.track.track_id,
+                        "title": h.track.title,
+                        "artist": h.track.artist,
+                        "score": h.score,
+                        "match_kind": h.match_kind,
+                    }
+                )
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return web.Response(
+            text=json.dumps(
+                {
+                    "seq": seq,
+                    "query": q,
+                    "elapsed_ms": elapsed_ms,
+                    "hits": hits_data,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            content_type="application/json",
+        )
+
+    async def _edit_handler(self, request: web.Request) -> web.Response:
+        guild_id = self._parse_guild(request)
+        session = self._sessions.get(guild_id)
+        if session is None or session.doc is None:
+            raise web.HTTPNotFound(text="No active editable karaoke document")
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise web.HTTPBadRequest(text="Invalid JSON") from exc
+        line_index = int(body.get("line_index", -1))
+        text = str(body.get("text", "")).strip()
+        propagate_fold = bool(body.get("propagate_fold", False))
+        if not text:
+            raise web.HTTPBadRequest(text="Lyric text cannot be empty")
+        try:
+            patch = session.doc.edit_line(
+                line_index, text, propagate_fold=propagate_fold
+            )
+        except IndexError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        if self.search_index is not None:
+            self.search_index.upsert_document(session.doc)
+        patch_payload = self.broadcast_document_patch(guild_id, patch.touched_lines)
+        return web.Response(
+            text=json.dumps(
+                {
+                    "ok": True,
+                    "summary": patch.summary,
+                    "reanalyzed_phrases": patch.reanalyzed_phrases,
+                    "preserved_overrides": patch.preserved_overrides,
+                    "patch": patch_payload,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            content_type="application/json",
+        )
+
+    async def _override_handler(self, request: web.Request) -> web.Response:
+        guild_id = self._parse_guild(request)
+        session = self._sessions.get(guild_id)
+        if session is None or session.doc is None:
+            raise web.HTTPNotFound(text="No active editable karaoke document")
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise web.HTTPBadRequest(text="Invalid JSON") from exc
+        line_index = int(body.get("line_index", -1))
+        token_ref = body.get("token_ref", 0)
+        reading = str(body.get("reading", "")).strip()
+        romaji = body.get("romaji")
+        propagate_fold = bool(body.get("propagate_fold", True))
+        if not reading:
+            raise web.HTTPBadRequest(text="Reading cannot be empty")
+        try:
+            patch = session.doc.override_token_reading(
+                line_index,
+                token_ref,
+                reading,
+                str(romaji) if romaji else None,
+                propagate_fold=propagate_fold,
+            )
+        except (IndexError, KeyError) as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        if self.search_index is not None:
+            self.search_index.upsert_document(session.doc)
+        patch_payload = self.broadcast_document_patch(guild_id, patch.touched_lines)
+        return web.Response(
+            text=json.dumps(
+                {
+                    "ok": True,
+                    "summary": patch.summary,
+                    "patch": patch_payload,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            content_type="application/json",
+        )
+
+    async def _fold_handler(self, request: web.Request) -> web.Response:
+        guild_id = self._parse_guild(request)
+        session = self._sessions.get(guild_id)
+        if session is None or session.doc is None:
+            raise web.HTTPNotFound(text="No active editable karaoke document")
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise web.HTTPBadRequest(text="Invalid JSON") from exc
+        fold_group = str(body.get("fold_group", "")).strip()
+        try:
+            patch = session.doc.toggle_fold_group(fold_group)
+        except KeyError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        patch_payload = self.broadcast_document_patch(guild_id, patch.touched_lines)
+        return web.Response(
+            text=json.dumps(
+                {"ok": True, "summary": patch.summary, "patch": patch_payload},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
             content_type="application/json",
         )
 

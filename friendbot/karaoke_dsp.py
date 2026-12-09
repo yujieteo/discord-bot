@@ -15,6 +15,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from friendbot import autotune
+from friendbot.karaoke_phonetics import (
+    analyze_phrase,
+    estimate_singing_units,
+    has_non_latin_script,
+)
 from friendbot.kokoro_audio import PCM_BYTES, pcm
 
 FFMPEG_BIN = os.environ.get("KOKORO_FFMPEG", "ffmpeg")
@@ -33,14 +38,27 @@ class WordTiming:
     start_sec: float
     end_sec: float
     confidence: float = 1.0
+    romaji: str = ""
+    reading: str = ""
+    span_id: str = ""
+    override_pinned: bool = False
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             "text": self.text,
             "start_ms": round(self.start_sec * 1000.0, 1),
             "end_ms": round(self.end_sec * 1000.0, 1),
             "confidence": round(self.confidence, 3),
         }
+        if self.romaji:
+            out["romaji"] = self.romaji
+        if self.reading:
+            out["reading"] = self.reading
+        if self.span_id:
+            out["span_id"] = self.span_id
+        if self.override_pinned:
+            out["override_pinned"] = True
+        return out
 
 
 @dataclass(frozen=True)
@@ -49,14 +67,27 @@ class LyricLine:
     start_sec: float
     end_sec: float
     words: tuple[WordTiming, ...]
+    romaji: str = ""
+    language: str = ""
+    phrase_id: str = ""
+    fold_group: str | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             "text": self.text,
             "start_ms": round(self.start_sec * 1000.0, 1),
             "end_ms": round(self.end_sec * 1000.0, 1),
             "words": [w.to_dict() for w in self.words],
         }
+        if self.romaji:
+            out["romaji"] = self.romaji
+        if self.language:
+            out["language"] = self.language
+        if self.phrase_id:
+            out["phrase_id"] = self.phrase_id
+        if self.fold_group:
+            out["fold_group"] = self.fold_group
+        return out
 
 
 @dataclass(frozen=True)
@@ -138,9 +169,47 @@ def _parse_ts(mins_s: str, secs_s: str, frac_s: str | None) -> float:
     return mins * 60.0 + secs + frac
 
 
+def _line_syllable_weight(text: str) -> float:
+    if has_non_latin_script(text):
+        return float(estimate_singing_units(text))
+    return float(max(1, sum(autotune.estimate_syllables(w) for w in text.split())))
+
+
+def _alignment_word_tokens(text: str) -> list[str]:
+    if has_non_latin_script(text):
+        phrase = analyze_phrase(text)
+        if phrase.tokens:
+            return [tok.surface for tok in phrase.tokens]
+    return [tok for tok in text.split() if tok.strip()]
+
+
 def _distribute_words_linearly(
     text: str, start_sec: float, end_sec: float, *, confidence: float = 0.5
 ) -> tuple[WordTiming, ...]:
+    if has_non_latin_script(text):
+        phrase = analyze_phrase(text)
+        if phrase.tokens:
+            span = max(0.08, end_sec - start_sec)
+            weights = [float(max(1, tok.mora_count)) for tok in phrase.tokens]
+            total_w = sum(weights) or float(len(phrase.tokens))
+            out_cjk: list[WordTiming] = []
+            cursor = start_sec
+            for idx, (tok, w) in enumerate(zip(phrase.tokens, weights, strict=True)):
+                dur = span * (w / total_w)
+                nxt = end_sec if idx == len(phrase.tokens) - 1 else cursor + dur
+                out_cjk.append(
+                    WordTiming(
+                        text=tok.surface,
+                        start_sec=cursor,
+                        end_sec=max(cursor + 0.03, nxt),
+                        confidence=confidence,
+                        romaji=tok.romaji if tok.language in ("ja", "ko") else "",
+                        reading=tok.reading if tok.language in ("ja", "ko") else "",
+                    )
+                )
+                cursor = nxt
+            return tuple(out_cjk)
+
     tokens = [tok for tok in text.split() if tok.strip()]
     if not tokens:
         return ()
@@ -233,19 +302,11 @@ def parse_lyrics_input(raw: str, *, default_duration_sec: float = 0.0) -> Parsed
                     next_start = timed_entries[idx + 1][0]
                     est_dur = min(
                         max(0.6, next_start - start_sec - 0.05),
-                        max(
-                            1.2,
-                            0.36
-                            * sum(autotune.estimate_syllables(w) for w in text.split()),
-                        ),
+                        max(1.2, 0.36 * _line_syllable_weight(text)),
                     )
                     end_sec = start_sec + est_dur
                 else:
-                    est_dur = max(
-                        1.4,
-                        0.36
-                        * sum(autotune.estimate_syllables(w) for w in text.split()),
-                    )
+                    est_dur = max(1.4, 0.36 * _line_syllable_weight(text))
                     end_sec = (
                         min(default_duration_sec, start_sec + est_dur)
                         if default_duration_sec > start_sec + 0.5
@@ -270,10 +331,7 @@ def parse_lyrics_input(raw: str, *, default_duration_sec: float = 0.0) -> Parsed
     total_dur = (
         default_duration_sec if default_duration_sec > 0.0 else len(plain_lines) * 3.0
     )
-    weights = [
-        float(max(1, sum(autotune.estimate_syllables(w) for w in ln.split())))
-        for ln in plain_lines
-    ]
+    weights = [_line_syllable_weight(ln) for ln in plain_lines]
     total_w = sum(weights) or float(len(plain_lines))
     cursor = 0.0
     out_lines: list[LyricLine] = []
@@ -579,11 +637,24 @@ def shift_lyric_lines(
                     min(hi_cap, w.end_sec + offset_sec),
                 ),
                 confidence=w.confidence,
+                romaji=w.romaji,
+                reading=w.reading,
+                span_id=w.span_id,
+                override_pinned=w.override_pinned,
             )
             for w in ln.words
         )
         shifted.append(
-            LyricLine(text=ln.text, start_sec=ns, end_sec=ne, words=words_out)
+            LyricLine(
+                text=ln.text,
+                start_sec=ns,
+                end_sec=ne,
+                words=words_out,
+                romaji=ln.romaji,
+                language=ln.language,
+                phrase_id=ln.phrase_id,
+                fold_group=ln.fold_group,
+            )
         )
     return tuple(shifted)
 
@@ -1023,7 +1094,7 @@ def _align_words_in_span(
 
     # Syllable-weighted cutpoints snapped to acoustic energy valleys
     span = max(0.08, line_end - line_start)
-    weights = [float(autotune.estimate_syllables(w)) for w in words]
+    weights = [_line_syllable_weight(w) for w in words]
     total_w = sum(weights) or float(n_words)
 
     i_start = max(0, round(line_start / hop))
@@ -1183,7 +1254,9 @@ def align_lyrics_to_vocal_stem(
             min_b = aligned_plain[-1].end_sec if aligned_plain else 0.0
             max_b = spans[idx + 1][0] if idx + 1 < len(spans) else dur
             rs, re_ = _refine_line_bounds(s, e, min_b, max_b, features)
-            words_t = _align_words_in_span(ln.text.split(), rs, re_, features)
+            words_t = _align_words_in_span(
+                _alignment_word_tokens(ln.text), rs, re_, features
+            )
             aligned_plain.append(
                 LyricLine(text=ln.text, start_sec=rs, end_sec=re_, words=words_t)
             )
@@ -1284,7 +1357,9 @@ def align_lyrics_to_vocal_stem(
                 words_t = _distribute_words_linearly(ln.text, rs, re_, confidence=0.8)
         else:
             rs, re_ = _refine_line_bounds(rough_s, rough_e, min_b, max_b, features)
-            words_t = _align_words_in_span(ln.text.split(), rs, re_, features)
+            words_t = _align_words_in_span(
+                _alignment_word_tokens(ln.text), rs, re_, features
+            )
         aligned.append(
             LyricLine(text=ln.text, start_sec=rs, end_sec=re_, words=words_t)
         )
