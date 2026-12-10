@@ -140,8 +140,65 @@ PRESETS: tuple[Preset, ...] = (
     Preset("puck", "Puck · lively male", Voice("am_puck", 0, 1.0)),
     Preset("george", "George · British male", Voice("bm_george", 0, 1.0)),
     Preset("grandpa", "Grandpa · capyslop voice", Voice("am_onyx", -2, 0.8)),
+    Preset(
+        "brit",
+        "Brit · sexy British male",
+        Voice(
+            "bm_daniel",
+            -2,
+            0.92,
+            gemini_voice="en-gb-podcaster-1",
+            language_code="en-GB",
+            delivery_cue=(
+                "unmistakably Southern British RP, low velvety breathy close-mic "
+                "masculine voice, unhurried and subtly seductive"
+            ),
+        ),
+    ),
+    Preset(
+        "nyau",
+        "Nyau · catish femboy Australian",
+        Voice(
+            "bf_lily",
+            2,
+            1.02,
+            gemini_voice="en-au-assistant-6",
+            language_code="en-AU",
+            delivery_cue=(
+                "young Sydney Australian accent, bright softly breathy playful "
+                "androgynous femboy voice with teasing affectionate feline warmth"
+            ),
+        ),
+    ),
+    Preset(
+        "auscn",
+        "AusCN · Australian Chinese",
+        Voice(
+            "zf_xiaoni",
+            0,
+            1.0,
+            gemini_voice="zh-cn-techagent-1",
+            language_code="en-AU",
+            delivery_cue=(
+                "young Sydney Chinese-Australian English accent, natural Aussie "
+                "vowels with subtle Chinese-Australian cadence and smooth Mandarin "
+                "or Cantonese pronunciation"
+            ),
+        ),
+    ),
 )
 PRESETS_BY_KEY: dict[str, Preset] = {preset.key: preset for preset in PRESETS}
+VOICE_ALIASES: dict[str, str] = {
+    "british": "brit",
+    "sexybrit": "brit",
+    "sexybritish": "brit",
+    "catboy": "nyau",
+    "femboy": "nyau",
+    "catish": "nyau",
+    "auschinese": "auscn",
+    "ozcn": "auscn",
+    "chineseaus": "auscn",
+}
 KOKORO_VOICES: frozenset[str] = frozenset(
     {
         "af_alloy",
@@ -290,6 +347,7 @@ def trim_autotts_text(text: str, limit: int = MAX_TTS_CHARS) -> tuple[str, bool]
 
 def resolve_voice(name: str) -> tuple[str, Voice] | None:
     key = name.strip().casefold()
+    key = VOICE_ALIASES.get(key, key)
     if key in PRESETS_BY_KEY:
         preset = PRESETS_BY_KEY[key]
         return preset.label, preset.voice

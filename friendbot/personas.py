@@ -8,6 +8,9 @@ class Voice:
     name: str
     pitch: float
     speed: float
+    gemini_voice: str = ""
+    language_code: str = ""
+    delivery_cue: str = ""
 
 
 @dataclass(frozen=True)

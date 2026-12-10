@@ -30,6 +30,12 @@ from friendbot.gemini_live import (
     StreamingPCMSource,
     build_setup_payload,
     build_turn_payload,
+    gemini_delivery_cue_for,
+    gemini_language_for,
+    gemini_voice_for,
+    looks_like_meta_leak,
+    looks_like_streaming_meta_leak,
+    needs_live_delivery,
 )
 from friendbot.imagegen import Draw
 from friendbot.limits import TEXACKERS
@@ -38,9 +44,12 @@ from friendbot.review import Review
 from friendbot.speech import Clip, Speech
 from friendbot.storage import Store
 from friendbot.tts import (
+    KOKORO_VOICES,
+    PRESETS_BY_KEY,
     TTS,
     parse_super_command,
     parse_translate_input,
+    resolve_voice,
 )
 from tests.test_tts import FakeVoiceClient, make_sine_wav
 
@@ -234,6 +243,69 @@ class SuperParserTests(unittest.TestCase):
         vn_inst = vn_setup["setup"]["systemInstruction"]["parts"][0]["text"]
         assert "grumpy elder" in vn_inst
 
+    def test_texackers_voice_presets_and_setup_payload(self) -> None:
+        expected = {
+            "brit": ("en-gb-podcaster-1", "en-GB"),
+            "nyau": ("en-au-assistant-6", "en-AU"),
+            "auscn": ("zh-cn-techagent-1", "en-AU"),
+        }
+        for key, (gem_voice, lang) in expected.items():
+            resolved = resolve_voice(key)
+            assert resolved is not None
+            _, voice = resolved
+            assert voice.name in KOKORO_VOICES
+            assert gemini_voice_for(voice) == gem_voice
+            assert gemini_language_for(voice) == lang
+            assert gemini_delivery_cue_for(voice)
+            assert needs_live_delivery(voice)
+
+            setup = build_setup_payload(
+                "models/gemini-4-live",
+                gemini_voice_for(voice),
+                language_code=gemini_language_for(voice),
+                delivery_cue=gemini_delivery_cue_for(voice),
+            )
+            speech_cfg = setup["setup"]["generationConfig"]["speechConfig"]
+            assert speech_cfg["languageCode"] == lang
+            assert speech_cfg["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == (
+                gem_voice
+            )
+            inst = setup["setup"]["systemInstruction"]["parts"][0]["text"]
+            assert f"Delivery style: {voice.delivery_cue}." in inst
+
+            # Translation and conlang modes must NOT lock languageCode to preset locale
+            tr_setup = build_setup_payload(
+                "models/gemini-4-live",
+                gemini_voice_for(voice),
+                translate_to="Japanese",
+                language_code=gemini_language_for(voice),
+                delivery_cue=gemini_delivery_cue_for(voice),
+            )
+            assert "languageCode" not in tr_setup["setup"]["generationConfig"][
+                "speechConfig"
+            ]
+
+        assert resolve_voice("british") == resolve_voice("brit")
+        assert resolve_voice("catboy") == resolve_voice("nyau")
+        assert resolve_voice("femboy") == resolve_voice("nyau")
+        assert resolve_voice("auschinese") == resolve_voice("auscn")
+        assert not needs_live_delivery(PRESETS_BY_KEY["heart"].voice)
+
+    def test_meta_leak_guard_catches_persona_commentary(self) -> None:
+        expected = "Yeah nah mate, grab a coffee."
+        leaked = (
+            "Yeah nah mate, grab a coffee. "
+            "I will strictly output the dialogue inside the line tags without "
+            "meta-commentary."
+        )
+        assert looks_like_meta_leak(leaked, expected)
+        assert looks_like_streaming_meta_leak(
+            "I will output only the audio of this line, adhering to the "
+            "requested persona.",
+            expected,
+            complete=False,
+        )
+
 
 class GeminiApiLoopbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_generate_text_vision_and_header_auth(self) -> None:
@@ -288,6 +360,80 @@ class GeminiApiLoopbackTests(unittest.IsolatedAsyncioTestCase):
         assert seen_headers == ["secret-test-key"]
         assert seen_queries == [""]
         assert "inlineData" in seen_bodies[0]["contents"][0]["parts"][1]
+
+    async def test_texackers_preset_consistency_across_stream_prefetch_and_ogg(
+        self,
+    ) -> None:
+        seen_setups: list[dict[str, Any]] = []
+        pcm_chunk = base64.b64encode(b"\x10\x00" * 2400).decode("ascii")
+
+        async def ws_handler(request: web.Request) -> web.WebSocketResponse:
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            setup_msg = await ws.receive_json()
+            seen_setups.append(setup_msg["setup"])
+            await ws.send_json({"setupComplete": {}})
+            await ws.receive_json()
+            await ws.send_json(
+                {
+                    "serverContent": {
+                        "outputTranscription": {"text": "Wait mate, no way."},
+                        "modelTurn": {
+                            "parts": [
+                                {
+                                    "inlineData": {
+                                        "mimeType": "audio/pcm;rate=24000",
+                                        "data": pcm_chunk,
+                                    }
+                                }
+                            ]
+                        },
+                        "turnComplete": True,
+                    }
+                }
+            )
+            await ws.close()
+            return ws
+
+        app = web.Application()
+        app.router.add_get("/ws", ws_handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+        live = GeminiLive(
+            endpoint=f"ws://127.0.0.1:{port}/ws",
+            rest_tts_model="models/gemini-3.8-flash-lite-tts",
+        )
+        voice = PRESETS_BY_KEY["nyau"].voice
+        try:
+            with (
+                patch.dict(os.environ, {"GEMINI_API_KEY": "secret-test-key"}),
+                patch.object(
+                    live, "_synthesize_rest_mono_pcm", new=AsyncMock()
+                ) as rest_mock,
+            ):
+                source = StreamingPCMSource(asyncio.get_running_loop())
+                await live.stream_into(source, "Wait mate, no way.", voice)
+                pcm = await live.synthesize_pcm("Wait mate, no way.", voice)
+                clip = await live.synthesize_ogg("Wait mate, no way.", voice=voice)
+                assert rest_mock.await_count == 0
+                assert pcm
+                assert clip.data
+        finally:
+            await live.close()
+            await runner.cleanup()
+
+        assert len(seen_setups) == 3
+        for setup in seen_setups:
+            speech_cfg = setup["generationConfig"]["speechConfig"]
+            assert speech_cfg["languageCode"] == "en-AU"
+            assert speech_cfg["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == (
+                "en-au-assistant-6"
+            )
+            inst = setup["systemInstruction"]["parts"][0]["text"]
+            assert voice.delivery_cue in inst
 
     async def test_model_failover_and_quota_error(self) -> None:
         calls: list[str] = []
