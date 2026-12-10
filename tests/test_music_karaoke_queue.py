@@ -535,9 +535,7 @@ class KaraokeQueueTests(unittest.IsolatedAsyncioTestCase):
             await kar.start_karaoke(
                 ctx, "second karaoke --pitch -2 --lyrics [00:00.00] Line two"
             )
-            await kar.start_karaoke(
-                ctx, "third karaoke --lyrics [00:00.00] Line three"
-            )
+            await kar.start_karaoke(ctx, "third karaoke --lyrics [00:00.00] Line three")
 
             # Song 1 MUST still be singing uninterrupted!
             assert kar.sessions.get(guild.id) is s1

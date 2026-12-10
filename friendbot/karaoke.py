@@ -1922,11 +1922,7 @@ class Karaoke(commands.Cog):
             q = self.queues.pop(guild_id, None)
             had_queue = bool(q)
             adv = self._advance_tasks.pop(guild_id, None)
-            if (
-                adv is not None
-                and not adv.done()
-                and adv is not asyncio.current_task()
-            ):
+            if adv is not None and not adv.done() and adv is not asyncio.current_task():
                 had_advance = True
                 adv.cancel()
         if state is None and not was_owner and not had_queue and not had_advance:
@@ -2311,9 +2307,7 @@ class Karaoke(commands.Cog):
         if not any(not getattr(m, "bot", False) for m in members):
             return None
         label = getattr(cur_ch, "mention", None) or f"#{getattr(cur_ch, 'name', 'VC')}"
-        return (
-            f"I'm currently active in {label} — join there or stop playback first!"
-        )
+        return f"I'm currently active in {label} — join there or stop playback first!"
 
     async def _prepare_and_start_vc_session(
         self,
@@ -3313,9 +3307,7 @@ class Karaoke(commands.Cog):
         )
         with contextlib.suppress(discord.HTTPException):
             await status_msg.edit(
-                content=(
-                    f"🎬 Encoding inline karaoke video for **{display_title}**…"
-                ),
+                content=(f"🎬 Encoding inline karaoke video for **{display_title}**…"),
                 view=None,
                 allowed_mentions=ui.NONE,
             )
@@ -3346,9 +3338,7 @@ class Karaoke(commands.Cog):
             )
 
         self.sessions[session_key] = state
-        text_view = (
-            KaraokeTextView(self, session_key) if guild is not None else None
-        )
+        text_view = KaraokeTextView(self, session_key) if guild is not None else None
         state.controller_view = text_view
         state.controller_msg = status_msg
 

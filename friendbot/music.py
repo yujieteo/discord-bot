@@ -1744,9 +1744,7 @@ class MusicPlayerView(discord.ui.View):
             paused = mixer_now.toggle_music_pause()
             st = self.music._state(self.guild.id)
             if paused is not None:
-                self.music.arbiter.apply(
-                    self.guild.id, SetOwnerPaused("music", paused)
-                )
+                self.music.arbiter.apply(self.guild.id, SetOwnerPaused("music", paused))
                 st.last_notice = "⏸️ Paused." if paused else "▶️ Resumed."
             await self.music.edit_controller_interaction(interaction, self.guild)
 
@@ -2269,9 +2267,7 @@ class Music(commands.Cog):
         if not any(not getattr(m, "bot", False) for m in members):
             return None
         label = getattr(cur_ch, "mention", None) or f"#{getattr(cur_ch, 'name', 'VC')}"
-        return (
-            f"I'm currently active in {label} — join there or stop playback first!"
-        )
+        return f"I'm currently active in {label} — join there or stop playback first!"
 
     def seek_track(self, guild: discord.Guild, target_seconds: float) -> float | None:
         state = self.guilds.get(guild.id)
@@ -2678,9 +2674,7 @@ class Music(commands.Cog):
                                             state.queue,
                                             avoid_first_url=track.webpage_url,
                                         )
-                                        state.shuffle_cycle_remaining = len(
-                                            state.queue
-                                        )
+                                        state.shuffle_cycle_remaining = len(state.queue)
                         state.last_track_ended_at = time.perf_counter()
                         state.current = None
                         state.current_seek_offset = 0.0
@@ -3034,9 +3028,7 @@ class Music(commands.Cog):
                 )
                 return
             if low_parts[0] == "next" and len(raw_parts) >= 2:
-                await self.play_track(
-                    ctx, " ".join(raw_parts[1:]), play_next=True
-                )
+                await self.play_track(ctx, " ".join(raw_parts[1:]), play_next=True)
                 return
             if low_parts[0] == "seek" and len(raw_parts) == 2:
                 await self._apply_seek_command(ctx, raw_parts[1])
@@ -3175,9 +3167,7 @@ class Music(commands.Cog):
         ),
     )
     @commands.guild_only()
-    async def loop(
-        self, ctx: commands.Context[commands.Bot], mode: str = ""
-    ) -> None:
+    async def loop(self, ctx: commands.Context[commands.Bot], mode: str = "") -> None:
         await self._apply_loop_command(ctx, mode)
 
     @commands.command(
@@ -3200,9 +3190,7 @@ class Music(commands.Cog):
             self.arbiter.owner_of(guild.id) == "karaoke"
             and self.karaoke_queue_text is not None
         ):
-            await ctx.reply(
-                self.karaoke_queue_text(guild.id), allowed_mentions=ui.NONE
-            )
+            await ctx.reply(self.karaoke_queue_text(guild.id), allowed_mentions=ui.NONE)
             return
         await self.post_controller(ctx, guild)
 
@@ -3229,9 +3217,7 @@ class Music(commands.Cog):
             notice = await self.karaoke_pause(guild, target_paused)
             if notice:
                 with contextlib.suppress(discord.HTTPException):
-                    await ctx.message.add_reaction(
-                        "⏸️" if "Paused" in notice else "▶️"
-                    )
+                    await ctx.message.add_reaction("⏸️" if "Paused" in notice else "▶️")
                 return
         mixer = self.hub.mixer_for(guild.id)
         if invoked in {"resume", "unpause"}:
