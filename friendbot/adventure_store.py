@@ -308,11 +308,17 @@ class AdventureStorage(Database):
         if self.path is None:
             self._adventure_pepper_cache = secrets.token_bytes(32)
             return self._adventure_pepper_cache
-        pepper_file = (
-            self.path.with_suffix(".adventure-pepper")
-            if os.environ.get("DISCORD_BOT_DB")
-            else DEFAULT_PEPPER_PATH.expanduser()
-        )
+        # Prefer an admin-provisioned read-only config pepper if present;
+        # otherwise persist next to the writable SQLite database (e.g. under
+        # systemd ProtectHome=tmpfs where only ~/.local/share/discord-bot is
+        # bind-mounted writable).
+        config_pepper = DEFAULT_PEPPER_PATH.expanduser()
+        if not os.environ.get("DISCORD_BOT_DB") and config_pepper.is_file():
+            raw = config_pepper.read_bytes()
+            if len(raw) >= 16:
+                self._adventure_pepper_cache = raw
+                return raw
+        pepper_file = self.path.with_suffix(".adventure-pepper")
         if pepper_file.is_file():
             raw = pepper_file.read_bytes()
             if len(raw) >= 16:

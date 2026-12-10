@@ -956,6 +956,38 @@ class AdventureVisualOracleTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_pepper_writes_next_to_db_when_config_dir_is_readonly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ro_config = Path(tmp) / "readonly-config" / "adventure-pepper"
+            db_path = Path(tmp) / "data" / "bot.db"
+            clean_env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("ADVENTURE_PEPPER", "DISCORD_BOT_DB")
+            }
+            with (
+                patch.dict(os.environ, clean_env, clear=True),
+                patch("friendbot.adventure_store.DEFAULT_PEPPER_PATH", ro_config),
+            ):
+                store = Store(db_path)
+                try:
+                    rec = store.create_adventure_save(
+                        guild_id=1,
+                        user_id=2,
+                        passcode="PINE-5678-REED",
+                        state=new_run("ro-seed"),
+                    )
+                    self.assertFalse(ro_config.exists())
+                    self.assertTrue(db_path.with_suffix(".adventure-pepper").is_file())
+                    loaded = store.load_adventure_save(
+                        guild_id=1,
+                        user_id=2,
+                        passcode="pine-5678-reed",
+                    )
+                    self.assertEqual(loaded.slot_id, rec.slot_id)
+                finally:
+                    store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

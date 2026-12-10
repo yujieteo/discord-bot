@@ -711,12 +711,14 @@ class Adventure(commands.Cog):
         if channel is not None and can_post(channel):
             send_fn: Any = getattr(channel, "send", None)
             if send_fn is not None:
-                with contextlib.suppress(discord.HTTPException):
+                try:
                     view.message = await send_fn(
                         view=view,
                         file=_png_file(png),
                         allowed_mentions=ui.NONE,
                     )
+                except discord.HTTPException:
+                    log.warning("Failed to post adventure play card", exc_info=True)
         return view
 
     async def open_launcher_from_slash(self, interaction: discord.Interaction) -> None:
