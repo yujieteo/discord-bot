@@ -28,6 +28,7 @@ from friendbot.gemini_live import (
     GeminiQuotaError,
     StreamingPCMSource,
     gemini_voice_for,
+    needs_live_delivery,
 )
 from friendbot.limits import can_post, can_use_super
 from friendbot.personas import Voice, persona_of
@@ -105,10 +106,19 @@ SUPER_SUBCOMMANDS: dict[str, str] = {
     "speak": "tts",
     "on": "on",
     "enable": "on",
+    "true": "on",
+    "yes": "on",
+    "live": "on",
+    "gemini": "on",
     "off": "off",
     "disable": "off",
+    "false": "off",
+    "no": "off",
+    "local": "off",
     "toggle": "toggle",
     "status": "status",
+    "voice": "voice",
+    "voices": "voice",
 }
 DEFAULT_PRESET = "heart"
 SENTENCE_SPLIT = re.compile(
@@ -186,6 +196,37 @@ PRESETS: tuple[Preset, ...] = (
             ),
         ),
     ),
+    Preset(
+        "jason",
+        "Jason · Jason Duval (GTA VI)",
+        Voice(
+            "am_fenrir",
+            -1,
+            0.98,
+            gemini_voice="en-us-storyteller-4",
+            language_code="en-US",
+            delivery_cue=(
+                "rugged late-20s Florida Gulf Coast American male, low gravelly "
+                "laid-back drawl, calm dry confidence, relaxed masculine cadence"
+            ),
+        ),
+    ),
+    Preset(
+        "trump",
+        "Trump · Donald Trump",
+        Voice(
+            "am_adam",
+            -2,
+            0.95,
+            gemini_voice="en-us-commercial-5",
+            language_code="en-US",
+            delivery_cue=(
+                "older Queens New York raspy boastful showman cadence, punchy "
+                "emphatic stress on superlatives, sharp pauses, unmistakable "
+                "New York swagger"
+            ),
+        ),
+    ),
 )
 PRESETS_BY_KEY: dict[str, Preset] = {preset.key: preset for preset in PRESETS}
 VOICE_ALIASES: dict[str, str] = {
@@ -198,6 +239,11 @@ VOICE_ALIASES: dict[str, str] = {
     "auschinese": "auscn",
     "ozcn": "auscn",
     "chineseaus": "auscn",
+    "jasonduval": "jason",
+    "duval": "jason",
+    "gtavi": "jason",
+    "donaldtrump": "trump",
+    "donald": "trump",
 }
 KOKORO_VOICES: frozenset[str] = frozenset(
     {
@@ -1113,7 +1159,10 @@ class TTS(commands.Cog):
         return False
 
     def set_super_pref(self, guild_id: int, user_id: int, *, enabled: bool) -> None:
-        self.super_defaults[(guild_id, user_id)] = enabled
+        key = (guild_id, user_id)
+        self.super_defaults[key] = enabled
+        if key in self.autotts_users:
+            self.autotts_users[key] = enabled
         if self.store is not None:
             self.store.set_super_default(guild_id, user_id, enabled=enabled)
 
@@ -1135,9 +1184,15 @@ class TTS(commands.Cog):
     ) -> bool:
         if explicit:
             return True
-        return self.super_default_for(guild_id, user_id) and (
-            self.gemini is not None and self.gemini.available()
-        )
+        if self.gemini is None or not self.gemini.available():
+            return False
+        if self.super_default_for(guild_id, user_id):
+            return True
+        if can_use_super(guild_id):
+            _, voice = self.voice_for(guild_id, user_id)
+            if needs_live_delivery(voice):
+                return True
+        return False
 
     async def _check_super_allowed(
         self, ctx: commands.Context[commands.Bot], guild: discord.Guild
@@ -2829,9 +2884,12 @@ class TTS(commands.Cog):
             return
         if not can_post(voice_state.channel):
             return
-        use_super = self.autotts_users[key] and (
-            self.gemini is not None and self.gemini.available()
-        )
+        _, voice = self.voice_for(message.guild.id, message.author.id)
+        use_super = (
+            self.autotts_users[key]
+            or self.super_default_for(message.guild.id, message.author.id)
+            or (needs_live_delivery(voice) and can_use_super(message.guild.id))
+        ) and (self.gemini is not None and self.gemini.available())
         flags = parse_voice_flags(raw)
         active_filter = self._effective_filter(
             message.guild.id, message.author.id, flags
@@ -2849,7 +2907,6 @@ class TTS(commands.Cog):
             with contextlib.suppress(discord.HTTPException):
                 await message.add_reaction(BUSY_EMOJI)
             return
-        _, voice = self.voice_for(message.guild.id, message.author.id)
         try:
             state.put_nowait(
                 Utterance(
@@ -3154,16 +3211,25 @@ class TTS(commands.Cog):
                 return
             enabled = (not current) if mode == "toggle" else (mode == "on")
             self.set_super_pref(guild.id, ctx.author.id, enabled=enabled)
+            autotts_note = (
+                "\nActive Auto-TTS switched to **Gemini 4 Live** ✨."
+                if (guild.id, ctx.author.id) in self.autotts_users and enabled
+                else (
+                    "\nActive Auto-TTS switched back to local Kokoro."
+                    if (guild.id, ctx.author.id) in self.autotts_users
+                    else ""
+                )
+            )
             msg = (
                 "✨ **Super Mode is now ON for you!**\n"
                 "Your normal commands (`?ask`, `?draw`, `?review`, `?court`, "
-                "`?givecapy`, `?tts`, `?sing`, `?choir`, `?translate`, `?skit`, "
-                "`?gameshow`) now use Gemini Free tier automatically "
-                "(with automatic local fallback). Run `?super off` anytime."
+                "`?givecapy`, `?tts`, `?autotts`, `?sing`, `?choir`, `?translate`, "
+                "`?skit`, `?gameshow`) now use Gemini 4 Live automatically "
+                f"(with automatic local fallback).{autotts_note}"
                 if enabled
                 else "🌙 **Super Mode is now OFF for you.**\n"
                 "Your commands are back to 100% local models (you can still "
-                "prefix any single command with `?super`)."
+                f"prefix any single command with `?super`).{autotts_note}"
             )
             await ui.show(
                 ctx,
@@ -3175,10 +3241,15 @@ class TTS(commands.Cog):
                             "🌙 Turn OFF" if enabled else "✨ Turn ON",
                             "super off" if enabled else "super on",
                         ),
-                        ui.Action("🏠 Open Menu", "menu", main=True),
+                        ui.Action("🎙️ Pick Voice", "voice", main=True),
+                        ui.Action("🏠 Open Menu", "menu"),
                     ),
                 ),
             )
+            return
+        if mode == "voice":
+            self.set_super_pref(guild.id, ctx.author.id, enabled=True)
+            await self.voice(ctx, name=body)
             return
         if mode == "ask" and self.super_ask is not None:
             await self.super_ask(ctx, body)
@@ -3308,12 +3379,17 @@ class TTS(commands.Cog):
             return
         self._ensure_worker(guild)
         label, _ = self.voice_for(guild.id, ctx.author.id)
+        show_super = can_use_super(guild.id)
+        super_on = self.super_default_for(guild.id, ctx.author.id)
         body = (
             f"🔊 Joined **{channel.name}**. Type `?tts <message>` to talk "
             f"or `?play <song>` for music!\n"
             f"Your current voice: **{label}**."
         )
-        await ui.show(ctx, voice_picker_card(body))
+        await ui.show(
+            ctx,
+            voice_picker_card(body, show_super=show_super, super_on=super_on),
+        )
 
     @commands.command(
         aliases=("dc", "disconnect"),
@@ -3379,7 +3455,13 @@ class TTS(commands.Cog):
         self.voices[(guild.id, ctx.author.id)] = found
         if self.store is not None:
             self.store.set_voice_key(guild.id, ctx.author.id, name.strip().casefold())
-        label, _ = found
+        label, chosen_voice = found
+        if show_super and needs_live_delivery(chosen_voice) and not super_on:
+            self.set_super_pref(guild.id, ctx.author.id, enabled=True)
+            super_on = True
+            super_line = (
+                "\nSuper Mode: **ON ✨** (auto-enabled for Gemini 4 Live voice)"
+            )
         await ui.show(
             ctx,
             voice_picker_card(

@@ -3,19 +3,23 @@ import contextlib
 import json
 import logging
 import os
+import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, override
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import discord
 from discord.ext import commands
 
 from friendbot import ui
-from friendbot.limits import can_post
-from friendbot.tts import TTS, guild_voice_client
+from friendbot.gemini_live import needs_live_delivery
+from friendbot.limits import can_post, can_use_super
+from friendbot.storage import SavedMusicSession, Store
+from friendbot.tts import PRESETS, TTS, guild_voice_client, resolve_voice
 from friendbot.vc_stage import VCStageHub
+from friendbot.voice_filters import VOICE_FILTERS
 from friendbot.voice_mixer import GuildAudioHub, VoiceMixer
 
 log = logging.getLogger(__name__)
@@ -26,12 +30,42 @@ EXTRACT_TIMEOUT = 25.0
 STREAM_URL_TTL = 20 * 60.0
 PREFETCH_LEAD_SECONDS = 25.0
 CONTROLLER_TIMEOUT = 3600.0
+VOICE_STUDIO_TIMEOUT = 600.0
+MAX_TRACK_RESUME_ATTEMPTS = 3
+SESSION_RESTORE_MAX_AGE_SECONDS = 180.0
 PROGRESS_WIDTH = 12
-MUSIC_LOUDNORM_FILTER = (
-    "loudnorm=I=-16:TP=-1.5:LRA=11,"
-    "alimiter=limit=0.85:attack=5:release=50:level=false:latency=true"
+# Transparent audiophile chain: high-precision SoXR resample to 48 kHz + peak-safe
+# limiter only (no single-pass dynamic loudnorm 192 kHz resampling/pumping).
+MUSIC_AUDIO_FILTER = (
+    "aresample=48000:resampler=soxr:precision=28:dither_method=triangular,"
+    "alimiter=limit=0.95:attack=2:release=40:level=false:latency=true"
 )
+MUSIC_LOUDNORM_FILTER = MUSIC_AUDIO_FILTER
 BLOCKED_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+SEARCH_TOKEN_PATTERN = re.compile(
+    r"[a-z0-9]+|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+"
+)
+STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "official",
+        "video",
+        "audio",
+        "lyrics",
+        "lyric",
+        "song",
+        "music",
+        "hd",
+        "hq",
+        "mv",
+        "feat",
+        "ft",
+    }
+)
 
 
 class MusicError(RuntimeError):
@@ -55,12 +89,42 @@ class Track:
     requester: str
     http_headers: dict[str, str] = field(default_factory=dict)
     fetched_at: float = field(default_factory=time.monotonic)
+    start_at: float = 0.0
+    format_desc: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "title": self.title,
+            "webpage_url": self.webpage_url,
+            "duration": self.duration,
+            "requester": self.requester,
+            "start_at": self.start_at,
+            "format_desc": self.format_desc,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Track | None":
+        webpage_url = str(data.get("webpage_url") or "").strip()
+        title = str(data.get("title") or "").strip()
+        if not webpage_url or not title:
+            return None
+        return cls(
+            title=title[:120],
+            webpage_url=webpage_url,
+            stream_url="",
+            duration=max(0, int(data.get("duration") or 0)),
+            requester=str(data.get("requester") or "Friend")[:60],
+            fetched_at=0.0,
+            start_at=max(0.0, float(data.get("start_at") or 0.0)),
+            format_desc=str(data.get("format_desc") or ""),
+        )
 
 
 @dataclass
 class GuildMusic:
     queue: deque[Track] = field(default_factory=deque)
     current: Track | None = None
+    current_seek_offset: float = 0.0
     worker: asyncio.Task[None] | None = None
     track_done: asyncio.Event | None = None
     skip_requested: bool = False
@@ -109,8 +173,73 @@ def sanitize_query(raw: str) -> str:
         if not host or host in BLOCKED_HOSTS or host.endswith(".local"):
             msg = "That URL host is not allowed."
             raise MusicError(msg)
+        # Strip YouTube auto-generated radio/mix list parameters (list=RD...) so a
+        # pasted single-song link never pulls a random mix item.
+        if host.endswith(("youtube.com", "youtu.be")) and parsed.query:
+            pairs = parse_qsl(parsed.query, keep_blank_values=True)
+            has_video = host.endswith("youtu.be") or any(k == "v" for k, _ in pairs)
+            if has_video:
+                filtered = [
+                    (k, v)
+                    for k, v in pairs
+                    if not (
+                        (k == "list" and v.upper().startswith("RD"))
+                        or k in {"start_radio", "index"}
+                    )
+                ]
+                if len(filtered) != len(pairs):
+                    cleaned = urlunparse(parsed._replace(query=urlencode(filtered)))
         return cleaned
     return f"ytsearch1:{cleaned}"
+
+
+def _search_tokens(text: str) -> set[str]:
+    raw = SEARCH_TOKEN_PATTERN.findall(text.casefold())
+    filtered = {tok for tok in raw if len(tok) >= 2 and tok not in STOPWORDS}
+    return filtered or {tok for tok in raw if tok}
+
+
+def score_search_candidate(query: str, candidate: SearchCandidate) -> float:
+    """Score how closely a YouTube search candidate matches the user's query."""
+    q_tokens = _search_tokens(query)
+    if not q_tokens:
+        return 1.0
+    haystack = f"{candidate.title} {candidate.channel}"
+    c_tokens = _search_tokens(haystack)
+    overlap = len(q_tokens & c_tokens)
+    if overlap == 0:
+        return 0.0
+    score = overlap / len(q_tokens)
+    title_tokens = _search_tokens(candidate.title)
+    score += 0.35 * (len(q_tokens & title_tokens) / len(q_tokens))
+    lower_title = candidate.title.casefold()
+    if "#shorts" in lower_title or "/shorts/" in candidate.url.casefold():
+        score -= 0.45
+    # Penalize unrelated non-ASCII titles when user typed an ASCII query
+    if query.isascii():
+        non_ascii = sum(1 for ch in candidate.title if ord(ch) > 127)
+        if non_ascii >= max(4, len(candidate.title) // 3):
+            score -= 0.35
+    if 60 <= candidate.duration <= 600:
+        score += 0.05
+    return max(0.01, score)
+
+
+def rank_search_candidates(
+    query: str, candidates: list[SearchCandidate]
+) -> list[SearchCandidate]:
+    """Rank search candidates by relevance and filter zero-overlap random hits."""
+    if not candidates:
+        return []
+    scored = [
+        (score_search_candidate(query, cand), -idx, cand)
+        for idx, cand in enumerate(candidates)
+    ]
+    matched = [row for row in scored if row[0] > 0.0]
+    if not matched:
+        return []
+    matched.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    return [row[2] for row in matched]
 
 
 def pick_playable_search_candidates(raw_json: str) -> list[SearchCandidate]:
@@ -219,6 +348,16 @@ def parse_ytdlp_json(raw_json: str, requester: str) -> Track:
             val = raw_headers.get(key)
             if isinstance(val, str) and "\r" not in val and "\n" not in val:
                 headers[key] = val
+    fmt_parts = [
+        str(x)
+        for x in (
+            data.get("format_id"),
+            data.get("acodec"),
+            f"{round(float(data['abr']))}k" if data.get("abr") else None,
+            f"{int(data['asr'])}Hz" if data.get("asr") else None,
+        )
+        if x and str(x) != "none"
+    ]
     return Track(
         title=title,
         webpage_url=webpage_url,
@@ -227,6 +366,7 @@ def parse_ytdlp_json(raw_json: str, requester: str) -> Track:
         requester=requester,
         http_headers=headers,
         fetched_at=time.monotonic(),
+        format_desc="/".join(fmt_parts),
     )
 
 
@@ -275,13 +415,23 @@ async def extract_track(
                     "--ignore-config",
                     "--dump-single-json",
                     "--",
-                    f"ytsearch5:{search_terms}",
+                    f"ytsearch8:{search_terms}",
                 ],
                 ytdlp=ytdlp,
             )
-            picked = pick_playable_search_urls(flat.decode("utf-8", "replace"))
-            if picked:
-                candidates = picked[:3]
+            found = pick_playable_search_candidates(flat.decode("utf-8", "replace"))
+            ranked = rank_search_candidates(search_terms, found)
+            if ranked:
+                candidates = [c.url for c in ranked[:3]]
+            elif found:
+                # All search results had zero token overlap — avoid playing an unrelated
+                # random video; let ytsearch1 try or surface a clear miss.
+                log.warning(
+                    "yt-dlp search for %r returned only unrelated hits (top=%r)",
+                    search_terms,
+                    found[0].title,
+                )
+                candidates = [found[0].url]
     last_err: MusicError | None = None
     for candidate in candidates:
         try:
@@ -291,14 +441,22 @@ async def extract_track(
                     "--no-warnings",
                     "--ignore-config",
                     "-f",
-                    "bestaudio/best",
+                    "bestaudio[acodec=opus]/bestaudio/best",
                     "--dump-single-json",
                     "--",
                     candidate,
                 ],
                 ytdlp=ytdlp,
             )
-            return parse_ytdlp_json(stdout.decode("utf-8", "replace"), requester)
+            track = parse_ytdlp_json(stdout.decode("utf-8", "replace"), requester)
+            log.info(
+                "Music resolved query=%r -> title=%r fmt=%s dur=%ds",
+                query[:80],
+                track.title,
+                track.format_desc or "-",
+                track.duration,
+            )
+            return track
         except MusicError as exc:
             last_err = exc
         except (ValueError, KeyError, TypeError) as exc:
@@ -317,16 +475,28 @@ async def refresh_track(track: Track, *, ytdlp: str | None = None) -> Track:
 
 
 def build_ffmpeg_source(
-    track: Track, *, ffmpeg: str | None = None, normalize: bool = True
+    track: Track,
+    *,
+    ffmpeg: str | None = None,
+    normalize: bool = True,
+    seek_seconds: float = 0.0,
 ) -> discord.FFmpegPCMAudio:
     before = [
         "-reconnect",
         "1",
         "-reconnect_streamed",
         "1",
+        "-reconnect_on_network_error",
+        "1",
+        "-reconnect_on_http_error",
+        "4xx,5xx",
         "-reconnect_delay_max",
         "5",
+        "-rw_timeout",
+        "15000000",
     ]
+    if seek_seconds >= 1.0:
+        before.extend(["-ss", f"{seek_seconds:.2f}"])
     if track.http_headers:
         header_blob = "".join(f"{k}: {v}\r\n" for k, v in track.http_headers.items())
         before.extend(["-headers", header_blob])
@@ -334,7 +504,7 @@ def build_ffmpeg_source(
         f'"{part}"' if (" " in part or "\r" in part) else part for part in before
     )
     exe = ffmpeg or os.environ.get("KOKORO_FFMPEG", "ffmpeg")
-    opts = f"-vn -af {MUSIC_LOUDNORM_FILTER}" if normalize else "-vn"
+    opts = f"-vn -af {MUSIC_AUDIO_FILTER}" if normalize else "-vn"
     return discord.FFmpegPCMAudio(
         track.stream_url,
         executable=exe,
@@ -353,14 +523,18 @@ def render_controller_text(state: GuildMusic, mixer: VoiceMixer) -> str:
             else state.current.title
         )
         progress = format_progress_bar(
-            mixer.music_elapsed_seconds, state.current.duration
+            state.current_seek_offset + mixer.music_elapsed_seconds,
+            state.current.duration,
         )
         lines.append(f"{status}: {link}")
         lines.append(f"{progress} · requested by **{state.current.requester}**")
     elif state.queue:
         lines.append("🎵 **Loading next track…**")
     else:
-        lines.append("🎵 **Music Player** — nothing is playing right now.")
+        lines.append(
+            "🎵 **Music & Voice Studio** — click **🎵 Add Song** or "
+            "**🎙️ Voice & Super** below."
+        )
     if state.queue:
         lines.append("")
         lines.append(f"**Up next ({len(state.queue)}):**")
@@ -437,7 +611,7 @@ class QueueRemoveSelect(discord.ui.Select["MusicPlayerView"]):
         super().__init__(
             placeholder="🗑️ Remove a queued track…",
             options=options,
-            row=1,
+            row=2,
         )
         self.music = music
         self.guild = guild
@@ -450,6 +624,256 @@ class QueueRemoveSelect(discord.ui.Select["MusicPlayerView"]):
         if removed is not None:
             state.last_notice = f"🗑️ Removed **{removed.title}** from queue."
         await self.music.edit_controller_interaction(interaction, self.guild)
+
+
+class QuickSpeakModal(discord.ui.Modal, title="Speak in Voice"):
+    line: discord.ui.TextInput["QuickSpeakModal"] = discord.ui.TextInput(
+        label="What should Capyslop say?",
+        placeholder="Wait mate—no way!",
+        style=discord.TextStyle.paragraph,
+        max_length=400,
+    )
+
+    def __init__(self, tts: TTS, guild: discord.Guild) -> None:
+        super().__init__(timeout=180.0)
+        self.tts = tts
+        self.guild = guild
+
+    @override
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        raw = self.line.value.strip()
+        if not raw:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Type something to say!", ephemeral=True
+                )
+            return
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await interaction.response.defer(ephemeral=True)
+        member = interaction.user
+        vc = guild_voice_client(self.guild)
+        if vc is None or not vc.is_connected():
+            vstate = getattr(member, "voice", None)
+            ch = getattr(vstate, "channel", None)
+            if ch is None:
+                with contextlib.suppress(discord.HTTPException):
+                    await interaction.followup.send(
+                        "Join a voice channel first!", ephemeral=True
+                    )
+                return
+            vc = await self.tts._connect_channel(self.guild, ch)
+            if vc is None:
+                with contextlib.suppress(discord.HTTPException):
+                    await interaction.followup.send(
+                        "Could not join your voice channel.", ephemeral=True
+                    )
+                return
+        _, voice = self.tts.voice_for(self.guild.id, member.id)
+        use_super = self.tts._effective_super(
+            self.guild.id, member.id, explicit=False
+        )
+        active_filter = self.tts.filter_for(self.guild.id, member.id)
+        await self.tts.speak_now(
+            self.guild,
+            raw,
+            voice=voice,
+            use_super=use_super,
+            filter_name=active_filter,
+        )
+        badge = " ✨ (Gemini 4 Live)" if use_super else ""
+        with contextlib.suppress(discord.HTTPException):
+            await interaction.followup.send(
+                f"🗣️ Spoke{badge}: *{raw[:80]}*", ephemeral=True
+            )
+
+
+class QuickVoiceSelect(discord.ui.Select["QuickVoiceStudioView"]):
+    def __init__(self, tts: TTS, guild: discord.Guild, user_id: int) -> None:
+        current_label, _ = tts.voice_for(guild.id, user_id)
+        options = [
+            discord.SelectOption(
+                label=preset.label[:100],
+                value=preset.key,
+                description=(
+                    f"Gemini 4 Live ({preset.voice.language_code})"
+                    if needs_live_delivery(preset.voice)
+                    else "Local Kokoro / Gemini Live"
+                )[:100],
+                default=preset.label == current_label,
+            )
+            for preset in PRESETS[:25]
+        ]
+        super().__init__(placeholder="🎙️ Choose your voice…", options=options, row=0)
+        self.tts = tts
+        self.guild = guild
+        self.user_id = user_id
+
+    @override
+    async def callback(self, interaction: discord.Interaction) -> None:
+        key = self.values[0]
+        found = resolve_voice(key)
+        if found is not None:
+            self.tts.voices[(self.guild.id, interaction.user.id)] = found
+            if self.tts.store is not None:
+                self.tts.store.set_voice_key(self.guild.id, interaction.user.id, key)
+            _, chosen_voice = found
+            if (
+                can_use_super(self.guild.id)
+                and needs_live_delivery(chosen_voice)
+                and not self.tts.super_default_for(self.guild.id, interaction.user.id)
+            ):
+                self.tts.set_super_pref(
+                    self.guild.id, interaction.user.id, enabled=True
+                )
+        view = self.view
+        if view is not None:
+            await view.refresh_interaction(interaction)
+
+
+class QuickFilterSelect(discord.ui.Select["QuickVoiceStudioView"]):
+    def __init__(self, tts: TTS, guild: discord.Guild, user_id: int) -> None:
+        current_filter = tts.filter_for(guild.id, user_id)
+        options = [
+            discord.SelectOption(
+                label="Clean (no filter)",
+                value="clean",
+                default=not current_filter,
+            )
+        ] + [
+            discord.SelectOption(
+                label=f"--{spec.key}",
+                description=spec.label[:100],
+                value=spec.key,
+                default=spec.key == current_filter,
+            )
+            for spec in VOICE_FILTERS[:24]
+        ]
+        super().__init__(placeholder="🎛️ Choose voice filter…", options=options, row=1)
+        self.tts = tts
+        self.guild = guild
+        self.user_id = user_id
+
+    @override
+    async def callback(self, interaction: discord.Interaction) -> None:
+        val = "" if self.values[0] == "clean" else self.values[0]
+        self.tts.set_filter_pref(self.guild.id, interaction.user.id, val)
+        view = self.view
+        if view is not None:
+            await view.refresh_interaction(interaction)
+
+
+class QuickVoiceStudioView(discord.ui.View):
+    """Per-user ephemeral Voice + Filter + Gemini 4 Live studio launched from ?play."""
+
+    def __init__(self, tts: TTS, guild: discord.Guild, user_id: int) -> None:
+        super().__init__(timeout=VOICE_STUDIO_TIMEOUT)
+        self.tts = tts
+        self.guild = guild
+        self.user_id = user_id
+        self.sync_items()
+
+    def render_text(self) -> str:
+        label, voice = self.tts.voice_for(self.guild.id, self.user_id)
+        flt = self.tts.filter_for(self.guild.id, self.user_id)
+        super_allowed = can_use_super(self.guild.id)
+        super_on = self.tts._effective_super(
+            self.guild.id, self.user_id, explicit=False
+        )
+        autotts_on = (self.guild.id, self.user_id) in self.tts.autotts_users
+        lines = [
+            "## 🎙️ Your Voice & Gemini 4 Live Studio",
+            f"- **Voice:** **{label}**"
+            + (" *(Gemini 4 Live calibrated)*" if needs_live_delivery(voice) else ""),
+            f"- **Filter:** `{f'--{flt}' if flt else 'clean'}`",
+        ]
+        if super_allowed:
+            lines.append(
+                f"- **Gemini 4 Live (Super):** **{'ON ✨' if super_on else 'OFF'}**"
+            )
+        lines.append(
+            f"- **Auto-TTS (VC chat):** **{'ON 🎙️' if autotts_on else 'OFF'}**"
+        )
+        return "\n".join(lines)
+
+    def sync_items(self) -> None:
+        self.clear_items()
+        self.add_item(QuickVoiceSelect(self.tts, self.guild, self.user_id))
+        self.add_item(QuickFilterSelect(self.tts, self.guild, self.user_id))
+
+        if can_use_super(self.guild.id):
+            super_on = self.tts.super_default_for(self.guild.id, self.user_id)
+            super_btn: discord.ui.Button[QuickVoiceStudioView] = discord.ui.Button(
+                label="✨ Super: ON" if super_on else "✨ Super: OFF",
+                style=(
+                    discord.ButtonStyle.success
+                    if super_on
+                    else discord.ButtonStyle.secondary
+                ),
+                row=2,
+            )
+
+            async def on_super(interaction: discord.Interaction) -> None:
+                cur = self.tts.super_default_for(self.guild.id, interaction.user.id)
+                self.tts.set_super_pref(
+                    self.guild.id, interaction.user.id, enabled=not cur
+                )
+                await self.refresh_interaction(interaction)
+
+            super_btn.callback = on_super
+            self.add_item(super_btn)
+
+        autotts_on = (self.guild.id, self.user_id) in self.tts.autotts_users
+        auto_btn: discord.ui.Button[QuickVoiceStudioView] = discord.ui.Button(
+            label="🎙️ Auto-TTS: ON" if autotts_on else "🎙️ Auto-TTS: OFF",
+            style=(
+                discord.ButtonStyle.primary
+                if autotts_on
+                else discord.ButtonStyle.secondary
+            ),
+            row=2,
+        )
+
+        async def on_autotts(interaction: discord.Interaction) -> None:
+            key = (self.guild.id, interaction.user.id)
+            if key in self.tts.autotts_users:
+                self.tts.autotts_users.pop(key, None)
+            else:
+                vstate = getattr(interaction.user, "voice", None)
+                ch = getattr(vstate, "channel", None)
+                if ch is not None:
+                    await self.tts._connect_channel(self.guild, ch)
+                    self.tts._ensure_worker(self.guild)
+                    use_super = self.tts._effective_super(
+                        self.guild.id, interaction.user.id, explicit=False
+                    )
+                    self.tts.autotts_users[key] = use_super
+            await self.refresh_interaction(interaction)
+
+        auto_btn.callback = on_autotts
+        self.add_item(auto_btn)
+
+        speak_btn: discord.ui.Button[QuickVoiceStudioView] = discord.ui.Button(
+            label="🗣️ Speak",
+            style=discord.ButtonStyle.primary,
+            row=2,
+        )
+
+        async def on_speak(interaction: discord.Interaction) -> None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_modal(
+                    QuickSpeakModal(self.tts, self.guild)
+                )
+
+        speak_btn.callback = on_speak
+        self.add_item(speak_btn)
+
+    async def refresh_interaction(self, interaction: discord.Interaction) -> None:
+        self.user_id = interaction.user.id
+        self.sync_items()
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await interaction.response.edit_message(
+                content=self.render_text(), view=self
+            )
 
 
 class MusicPlayerView(discord.ui.View):
@@ -544,6 +968,50 @@ class MusicPlayerView(discord.ui.View):
         refresh_btn.callback = on_refresh
         self.add_item(refresh_btn)
 
+        voice_btn: discord.ui.Button[MusicPlayerView] = discord.ui.Button(
+            label="🎙️ Voice & Super",
+            style=discord.ButtonStyle.primary,
+            row=1,
+        )
+
+        async def on_voice_studio(interaction: discord.Interaction) -> None:
+            studio = QuickVoiceStudioView(
+                self.music.tts, self.guild, interaction.user.id
+            )
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    studio.render_text(), view=studio, ephemeral=True
+                )
+
+        voice_btn.callback = on_voice_studio
+        self.add_item(voice_btn)
+
+        if can_use_super(self.guild.id):
+            super_toggle_btn: discord.ui.Button[MusicPlayerView] = discord.ui.Button(
+                label="✨ Toggle Super",
+                style=discord.ButtonStyle.secondary,
+                row=1,
+            )
+
+            async def on_toggle_super(interaction: discord.Interaction) -> None:
+                cur = self.music.tts.super_default_for(
+                    self.guild.id, interaction.user.id
+                )
+                enabled = not cur
+                self.music.tts.set_super_pref(
+                    self.guild.id, interaction.user.id, enabled=enabled
+                )
+                label, _ = self.music.tts.voice_for(self.guild.id, interaction.user.id)
+                status = "**ON ✨ (Gemini 4 Live)**" if enabled else "**OFF (local)**"
+                with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                    await interaction.response.send_message(
+                        f"Your Super Mode is now {status} · Voice: **{label}**.",
+                        ephemeral=True,
+                    )
+
+            super_toggle_btn.callback = on_toggle_super
+            self.add_item(super_toggle_btn)
+
         if state.queue:
             self.add_item(QueueRemoveSelect(self.music, self.guild, list(state.queue)))
 
@@ -599,7 +1067,9 @@ class Music(commands.Cog):
             payload={
                 "track": state.current.title,
                 "requester": state.current.requester,
-                "elapsed": round(mixer.music_elapsed_seconds, 2),
+                "elapsed": round(
+                    state.current_seek_offset + mixer.music_elapsed_seconds, 2
+                ),
                 "duration": state.current.duration,
                 "paused": paused,
                 "queue": [t.title for t in list(state.queue)[:8]],
@@ -777,12 +1247,15 @@ class Music(commands.Cog):
         vc: discord.VoiceClient,
         state: GuildMusic,
         track: Track,
+        *,
+        seek_seconds: float = 0.0,
     ) -> tuple[float, int | None]:
         loop = asyncio.get_running_loop()
         done = asyncio.Event()
         state.track_done = done
         state.skip_requested = False
-        source = build_ffmpeg_source(track)
+        state.current_seek_offset = seek_seconds
+        source = build_ffmpeg_source(track, seek_seconds=seek_seconds)
         handoff_ms = (
             (time.perf_counter() - state.last_track_ended_at) * 1000
             if state.last_track_ended_at > 0
@@ -795,14 +1268,18 @@ class Music(commands.Cog):
             on_done=lambda ev=done: loop.call_soon_threadsafe(ev.set),
         )
         log.info(
-            "Music playing guild=%s title=%r duration=%ds handoff_ms=%.1f",
+            "Music playing guild=%s title=%r fmt=%s duration=%ds "
+            "seek=%.1fs handoff_ms=%.1f",
             guild.id,
             track.title,
+            track.format_desc or "-",
             track.duration,
+            seek_seconds,
             handoff_ms,
         )
         await self.refresh_controller(guild)
-        self._schedule_prefetch(state, track.duration)
+        remaining = max(0, int(track.duration - seek_seconds))
+        self._schedule_prefetch(state, remaining)
         await done.wait()
         self._cancel_prefetch(state)
         mixer = self.hub.mixer_for(guild.id)
@@ -831,17 +1308,36 @@ class Music(commands.Cog):
                     or time.monotonic() - track.fetched_at > STREAM_URL_TTL
                 ):
                     try:
-                        track = await refresh_track(track)
+                        refreshed = await refresh_track(track)
+                        track = Track(
+                            title=refreshed.title,
+                            webpage_url=refreshed.webpage_url,
+                            stream_url=refreshed.stream_url,
+                            duration=refreshed.duration,
+                            requester=refreshed.requester,
+                            http_headers=refreshed.http_headers,
+                            fetched_at=refreshed.fetched_at,
+                            start_at=track.start_at,
+                            format_desc=refreshed.format_desc,
+                        )
                     except MusicError as exc:
                         state.last_notice = f"⚠️ Could not load **{track.title}**: {exc}"
                         await self.refresh_controller(guild)
                         continue
                 state.current = track
+                state.current_seek_offset = track.start_at
                 state.last_notice = ""
+                seek_offset = track.start_at
+                stalled_attempts = 0
                 try:
-                    for attempt in range(2):
+                    for attempt in range(MAX_TRACK_RESUME_ATTEMPTS + 1):
                         elapsed, rc = await self._play_single_attempt(
-                            guild, vc, state, track
+                            guild, vc, state, track, seek_seconds=seek_offset
+                        )
+                        total_elapsed = seek_offset + elapsed
+                        truncated_mid_song = (
+                            track.duration >= 20
+                            and total_elapsed < track.duration - 8.0
                         )
                         premature = (
                             not state.skip_requested
@@ -849,36 +1345,57 @@ class Music(commands.Cog):
                             and vc.is_connected()
                             and (
                                 (rc not in (None, 0))
+                                or truncated_mid_song
                                 or (
                                     track.duration >= 15
-                                    and elapsed < min(track.duration - 5, 5.0)
+                                    and total_elapsed < min(track.duration - 5, 5.0)
                                 )
                             )
                         )
                         if not premature:
                             break
-                        if attempt == 0 and track.webpage_url:
+                        if elapsed < 1.5:
+                            stalled_attempts += 1
+                        else:
+                            stalled_attempts = 0
+                        if (
+                            attempt < MAX_TRACK_RESUME_ATTEMPTS
+                            and stalled_attempts < 2
+                            and track.webpage_url
+                        ):
+                            resume_at = (
+                                max(0.0, total_elapsed - 1.0)
+                                if total_elapsed >= 4.0
+                                else 0.0
+                            )
                             log.warning(
-                                "Music track %r exited prematurely "
-                                "(elapsed=%.1fs rc=%s); refreshing URL and retrying",
+                                "Music track %r dropped at %.1f/%ds (rc=%s, "
+                                "attempt=%d); refreshing URL and resuming at %.1fs",
                                 track.title,
-                                elapsed,
+                                total_elapsed,
+                                track.duration,
                                 rc,
+                                attempt + 1,
+                                resume_at,
                             )
                             try:
                                 track = await refresh_track(track)
                                 state.current = track
+                                seek_offset = resume_at
                                 continue
                             except MusicError:
                                 pass
                         log.warning(
-                            "Music track %r failed playback (elapsed=%.1fs rc=%s)",
+                            "Music track %r failed playback (elapsed=%.1f/%ds rc=%s)",
                             track.title,
-                            elapsed,
+                            total_elapsed,
+                            track.duration,
                             rc,
                         )
                         state.last_notice = (
-                            f"⚠️ Playback failed for **{track.title}** — skipped."
+                            f"⚠️ Playback interrupted for **{track.title}** — moved on."
+                            if total_elapsed >= 5.0
+                            else f"⚠️ Playback failed for **{track.title}** — skipped."
                         )
                         break
                 except asyncio.CancelledError:
@@ -891,11 +1408,13 @@ class Music(commands.Cog):
                 finally:
                     state.last_track_ended_at = time.perf_counter()
                     state.current = None
+                    state.current_seek_offset = 0.0
                     state.track_done = None
                     state.skip_requested = False
         finally:
             self._cancel_prefetch(state)
             state.current = None
+            state.current_seek_offset = 0.0
             state.track_done = None
             state.last_track_ended_at = 0.0
             await self.refresh_controller(guild)
@@ -947,6 +1466,135 @@ class Music(commands.Cog):
     async def _clear_message_view(self, msg: discord.Message) -> None:
         with contextlib.suppress(discord.HTTPException):
             await msg.edit(view=None)
+
+    async def open_controller(self, ctx: commands.Context[commands.Bot]) -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
+        await self.post_controller(ctx, guild)
+
+    def save_sessions(self, bot: commands.Bot, store: Store) -> int:
+        """Persist active VC/music/Auto-TTS sessions so restarts resume cleanly."""
+        store.clear_music_sessions()
+        saved = 0
+        now = time.time()
+        for guild in bot.guilds:
+            vc = guild_voice_client(guild)
+            if vc is None or not vc.is_connected():
+                continue
+            voice_ch = getattr(vc, "channel", None)
+            voice_ch_id = getattr(voice_ch, "id", 0)
+            if not voice_ch_id:
+                continue
+            state = self.guilds.get(guild.id)
+            mixer = self.hub.mixer_for(guild.id)
+            current = state.current if state is not None else None
+            queue_items = list(state.queue) if state is not None else []
+            autotts_entries = [
+                {"user_id": uid, "use_super": bool(use_sup)}
+                for (gid, uid), use_sup in self.tts.autotts_users.items()
+                if gid == guild.id
+            ]
+            if current is None and not queue_items and not autotts_entries:
+                continue
+            elapsed = (
+                (state.current_seek_offset + mixer.music_elapsed_seconds)
+                if state is not None and current is not None
+                else 0.0
+            )
+            text_ch = state.channel if state is not None else None
+            text_ch_id = int(getattr(text_ch, "id", 0) or voice_ch_id)
+            store.save_music_session(
+                SavedMusicSession(
+                    guild_id=guild.id,
+                    voice_channel_id=int(voice_ch_id),
+                    text_channel_id=text_ch_id,
+                    current_json=(
+                        json.dumps(current.to_dict()) if current is not None else ""
+                    ),
+                    queue_json=json.dumps([t.to_dict() for t in queue_items]),
+                    elapsed_s=round(elapsed, 2),
+                    paused=mixer.music_paused,
+                    autotts_json=json.dumps(autotts_entries),
+                    saved_at=now,
+                )
+            )
+            saved += 1
+            log.info(
+                "Checkpointed VC session guild=%s vc=%s track=%r "
+                "elapsed=%.1fs queued=%d",
+                guild.id,
+                voice_ch_id,
+                current.title if current else "-",
+                elapsed,
+                len(queue_items),
+            )
+        return saved
+
+    async def restore_sessions(self, bot: commands.Bot, store: Store) -> int:
+        """Rejoin VC and seamlessly resume music/Auto-TTS after a bot restart."""
+        sessions = store.load_music_sessions()
+        if not sessions:
+            return 0
+        store.clear_music_sessions()
+        now = time.time()
+        restored = 0
+        for sess in sessions:
+            if now - sess.saved_at > SESSION_RESTORE_MAX_AGE_SECONDS:
+                continue
+            guild = bot.get_guild(sess.guild_id)
+            if guild is None:
+                continue
+            vch = guild.get_channel(sess.voice_channel_id)
+            if not isinstance(vch, (discord.VoiceChannel, discord.StageChannel)):
+                continue
+            # Only rejoin if at least one human is still in the voice channel
+            humans = [m for m in vch.members if not m.bot]
+            if not humans:
+                continue
+            vc = await self.tts._connect_channel(guild, vch)
+            if vc is None:
+                continue
+            # Restore Auto-TTS users who are still in VC
+            with contextlib.suppress(ValueError, TypeError):
+                human_ids = {m.id for m in humans}
+                for entry in json.loads(sess.autotts_json or "[]"):
+                    uid = int(entry.get("user_id") or 0)
+                    if uid in human_ids:
+                        self.tts.autotts_users[(guild.id, uid)] = bool(
+                            entry.get("use_super")
+                        )
+            state = self._state(guild.id)
+            tch = guild.get_channel(sess.text_channel_id)
+            if isinstance(tch, discord.abc.Messageable) and can_post(tch):
+                state.channel = tch
+            tracks: list[Track] = []
+            if sess.current_json:
+                with contextlib.suppress(ValueError, TypeError):
+                    raw_cur = json.loads(sess.current_json)
+                    if isinstance(raw_cur, dict):
+                        raw_cur["start_at"] = max(0.0, sess.elapsed_s - 1.5)
+                        cur_track = Track.from_dict(raw_cur)
+                        if cur_track is not None:
+                            tracks.append(cur_track)
+            with contextlib.suppress(ValueError, TypeError):
+                for raw_q in json.loads(sess.queue_json or "[]"):
+                    if isinstance(raw_q, dict):
+                        q_track = Track.from_dict(raw_q)
+                        if q_track is not None:
+                            tracks.append(q_track)
+            if tracks:
+                state.queue.extend(tracks)
+                state.last_notice = "🔄 Resumed playback cleanly after restart."
+                self._ensure_worker(guild)
+            restored += 1
+            log.info(
+                "Restored VC session guild=%s vc=%s tracks=%d",
+                guild.id,
+                sess.voice_channel_id,
+                len(tracks),
+            )
+        return restored
 
     async def play_track(self, ctx: commands.Context[commands.Bot], query: str) -> None:
         guild = ctx.guild

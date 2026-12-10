@@ -99,7 +99,9 @@ class FriendBot(commands.Bot):
         )
         self.store = store
         self._synced_commands = False
+        self._restored_sessions = False
         self.vc_stage = VCStageHub()
+        self.music: Music | None = None
         self.karaoke: Karaoke | None = None
 
     @override
@@ -128,6 +130,7 @@ class FriendBot(commands.Bot):
         )
         await self.add_cog(tts)
         music = Music(tts, hub, stage=self.vc_stage)
+        self.music = music
         await self.add_cog(music)
         karaoke = Karaoke(tts, hub, stage=self.vc_stage)
         self.karaoke = karaoke
@@ -166,6 +169,7 @@ class FriendBot(commands.Bot):
         capy.pictures = draw.quiet
         capy.super_pictures = draw.super_quiet
         capy.music_play = music.play_track
+        capy.music_menu = music.open_controller
         await self.add_cog(capy)
         tts.super_ask = ask.super_ask
         tts.super_review = review.super_review
@@ -204,6 +208,11 @@ class FriendBot(commands.Bot):
     async def close(self) -> None:
         if self.maintenance_loop.is_running():
             self.maintenance_loop.cancel()
+        if self.music is not None:
+            try:
+                self.music.save_sessions(self, self.store)
+            except Exception:
+                log.warning("Failed to checkpoint VC sessions on close", exc_info=True)
         if self.karaoke is not None:
             await self.karaoke.shutdown()
         self.vc_stage.close()
@@ -235,6 +244,12 @@ class FriendBot(commands.Bot):
                 log.info("Synced %d slash commands globally", len(synced))
             except Exception:
                 log.warning("Failed to sync slash commands on ready", exc_info=True)
+        if not self._restored_sessions and self.music is not None:
+            self._restored_sessions = True
+            try:
+                await self.music.restore_sessions(self, self.store)
+            except Exception:
+                log.warning("Failed to restore VC sessions on ready", exc_info=True)
 
     @override
     async def on_command_error(

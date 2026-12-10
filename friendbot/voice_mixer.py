@@ -19,7 +19,7 @@ from friendbot import kokoro_audio
 FRAME_BYTES = kokoro_audio.VOICE_FRAME_BYTES
 SAMPLES_PER_CHANNEL = FRAME_BYTES // 4  # 960 stereo sample pairs (20 ms @ 48 kHz)
 SILENCE_FRAME = b"\x00" * FRAME_BYTES
-DEFAULT_MUSIC_VOLUME = 0.75
+DEFAULT_MUSIC_VOLUME = 0.86
 DUCK_MUSIC_VOLUME = 0.18
 DUCK_ATTACK_STEP = (
     0.25  # smooth ~60 ms duck down (per-sample interpolated across frame)
@@ -933,12 +933,32 @@ class VoiceMixer(discord.AudioSource):
 
 
 def _sync_opus_signal_type(vc: discord.VoiceClient, *, music_active: bool) -> None:
-    """Dynamically switch Opus encoder signal_type between music and voice."""
+    """Dynamically tune Opus encoder for crisp music vs. resilient voice."""
     encoder = getattr(vc, "encoder", None)
+    if encoder is None:
+        return
     setter = getattr(encoder, "set_signal_type", None)
     if callable(setter):
         with contextlib.suppress(Exception):
             setter("music" if music_active else "voice")
+    bw_setter = getattr(encoder, "set_bandwidth", None)
+    if callable(bw_setter):
+        with contextlib.suppress(Exception):
+            bw_setter("full")
+    loss_setter = getattr(encoder, "set_expected_packet_loss_percent", None)
+    if callable(loss_setter):
+        with contextlib.suppress(Exception):
+            # discord.py defaults to 15% packet loss, which dedicates heavy
+            # bitrate to in-band FEC and noticeably dulls music highs.
+            loss_setter(0.02 if music_active else 0.10)
+    bitrate_setter = getattr(encoder, "set_bitrate", None)
+    if callable(bitrate_setter) and music_active:
+        ch = getattr(vc, "channel", None)
+        ch_bps = getattr(ch, "bitrate", 0)
+        ch_kbps = int(ch_bps) // 1000 if isinstance(ch_bps, int) and ch_bps > 0 else 128
+        target_kbps = max(128, min(384, ch_kbps))
+        with contextlib.suppress(Exception):
+            bitrate_setter(target_kbps)
 
 
 class GuildAudioHub:
@@ -1000,6 +1020,7 @@ class GuildAudioHub:
             after=on_after,
             signal_type="music" if mixer.has_music else "voice",
         )
+        _sync_opus_signal_type(vc, music_active=mixer.has_music)
         return mixer
 
     async def play_speech(

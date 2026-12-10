@@ -136,6 +136,17 @@ CREATE TABLE IF NOT EXISTS voice_prefs (
     super_default INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (guild_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS music_sessions (
+    guild_id INTEGER PRIMARY KEY,
+    voice_channel_id INTEGER NOT NULL,
+    text_channel_id INTEGER NOT NULL,
+    current_json TEXT NOT NULL DEFAULT '',
+    queue_json TEXT NOT NULL DEFAULT '[]',
+    elapsed_s REAL NOT NULL DEFAULT 0.0,
+    paused INTEGER NOT NULL DEFAULT 0,
+    autotts_json TEXT NOT NULL DEFAULT '[]',
+    saved_at REAL NOT NULL
+);
 CREATE INDEX IF NOT EXISTS capy_memory_gifts
     ON capy_log (guild_id, user_id, kind, id);
 CREATE INDEX IF NOT EXISTS capy_memory_aura

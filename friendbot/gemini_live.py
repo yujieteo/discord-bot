@@ -77,6 +77,7 @@ DEFAULT_SING_STYLE = "expressive melodic"
 DEFAULT_CHOIR_STYLE = "majestic cathedral choir"
 LEADING_CUE_PATTERN = re.compile(r"^\s*[\(\[]([^\)\]]{1,60})[\)\]]\s*(.+)$", re.DOTALL)
 STAGE_CUE_PATTERN = re.compile(r"[\(\[][^\)\]]{1,40}[\)\]]")
+XML_SPEAKER_TAG_PATTERN = re.compile(r"</?[a-zA-Z_][a-zA-Z0-9_:-]{0,40}>")
 META_LEAK_HINTS = (
     "tuning vocal",
     "vocal output",
@@ -288,7 +289,8 @@ _LEAK_TOKEN_PATTERN = re.compile(
 
 
 def _spoken_tokens(text: str) -> list[str]:
-    stripped = STAGE_CUE_PATTERN.sub(" ", text.casefold())
+    stripped = XML_SPEAKER_TAG_PATTERN.sub(" ", text)
+    stripped = STAGE_CUE_PATTERN.sub(" ", stripped.casefold())
     return _LEAK_TOKEN_PATTERN.findall(stripped)
 
 

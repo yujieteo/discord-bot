@@ -259,7 +259,7 @@ class VoiceMixerTests(unittest.TestCase):
         # After hold + release frames, music smoothly returns to full volume
         for _ in range(30):
             _ = mixer.read()
-        assert mixer._current_music_gain == 0.75
+        assert abs(mixer._current_music_gain - 0.86) < 1e-6
         assert mixer.has_music is True
 
     def test_concurrent_play_speech_serializes_without_cutting_off_reading(
@@ -412,7 +412,8 @@ class MusicParserAndCogTests(unittest.IsolatedAsyncioTestCase):
         assert pick_playable_search_url(flat_json) == "https://youtu.be/good1"
         assert "1:24" in format_progress_bar(84.0, 225)
         assert "3:45" in format_progress_bar(84.0, 225)
-        assert "loudnorm=I=-16" in MUSIC_LOUDNORM_FILTER
+        assert "soxr" in MUSIC_LOUDNORM_FILTER
+        assert "alimiter=" in MUSIC_LOUDNORM_FILTER
 
     async def test_play_overloads_game_vs_music_and_pause_queue_stop(self) -> None:
         hub = GuildAudioHub()
@@ -508,8 +509,14 @@ class MusicParserAndCogTests(unittest.IsolatedAsyncioTestCase):
             capy = Capy(cast(commands.Bot, bot), store, random.Random(1), ask)
             capy.play_game = AsyncMock()  # type: ignore[method-assign]
             capy.music_play = AsyncMock()
+            capy.music_menu = AsyncMock()
+            # In VC, bare ?play opens the live Music & Voice controller
             await capy.play.callback(capy, ctx, query="")
+            assert capy.music_menu.await_count == 1
+            # Explicit `?play capy` starts the capy mini-game even in VC
+            await capy.play.callback(capy, ctx, query="capy")
             assert capy.play_game.await_count == 1
+            # Non-empty query plays music
             await capy.play.callback(capy, ctx, query="rick astley")
             assert capy.music_play.await_count == 1
             await ask.cog_unload()

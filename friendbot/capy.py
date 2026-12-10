@@ -64,6 +64,9 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
         self.music_play: (
             Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
         ) = None
+        self.music_menu: (
+            Callable[[commands.Context[commands.Bot]], Awaitable[None]] | None
+        ) = None
 
     async def judge(
         self, gift: str, wish: str, *, use_super: bool = False
@@ -147,9 +150,22 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
         if cleaned and self.music_play is not None:
             await self.music_play(ctx, query)
             return
-        if not cleaned and self.music_play is not None and in_voice_text_channel(ctx):
-            await self.show_play_menu(ctx)
-            return
+        if not cleaned and self.music_play is not None:
+            author_voice = getattr(ctx.author, "voice", None)
+            in_vc = getattr(author_voice, "channel", None) is not None
+            bot_vc = (
+                getattr(ctx.guild, "voice_client", None)
+                if ctx.guild is not None
+                else None
+            )
+            is_conn = getattr(bot_vc, "is_connected", None)
+            bot_in_vc = bool(callable(is_conn) and is_conn())
+            if in_vc or bot_in_vc or in_voice_text_channel(ctx):
+                if self.music_menu is not None:
+                    await self.music_menu(ctx)
+                    return
+                await self.show_play_menu(ctx)
+                return
         await self.play_game(ctx)
 
     @commands.command(help=f"Show the {MUSEUM_SIZE} funniest gifts in the capy museum.")

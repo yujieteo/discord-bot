@@ -11,7 +11,12 @@ from friendbot.storage_models import (
 )
 from friendbot.storage_projects import ProjectStorage
 from friendbot.storage_scenes import SceneStorage
-from friendbot.storage_voice import VoiceIntro, VoicePrefs, VoiceStorage
+from friendbot.storage_voice import (
+    SavedMusicSession,
+    VoiceIntro,
+    VoicePrefs,
+    VoiceStorage,
+)
 
 __all__ = [
     "AuraTitle",
@@ -19,6 +24,7 @@ __all__ = [
     "CapyEvent",
     "CapyState",
     "Dream",
+    "SavedMusicSession",
     "Store",
     "VoiceIntro",
     "VoicePrefs",

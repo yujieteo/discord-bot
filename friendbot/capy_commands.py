@@ -47,6 +47,7 @@ PLAY_MUSIC_ACTION = ui.Action(
     (ui.Field("Song or URL", "lofi hip hop or YouTube URL"),),
     main=True,
 )
+PLAY_VOICE_ACTION = ui.Action("🎙️ Voice & Super", "voice")
 PLAY_CAPY_ACTION = ui.Action("🎲 Play Capy Game", "play capy")
 
 
@@ -171,7 +172,7 @@ class CapyCommands:
         view = ui.card(
             PLAY_VC_PROMPT,
             ui.CAPY,
-            actions=[PLAY_MUSIC_ACTION, PLAY_CAPY_ACTION],
+            actions=[PLAY_MUSIC_ACTION, PLAY_VOICE_ACTION, PLAY_CAPY_ACTION],
         )
         await _safe_show(ctx, view)
 

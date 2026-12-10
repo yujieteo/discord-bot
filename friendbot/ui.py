@@ -306,11 +306,16 @@ async def show(
     reply: bool = True,
     file: discord.File | None = None,
 ) -> None:
-    post = ctx.reply if reply else ctx.send
-    if file is None:
-        view.message = await post(view=view, allowed_mentions=NONE)
-    else:
-        view.message = await post(view=view, file=file, allowed_mentions=NONE)
+    kwargs: dict[str, Any] = {"view": view, "allowed_mentions": NONE}
+    if file is not None:
+        kwargs["file"] = file
+    if reply:
+        try:
+            view.message = await ctx.reply(**kwargs)
+            return
+        except discord.HTTPException:
+            pass
+    view.message = await ctx.send(**kwargs)
 
 
 async def close(view: Card) -> None:
