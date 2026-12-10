@@ -9,10 +9,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
+from friendbot import speech
 from friendbot.gemini_live import (
+    build_setup_payload,
+    gemini_delivery_cue_for,
     gemini_language_for,
     gemini_voice_for,
     looks_like_meta_leak,
+    looks_like_streaming_meta_leak,
     needs_live_delivery,
 )
 from friendbot.limits import TEXACKERS
@@ -28,7 +32,15 @@ from friendbot.music import (
     sanitize_query,
 )
 from friendbot.storage import Store
-from friendbot.tts import KOKORO_VOICES, PRESETS_BY_KEY, TTS, resolve_voice
+from friendbot.tts import (
+    CHARACTER_PRESETS,
+    KOKORO_VOICES,
+    PRESETS,
+    PRESETS_BY_KEY,
+    TTS,
+    preset_key_for,
+    resolve_voice,
+)
 from friendbot.voice_mixer import GuildAudioHub, _sync_opus_signal_type
 from tests.test_tts import FakeVoiceClient
 
@@ -372,6 +384,158 @@ class SuperAutottsMenuAndRestartTests(unittest.IsolatedAsyncioTestCase):
             "<speaker:effect_voice>Listen folks, believe me.</speaker:effect_voice>",
             "Listen folks, believe me.",
         )
+
+    def test_ten_contrast_voices_aliases_and_discord_cap(self) -> None:
+        assert len(PRESETS) == 25
+        assert len(PRESETS_BY_KEY) == 25
+        for preset in PRESETS:
+            assert len(preset.label) <= 100
+            assert len(preset.key) <= 100
+            assert preset_key_for(preset.voice) == preset.key
+
+        expected = {
+            "atten": (
+                "en-gb-storyteller-4",
+                "en-GB",
+                ("attenborough", "bbc", "nature"),
+            ),
+            "scot": ("en-gb-podcaster-8", "en-GB", ("scottish", "glasgow")),
+            "dublin": ("en-ie-advisor-1", "en-IE", ("irish", "poet")),
+            "noir": ("en-us-storyteller-13", "en-US", ("detective", "hardboiled")),
+            "belle": ("en-us-tavi", "en-US", ("southern", "gothic")),
+            "paris": ("fr-fr-podcaster-7", "en-GB", ("french", "sommelier")),
+            "herzog": ("de-de-storyteller-8", "en-GB", ("german", "professor", "doom")),
+            "don": ("it-it-csagent-5", "en-US", ("italian", "godfather")),
+            "guru": ("en-in-podcaster-1", "en-IN", ("indian", "oracle")),
+            "cape": ("en-za-storyteller-2", "en-ZA", ("southafrican", "posh")),
+        }
+        for key, (gem_voice, lang, aliases) in expected.items():
+            resolved = resolve_voice(key)
+            assert resolved is not None, key
+            _, voice = resolved
+            assert voice.name in KOKORO_VOICES
+            assert gemini_voice_for(voice) == gem_voice
+            assert gemini_language_for(voice) == lang
+            assert gemini_delivery_cue_for(voice)
+            assert needs_live_delivery(voice)
+            for alias in aliases:
+                assert resolve_voice(alias) == resolved, alias
+
+            setup = build_setup_payload(
+                "models/gemini-4-live",
+                gemini_voice_for(voice),
+                language_code=gemini_language_for(voice),
+                delivery_cue=gemini_delivery_cue_for(voice),
+            )
+            speech_cfg = setup["setup"]["generationConfig"]["speechConfig"]
+            assert speech_cfg["languageCode"] == lang
+            assert (
+                speech_cfg["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"]
+                == gem_voice
+            )
+            tr_setup = build_setup_payload(
+                "models/gemini-4-live",
+                gemini_voice_for(voice),
+                translate_to="Japanese",
+                language_code=gemini_language_for(voice),
+                delivery_cue=gemini_delivery_cue_for(voice),
+            )
+            assert (
+                "languageCode"
+                not in tr_setup["setup"]["generationConfig"]["speechConfig"]
+            )
+
+        assert len(CHARACTER_PRESETS) == 14
+
+    def test_slang_conditioning_and_production_leak_guard(self) -> None:
+        out = speech.speech_text(
+            "tbh ngl he had too much fun irl idk smh imo fyi brb", {}
+        )
+        assert "to be honest" in out
+        assert "not gonna lie" in out
+        assert "in real life" in out
+        assert "I don't know" in out
+        assert "shaking my head" in out
+        assert "in my opinion" in out
+        assert "for your information" in out
+        assert "be right back" in out
+
+        untouched = speech.speech_text("a girl in a whirlwind kingdom", {})
+        assert untouched == "a girl in a whirlwind kingdom"
+
+        # Valid dialogue wrapped in <line> tags in outputAudioTranscription
+        # must not trigger a false-positive leak abort
+        assert not looks_like_meta_leak(
+            "<line>Mate, seriously?</line>", "Mate, seriously?"
+        )
+        assert not looks_like_streaming_meta_leak(
+            "<line>i mean you ", "i mean you really gave capy a nuke", complete=False
+        )
+        # Real production leaks observed in Gemini 4 Live logs must be blocked
+        assert looks_like_meta_leak(
+            "Produced by speech-to-text algorithm.", "big oily man"
+        )
+        assert looks_like_meta_leak(
+            "on the cadence and breathy, unhurried delivery.",
+            "Wait darling, you really gave capy a proof?",
+        )
+        assert looks_like_streaming_meta_leak(
+            "Based on your instructions, the performance will be calm.",
+            "guilty death penalty",
+            complete=False,
+        )
+
+    async def test_voice_telemetry_and_random_rotation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "bot.db")
+            try:
+                store.record_voice_play(TEXACKERS, "brit", 4200, skipped=False, now=100)
+                store.record_voice_play(TEXACKERS, "brit", 3800, skipped=True, now=110)
+                store.record_voice_play(
+                    TEXACKERS, "paris", 5000, skipped=False, now=120
+                )
+                store.record_voice_play(
+                    TEXACKERS, "paris", 5000, skipped=False, now=130
+                )
+                store.record_voice_play(
+                    TEXACKERS, "paris", 5000, skipped=False, now=140
+                )
+
+                rows = store.voice_stats(TEXACKERS)
+                assert [r.preset_key for r in rows] == ["paris", "brit"]
+                assert rows[0].plays == 3
+                assert rows[0].completion_rate == 1.0
+                assert rows[1].plays == 2
+                assert rows[1].skips == 1
+                assert rows[1].completion_rate == 0.5
+
+                tts = TTS(AsyncMock(), store=store)
+                stats_text = tts._voice_stats_text(TEXACKERS)
+                assert "Paris · sultry French sommelier" in stats_text
+                assert "100% finished" in stats_text
+                assert "Brit · sexy British male** ⭐" in stats_text
+                assert "50% finished" in stats_text
+
+                # ?voice random rotates away from the user's current voice
+                guild = SimpleNamespace(id=TEXACKERS)
+                author = SimpleNamespace(id=777)
+                ctx = SimpleNamespace(
+                    guild=guild, author=author, channel=SimpleNamespace()
+                )
+                tts.voices[(TEXACKERS, 777)] = (
+                    PRESETS_BY_KEY["brit"].label,
+                    PRESETS_BY_KEY["brit"].voice,
+                )
+                with patch("friendbot.tts.ui.show", new=AsyncMock()) as show_mock:
+                    await tts.voice.callback(tts, ctx, name="random")  # type: ignore[arg-type]
+                    assert show_mock.await_count == 1
+                new_label, new_voice = tts.voice_for(TEXACKERS, 777)
+                assert preset_key_for(new_voice) != "brit"
+                assert needs_live_delivery(new_voice)
+                assert new_label
+                await tts.cog_unload()
+            finally:
+                store.close()
 
 
 if __name__ == "__main__":

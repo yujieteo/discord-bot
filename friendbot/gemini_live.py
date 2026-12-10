@@ -102,9 +102,8 @@ META_LEAK_HINTS = (
     "discord call",
     "provided by the user",
     "exact lyrics",
-    "<line>",
-    "</line>",
     "based on the user",
+    "based on your instructions",
     "conversational filler",
     "within the tags",
     "inside the tags",
@@ -141,6 +140,11 @@ META_LEAK_HINTS = (
     "i will ignore",
     "noticing a slight pause",
     "matching this style",
+    "produced by",
+    "produced in a",
+    "perform it purely",
+    "this voice is just",
+    "on the cadence and",
 )
 TRANSLATE_INSTRUCTION = (
     "You are an all-way live voice translator in a Discord voice call. "

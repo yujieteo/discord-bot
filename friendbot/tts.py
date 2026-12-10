@@ -221,8 +221,162 @@ PRESETS: tuple[Preset, ...] = (
             ),
         ),
     ),
+    Preset(
+        "atten",
+        "Atten · BBC nature narrator",
+        Voice(
+            "bm_george",
+            -2,
+            0.9,
+            gemini_voice="en-gb-storyteller-4",
+            language_code="en-GB",
+            delivery_cue=(
+                "reverent hushed British nature documentary narrator, deep "
+                "velvety unhurried awe"
+            ),
+        ),
+    ),
+    Preset(
+        "scot",
+        "Scot · velvet Glasgow rogue",
+        Voice(
+            "bm_lewis",
+            -2,
+            0.94,
+            gemini_voice="en-gb-podcaster-8",
+            language_code="en-GB",
+            delivery_cue=(
+                "warm low Glasgow Scottish male, dry conspiratorial charm, "
+                "unhurried cadence"
+            ),
+        ),
+    ),
+    Preset(
+        "dublin",
+        "Dublin · late-night Irish poet",
+        Voice(
+            "bm_fable",
+            -1,
+            0.94,
+            gemini_voice="en-ie-advisor-1",
+            language_code="en-IE",
+            delivery_cue=(
+                "low intimate Dublin Irish male, lyrical late-night storyteller, "
+                "warm deadpan"
+            ),
+        ),
+    ),
+    Preset(
+        "noir",
+        "Noir · 3am rain detective",
+        Voice(
+            "am_onyx",
+            -3,
+            0.88,
+            gemini_voice="en-us-storyteller-13",
+            language_code="en-US",
+            delivery_cue=(
+                "low gravelly 3am noir detective, world-weary East Coast drawl, "
+                "dry pauses"
+            ),
+        ),
+    ),
+    Preset(
+        "belle",
+        "Belle · sultry Southern gothic",
+        Voice(
+            "af_nicole",
+            -2,
+            0.9,
+            gemini_voice="en-us-tavi",
+            language_code="en-US",
+            delivery_cue=(
+                "warm honey-slow Gulf Coast Southern woman, intimate poised "
+                "deadpan drawl"
+            ),
+        ),
+    ),
+    Preset(
+        "paris",
+        "Paris · sultry French sommelier",
+        Voice(
+            "ff_siwis",
+            -2,
+            0.92,
+            gemini_voice="fr-fr-podcaster-7",
+            language_code="en-GB",
+            delivery_cue=(
+                "sultry Parisian French-accented woman speaking English, breathy "
+                "unhurried art-house poise"
+            ),
+        ),
+    ),
+    Preset(
+        "herzog",
+        "Herzog · German doom professor",
+        Voice(
+            "bm_lewis",
+            -3,
+            0.88,
+            gemini_voice="de-de-storyteller-8",
+            language_code="en-GB",
+            delivery_cue=(
+                "solemn German-accented philosopher speaking English, deep dry "
+                "academic gravity, calm unhurried cadence"
+            ),
+        ),
+    ),
+    Preset(
+        "don",
+        "Don · velvet Italian aristocrat",
+        Voice(
+            "im_nicola",
+            -2,
+            0.92,
+            gemini_voice="it-it-csagent-5",
+            language_code="en-US",
+            delivery_cue=(
+                "calm low Italian-accented gentleman speaking English, hushed "
+                "aristocratic authority, poised measured cadence"
+            ),
+        ),
+    ),
+    Preset(
+        "guru",
+        "Guru · cosmic Indian oracle",
+        Voice(
+            "hm_omega",
+            -1,
+            0.93,
+            gemini_voice="en-in-podcaster-1",
+            language_code="en-IN",
+            delivery_cue=(
+                "serene deep Indian English philosopher, warm velvety cadence, "
+                "calm cosmic gravitas"
+            ),
+        ),
+    ),
+    Preset(
+        "cape",
+        "Cape · posh Cape Town contralto",
+        Voice(
+            "bf_isabella",
+            -2,
+            0.93,
+            gemini_voice="en-za-storyteller-2",
+            language_code="en-ZA",
+            delivery_cue=(
+                "low velvety Cape Town South African woman, cool posh luxury "
+                "poise, razor-dry deadpan"
+            ),
+        ),
+    ),
 )
 PRESETS_BY_KEY: dict[str, Preset] = {preset.key: preset for preset in PRESETS}
+PRESET_KEY_BY_VOICE: dict[Voice, str] = {preset.voice: preset.key for preset in PRESETS}
+CHARACTER_PRESETS: tuple[Preset, ...] = tuple(
+    preset for preset in PRESETS if needs_live_delivery(preset.voice)
+)
 VOICE_ALIASES: dict[str, str] = {
     "british": "brit",
     "sexybrit": "brit",
@@ -238,6 +392,49 @@ VOICE_ALIASES: dict[str, str] = {
     "auschinese": "auscn",
     "ozcn": "auscn",
     "chineseaus": "auscn",
+    "attenborough": "atten",
+    "bbc": "atten",
+    "nature": "atten",
+    "documentary": "atten",
+    "doc": "atten",
+    "scottish": "scot",
+    "glasgow": "scot",
+    "scots": "scot",
+    "irish": "dublin",
+    "ireland": "dublin",
+    "poet": "dublin",
+    "celtic": "dublin",
+    "detective": "noir",
+    "hardboiled": "noir",
+    "midnight": "noir",
+    "southern": "belle",
+    "gothic": "belle",
+    "south": "belle",
+    "honey": "belle",
+    "french": "paris",
+    "parisian": "paris",
+    "sommelier": "paris",
+    "madame": "paris",
+    "german": "herzog",
+    "professor": "herzog",
+    "prof": "herzog",
+    "werner": "herzog",
+    "doom": "herzog",
+    "italian": "don",
+    "godfather": "don",
+    "mafia": "don",
+    "consigliere": "don",
+    "signore": "don",
+    "indian": "guru",
+    "oracle": "guru",
+    "sage": "guru",
+    "swami": "guru",
+    "cosmic": "guru",
+    "southafrican": "cape",
+    "sa": "cape",
+    "capetown": "cape",
+    "posh": "cape",
+    "contralto": "cape",
 }
 KOKORO_VOICES: frozenset[str] = frozenset(
     {
@@ -395,6 +592,16 @@ def resolve_voice(name: str) -> tuple[str, Voice] | None:
     if key in KOKORO_VOICES:
         return key, Voice(key, 0, 1.0)
     return None
+
+
+def preset_key_for(voice: Voice) -> str:
+    found = PRESET_KEY_BY_VOICE.get(voice)
+    if found is not None:
+        return found
+    for preset in PRESETS:
+        if voice.gemini_voice and preset.voice.gemini_voice == voice.gemini_voice:
+            return preset.key
+    return voice.name
 
 
 def persona_voice(persona_key: str) -> Voice:
@@ -1850,23 +2057,30 @@ class TTS(commands.Cog):
                 return
             ttfa_ms = (time.perf_counter() - item.enqueued_at) * 1000
             await self._play_source(vc, source)
-            if state.skip_requested and not producer.done():
+            skipped = state.skip_requested
+            if skipped and not producer.done():
                 producer.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await producer
             else:
                 await producer
+            duration_ms = (source.total_bytes / PCM_BYTES_PER_SEC) * 1000
+            preset_key = preset_key_for(item.voice)
+            self._record_voice_stat(guild.id, preset_key, duration_ms, skipped=skipped)
             dave_ver, can_encrypt = dave_telemetry(vc)
             log.info(
-                "TTS super guild=%s voice=%s sing=%s choir=%s filter=%s ttfa_ms=%.1f "
-                "duration_ms=%.1f underruns=%d dave_ver=%d can_encrypt=%s",
+                "TTS super guild=%s preset=%s voice=%s sing=%s choir=%s filter=%s "
+                "ttfa_ms=%.1f duration_ms=%.1f skipped=%s underruns=%d dave_ver=%d "
+                "can_encrypt=%s",
                 guild.id,
+                preset_key,
                 gemini_voice_for(item.voice),
                 item.super_sing,
                 item.choir,
                 item.filter_name or "-",
                 ttfa_ms,
-                (source.total_bytes / PCM_BYTES_PER_SEC) * 1000,
+                duration_ms,
+                skipped,
                 source.underruns,
                 dave_ver,
                 can_encrypt,
@@ -2010,24 +2224,46 @@ class TTS(commands.Cog):
                 total_bytes += len(pcm)
                 await self._play_pcm(vc, pcm)
         finally:
+            skipped = state.skip_requested
             if next_task is not None and not next_task.done():
                 next_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await next_task
             state.skip_requested = False
+        duration_ms = (total_bytes / PCM_BYTES_PER_SEC) * 1000
+        preset_key = preset_key_for(item.voice)
+        if total_bytes > 0:
+            self._record_voice_stat(guild.id, preset_key, duration_ms, skipped=skipped)
         vc = guild_voice_client(guild)
         dave_ver, can_encrypt = dave_telemetry(vc) if vc is not None else (0, False)
         log.info(
-            "TTS played guild=%s voice=%s clauses=%d ttfa_ms=%.1f duration_ms=%.1f "
-            "dave_ver=%d can_encrypt=%s",
+            "TTS played guild=%s preset=%s voice=%s clauses=%d ttfa_ms=%.1f "
+            "duration_ms=%.1f skipped=%s dave_ver=%d can_encrypt=%s",
             guild.id,
+            preset_key,
             item.voice.name,
             len(clauses),
             ttfa_ms or 0.0,
-            (total_bytes / PCM_BYTES_PER_SEC) * 1000,
+            duration_ms,
+            skipped,
             dave_ver,
             can_encrypt,
         )
+
+    def _record_voice_stat(
+        self,
+        guild_id: int,
+        preset_key: str,
+        duration_ms: float,
+        *,
+        skipped: bool = False,
+    ) -> None:
+        if self.store is None:
+            return
+        with contextlib.suppress(Exception):
+            self.store.record_voice_play(
+                guild_id, preset_key, duration_ms, skipped=skipped
+            )
 
     async def _notice(
         self, ctx: commands.Context[commands.Bot] | None, text: str
@@ -3480,8 +3716,8 @@ class TTS(commands.Cog):
     @commands.command(
         aliases=("ttsvoice",),
         help=(
-            "Pick your TTS voice: ?voice or ?voice michael. "
-            "Accepts preset names or Kokoro voice IDs like af_heart."
+            "Pick your TTS voice: ?voice, ?voice paris, ?voice random, "
+            "or ?voice stats. Accepts preset names or Kokoro voice IDs."
         ),
     )
     @commands.guild_only()
@@ -3498,23 +3734,48 @@ class TTS(commands.Cog):
         super_line = (
             f"\nSuper Mode: **{'ON ✨' if super_on else 'OFF'}**" if show_super else ""
         )
-        if not name.strip():
+        raw_arg = name.strip()
+        arg_key = raw_arg.casefold()
+        if not raw_arg:
             label, _ = self.voice_for(guild.id, ctx.author.id)
             body = (
                 f"🎙️ Your current TTS voice is **{label}**.{flt_line}{super_line}\n"
-                "Pick another voice below, or run `?voice <name>`."
+                "Pick another voice below, or run `?voice <name>`, "
+                "`?voice random`, or `?voice stats`."
             )
             await ui.show(
                 ctx,
                 voice_picker_card(body, show_super=show_super, super_on=super_on),
             )
             return
-        found = resolve_voice(name)
+        if arg_key in {"stats", "top", "leaderboard"}:
+            await ui.show(
+                ctx,
+                voice_picker_card(
+                    self._voice_stats_text(guild.id),
+                    show_super=show_super,
+                    super_on=super_on,
+                ),
+            )
+            return
+        if arg_key in {"random", "shuffle", "surprise"}:
+            _, current_voice = self.voice_for(guild.id, ctx.author.id)
+            current_key = preset_key_for(current_voice)
+            pool = [p for p in CHARACTER_PRESETS if p.key != current_key] or list(
+                CHARACTER_PRESETS or PRESETS
+            )
+            picked = self.rng.choice(pool)
+            found: tuple[str, Voice] | None = (picked.label, picked.voice)
+            saved_key = picked.key
+        else:
+            found = resolve_voice(raw_arg)
+            saved_key = VOICE_ALIASES.get(arg_key, arg_key)
         if found is None:
             names = ", ".join(f"`{preset.key}`" for preset in PRESETS)
             body = (
-                f"Unknown voice `{name.strip()}`.\n"
-                f"Try one of {names}, or pick from the menu below."
+                f"Unknown voice `{raw_arg}`.\n"
+                f"Try one of {names}, `?voice random`, `?voice stats`, "
+                "or pick from the menu below."
             )
             await ui.show(
                 ctx,
@@ -3523,7 +3784,7 @@ class TTS(commands.Cog):
             return
         self.voices[(guild.id, ctx.author.id)] = found
         if self.store is not None:
-            self.store.set_voice_key(guild.id, ctx.author.id, name.strip().casefold())
+            self.store.set_voice_key(guild.id, ctx.author.id, saved_key)
         label, chosen_voice = found
         if show_super and needs_live_delivery(chosen_voice) and not super_on:
             self.set_super_pref(guild.id, ctx.author.id, enabled=True)
@@ -3531,11 +3792,37 @@ class TTS(commands.Cog):
             super_line = (
                 "\nSuper Mode: **ON ✨** (auto-enabled for Gemini 4 Live voice)"
             )
+        prefix = (
+            "🎲 Rolled" if arg_key in {"random", "shuffle", "surprise"} else "🎙️ Set"
+        )
         await ui.show(
             ctx,
             voice_picker_card(
-                f"🎙️ Set your TTS voice to **{label}**.{flt_line}{super_line}",
+                f"{prefix} your TTS voice to **{label}**.{flt_line}{super_line}",
                 show_super=show_super,
                 super_on=super_on,
             ),
         )
+
+    def _voice_stats_text(self, guild_id: int) -> str:
+        if self.store is None:
+            return "📊 Voice telemetry is unavailable without storage."
+        rows = self.store.voice_stats(guild_id, limit=15)
+        if not rows:
+            return (
+                "📊 **Voice Telemetry**\n"
+                "No voice plays recorded yet. Try `?voice random` or pick a "
+                "character voice below to start tracking completion vs. `brit`."
+            )
+        lines = ["📊 **Voice Telemetry (vs. `brit` benchmark)**"]
+        for rank, row in enumerate(rows, start=1):
+            preset = PRESETS_BY_KEY.get(row.preset_key)
+            name = preset.label if preset is not None else f"`{row.preset_key}`"
+            pct = round(row.completion_rate * 100)
+            avg_s = (row.total_ms / row.plays / 1000.0) if row.plays else 0.0
+            badge = " ⭐" if row.preset_key == "brit" else ""
+            lines.append(
+                f"{rank}. **{name}**{badge} — {row.plays} plays · "
+                f"{pct}% finished · {avg_s:.1f}s avg"
+            )
+        return "\n".join(lines)

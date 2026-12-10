@@ -136,6 +136,15 @@ CREATE TABLE IF NOT EXISTS voice_prefs (
     super_default INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (guild_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS voice_stats (
+    guild_id INTEGER NOT NULL,
+    preset_key TEXT NOT NULL,
+    plays INTEGER NOT NULL DEFAULT 0,
+    skips INTEGER NOT NULL DEFAULT 0,
+    total_ms INTEGER NOT NULL DEFAULT 0,
+    last_played_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, preset_key)
+);
 CREATE TABLE IF NOT EXISTS music_sessions (
     guild_id INTEGER PRIMARY KEY,
     voice_channel_id INTEGER NOT NULL,

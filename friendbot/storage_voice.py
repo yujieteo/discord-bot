@@ -1,3 +1,4 @@
+import time
 from dataclasses import dataclass
 
 from friendbot.storage_database import Database
@@ -15,6 +16,21 @@ class VoicePrefs:
     voice_key: str = ""
     filter_name: str = ""
     super_default: bool = False
+
+
+@dataclass(frozen=True)
+class VoiceStat:
+    preset_key: str
+    plays: int
+    skips: int
+    total_ms: int
+    last_played_at: int
+
+    @property
+    def completion_rate(self) -> float:
+        if self.plays <= 0:
+            return 0.0
+        return max(0.0, (self.plays - self.skips) / self.plays)
 
 
 @dataclass(frozen=True)
@@ -164,3 +180,48 @@ class VoiceStorage(Database):
     def clear_music_sessions(self) -> None:
         with self.db:
             self.db.execute("DELETE FROM music_sessions").close()
+
+    def record_voice_play(
+        self,
+        guild_id: int,
+        preset_key: str,
+        duration_ms: float,
+        *,
+        skipped: bool = False,
+        now: int | None = None,
+    ) -> None:
+        key = preset_key.strip().casefold()
+        if not key:
+            return
+        dur = max(0, round(duration_ms))
+        at = int(time.time()) if now is None else int(now)
+        with self.db:
+            self.db.execute(
+                "INSERT INTO voice_stats "
+                "(guild_id, preset_key, plays, skips, total_ms, last_played_at) "
+                "VALUES (?, ?, 1, ?, ?, ?) "
+                "ON CONFLICT(guild_id, preset_key) DO UPDATE SET "
+                "plays = plays + 1, "
+                "skips = skips + excluded.skips, "
+                "total_ms = total_ms + excluded.total_ms, "
+                "last_played_at = MAX(last_played_at, excluded.last_played_at)",
+                (guild_id, key, int(skipped), dur, at),
+            ).close()
+
+    def voice_stats(self, guild_id: int, *, limit: int = 15) -> list[VoiceStat]:
+        rows = self.db.execute(
+            "SELECT preset_key, plays, skips, total_ms, last_played_at "
+            "FROM voice_stats WHERE guild_id = ? "
+            "ORDER BY plays DESC, total_ms DESC, preset_key ASC LIMIT ?",
+            (guild_id, limit),
+        ).fetchall()
+        return [
+            VoiceStat(
+                preset_key=str(r[0]),
+                plays=int(r[1]),
+                skips=int(r[2]),
+                total_ms=int(r[3]),
+                last_played_at=int(r[4]),
+            )
+            for r in rows
+        ]

@@ -78,6 +78,16 @@ _ABBREV_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bProf\.(?=\s+[A-Z])"), "Professor"),
     (re.compile(r"\bSt\.(?=\s+[A-Z])"), "Saint"),
 )
+_SLANG_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\birl\b", re.IGNORECASE), "in real life"),
+    (re.compile(r"\btbh\b", re.IGNORECASE), "to be honest"),
+    (re.compile(r"\bngl\b", re.IGNORECASE), "not gonna lie"),
+    (re.compile(r"\bidk\b", re.IGNORECASE), "I don't know"),
+    (re.compile(r"\bsmh\b", re.IGNORECASE), "shaking my head"),
+    (re.compile(r"\bimo\b", re.IGNORECASE), "in my opinion"),
+    (re.compile(r"\bfyi\b", re.IGNORECASE), "for your information"),
+    (re.compile(r"\bbrb\b", re.IGNORECASE), "be right back"),
+)
 _UNIT_PATTERN = re.compile(
     r"\b(\d+(?:\.\d+)?)\s*(ms|fps|km|kg|mb|gb|tb|khz|hz)\b", re.IGNORECASE
 )
@@ -163,6 +173,9 @@ def normalize_for_speech(text: str) -> str:
     )
     # Common abbreviations & titles (Dr., Mr., vs., e.g., etc.)
     for pattern, repl in _ABBREV_RULES:
+        text = pattern.sub(repl, text)
+    # Chat acronyms that otherwise make deadpan TTS spell letters aloud
+    for pattern, repl in _SLANG_RULES:
         text = pattern.sub(repl, text)
     # Spoken ampersand between words
     text = re.sub(r"(?<=\w)\s*&\s*(?=\w)", " and ", text)
