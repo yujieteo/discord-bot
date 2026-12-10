@@ -128,14 +128,15 @@ class CrispAudioAndOpusTests(unittest.TestCase):
         encoder.set_expected_packet_loss_percent.assert_called_with(0.0)
         encoder.set_bitrate.assert_called_with(256)
 
-        # Unboosted 64 kbps channel must not be forced up to 128 kbps
+        # 64 kbps and 128 kbps channels both encode music at >=192 kbps
+        # unconstrained VBR so libopus never attenuates 16-20 kHz highs
         encoder_64 = MagicMock()
         vc_64 = SimpleNamespace(
             encoder=encoder_64,
             channel=SimpleNamespace(bitrate=64000),
         )
         _sync_opus_signal_type(vc_64, music_active=True)  # type: ignore[arg-type]
-        encoder_64.set_bitrate.assert_called_with(64)
+        encoder_64.set_bitrate.assert_called_with(192)
 
 
 class MusicResilienceAndSearchTests(unittest.IsolatedAsyncioTestCase):

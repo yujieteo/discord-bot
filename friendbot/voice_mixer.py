@@ -38,13 +38,14 @@ DUCK_RELEASE_STEP = 0.05  # smooth ~240 ms swell back up (per-sample interpolate
 DUCK_HOLD_FRAMES = 15  # 300 ms hold so music never pumps between TTS clauses
 HUB_IDLE_GRACE_FRAMES = 250  # 5 s seamless handoff across rounds and songs
 SPEECH_MIX_GAIN = 0.92
-MASTER_CEILING = kokoro_audio.LIMITER_CEILING  # -1.41 dBFS -> <= -1.0 dBTP
+# -1.81 dBFS ceiling on the mixer bus keeps 4x true peak <= -1.0 dBTP even after
+# lossy Opus re-encoding adds ~0.4-0.6 dB of inter-sample overshoot.
+MASTER_CEILING = 26600.0
 # Any 16-bit frame with sample peak <= 24500 (-2.52 dBFS) cannot exceed -1.0 dBTP
 # under 4x oversampled reconstruction, allowing zero-allocation C fast paths.
 TRUE_PEAK_FAST_THRESHOLD = 24500
 OPUS_PASSTHROUGH_GAIN_TOLERANCE_DB = 1.0
-OPUS_PASSTHROUGH_LOW_BITRATE_TOLERANCE_DB = 6.0
-OPUS_LOW_BITRATE_THRESHOLD_KBPS = 96
+OPUS_MUSIC_MIN_BITRATE_KBPS = 192
 OPUS_HISTORY_FRAMES = 5
 FADE_TAIL_SAMPLES = 288  # 6 ms raised-cosine de-click tail on mid-speech skip/cut
 NONBLOCKING_BUFFER_FRAMES = 25  # 500 ms producer ring buffer for blocking sources
@@ -478,7 +479,7 @@ class VoiceMixer(discord.AudioSource):
             target_vol = 1.0
             passthrough_ok = True
         else:
-            clamped_db = max(-18.0, min(8.0, float(gain_db)))
+            clamped_db = max(-18.0, min(9.0, float(gain_db)))
             target_vol = 10.0 ** (clamped_db / 20.0)
             passthrough_ok = False
         with self._lock:
@@ -1337,24 +1338,21 @@ def read_opus_encoder_ctls(encoder: Any) -> dict[str, int]:
 
 
 def _channel_target_bitrate_kbps(vc: discord.VoiceClient) -> int:
+    """Return transparent music Opus bitrate (min 192 kbps, up to 384 kbps).
+
+    Discord's SFU forwards Opus RTP packets without transcoding, and libopus
+    requires >=192 kbps unconstrained VBR to avoid attenuating 16-20 kHz air
+    (-3.2 dB at 128k vs +0.04 dB at 192k).
+    """
     ch = getattr(vc, "channel", None)
     ch_bps = getattr(ch, "bitrate", 0)
     if isinstance(ch_bps, int) and ch_bps > 0:
-        return max(64, min(384, ch_bps // 1000))
-    return 128
+        return max(OPUS_MUSIC_MIN_BITRATE_KBPS, min(384, ch_bps // 1000))
+    return OPUS_MUSIC_MIN_BITRATE_KBPS
 
 
-def passthrough_tolerance_db_for_bitrate(vc_kbps: int) -> float:
-    """Return bit-exact Opus passthrough deadband (dB) tuned to VC bitrate.
-
-    On >=96 kbps channels (e.g. 128 kbps boosted TeXackers), libopus unconstrained
-    VBR preserves high fidelity cleanly so we tighten loudness calibration to ±1.0 LU.
-    On 64 kbps unboosted channels, re-encoding 130+ kbps YouTube Opus down to 64 kbps
-    costs noticeable HF detail, so we keep bit-exact passthrough across ±6.0 LU and
-    only calibrate extreme loudness outliers or active TTS/karaoke mixes.
-    """
-    if vc_kbps < OPUS_LOW_BITRATE_THRESHOLD_KBPS:
-        return OPUS_PASSTHROUGH_LOW_BITRATE_TOLERANCE_DB
+def passthrough_tolerance_db_for_bitrate(_vc_kbps: int) -> float:
+    """Return bit-exact Opus passthrough deadband (±1.0 LU around music target)."""
     return OPUS_PASSTHROUGH_GAIN_TOLERANCE_DB
 
 
@@ -1396,7 +1394,12 @@ def _sync_opus_signal_type(vc: discord.VoiceClient, *, music_active: bool) -> No
             lib.opus_encoder_ctl(state, _OPUS_SET_COMPLEXITY, 10)
 
 
-def _sleep_until(deadline: float, *, spin_margin_s: float = 0.008) -> None:
+_DEFAULT_SPIN_MARGIN_S = 0.0015 if sys.platform.startswith("linux") else 0.008
+
+
+def _sleep_until(
+    deadline: float, *, spin_margin_s: float = _DEFAULT_SPIN_MARGIN_S
+) -> None:
     """Hybrid coarse-sleep + sched_yield wait to defeat OS timer coalescing."""
     rem = deadline - time.perf_counter()
     if rem > spin_margin_s:

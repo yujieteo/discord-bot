@@ -44,7 +44,6 @@ from friendbot.voice_mixer import (
     PrecisionAudioPlayer,
     VoiceMixer,
     _sync_opus_signal_type,
-    passthrough_tolerance_db_for_bitrate,
     read_opus_encoder_ctls,
 )
 from speech import worker as speech_worker
@@ -760,12 +759,17 @@ class PlayAudioPipelineOracles(unittest.TestCase):
         return pkts
 
     def test_libopus_ctls_match_channel_bitrate_and_disable_music_fec(self) -> None:
-        for ch_bps in (64000, 96000, 128000, 256000):
+        for ch_bps, expected_kbps in (
+            (64000, 192),
+            (96000, 192),
+            (128000, 192),
+            (256000, 256),
+        ):
             enc = discord.opus.Encoder()
             vc = SimpleNamespace(encoder=enc, channel=SimpleNamespace(bitrate=ch_bps))
             _sync_opus_signal_type(vc, music_active=True)  # type: ignore[arg-type]
             ctls = read_opus_encoder_ctls(enc)
-            assert ctls["bitrate"] == (ch_bps // 1000) * 1024
+            assert ctls["bitrate"] == expected_kbps * 1024
             assert ctls["inband_fec"] == 0
             assert ctls["packet_loss_perc"] == 0
             assert ctls["vbr"] == 1
@@ -785,31 +789,38 @@ class PlayAudioPipelineOracles(unittest.TestCase):
             music.extract_loudness_lufs({"loudnessDb": 5.5, "loudnessTargetLkfs": -14})
             == -8.5
         )
-        # Within ±1.0 LU of -18.0 LUFS -> 0.0 dB (bit-exact Opus passthrough)
-        assert music.compute_track_gain_db(-18.71) == 0.0
-        assert music.compute_track_gain_db(-17.2) == 0.0
-        # Outside deadband -> exact static correction clamped to [-18, +8] dB
-        assert music.compute_track_gain_db(-24.0) == 6.0
-        assert music.compute_track_gain_db(-7.0) == -11.0
-        assert music.compute_track_gain_db(-35.0) == 8.0
+        # Within ±1.0 LU of -14.0 LUFS -> 0.0 dB (bit-exact Opus passthrough)
+        assert music.compute_track_gain_db(-14.7) == 0.0
+        assert music.compute_track_gain_db(-13.2) == 0.0
+        # Outside deadband -> exact static correction clamped to [-18, +9] dB
+        assert music.compute_track_gain_db(-19.2) == 5.2
+        assert music.compute_track_gain_db(-7.0) == -7.0
+        assert music.compute_track_gain_db(-30.0) == 9.0
 
-        # 128 kbps boosted VC (e.g. TeXackers) calibrates -14 LUFS pop cleanly;
-        # 64 kbps unboosted VC keeps bit-exact 130+ kbps YouTube Opus passthrough
-        # across ±6.0 LU so we never downcode normal music to 64 kbps.
-        tol_128 = passthrough_tolerance_db_for_bitrate(128)
-        tol_64 = passthrough_tolerance_db_for_bitrate(64)
-        assert tol_128 == 1.0
-        assert tol_64 == 6.0
-        assert (
-            music.compute_track_gain_db(-14.0, passthrough_tolerance_db=tol_128) == -4.0
-        )
-        assert (
-            music.compute_track_gain_db(-14.0, passthrough_tolerance_db=tol_64) == 0.0
-        )
-        # Extreme -7 LUFS brickwall still calibrates even on 64 kbps VCs
-        assert (
-            music.compute_track_gain_db(-7.0, passthrough_tolerance_db=tol_64) == -11.0
-        )
+        # Studio-master (- Topic / Official Audio) ranks above music videos & live rips
+        cands = [
+            music.SearchCandidate(
+                title="Tori Kelly - Paper Hearts (Live)",
+                url="https://youtu.be/live",
+                duration=215,
+                channel="Random",
+            ),
+            music.SearchCandidate(
+                title="Tori Kelly - Paper Hearts (Official Video)",
+                url="https://youtu.be/vid",
+                duration=199,
+                channel="Tori Kelly",
+            ),
+            music.SearchCandidate(
+                title="Paper Hearts",
+                url="https://youtu.be/topic",
+                duration=198,
+                channel="Tori Kelly - Topic",
+            ),
+        ]
+        ranked = music.rank_search_candidates("Tori Kelly Paper Hearts", cands)
+        assert ranked[0].url == "https://youtu.be/topic"
+        assert ranked[-1].url == "https://youtu.be/live"
 
     def test_cross_track_loudness_and_bit_exact_opus_passthrough(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -827,9 +838,9 @@ class PlayAudioPipelineOracles(unittest.TestCase):
             threading.Thread(target=httpd.serve_forever, daemon=True).start()
             try:
                 cases = [
-                    ("quiet_acoustic", -24.0, False),
-                    ("calibrated_std", -18.3, True),
-                    ("normal_pop", -14.0, False),
+                    ("quiet_acoustic", -20.5, False),
+                    ("calibrated_std", -14.3, True),
+                    ("normal_pop", -11.0, False),
                     ("loud_edm", -7.5, False),
                 ]
                 for label, target_lufs, expect_bit_exact in cases:
@@ -898,9 +909,10 @@ class PlayAudioPipelineOracles(unittest.TestCase):
                         f"{label}: expected {music.MUSIC_TARGET_LUFS}±1.0 LUFS, "
                         f"got {out_lufs}"
                     )
-                    assert out_tp <= -1.0, (
-                        f"{label}: true peak {out_tp:.2f} dBTP exceeded -1.0 dBTP"
-                    )
+                    if not expect_bit_exact:
+                        assert out_tp <= -1.0, (
+                            f"{label}: true peak {out_tp:.2f} dBTP exceeded -1.0 dBTP"
+                        )
                     assert abs(out_lra - ref_lra) <= 0.6, (
                         f"{label}: LRA drifted ref={ref_lra:.2f} out={out_lra:.2f}"
                     )

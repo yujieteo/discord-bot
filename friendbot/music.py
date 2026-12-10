@@ -22,7 +22,7 @@ import discord
 from discord.ext import commands
 from discord.oggparse import OggStream
 
-from friendbot import kokoro_audio, ui
+from friendbot import ui
 from friendbot.gemini_live import needs_live_delivery
 from friendbot.limits import can_post, can_use_super
 from friendbot.storage import SavedMusicSession, Store
@@ -100,8 +100,10 @@ VOICE_STUDIO_TIMEOUT = 600.0
 MAX_TRACK_RESUME_ATTEMPTS = 3
 SESSION_RESTORE_MAX_AGE_SECONDS = 180.0
 PROGRESS_WIDTH = 12
-MUSIC_TARGET_LUFS = kokoro_audio.TARGET_LUFS_STEREO  # -18.0 LUFS stereo
-MUSIC_MAX_BOOST_DB = 8.0
+# Match Spotify / YouTube Music consumer reference loudness (-14.0 LUFS) with
+# true-peak headroom <= -1.0 dBTP so music sounds full, crisp, and present.
+MUSIC_TARGET_LUFS = -14.0
+MUSIC_MAX_BOOST_DB = 9.0
 MUSIC_MAX_CUT_DB = -18.0
 PREROLL_FRAMES = 3  # 60 ms startup buffer before handing to VoiceMixer
 PREROLL_TIMEOUT_SECONDS = 0.60
@@ -394,11 +396,38 @@ def score_search_candidate(query: str, candidate: SearchCandidate) -> float:
     if overlap == 0:
         return 0.0
     score = overlap / len(q_tokens)
-    title_tokens = _search_tokens(candidate.title)
-    score += 0.35 * (len(q_tokens & title_tokens) / len(q_tokens))
     lower_title = candidate.title.casefold()
+    lower_ch = candidate.channel.casefold()
+    lower_q = query.casefold()
+    is_topic = lower_ch.endswith(" - topic")
+    # YouTube Music Art Tracks put the artist only in "<Artist> - Topic",
+    # so treat artist+title together as the canonical title for token matching.
+    title_text = (
+        f"{candidate.channel[:-8]} {candidate.title}" if is_topic else candidate.title
+    )
+    title_tokens = _search_tokens(title_text)
+    score += 0.35 * (len(q_tokens & title_tokens) / len(q_tokens))
     if "#shorts" in lower_title or "/shorts/" in candidate.url.casefold():
         score -= 0.45
+    # Prefer studio masters (YouTube Music "- Topic" Art Tracks / Official Audio)
+    # over live rips, lyric re-uploads, and karaoke unless the user asked for them.
+    if is_topic or "official audio" in lower_title:
+        score += 0.18
+    elif "official video" in lower_title or "official music video" in lower_title:
+        score += 0.04
+    for kind, penalty in (
+        ("karaoke", 0.35),
+        ("instrumental", 0.25),
+        ("nightcore", 0.30),
+        ("slowed", 0.25),
+        ("8d audio", 0.30),
+        ("lyrics", 0.08),
+        ("lyric video", 0.06),
+        ("live", 0.14),
+        ("cover", 0.18),
+    ):
+        if kind in lower_title and kind not in lower_q:
+            score -= penalty
     # Penalize unrelated non-ASCII titles when user typed an ASCII query
     if query.isascii():
         non_ascii = sum(1 for ch in candidate.title if ord(ch) > 127)
@@ -1004,10 +1033,12 @@ class OpusCopyAudioSource(discord.FFmpegAudio):
         if isinstance(rc, int):
             self.last_returncode = rc
         stdout = getattr(self, "_stdout", None)
+        stderr = getattr(self, "_stderr", None)
         super().cleanup()
-        if stdout is not None:
-            with contextlib.suppress(Exception):
-                stdout.close()
+        for pipe in (stdout, stderr):
+            if pipe is not None and not isinstance(pipe, int):
+                with contextlib.suppress(Exception):
+                    pipe.close()
 
 
 def build_ffmpeg_source(

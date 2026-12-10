@@ -273,9 +273,9 @@ def bench_corpus_fidelity_and_loudness() -> None:
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         try:
             corpus = [
-                ("quiet_acoustic", -24.0),
-                ("calibrated_std", -18.3),
-                ("normal_pop", -14.0),
+                ("quiet_acoustic", -20.5),
+                ("calibrated_std", -14.3),
+                ("normal_pop", -11.0),
                 ("loud_edm", -7.5),
             ]
             freqs = (130.8, 1046.5, 4186.0, 12500.0, 17200.0)
