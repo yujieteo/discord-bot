@@ -131,6 +131,7 @@ class GuildMusic:
     track_done: asyncio.Event | None = None
     skip_requested: bool = False
     stop_requested: bool = False
+    resume_paused: bool = False
     prefetched: Track | None = None
     prefetch_task: asyncio.Task[None] | None = None
     controller_msg: discord.Message | None = None
@@ -1373,6 +1374,10 @@ class Music(commands.Cog):
             source,
             on_done=lambda ev=done: loop.call_soon_threadsafe(ev.set),
         )
+        if state.resume_paused:
+            state.resume_paused = False
+            self.hub.mixer_for(guild.id).set_music_paused(paused=True)
+            state.last_notice = "⏸️ Restored paused playback after restart."
         log.info(
             "Music playing guild=%s title=%r fmt=%s duration=%ds "
             "seek=%.1fs handoff_ms=%.1f",
@@ -1691,7 +1696,12 @@ class Music(commands.Cog):
                             tracks.append(q_track)
             if tracks:
                 state.queue.extend(tracks)
-                state.last_notice = "🔄 Resumed playback cleanly after restart."
+                state.resume_paused = bool(sess.paused)
+                state.last_notice = (
+                    "⏸️ Restored paused playback after restart."
+                    if sess.paused
+                    else "🔄 Resumed playback cleanly after restart."
+                )
                 self._ensure_worker(guild)
             restored += 1
             log.info(

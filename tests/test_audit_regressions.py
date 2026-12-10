@@ -257,3 +257,78 @@ class VoiceLifecycleRegressionTests(unittest.IsolatedAsyncioTestCase):
                     os.environ.pop("DISCORD_BOT_DB", None)
                 else:
                     os.environ["DISCORD_BOT_DB"] = old_db
+
+
+class CheckpointRestoreRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_restore_sessions_preserves_paused_state(self) -> None:
+        import json
+        import tempfile
+        import time
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from friendbot.storage import SavedMusicSession, Store
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "ckpt.db")
+            try:
+                hub = GuildAudioHub()
+                tts = TTS(MagicMock(), hub=hub)
+                music = Music(tts, hub)
+                guild = _make_guild()
+                human = SimpleNamespace(id=7, bot=False)
+                vch = MagicMock(spec=discord.VoiceChannel)
+                vch.id = 555
+                vch.members = [human]
+                vc = MagicMock(spec=discord.VoiceClient)
+                vc.is_connected.return_value = True
+                vc.is_playing.return_value = False
+                vc.is_paused.return_value = False
+                vc.channel = vch
+                guild_obj = cast(Any, guild)
+                guild_obj.voice_client = vc
+                guild_obj.get_channel = lambda cid: vch if cid == 555 else None
+                bot = MagicMock()
+                bot.get_guild.return_value = guild
+
+                track = Track(
+                    title="Paused Track",
+                    webpage_url="https://example.com/p",
+                    stream_url="https://example.com/p.opus",
+                    duration=200,
+                    requester="alice",
+                )
+                store.save_music_session(
+                    SavedMusicSession(
+                        guild_id=guild.id,
+                        voice_channel_id=555,
+                        text_channel_id=555,
+                        current_json=json.dumps(track.to_dict()),
+                        queue_json="[]",
+                        elapsed_s=42.0,
+                        paused=True,
+                        autotts_json="[]",
+                        saved_at=time.time(),
+                    )
+                )
+
+                fake_src = MagicMock(spec=discord.AudioSource)
+                fake_src.read.return_value = b"\x00" * 3840
+                fake_src.is_opus.return_value = False
+                with (
+                    patch.object(tts, "_connect_channel", AsyncMock(return_value=vc)),
+                    patch(
+                        "friendbot.music.refresh_track",
+                        AsyncMock(return_value=track),
+                    ),
+                    patch("friendbot.music.build_ffmpeg_source", return_value=fake_src),
+                ):
+                    restored = await music.restore_sessions(bot, store)
+                    assert restored == 1
+                    await asyncio.sleep(0.05)
+                    mixer = hub.mixer_for(guild.id)
+                    assert mixer.music_paused is True
+                    music.stop_guild(guild, retire_controller=False)
+                    await asyncio.sleep(0)
+            finally:
+                store.close()
