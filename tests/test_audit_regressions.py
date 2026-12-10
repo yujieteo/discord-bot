@@ -393,3 +393,112 @@ class GeminiStreamLeakRegressionTests(unittest.IsolatedAsyncioTestCase):
         # Must handle mid-stream leak cleanly without raising into _playback_loop
         with patch.object(tts, "_play_source", AsyncMock()):
             await tts._speak_super(guild, state, item)
+
+
+class InteractionResilienceRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_gameshow_votes_ack_interaction_before_message_edit(self) -> None:
+        from friendbot import gameshow, quip_engine
+
+        matchup = quip_engine.DuelMatchup(
+            matchup_id=1,
+            prompt="Best snack?",
+            author_a=10,
+            author_b=20,
+            eligible_human_voters=frozenset({30}),
+            ai_judge_fallback=False,
+        )
+        view = gameshow.QuipVoteView(
+            matchup,
+            ("watermelon", "soup"),
+            expected_voters=frozenset({30}),
+            base_content="Vote now",
+            timeout=30.0,
+        )
+        order: list[str] = []
+
+        async def record_edit(*_a: Any, **_kw: Any) -> None:
+            order.append("edit")
+
+        async def record_ack(*_a: Any, **_kw: Any) -> None:
+            order.append("ack")
+
+        msg = MagicMock()
+        msg.edit = AsyncMock(side_effect=record_edit)
+        view.message = msg
+
+        interaction = MagicMock()
+        interaction.channel = SimpleNamespace(guild=None, id=1)
+        interaction.user = SimpleNamespace(id=30)
+        interaction.response.send_message = AsyncMock(side_effect=record_ack)
+
+        btn = cast(discord.ui.Button[Any], view.children[0])
+        await btn.callback(interaction)
+        assert order == ["ack", "edit"]
+
+        # Last Lash view must also ack before edit and survive expired interactions
+        ll_view = gameshow.QuipLastLashVoteView(
+            [10, 20],
+            {10: "watermelon", 20: "soup"},
+            expected_voters=frozenset({30}),
+            base_content="Final vote",
+            timeout=30.0,
+        )
+        ll_order: list[str] = []
+        ll_msg = MagicMock()
+        ll_msg.edit = AsyncMock(side_effect=lambda *_a, **_kw: ll_order.append("edit"))
+        ll_view.message = ll_msg
+        ll_inter = MagicMock()
+        ll_inter.channel = SimpleNamespace(guild=None, id=1)
+        ll_inter.user = SimpleNamespace(id=30)
+        ll_inter.response.send_message = AsyncMock(
+            side_effect=lambda *_a, **_kw: ll_order.append("ack")
+        )
+        ll_btn = cast(discord.ui.Button[Any], ll_view.children[0])
+        await ll_btn.callback(ll_inter)
+        assert ll_order == ["ack", "edit"]
+
+        # Expired interaction on Last Lash must not raise
+        ll_inter2 = MagicMock()
+        ll_inter2.channel = SimpleNamespace(guild=None, id=1)
+        ll_inter2.user = SimpleNamespace(id=10)
+        ll_inter2.response.send_message = AsyncMock(side_effect=_fake_not_found())
+        await ll_btn.callback(ll_inter2)
+
+    async def test_karaoke_picker_and_text_views_survive_expired_interactions(
+        self,
+    ) -> None:
+        cand = SimpleNamespace(
+            artist_name="Artist",
+            track_name="Song",
+            album_name="Album",
+            duration_sec=180.0,
+            has_synced=True,
+        )
+        picker = karaoke.KaraokeVersionPickerView([cast(Any, cand)], requester_id=1)
+        auto_btn = next(
+            c
+            for c in picker.children
+            if isinstance(c, discord.ui.Button)
+            and c.label is not None
+            and "Top Match" in c.label
+        )
+        interaction = MagicMock()
+        interaction.response.defer = AsyncMock(side_effect=_fake_not_found())
+        await auto_btn.callback(interaction)
+        assert picker.selected is cand
+
+        hub = GuildAudioHub()
+        tts = TTS(MagicMock(), hub=hub)
+        cog = karaoke.Karaoke(tts, hub)
+        text_view = karaoke.KaraokeTextView(cog, session_key=123)
+        join_btn = next(
+            c
+            for c in text_view.children
+            if isinstance(c, discord.ui.Button)
+            and c.label is not None
+            and "Sing Live" in c.label
+        )
+        join_inter = MagicMock()
+        join_inter.guild = None
+        join_inter.response.send_message = AsyncMock(side_effect=_fake_not_found())
+        await join_btn.callback(join_inter)

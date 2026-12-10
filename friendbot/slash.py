@@ -663,9 +663,10 @@ class Slash(commands.Cog):
     ) -> None:
         karaoke = self.karaoke
         if karaoke is None:
-            await interaction.response.send_message(
-                "Karaoke is not enabled on this bot.", ephemeral=True
-            )
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Karaoke is not enabled on this bot.", ephemeral=True
+                )
             return
         parts = [song.strip()]
         if pitch != 0:

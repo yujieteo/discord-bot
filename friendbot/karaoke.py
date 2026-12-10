@@ -740,7 +740,8 @@ class KaraokeVersionPickerView(discord.ui.View):
             choice = int(select.values[0])
             self.selected = self.candidates[choice]
             self.done_event.set()
-            await interaction.response.defer()
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.defer()
             self.stop()
 
         select.callback = on_pick
@@ -755,7 +756,8 @@ class KaraokeVersionPickerView(discord.ui.View):
         async def on_auto(interaction: discord.Interaction) -> None:
             self.selected = self.candidates[0]
             self.done_event.set()
-            await interaction.response.defer()
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.defer()
             self.stop()
 
         auto_btn.callback = on_auto
@@ -770,9 +772,10 @@ class KaraokeVersionPickerView(discord.ui.View):
         async def on_cancel(interaction: discord.Interaction) -> None:
             self.cancelled = True
             self.done_event.set()
-            await interaction.response.edit_message(
-                content="🎤 Karaoke cancelled.", view=None
-            )
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.edit_message(
+                    content="🎤 Karaoke cancelled.", view=None
+                )
             self.stop()
 
         cancel_btn.callback = on_cancel
@@ -972,24 +975,29 @@ class KaraokeTextView(discord.ui.View):
         async def on_join_vc(interaction: discord.Interaction) -> None:
             guild = interaction.guild
             if guild is None:
-                await interaction.response.send_message(
-                    "Join a server voice channel to sing live in VC!", ephemeral=True
-                )
+                with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                    await interaction.response.send_message(
+                        "Join a server voice channel to sing live in VC!",
+                        ephemeral=True,
+                    )
                 return
             voice_state = getattr(interaction.user, "voice", None)
             channel = getattr(voice_state, "channel", None)
             if channel is None:
-                await interaction.response.send_message(
-                    "Join a voice channel first, then click **Sing Live in VC**!",
-                    ephemeral=True,
-                )
+                with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                    await interaction.response.send_message(
+                        "Join a voice channel first, then click **Sing Live in VC**!",
+                        ephemeral=True,
+                    )
                 return
-            await interaction.response.defer()
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.defer()
             err = await self.cog.promote_text_session_to_vc(
                 guild, channel, interaction.message
             )
             if err:
-                await interaction.followup.send(err, ephemeral=True)
+                with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                    await interaction.followup.send(err, ephemeral=True)
 
         join_btn.callback = on_join_vc
         self.add_item(join_btn)
@@ -1001,12 +1009,14 @@ class KaraokeTextView(discord.ui.View):
         )
 
         async def on_pitch_down(interaction: discord.Interaction) -> None:
-            await interaction.response.defer()
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.defer()
             err = await self.cog.rerender_text_session(
                 self.session_key, pitch_delta=-1, channel=interaction.channel
             )
             if err:
-                await interaction.followup.send(err, ephemeral=True)
+                with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                    await interaction.followup.send(err, ephemeral=True)
 
         pitch_down_btn.callback = on_pitch_down
         self.add_item(pitch_down_btn)
@@ -1018,12 +1028,14 @@ class KaraokeTextView(discord.ui.View):
         )
 
         async def on_pitch_up(interaction: discord.Interaction) -> None:
-            await interaction.response.defer()
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.defer()
             err = await self.cog.rerender_text_session(
                 self.session_key, pitch_delta=+1, channel=interaction.channel
             )
             if err:
-                await interaction.followup.send(err, ephemeral=True)
+                with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                    await interaction.followup.send(err, ephemeral=True)
 
         pitch_up_btn.callback = on_pitch_up
         self.add_item(pitch_up_btn)
@@ -1036,7 +1048,7 @@ class KaraokeTextView(discord.ui.View):
 
         async def on_clear(interaction: discord.Interaction) -> None:
             self.cog.stop_guild(self.session_key)
-            with contextlib.suppress(discord.HTTPException):
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
                 await interaction.response.edit_message(
                     content="🎤 Karaoke session cleared.", view=None
                 )
@@ -1051,14 +1063,16 @@ class KaraokeTextView(discord.ui.View):
         )
 
         async def on_earlier(interaction: discord.Interaction) -> None:
-            await interaction.response.defer()
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.defer()
             err = await self.cog.rerender_text_session(
                 self.session_key,
                 offset_delta=-SYNC_NUDGE_STEP_SEC,
                 channel=interaction.channel,
             )
             if err:
-                await interaction.followup.send(err, ephemeral=True)
+                with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                    await interaction.followup.send(err, ephemeral=True)
 
         earlier_btn.callback = on_earlier
         self.add_item(earlier_btn)
@@ -1070,14 +1084,16 @@ class KaraokeTextView(discord.ui.View):
         )
 
         async def on_later(interaction: discord.Interaction) -> None:
-            await interaction.response.defer()
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.defer()
             err = await self.cog.rerender_text_session(
                 self.session_key,
                 offset_delta=+SYNC_NUDGE_STEP_SEC,
                 channel=interaction.channel,
             )
             if err:
-                await interaction.followup.send(err, ephemeral=True)
+                with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                    await interaction.followup.send(err, ephemeral=True)
 
         later_btn.callback = on_later
         self.add_item(later_btn)

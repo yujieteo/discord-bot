@@ -652,24 +652,26 @@ class QuipPromptSheetView(discord.ui.View):
             if not can_post(interaction.channel):
                 return
             if self.parent.closed:
-                await interaction.response.send_message(
-                    "Time's up — answers for this round are already locked!",
-                    ephemeral=True,
-                )
+                with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                    await interaction.response.send_message(
+                        "Time's up — answers for this round are already locked!",
+                        ephemeral=True,
+                    )
                 return
             existing = self.parent.answers.get((matchup_id, self.user_id), "")
 
             async def _save(uid: int, name: str, text: str) -> str:
                 return await self.parent.record_answer(matchup_id, uid, name, text)
 
-            await interaction.response.send_modal(
-                QuipAnswerModal(
-                    title=f"Secret Quip — Prompt {idx}/{len(self.prompts)}",
-                    prompt=prompt,
-                    existing=existing,
-                    on_save=_save,
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_modal(
+                    QuipAnswerModal(
+                        title=f"Secret Quip — Prompt {idx}/{len(self.prompts)}",
+                        prompt=prompt,
+                        existing=existing,
+                        on_save=_save,
+                    )
                 )
-            )
 
         return callback
 
@@ -783,9 +785,10 @@ class QuipSubmitView(discord.ui.View):
         if not can_post(interaction.channel):
             return
         if self.closed:
-            await interaction.response.send_message(
-                "Submissions for this round are already closed!", ephemeral=True
-            )
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Submissions for this round are already closed!", ephemeral=True
+                )
             return
         uid = interaction.user.id
         assigned = self.assignments.get(uid)
@@ -795,11 +798,12 @@ class QuipSubmitView(discord.ui.View):
                 self.assignments[uid] = [(0, self.shared_prompt)]
                 assigned = self.assignments[uid]
             else:
-                await interaction.response.send_message(
-                    "You're in the **Live Audience** for this round — sit tight and "
-                    "get ready to vote on every 1v1 matchup!",
-                    ephemeral=True,
-                )
+                with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                    await interaction.response.send_message(
+                        "You're in the **Live Audience** for this round — sit tight "
+                        "and get ready to vote on every 1v1 matchup!",
+                        ephemeral=True,
+                    )
                 return
         if self.shared_prompt is not None:
             mid, prompt = assigned[0]
@@ -808,14 +812,15 @@ class QuipSubmitView(discord.ui.View):
             async def _save(u: int, name: str, text: str) -> str:
                 return await self.record_answer(mid, u, name, text)
 
-            await interaction.response.send_modal(
-                QuipAnswerModal(
-                    title="The Last Lash — Final Quip",
-                    prompt=prompt,
-                    existing=existing,
-                    on_save=_save,
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_modal(
+                    QuipAnswerModal(
+                        title="The Last Lash — Final Quip",
+                        prompt=prompt,
+                        existing=existing,
+                        on_save=_save,
+                    )
                 )
-            )
             return
 
         sheet = QuipPromptSheetView(
@@ -827,9 +832,10 @@ class QuipSubmitView(discord.ui.View):
             "-# Only you can see this message. "
             "You can edit answers until time runs out!",
         ]
-        await interaction.response.send_message(
-            "\n".join(prompt_lines), view=sheet, ephemeral=True
-        )
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await interaction.response.send_message(
+                "\n".join(prompt_lines), view=sheet, ephemeral=True
+            )
 
     async def _skip_timer(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
@@ -843,26 +849,30 @@ class QuipSubmitView(discord.ui.View):
             skip_votes=self.skip_votes,
         )
         if not accepted:
-            await interaction.response.send_message(
-                "Finish all your own prompts first before voting to skip the timer!",
-                ephemeral=True,
-            )
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Finish all your own prompts first before voting to skip "
+                    "the timer!",
+                    ephemeral=True,
+                )
             return
         if advance:
             self.early_done.set()
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Timer skipped — moving straight to the voice readings!",
+                    ephemeral=True,
+                )
             await self._refresh_card()
-            await interaction.response.send_message(
-                "Timer skipped — moving straight to the voice readings!",
-                ephemeral=True,
-            )
             return
         needed = quip_engine.skip_votes_needed(len(self.assignments))
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await interaction.response.send_message(
+                f"Skip vote recorded (**{len(self.skip_votes)}/{needed}** "
+                "needed to advance early).",
+                ephemeral=True,
+            )
         await self._refresh_card()
-        await interaction.response.send_message(
-            f"Skip vote recorded (**{len(self.skip_votes)}/{needed}** "
-            "needed to advance early).",
-            ephemeral=True,
-        )
 
 
 class QuipVoteView(discord.ui.View):
@@ -922,13 +932,13 @@ class QuipVoteView(discord.ui.View):
             self.votes[uid] = author_id
             if self.expected_voters and self.expected_voters <= set(self.votes):
                 self.all_voted.set()
-            if self.message is not None:
-                with contextlib.suppress(discord.HTTPException):
-                    await self.message.edit(content=self.render_text(), view=self)
             with contextlib.suppress(discord.NotFound, discord.HTTPException):
                 await interaction.response.send_message(
                     f"Locked in your vote for **{tag}**!", ephemeral=True
                 )
+            if self.message is not None:
+                with contextlib.suppress(discord.HTTPException):
+                    await self.message.edit(content=self.render_text(), view=self)
 
         return callback
 
@@ -993,26 +1003,29 @@ class QuipLastLashVoteView(discord.ui.View):
                 return
             uid = interaction.user.id
             if uid == author_id:
-                await interaction.response.send_message(
-                    "Nice try — you cannot award a medal to your own quip!",
-                    ephemeral=True,
-                )
+                with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                    await interaction.response.send_message(
+                        "Nice try — you cannot award a medal to your own quip!",
+                        ephemeral=True,
+                    )
                 return
             need = self._medals_needed_for(uid)
             picks = self.ballots.setdefault(uid, [])
             if author_id in picks:
-                await interaction.response.send_message(
-                    f"You already gave a medal to **#{num}**! "
-                    "Click **Reset My Medals** to redo.",
-                    ephemeral=True,
-                )
+                with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                    await interaction.response.send_message(
+                        f"You already gave a medal to **#{num}**! "
+                        "Click **Reset My Medals** to redo.",
+                        ephemeral=True,
+                    )
                 return
             if len(picks) >= need:
-                await interaction.response.send_message(
-                    "All your medals are already placed! "
-                    "Click **Reset My Medals** to change them.",
-                    ephemeral=True,
-                )
+                with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                    await interaction.response.send_message(
+                        "All your medals are already placed! "
+                        "Click **Reset My Medals** to change them.",
+                        ephemeral=True,
+                    )
                 return
             rank = len(picks)
             picks.append(author_id)
@@ -1020,9 +1033,6 @@ class QuipLastLashVoteView(discord.ui.View):
                 self._is_complete(u) for u in self.expected_voters
             ):
                 self.all_voted.set()
-            if self.message is not None:
-                with contextlib.suppress(discord.HTTPException):
-                    await self.message.edit(content=self.render_text(), view=self)
             icon = MEDAL_ICONS[rank]
             medal_name = MEDAL_NAMES[rank]
             if len(picks) < need:
@@ -1041,7 +1051,11 @@ class QuipLastLashVoteView(discord.ui.View):
                     f"Awarded {icon} **{medal_name}** to **#{num}**! "
                     f"Ballot locked: {summary}"
                 )
-            await interaction.response.send_message(msg, ephemeral=True)
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(msg, ephemeral=True)
+            if self.message is not None:
+                with contextlib.suppress(discord.HTTPException):
+                    await self.message.edit(content=self.render_text(), view=self)
 
         return callback
 
@@ -1049,12 +1063,13 @@ class QuipLastLashVoteView(discord.ui.View):
         if not can_post(interaction.channel):
             return
         self.ballots.pop(interaction.user.id, None)
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await interaction.response.send_message(
+                "Cleared your medals — pick your 🥇 **Gold** first!", ephemeral=True
+            )
         if self.message is not None:
             with contextlib.suppress(discord.HTTPException):
                 await self.message.edit(content=self.render_text(), view=self)
-        await interaction.response.send_message(
-            "Cleared your medals — pick your 🥇 **Gold** first!", ephemeral=True
-        )
 
 
 def gameshow_lobby_card() -> ui.Card:
