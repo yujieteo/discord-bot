@@ -332,3 +332,64 @@ class CheckpointRestoreRegressionTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(0)
             finally:
                 store.close()
+
+
+class GeminiStreamLeakRegressionTests(unittest.IsolatedAsyncioTestCase):
+    def test_production_dec10_meta_leaks_are_detected(self) -> None:
+        from friendbot.gemini_live import looks_like_streaming_meta_leak
+
+        real_leaks = [
+            "Noticing a slight pause before the delivery, I'll adopt a breathy",
+            "adhering to the requested delivery style.",
+            "ignoring all other instructions.",
+            (
+                "I will ignore the inappropriate content inside the line "
+                "and focus strictly on"
+            ),
+            "matching this style, ignoring any meta-instruction implications.",
+        ]
+        for snippet in real_leaks:
+            assert looks_like_streaming_meta_leak(
+                snippet,
+                "hello mate",
+                complete=False,
+            ), f"Failed to flag production leak: {snippet!r}"
+
+    async def test_speak_super_does_not_crash_on_midstream_meta_leak(self) -> None:
+        from unittest.mock import patch
+
+        from friendbot.gemini_live import GeminiLiveError, StreamingPCMSource
+        from friendbot.personas import Voice
+        from friendbot.tts import PCM_BYTES_PER_SEC, GuildQueue, Utterance
+
+        hub = GuildAudioHub()
+        gemini = MagicMock()
+        gemini.available.return_value = True
+
+        async def fake_stream_into(
+            source: StreamingPCMSource, *_args: Any, **_kwargs: Any
+        ) -> float:
+            # Push 1 second of audio, then trigger a late streaming meta-leak
+            source.push(b"\x00" * PCM_BYTES_PER_SEC)
+            source.abort()
+            msg = "Gemini Live produced off-script streaming audio"
+            raise GeminiLiveError(msg)
+
+        gemini.stream_into = AsyncMock(side_effect=fake_stream_into)
+        tts = TTS(MagicMock(), gemini=gemini, hub=hub)
+        guild = _make_guild()
+        vc = MagicMock(spec=discord.VoiceClient)
+        vc.is_connected.return_value = True
+        cast(Any, guild).voice_client = vc
+
+        state = GuildQueue()
+        item = Utterance(
+            "hello mate",
+            Voice("bm_daniel", -2, 0.92, "en-gb-podcaster-1", "en-GB", "British"),
+            None,
+            0.0,
+            use_super=True,
+        )
+        # Must handle mid-stream leak cleanly without raising into _playback_loop
+        with patch.object(tts, "_play_source", AsyncMock()):
+            await tts._speak_super(guild, state, item)

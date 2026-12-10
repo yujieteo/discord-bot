@@ -131,6 +131,16 @@ META_LEAK_HINTS = (
     "requested persona",
     "meta-commentary",
     "meta commentary",
+    "ignoring all other instructions",
+    "ignoring any meta",
+    "adhering to the requested",
+    "requested vocal characteristics",
+    "requested delivery",
+    "focus strictly on",
+    "i will output only",
+    "i will ignore",
+    "noticing a slight pause",
+    "matching this style",
 )
 TRANSLATE_INSTRUCTION = (
     "You are an all-way live voice translator in a Discord voice call. "

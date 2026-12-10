@@ -1826,13 +1826,20 @@ class TTS(commands.Cog):
                 can_encrypt,
             )
         except (GeminiQuotaError, GeminiLiveError) as exc:
-            if isinstance(exc, GeminiLiveError) and not (
+            should_fallback = (
                 isinstance(exc, GeminiQuotaError)
                 or item.choir
                 or item.super_sing
-                or source.total_bytes == 0
-            ):
-                raise
+                or source.total_bytes < PCM_BYTES_PER_SEC // 2
+            )
+            if not should_fallback:
+                log.warning(
+                    "Gemini Live stream aborted after %.0f ms in guild %s (%s)",
+                    (source.total_bytes / PCM_BYTES_PER_SEC) * 1000,
+                    guild.id,
+                    exc,
+                )
+                return
             log.warning(
                 "Gemini Live unavailable in guild %s (%s); using local Kokoro",
                 guild.id,
