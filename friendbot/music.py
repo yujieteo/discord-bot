@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -597,7 +598,14 @@ class AddSongModal(discord.ui.Modal, title="Add Song to Queue"):
 
 
 class QueueRemoveSelect(discord.ui.Select["MusicPlayerView"]):
-    def __init__(self, music: "Music", guild: discord.Guild, tracks: list[Track]):
+    def __init__(
+        self,
+        music: "Music",
+        guild: discord.Guild,
+        tracks: list[Track],
+        *,
+        custom_id: str | None = None,
+    ):
         options = [
             discord.SelectOption(
                 label=f"{idx}. {track.title[:80]}",
@@ -608,11 +616,14 @@ class QueueRemoveSelect(discord.ui.Select["MusicPlayerView"]):
             )
             for idx, track in enumerate(tracks[:15], start=1)
         ]
-        super().__init__(
-            placeholder="🗑️ Remove a queued track…",
-            options=options,
-            row=2,
-        )
+        kwargs: dict[str, Any] = {
+            "placeholder": "🗑️ Remove a queued track…",
+            "options": options,
+            "row": 2,
+        }
+        if custom_id is not None:
+            kwargs["custom_id"] = custom_id
+        super().__init__(**kwargs)
         self.music = music
         self.guild = guild
 
@@ -669,9 +680,7 @@ class QuickSpeakModal(discord.ui.Modal, title="Speak in Voice"):
                     )
                 return
         _, voice = self.tts.voice_for(self.guild.id, member.id)
-        use_super = self.tts._effective_super(
-            self.guild.id, member.id, explicit=False
-        )
+        use_super = self.tts._effective_super(self.guild.id, member.id, explicit=False)
         active_filter = self.tts.filter_for(self.guild.id, member.id)
         await self.tts.speak_now(
             self.guild,
@@ -688,7 +697,14 @@ class QuickSpeakModal(discord.ui.Modal, title="Speak in Voice"):
 
 
 class QuickVoiceSelect(discord.ui.Select["QuickVoiceStudioView"]):
-    def __init__(self, tts: TTS, guild: discord.Guild, user_id: int) -> None:
+    def __init__(
+        self,
+        tts: TTS,
+        guild: discord.Guild,
+        user_id: int,
+        *,
+        custom_id: str | None = None,
+    ) -> None:
         current_label, _ = tts.voice_for(guild.id, user_id)
         options = [
             discord.SelectOption(
@@ -703,7 +719,14 @@ class QuickVoiceSelect(discord.ui.Select["QuickVoiceStudioView"]):
             )
             for preset in PRESETS[:25]
         ]
-        super().__init__(placeholder="🎙️ Choose your voice…", options=options, row=0)
+        kwargs: dict[str, Any] = {
+            "placeholder": "🎙️ Choose your voice…",
+            "options": options,
+            "row": 0,
+        }
+        if custom_id is not None:
+            kwargs["custom_id"] = custom_id
+        super().__init__(**kwargs)
         self.tts = tts
         self.guild = guild
         self.user_id = user_id
@@ -731,7 +754,14 @@ class QuickVoiceSelect(discord.ui.Select["QuickVoiceStudioView"]):
 
 
 class QuickFilterSelect(discord.ui.Select["QuickVoiceStudioView"]):
-    def __init__(self, tts: TTS, guild: discord.Guild, user_id: int) -> None:
+    def __init__(
+        self,
+        tts: TTS,
+        guild: discord.Guild,
+        user_id: int,
+        *,
+        custom_id: str | None = None,
+    ) -> None:
         current_filter = tts.filter_for(guild.id, user_id)
         options = [
             discord.SelectOption(
@@ -748,7 +778,14 @@ class QuickFilterSelect(discord.ui.Select["QuickVoiceStudioView"]):
             )
             for spec in VOICE_FILTERS[:24]
         ]
-        super().__init__(placeholder="🎛️ Choose voice filter…", options=options, row=1)
+        kwargs: dict[str, Any] = {
+            "placeholder": "🎛️ Choose voice filter…",
+            "options": options,
+            "row": 1,
+        }
+        if custom_id is not None:
+            kwargs["custom_id"] = custom_id
+        super().__init__(**kwargs)
         self.tts = tts
         self.guild = guild
         self.user_id = user_id
@@ -770,35 +807,51 @@ class QuickVoiceStudioView(discord.ui.View):
         self.tts = tts
         self.guild = guild
         self.user_id = user_id
+        self._cid = secrets.token_hex(6)
         self.sync_items()
 
     def render_text(self) -> str:
         label, voice = self.tts.voice_for(self.guild.id, self.user_id)
         flt = self.tts.filter_for(self.guild.id, self.user_id)
         super_allowed = can_use_super(self.guild.id)
-        super_on = self.tts._effective_super(
-            self.guild.id, self.user_id, explicit=False
-        )
+        saved_super = self.tts.super_default_for(self.guild.id, self.user_id)
+        calibrated = needs_live_delivery(voice)
         autotts_on = (self.guild.id, self.user_id) in self.tts.autotts_users
         lines = [
             "## 🎙️ Your Voice & Gemini 4 Live Studio",
             f"- **Voice:** **{label}**"
-            + (" *(Gemini 4 Live calibrated)*" if needs_live_delivery(voice) else ""),
+            + (" *(Gemini 4 Live calibrated)*" if calibrated else ""),
             f"- **Filter:** `{f'--{flt}' if flt else 'clean'}`",
         ]
         if super_allowed:
-            lines.append(
-                f"- **Gemini 4 Live (Super):** **{'ON ✨' if super_on else 'OFF'}**"
-            )
-        lines.append(
-            f"- **Auto-TTS (VC chat):** **{'ON 🎙️' if autotts_on else 'OFF'}**"
-        )
+            if saved_super:
+                super_status = "**ON ✨**"
+            elif calibrated:
+                super_status = "**OFF** *(voice uses Gemini 4 Live calibrated)*"
+            else:
+                super_status = "**OFF**"
+            lines.append(f"- **Gemini 4 Live (Super):** {super_status}")
+        lines.append(f"- **Auto-TTS (VC chat):** **{'ON 🎙️' if autotts_on else 'OFF'}**")
         return "\n".join(lines)
 
     def sync_items(self) -> None:
         self.clear_items()
-        self.add_item(QuickVoiceSelect(self.tts, self.guild, self.user_id))
-        self.add_item(QuickFilterSelect(self.tts, self.guild, self.user_id))
+        self.add_item(
+            QuickVoiceSelect(
+                self.tts,
+                self.guild,
+                self.user_id,
+                custom_id=f"vs:{self._cid}:voice",
+            )
+        )
+        self.add_item(
+            QuickFilterSelect(
+                self.tts,
+                self.guild,
+                self.user_id,
+                custom_id=f"vs:{self._cid}:filter",
+            )
+        )
 
         if can_use_super(self.guild.id):
             super_on = self.tts.super_default_for(self.guild.id, self.user_id)
@@ -809,6 +862,7 @@ class QuickVoiceStudioView(discord.ui.View):
                     if super_on
                     else discord.ButtonStyle.secondary
                 ),
+                custom_id=f"vs:{self._cid}:super",
                 row=2,
             )
 
@@ -830,6 +884,7 @@ class QuickVoiceStudioView(discord.ui.View):
                 if autotts_on
                 else discord.ButtonStyle.secondary
             ),
+            custom_id=f"vs:{self._cid}:autotts",
             row=2,
         )
 
@@ -840,13 +895,26 @@ class QuickVoiceStudioView(discord.ui.View):
             else:
                 vstate = getattr(interaction.user, "voice", None)
                 ch = getattr(vstate, "channel", None)
-                if ch is not None:
-                    await self.tts._connect_channel(self.guild, ch)
-                    self.tts._ensure_worker(self.guild)
-                    use_super = self.tts._effective_super(
-                        self.guild.id, interaction.user.id, explicit=False
-                    )
-                    self.tts.autotts_users[key] = use_super
+                if ch is None:
+                    with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                        await interaction.response.send_message(
+                            "Join a voice channel first to enable Auto-TTS!",
+                            ephemeral=True,
+                        )
+                    return
+                vc = await self.tts._connect_channel(self.guild, ch)
+                if vc is None:
+                    with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                        await interaction.response.send_message(
+                            "Could not join your voice channel right now.",
+                            ephemeral=True,
+                        )
+                    return
+                self.tts._ensure_worker(self.guild)
+                use_super = self.tts._effective_super(
+                    self.guild.id, interaction.user.id, explicit=False
+                )
+                self.tts.autotts_users[key] = use_super
             await self.refresh_interaction(interaction)
 
         auto_btn.callback = on_autotts
@@ -855,6 +923,7 @@ class QuickVoiceStudioView(discord.ui.View):
         speak_btn: discord.ui.Button[QuickVoiceStudioView] = discord.ui.Button(
             label="🗣️ Speak",
             style=discord.ButtonStyle.primary,
+            custom_id=f"vs:{self._cid}:speak",
             row=2,
         )
 
@@ -883,6 +952,7 @@ class MusicPlayerView(discord.ui.View):
         super().__init__(timeout=CONTROLLER_TIMEOUT)
         self.music = music
         self.guild = guild
+        self._cid = secrets.token_hex(6)
         self.sync_items()
 
     def sync_items(self) -> None:
@@ -895,6 +965,7 @@ class MusicPlayerView(discord.ui.View):
             label="▶️ Resume" if mixer.music_paused else "⏸️ Pause",
             style=discord.ButtonStyle.primary,
             disabled=state.current is None,
+            custom_id=f"mp:{self._cid}:pause",
             row=0,
         )
 
@@ -913,6 +984,7 @@ class MusicPlayerView(discord.ui.View):
             label="⏭️ Skip",
             style=discord.ButtonStyle.secondary,
             disabled=not active,
+            custom_id=f"mp:{self._cid}:skip",
             row=0,
         )
 
@@ -929,6 +1001,7 @@ class MusicPlayerView(discord.ui.View):
             label="⏹️ Stop",
             style=discord.ButtonStyle.danger,
             disabled=not active,
+            custom_id=f"mp:{self._cid}:stop",
             row=0,
         )
 
@@ -944,6 +1017,7 @@ class MusicPlayerView(discord.ui.View):
         add_btn: discord.ui.Button[MusicPlayerView] = discord.ui.Button(
             label="🎵 Add Song",
             style=discord.ButtonStyle.secondary,
+            custom_id=f"mp:{self._cid}:add",
             row=0,
         )
 
@@ -959,6 +1033,7 @@ class MusicPlayerView(discord.ui.View):
         refresh_btn: discord.ui.Button[MusicPlayerView] = discord.ui.Button(
             label="🔄",
             style=discord.ButtonStyle.secondary,
+            custom_id=f"mp:{self._cid}:refresh",
             row=0,
         )
 
@@ -971,6 +1046,7 @@ class MusicPlayerView(discord.ui.View):
         voice_btn: discord.ui.Button[MusicPlayerView] = discord.ui.Button(
             label="🎙️ Voice & Super",
             style=discord.ButtonStyle.primary,
+            custom_id=f"mp:{self._cid}:voice",
             row=1,
         )
 
@@ -990,6 +1066,7 @@ class MusicPlayerView(discord.ui.View):
             super_toggle_btn: discord.ui.Button[MusicPlayerView] = discord.ui.Button(
                 label="✨ Toggle Super",
                 style=discord.ButtonStyle.secondary,
+                custom_id=f"mp:{self._cid}:super",
                 row=1,
             )
 
@@ -1013,11 +1090,29 @@ class MusicPlayerView(discord.ui.View):
             self.add_item(super_toggle_btn)
 
         if state.queue:
-            self.add_item(QueueRemoveSelect(self.music, self.guild, list(state.queue)))
+            self.add_item(
+                QueueRemoveSelect(
+                    self.music,
+                    self.guild,
+                    list(state.queue),
+                    custom_id=f"mp:{self._cid}:rm",
+                )
+            )
 
     @override
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return can_post(interaction.channel)
+
+    @override
+    async def on_timeout(self) -> None:
+        state = self.music.guilds.get(self.guild.id)
+        if state is None or state.controller_view is not self:
+            return
+        msg = state.controller_msg
+        state.controller_view = None
+        if msg is not None:
+            with contextlib.suppress(discord.HTTPException):
+                await msg.edit(view=None)
 
 
 class Music(commands.Cog):
@@ -1166,16 +1261,22 @@ class Music(commands.Cog):
         view.sync_items()
         state.controller_view = view
         content = render_controller_text(state, mixer)
-        if interaction.response.is_done():
-            if state.controller_msg is not None:
-                with contextlib.suppress(discord.HTTPException):
-                    await state.controller_msg.edit(
-                        content=content, view=view, allowed_mentions=ui.NONE
-                    )
-        else:
-            await interaction.response.edit_message(
-                content=content, view=view, allowed_mentions=ui.NONE
-            )
+        if not interaction.response.is_done():
+            try:
+                await interaction.response.edit_message(
+                    content=content, view=view, allowed_mentions=ui.NONE
+                )
+                return
+            except (discord.NotFound, discord.HTTPException):
+                log.debug(
+                    "Controller interaction edit failed in guild %s; falling back",
+                    guild.id,
+                )
+        if state.controller_msg is not None:
+            with contextlib.suppress(discord.HTTPException):
+                await state.controller_msg.edit(
+                    content=content, view=view, allowed_mentions=ui.NONE
+                )
 
     async def post_controller(
         self,

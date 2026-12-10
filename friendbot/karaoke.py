@@ -794,6 +794,7 @@ class KaraokeControlView(discord.ui.View):
         super().__init__(timeout=3600.0)
         self.cog = cog
         self.guild = guild
+        self._cid = uuid.uuid4().hex[:12]
         self.sync_items()
 
     def sync_items(self) -> None:
@@ -810,6 +811,7 @@ class KaraokeControlView(discord.ui.View):
             style=(
                 discord.ButtonStyle.primary if paused else discord.ButtonStyle.secondary
             ),
+            custom_id=f"kc:{self._cid}:pause",
             row=0,
         )
 
@@ -825,11 +827,13 @@ class KaraokeControlView(discord.ui.View):
             label="🔽 Lower Pitch",
             style=discord.ButtonStyle.secondary,
             disabled=(semi <= MIN_PITCH_SEMITONES),
+            custom_id=f"kc:{self._cid}:pdown",
             row=0,
         )
 
         async def on_pitch_down(interaction: discord.Interaction) -> None:
-            await interaction.response.defer()
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.defer()
             await self.cog.adjust_pitch_live(self.guild, delta=-1)
 
         pitch_down_btn.callback = on_pitch_down
@@ -839,11 +843,13 @@ class KaraokeControlView(discord.ui.View):
             label=("Original Pitch" if semi == 0 else f"🔄 Reset Pitch ({semi:+d})"),
             style=discord.ButtonStyle.secondary,
             disabled=(semi == 0),
+            custom_id=f"kc:{self._cid}:preset",
             row=0,
         )
 
         async def on_reset_pitch(interaction: discord.Interaction) -> None:
-            await interaction.response.defer()
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.defer()
             await self.cog.adjust_pitch_live(self.guild, target=0)
 
         reset_pitch_btn.callback = on_reset_pitch
@@ -853,11 +859,13 @@ class KaraokeControlView(discord.ui.View):
             label="🔼 Higher Pitch",
             style=discord.ButtonStyle.secondary,
             disabled=(semi >= MAX_PITCH_SEMITONES),
+            custom_id=f"kc:{self._cid}:pup",
             row=0,
         )
 
         async def on_pitch_up(interaction: discord.Interaction) -> None:
-            await interaction.response.defer()
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.defer()
             await self.cog.adjust_pitch_live(self.guild, delta=+1)
 
         pitch_up_btn.callback = on_pitch_up
@@ -866,12 +874,13 @@ class KaraokeControlView(discord.ui.View):
         stop_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
             label="⏹️ Stop",
             style=discord.ButtonStyle.danger,
+            custom_id=f"kc:{self._cid}:stop",
             row=0,
         )
 
         async def on_stop(interaction: discord.Interaction) -> None:
             self.cog.stop_guild(self.guild.id)
-            with contextlib.suppress(discord.HTTPException):
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
                 await interaction.response.edit_message(
                     content="🎤 Karaoke session stopped.", view=None
                 )
@@ -883,6 +892,7 @@ class KaraokeControlView(discord.ui.View):
         earlier_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
             label="⏪ Lyrics Earlier (-0.25s)",
             style=discord.ButtonStyle.secondary,
+            custom_id=f"kc:{self._cid}:earlier",
             row=1,
         )
 
@@ -902,6 +912,7 @@ class KaraokeControlView(discord.ui.View):
             ),
             style=discord.ButtonStyle.secondary,
             disabled=(abs(off) < 0.01),
+            custom_id=f"kc:{self._cid}:sreset",
             row=1,
         )
 
@@ -916,6 +927,7 @@ class KaraokeControlView(discord.ui.View):
         later_btn: discord.ui.Button[KaraokeControlView] = discord.ui.Button(
             label="⏩ Lyrics Later (+0.25s)",
             style=discord.ButtonStyle.secondary,
+            custom_id=f"kc:{self._cid}:later",
             row=1,
         )
 
@@ -930,6 +942,17 @@ class KaraokeControlView(discord.ui.View):
     @override
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return can_post(interaction.channel)
+
+    @override
+    async def on_timeout(self) -> None:
+        state = self.cog.sessions.get(self.guild.id)
+        if state is None or state.controller_view is not self:
+            return
+        msg = state.controller_msg
+        state.controller_view = None
+        if msg is not None:
+            with contextlib.suppress(discord.HTTPException):
+                await msg.edit(view=None)
 
 
 class KaraokeTextView(discord.ui.View):
@@ -1392,7 +1415,7 @@ class Karaoke(commands.Cog):
     ) -> None:
         state = self.sessions.get(guild.id)
         if state is None:
-            with contextlib.suppress(discord.HTTPException):
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
                 await interaction.response.edit_message(
                     content="🎤 No active karaoke session.", view=None
                 )
@@ -1401,12 +1424,26 @@ class Karaoke(commands.Cog):
         state.teleprompter_wake.set()
         self._publish_discord_stage(state, mixer)
         text = self._render_teleprompter_text(state, mixer)
-        with contextlib.suppress(discord.HTTPException):
-            await interaction.response.edit_message(
-                content=text,
-                view=state.controller_view,
-                allowed_mentions=ui.NONE,
-            )
+        if not interaction.response.is_done():
+            try:
+                await interaction.response.edit_message(
+                    content=text,
+                    view=state.controller_view,
+                    allowed_mentions=ui.NONE,
+                )
+                return
+            except (discord.NotFound, discord.HTTPException):
+                log.debug(
+                    "Karaoke interaction edit failed in guild %s; falling back",
+                    guild.id,
+                )
+        if state.controller_msg is not None:
+            with contextlib.suppress(discord.HTTPException):
+                await state.controller_msg.edit(
+                    content=text,
+                    view=state.controller_view,
+                    allowed_mentions=ui.NONE,
+                )
 
     def stop_guild(self, guild_id: int) -> bool:
         state = self.sessions.pop(guild_id, None)
