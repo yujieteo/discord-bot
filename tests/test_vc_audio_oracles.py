@@ -10,21 +10,27 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 import wave
 from array import array
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 from unittest.mock import patch
 
 import discord
 from aiohttp import web
+from discord.oggparse import OggStream
 
 from friendbot import (
     autotune,
     gemini_live,
     kokoro,
     kokoro_audio,
+    music,
     sfx,
     speech,
     tts,
@@ -35,7 +41,10 @@ from friendbot.voice_mixer import (
     FRAME_BYTES,
     GuildAudioHub,
     NonBlockingAudioSource,
+    PrecisionAudioPlayer,
     VoiceMixer,
+    _sync_opus_signal_type,
+    read_opus_encoder_ctls,
 )
 from speech import worker as speech_worker
 
@@ -612,6 +621,452 @@ class AutotuneAndGeminiGuardOracles(unittest.IsolatedAsyncioTestCase):
                     await client.close()
         finally:
             await runner.cleanup()
+
+
+class PlayAudioPipelineOracles(unittest.TestCase):
+    """External oracles for ?play Opus passthrough, loudness, CTLs, and pacing."""
+
+    @staticmethod
+    def _ebur128_full(pcm_bytes: bytes) -> tuple[float, float, float]:
+        proc = subprocess.run(
+            [
+                FFMPEG,
+                "-hide_banner",
+                "-f",
+                "s16le",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-i",
+                "pipe:0",
+                "-af",
+                "ebur128=peak=true",
+                "-f",
+                "null",
+                "-",
+            ],
+            input=pcm_bytes,
+            capture_output=True,
+            check=True,
+        )
+        err = proc.stderr.decode("utf-8", errors="replace")
+        lufs = float(re.findall(r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS", err)[-1])
+        lra_matches = re.findall(r"LRA:\s*(-?\d+(?:\.\d+)?)\s*LU", err)
+        lra = float(lra_matches[-1]) if lra_matches else 0.0
+        tp = float(re.findall(r"Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS", err)[-1])
+        return lufs, lra, tp
+
+    @staticmethod
+    def _make_calibrated_music_webm(
+        path: Path, *, seconds: float, target_lufs: float
+    ) -> list[bytes]:
+        sr = 48000
+        n = int(sr * seconds)
+        freqs_l = (65.4, 130.8, 261.6, 392.0, 1046.5, 4186.0, 12500.0, 17200.0)
+        freqs_r = (65.4, 130.8, 261.6, 392.0, 1318.5, 5274.0, 13100.0, 17800.0)
+        amps = (0.28, 0.22, 0.16, 0.12, 0.08, 0.05, 0.04, 0.03)
+        raw = [0.0] * (n * 2)
+        for i in range(n):
+            t = i / sr
+            beat = (t * 2.0) % 1.0
+            env = 0.35 + 0.65 * math.exp(-beat * 3.5)
+            macro = 0.45 if (int(t) % 4 < 2) else 1.0
+            lv = 0.0
+            rv = 0.0
+            for fl, fr, a in zip(freqs_l, freqs_r, amps, strict=True):
+                lv += a * math.sin(2.0 * math.pi * fl * t)
+                rv += a * math.sin(2.0 * math.pi * fr * t + 0.3)
+            raw[2 * i] = lv * env * macro
+            raw[2 * i + 1] = rv * env * macro
+
+        probe = array("h", (max(-32767, min(32767, round(v * 16000.0))) for v in raw))
+        probe_lufs, _, _ = PlayAudioPipelineOracles._ebur128_full(probe.tobytes())
+        scale = 16000.0 * (10.0 ** ((target_lufs - probe_lufs) / 20.0))
+        peak = max(abs(v) for v in raw) * scale
+        if peak > 32000.0:
+            pcm = array(
+                "h",
+                (
+                    max(
+                        -32400,
+                        min(32400, round(32400.0 * math.tanh((v * scale) / 32400.0))),
+                    )
+                    for v in raw
+                ),
+            )
+        else:
+            pcm = array("h", (max(-32767, min(32767, round(v * scale))) for v in raw))
+
+        subprocess.run(
+            [
+                FFMPEG,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "s16le",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-i",
+                "pipe:0",
+                "-c:a",
+                "libopus",
+                "-b:a",
+                "140k",
+                "-vbr",
+                "on",
+                "-frame_duration",
+                "20",
+                "-application",
+                "audio",
+                str(path),
+            ],
+            input=pcm.tobytes(),
+            check=True,
+        )
+        proc = subprocess.Popen(
+            [
+                FFMPEG,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(path),
+                "-vn",
+                "-c:a",
+                "copy",
+                "-f",
+                "ogg",
+                "pipe:1",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        assert proc.stdout is not None
+        try:
+            pkts = [
+                p
+                for p in OggStream(proc.stdout).iter_packets()
+                if not p.startswith((b"OpusHead", b"OpusTags"))
+            ]
+        finally:
+            proc.stdout.close()
+            proc.wait()
+        return pkts
+
+    def test_libopus_ctls_match_channel_bitrate_and_disable_music_fec(self) -> None:
+        for ch_bps in (64000, 96000, 128000, 256000):
+            enc = discord.opus.Encoder()
+            vc = SimpleNamespace(encoder=enc, channel=SimpleNamespace(bitrate=ch_bps))
+            _sync_opus_signal_type(vc, music_active=True)  # type: ignore[arg-type]
+            ctls = read_opus_encoder_ctls(enc)
+            assert ctls["bitrate"] == (ch_bps // 1000) * 1024
+            assert ctls["inband_fec"] == 0
+            assert ctls["packet_loss_perc"] == 0
+            assert ctls["vbr"] == 1
+            assert ctls["vbr_constraint"] == 0
+            assert ctls["complexity"] == 10
+            assert ctls["signal"] == 3002  # OPUS_SIGNAL_MUSIC
+            assert ctls["bandwidth"] == 1105  # OPUS_BANDWIDTH_FULLBAND
+
+    def test_loudness_extraction_and_passthrough_deadband(self) -> None:
+        assert (
+            music.extract_loudness_lufs(
+                {"loudnessDb": -4.71, "trackAbsoluteLoudnessLkfs": -18.71}
+            )
+            == -18.71
+        )
+        assert (
+            music.extract_loudness_lufs({"loudnessDb": 5.5, "loudnessTargetLkfs": -14})
+            == -8.5
+        )
+        # Within ±1.0 LU of -18.0 LUFS -> 0.0 dB (bit-exact Opus passthrough)
+        assert music.compute_track_gain_db(-18.71) == 0.0
+        assert music.compute_track_gain_db(-17.2) == 0.0
+        # Outside deadband -> exact static correction clamped to [-18, +8] dB
+        assert music.compute_track_gain_db(-24.0) == 6.0
+        assert music.compute_track_gain_db(-7.0) == -11.0
+        assert music.compute_track_gain_db(-35.0) == 8.0
+
+    def test_cross_track_loudness_and_bit_exact_opus_passthrough(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+
+            class QuietHandler(SimpleHTTPRequestHandler):
+                def __init__(self, *args, **kwargs):
+                    super().__init__(*args, directory=str(td_path), **kwargs)
+
+                def log_message(self, format, *args):
+                    pass
+
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+            port = httpd.server_address[1]
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            try:
+                cases = [
+                    ("quiet_acoustic", -24.0, False),
+                    ("calibrated_std", -18.3, True),
+                    ("normal_pop", -14.0, False),
+                    ("loud_edm", -7.5, False),
+                ]
+                for label, target_lufs, expect_bit_exact in cases:
+                    webm = td_path / f"{label}.webm"
+                    src_pkts = self._make_calibrated_music_webm(
+                        webm, seconds=4.5, target_lufs=target_lufs
+                    )
+                    dec_ref = discord.opus.Decoder()
+                    ref_pcm = b"".join(dec_ref.decode(p, fec=False) for p in src_pkts)
+                    ref_lufs, ref_lra, _ = self._ebur128_full(ref_pcm)
+
+                    track = music.Track(
+                        title=label,
+                        webpage_url=f"https://youtu.be/{label}",
+                        stream_url=f"http://127.0.0.1:{port}/{label}.webm",
+                        duration=5,
+                        requester="oracle",
+                        acodec="opus",
+                        sample_rate=48000,
+                        channels=2,
+                        bitrate_kbps=140.0,
+                        loudness_lufs=ref_lufs,
+                    )
+                    src = music.build_ffmpeg_source(track)
+                    assert isinstance(src, music.OpusCopyAudioSource)
+                    nb = NonBlockingAudioSource(src, max_frames=350)
+                    nb.wait_preroll(3, 1.0)
+                    # Wait for producer to finish local HTTP copy before unpaced drain
+                    deadline = time.monotonic() + 3.0
+                    while not nb._eof and time.monotonic() < deadline:
+                        time.sleep(0.005)
+
+                    enc = discord.opus.Encoder()
+                    vc = SimpleNamespace(
+                        encoder=enc, channel=SimpleNamespace(bitrate=128000)
+                    )
+                    _sync_opus_signal_type(vc, music_active=True)  # type: ignore[arg-type]
+
+                    mixer = VoiceMixer(idle_grace_frames=0)
+                    gain_db = music.compute_track_gain_db(track.loudness_lufs)
+                    mixer.set_music(nb, gain_db=gain_db)
+
+                    wire_pkts: list[bytes] = []
+                    while True:
+                        chunk = mixer.read()
+                        if not chunk:
+                            break
+                        if mixer.is_opus():
+                            wire_pkts.append(chunk)
+                        else:
+                            wire_pkts.append(enc.encode(chunk, enc.SAMPLES_PER_FRAME))
+
+                    assert mixer.music_underruns == 0
+                    if expect_bit_exact:
+                        assert wire_pkts == src_pkts
+                        assert mixer.opus_passthrough_frames == len(src_pkts)
+                        assert mixer.pcm_mixed_frames == 0
+                    else:
+                        assert mixer.pcm_mixed_frames == len(src_pkts)
+
+                    dec_out = discord.opus.Decoder()
+                    out_pcm = b"".join(dec_out.decode(p, fec=False) for p in wire_pkts)
+                    out_lufs, out_lra, out_tp = self._ebur128_full(out_pcm)
+
+                    assert abs(out_lufs - music.MUSIC_TARGET_LUFS) <= 1.0, (
+                        f"{label}: expected {music.MUSIC_TARGET_LUFS}±1.0 LUFS, "
+                        f"got {out_lufs}"
+                    )
+                    assert out_tp <= -1.0, (
+                        f"{label}: true peak {out_tp:.2f} dBTP exceeded -1.0 dBTP"
+                    )
+                    assert abs(out_lra - ref_lra) <= 0.6, (
+                        f"{label}: LRA drifted ref={ref_lra:.2f} out={out_lra:.2f}"
+                    )
+                    toc = music.parse_opus_toc(wire_pkts[len(wire_pkts) // 2])
+                    assert toc["mode"] == "CELT"
+                    assert toc["bandwidth"] == "FB"
+                    assert toc["frame_ms"] == 20
+                    assert toc["stereo"] is True
+                    times = sorted(mixer.read_times_ms)
+                    p99_ms = times[int(len(times) * 0.99)]
+                    assert p99_ms < 1.0, (
+                        f"{label}: VoiceMixer.read() p99={p99_ms:.3f}ms"
+                    )
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
+    def test_passthrough_to_tts_ducking_handoff_and_audioplayer_pacing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            webm = Path(td) / "sine440.webm"
+            # Pure 440 Hz stereo sine calibrated to -18 LUFS so any click stands out
+            sr = 48000
+            n = sr * 4
+            sine = array("h", (0,)) * (n * 2)
+            for i in range(n):
+                s = round(0.18 * math.sin(2.0 * math.pi * 440.0 * i / sr) * 32767.0)
+                sine[2 * i] = s
+                sine[2 * i + 1] = s
+            subprocess.run(
+                [
+                    FFMPEG,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    "-i",
+                    "pipe:0",
+                    "-c:a",
+                    "libopus",
+                    "-b:a",
+                    "140k",
+                    "-vbr",
+                    "on",
+                    "-frame_duration",
+                    "20",
+                    "-application",
+                    "audio",
+                    str(webm),
+                ],
+                input=sine.tobytes(),
+                check=True,
+            )
+            proc = subprocess.Popen(
+                [
+                    FFMPEG,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(webm),
+                    "-vn",
+                    "-c:a",
+                    "copy",
+                    "-f",
+                    "ogg",
+                    "pipe:1",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            assert proc.stdout is not None
+            try:
+                src_pkts = [
+                    p
+                    for p in OggStream(proc.stdout).iter_packets()
+                    if not p.startswith((b"OpusHead", b"OpusTags"))
+                ]
+            finally:
+                proc.stdout.close()
+                proc.wait()
+
+            class MemOpusSrc(discord.AudioSource):
+                def __init__(self, pkts: list[bytes]) -> None:
+                    self._it = iter(pkts)
+
+                def read(self) -> bytes:
+                    return next(self._it, b"")
+
+                def is_opus(self) -> bool:
+                    return True
+
+            class SilenceSpeechSrc(discord.AudioSource):
+                """Zero-amplitude speech burst to isolate music ducking steps."""
+
+                def __init__(self, frames: int) -> None:
+                    self._rem = frames
+
+                def read(self) -> bytes:
+                    if self._rem <= 0:
+                        return b""
+                    self._rem -= 1
+                    return b"\x00" * FRAME_BYTES
+
+                def is_opus(self) -> bool:
+                    return False
+
+            enc = discord.opus.Encoder()
+            send_times: list[float] = []
+            wire_pkts: list[bytes] = []
+            encode_flags: list[bool] = []
+
+            class SinkVC:
+                timeout = 1.0
+                channel = SimpleNamespace(bitrate=128000)
+
+                def __init__(self) -> None:
+                    self.encoder = enc
+                    _sync_opus_signal_type(self, music_active=True)  # type: ignore[arg-type]
+
+                def is_connected(self) -> bool:
+                    return True
+
+                def send_audio_packet(
+                    self, data: bytes, *, encode: bool = True
+                ) -> None:
+                    send_times.append(time.perf_counter())
+                    encode_flags.append(encode)
+                    wire_pkts.append(
+                        enc.encode(data, enc.SAMPLES_PER_FRAME) if encode else data
+                    )
+
+            mixer = VoiceMixer(idle_grace_frames=0)
+            mixer.set_encode_primer(lambda p: enc.encode(p, enc.SAMPLES_PER_FRAME))
+            mixer.set_music(MemOpusSrc(src_pkts), gain_db=0.0)
+            mixer.reset_opus_flag()
+
+            done_ev = threading.Event()
+            sink_vc = SinkVC()
+            player = PrecisionAudioPlayer(
+                mixer, sink_vc, after=lambda _e: done_ev.set()
+            )  # type: ignore[arg-type]
+            player._speak = lambda *_a, **_kw: None  # type: ignore[method-assign]
+            player.send_silence = lambda *_a, **_kw: None  # type: ignore[method-assign]
+            player.start()
+
+            # Trigger mid-song TTS ducking at ~1.0s for 0.6s, then recover
+            time.sleep(1.0)
+            mixer.set_speech(SilenceSpeechSrc(30))
+            assert done_ev.wait(timeout=12.0)
+
+            assert mixer.music_underruns == 0
+            assert encode_flags.count(False) > 40  # passthrough before & after ducking
+            assert encode_flags.count(True) >= 30  # PCM mixed during ducking + release
+
+            # Decode wire packets with an independent Decoder and check for clicks
+            rx_dec = discord.opus.Decoder()
+            rx_pcm = b"".join(rx_dec.decode(p, fec=False) for p in wire_pkts)
+            samps = array("h")
+            samps.frombytes(rx_pcm)
+            left = samps[0::2]
+            # Expected max slope for 0.18 full-scale 440Hz sine is ~340; allow generous
+            # headroom for CELT transition while catching any hard click (> 1600)
+            max_step = max(
+                abs(left[i + 1] - left[i]) for i in range(960, len(left) - 960)
+            )
+            assert max_step < 1600, (
+                f"Detected boundary click spike: max_step={max_step}"
+            )
+
+            # Check 20 ms PrecisionAudioPlayer jitter (p99 <= 2.0 ms) & read p99
+            jitter_ms = sorted(
+                abs(((send_times[i] - send_times[i - 1]) * 1000.0) - 20.0)
+                for i in range(2, len(send_times))
+            )
+            p99_jitter = jitter_ms[int(len(jitter_ms) * 0.99)]
+            assert p99_jitter <= 2.0, f"20ms pacing jitter p99={p99_jitter:.3f}ms"
+            times = sorted(mixer.read_times_ms)
+            p99_read = times[int(len(times) * 0.99)]
+            assert p99_read < 1.0, f"VoiceMixer.read() p99={p99_read:.3f}ms"
 
 
 if __name__ == "__main__":

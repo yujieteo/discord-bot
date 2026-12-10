@@ -2,20 +2,29 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import re
 import secrets
+import subprocess
+import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, override
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import discord
 from discord.ext import commands
+from discord.oggparse import OggStream
 
-from friendbot import ui
+try:
+    import yt_dlp as _yt_dlp
+except ImportError:  # pragma: no cover - yt_dlp is provided by Nix devShell
+    _yt_dlp = None  # type: ignore[assignment]
+
+from friendbot import kokoro_audio, ui
 from friendbot.gemini_live import needs_live_delivery
 from friendbot.limits import can_post, can_use_super
 from friendbot.storage import SavedMusicSession, Store
@@ -28,7 +37,12 @@ from friendbot.vc_arbiter import (
 )
 from friendbot.vc_stage import VCStageHub
 from friendbot.voice_filters import VOICE_FILTERS
-from friendbot.voice_mixer import GuildAudioHub, VoiceMixer
+from friendbot.voice_mixer import (
+    OPUS_PASSTHROUGH_GAIN_TOLERANCE_DB,
+    GuildAudioHub,
+    NonBlockingAudioSource,
+    VoiceMixer,
+)
 
 log = logging.getLogger(__name__)
 
@@ -42,11 +56,15 @@ VOICE_STUDIO_TIMEOUT = 600.0
 MAX_TRACK_RESUME_ATTEMPTS = 3
 SESSION_RESTORE_MAX_AGE_SECONDS = 180.0
 PROGRESS_WIDTH = 12
-# Transparent audiophile chain: high-precision SoXR resample to 48 kHz + peak-safe
-# limiter only (no single-pass dynamic loudnorm 192 kHz resampling/pumping).
+MUSIC_TARGET_LUFS = kokoro_audio.TARGET_LUFS_STEREO  # -18.0 LUFS stereo
+MUSIC_MAX_BOOST_DB = 8.0
+MUSIC_MAX_CUT_DB = -18.0
+PREROLL_FRAMES = 3  # 60 ms startup buffer before handing to VoiceMixer
+PREROLL_TIMEOUT_SECONDS = 0.25
+# High-precision SoXR resample used ONLY when input is not already 48 kHz;
+# limiting lives solely in VoiceMixer's master 4x true-peak ceiling.
 MUSIC_AUDIO_FILTER = (
-    "aresample=48000:resampler=soxr:precision=28:dither_method=triangular,"
-    "alimiter=limit=0.95:attack=2:release=40:level=false:latency=true"
+    "aresample=48000:resampler=soxr:precision=28:dither_method=triangular"
 )
 MUSIC_LOUDNORM_FILTER = MUSIC_AUDIO_FILTER
 BLOCKED_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
@@ -89,6 +107,14 @@ class SearchCandidate:
 
 
 @dataclass(frozen=True)
+class ExtractionTiming:
+    search_ms: float = 0.0
+    extract_ms: float = 0.0
+    total_ms: float = 0.0
+    in_process: bool = False
+
+
+@dataclass(frozen=True)
 class Track:
     title: str
     webpage_url: str
@@ -99,6 +125,21 @@ class Track:
     fetched_at: float = field(default_factory=time.monotonic)
     start_at: float = 0.0
     format_desc: str = ""
+    acodec: str = ""
+    sample_rate: int = 0
+    channels: int = 0
+    bitrate_kbps: float = 0.0
+    loudness_lufs: float | None = None
+    timing: ExtractionTiming | None = None
+
+    @property
+    def can_opus_passthrough(self) -> bool:
+        """True when source is 48 kHz stereo Opus (Discord's native wire codec)."""
+        return (
+            self.acodec.casefold() == "opus"
+            and self.sample_rate in (0, 48000)
+            and self.channels in (0, 2)
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -108,6 +149,11 @@ class Track:
             "requester": self.requester,
             "start_at": self.start_at,
             "format_desc": self.format_desc,
+            "acodec": self.acodec,
+            "sample_rate": self.sample_rate,
+            "channels": self.channels,
+            "bitrate_kbps": self.bitrate_kbps,
+            "loudness_lufs": self.loudness_lufs,
         }
 
     @classmethod
@@ -116,6 +162,12 @@ class Track:
         title = str(data.get("title") or "").strip()
         if not webpage_url or not title:
             return None
+        loud_raw = data.get("loudness_lufs")
+        loud_val = (
+            float(loud_raw)
+            if isinstance(loud_raw, (int, float)) and math.isfinite(loud_raw)
+            else None
+        )
         return cls(
             title=title[:120],
             webpage_url=webpage_url,
@@ -125,7 +177,84 @@ class Track:
             fetched_at=0.0,
             start_at=max(0.0, float(data.get("start_at") or 0.0)),
             format_desc=str(data.get("format_desc") or ""),
+            acodec=str(data.get("acodec") or ""),
+            sample_rate=max(0, int(data.get("sample_rate") or 0)),
+            channels=max(0, int(data.get("channels") or 0)),
+            bitrate_kbps=max(0.0, float(data.get("bitrate_kbps") or 0.0)),
+            loudness_lufs=loud_val,
         )
+
+
+def extract_loudness_lufs(audio_config: dict[str, Any] | None) -> float | None:
+    """Extract YouTube's precomputed ITU-R BS.1770 integrated loudness (LUFS)."""
+    if not isinstance(audio_config, dict):
+        return None
+    for key in ("trackAbsoluteLoudnessLkfs", "perceptualLoudnessDb"):
+        val = audio_config.get(key)
+        if isinstance(val, (int, float)) and math.isfinite(val) and -60.0 <= val <= 0.0:
+            return float(val)
+    loud_db = audio_config.get("loudnessDb")
+    if isinstance(loud_db, (int, float)) and math.isfinite(loud_db):
+        target_raw = audio_config.get("loudnessTargetLkfs")
+        target = (
+            float(target_raw)
+            if isinstance(target_raw, (int, float)) and math.isfinite(target_raw)
+            else -14.0
+        )
+        est = target + float(loud_db)
+        if -60.0 <= est <= 0.0:
+            return est
+    return None
+
+
+def compute_track_gain_db(
+    loudness_lufs: float | None,
+    *,
+    target_lufs: float = MUSIC_TARGET_LUFS,
+) -> float:
+    """Compute static, zero-pumping gain in dB to align a track to target_lufs.
+
+    Returns 0.0 dB when loudness is unknown or already within the Opus passthrough
+    tolerance band (±1.0 LU) so native Opus streams stay 100% bit-identical.
+    """
+    if loudness_lufs is None or not math.isfinite(loudness_lufs):
+        return 0.0
+    delta = target_lufs - loudness_lufs
+    if abs(delta) <= OPUS_PASSTHROUGH_GAIN_TOLERANCE_DB:
+        return 0.0
+    clamped = max(MUSIC_MAX_CUT_DB, min(MUSIC_MAX_BOOST_DB, delta))
+    return round(clamped, 2)
+
+
+def parse_opus_toc(packet: bytes) -> dict[str, object]:
+    """Parse RFC 6716 section 3.1 Opus TOC byte for wire telemetry and oracles."""
+    if not packet:
+        return {}
+    toc = packet[0]
+    config = (toc >> 3) & 0x1F
+    stereo = bool((toc >> 2) & 0x01)
+    frame_code = toc & 0x03
+    if config <= 11:
+        mode = "SILK"
+        bw = ("NB", "MB", "WB")[config // 4]
+        ms: float = (10, 20, 40, 60)[config % 4]
+    elif config <= 15:
+        mode = "Hybrid"
+        bw = ("SWB", "FB")[(config - 12) // 2]
+        ms = (10, 20)[(config - 12) % 2]
+    else:
+        mode = "CELT"
+        bw = ("NB", "WB", "SWB", "FB")[(config - 16) // 4]
+        ms = (2.5, 5, 10, 20)[(config - 16) % 4]
+    return {
+        "config": config,
+        "mode": mode,
+        "bandwidth": bw,
+        "frame_ms": ms,
+        "stereo": stereo,
+        "frame_code": frame_code,
+        "bytes": len(packet),
+    }
 
 
 @dataclass
@@ -252,8 +381,7 @@ def rank_search_candidates(
     return [row[2] for row in matched]
 
 
-def pick_playable_search_candidates(raw_json: str) -> list[SearchCandidate]:
-    data: Any = json.loads(raw_json)
+def _pick_playable_candidates_from_dict(data: Any) -> list[SearchCandidate]:
     if not isinstance(data, dict):
         return []
     entries = data.get("entries")
@@ -282,8 +410,93 @@ def pick_playable_search_candidates(raw_json: str) -> list[SearchCandidate]:
     return found
 
 
+def pick_playable_search_candidates(raw_json: str) -> list[SearchCandidate]:
+    return _pick_playable_candidates_from_dict(json.loads(raw_json))
+
+
 def pick_playable_search_urls(raw_json: str) -> list[str]:
     return [c.url for c in pick_playable_search_candidates(raw_json)]
+
+
+class _InProcessYtDlp:
+    """Warm in-process yt-dlp pool: avoids cold startups and captures loudnessDb."""
+
+    def __init__(self) -> None:
+        self._search_lock = threading.Lock()
+        self._extract_lock = threading.Lock()
+        self._search_ydl: Any = None
+        self._extract_ydl: Any = None
+        self._captured_loudness: float | None = None
+
+    def _get_search_ydl(self) -> Any:
+        if self._search_ydl is None:
+            yt_dlp_mod: Any = _yt_dlp
+            self._search_ydl = yt_dlp_mod.YoutubeDL(
+                {
+                    "quiet": True,
+                    "no_warnings": True,
+                    "ignoreconfig": True,
+                    "extract_flat": True,
+                    "skip_download": True,
+                }
+            )
+        return self._search_ydl
+
+    def _get_extract_ydl(self) -> Any:
+        if self._extract_ydl is None:
+            yt_dlp_mod: Any = _yt_dlp
+            ydl: Any = yt_dlp_mod.YoutubeDL(
+                {
+                    "quiet": True,
+                    "no_warnings": True,
+                    "ignoreconfig": True,
+                    "noplaylist": True,
+                    "format": "bestaudio[acodec=opus]/bestaudio/best",
+                    "skip_download": True,
+                }
+            )
+            with contextlib.suppress(Exception):
+                ie: Any = ydl.get_info_extractor("Youtube")
+                orig_call = getattr(ie, "_call_api", None)
+                if callable(orig_call):
+
+                    def _wrapped_call(*args: Any, **kwargs: Any) -> Any:
+                        res = orig_call(*args, **kwargs)
+                        if isinstance(res, dict):
+                            pc = res.get("playerConfig")
+                            ac = pc.get("audioConfig") if isinstance(pc, dict) else None
+                            loud = extract_loudness_lufs(ac)
+                            if loud is not None:
+                                self._captured_loudness = loud
+                        return res
+
+                    ie._call_api = _wrapped_call
+            self._extract_ydl = ydl
+        return self._extract_ydl
+
+    def search_flat(self, query: str, limit: int) -> list[SearchCandidate]:
+        with self._search_lock:
+            ydl = self._get_search_ydl()
+            info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
+        return _pick_playable_candidates_from_dict(info)
+
+    def extract_info(self, target: str) -> tuple[dict[str, Any], float | None]:
+        with self._extract_lock:
+            self._captured_loudness = None
+            ydl = self._get_extract_ydl()
+            info = ydl.extract_info(target, download=False)
+            loudness = self._captured_loudness
+        if not isinstance(info, dict):
+            msg = "Could not find a playable track."
+            raise MusicError(msg)
+        return info, loudness
+
+
+_INPROC_YTDLP = _InProcessYtDlp()
+
+
+def _use_inprocess_ytdlp(ytdlp: str | None) -> bool:
+    return _yt_dlp is not None and ytdlp is None and not os.environ.get("YTDLP_BIN")
 
 
 async def search_track_candidates(
@@ -294,6 +507,17 @@ async def search_track_candidates(
     if not cleaned or "://" in cleaned:
         return []
     n = max(1, min(12, limit))
+    if _use_inprocess_ytdlp(ytdlp):
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(_INPROC_YTDLP.search_flat, cleaned, n),
+                EXTRACT_TIMEOUT,
+            )
+        except Exception:
+            log.debug(
+                "In-process yt_dlp search failed; falling back to subprocess",
+                exc_info=True,
+            )
     try:
         flat = await _run_ytdlp(
             [
@@ -316,8 +540,13 @@ def pick_playable_search_url(raw_json: str) -> str | None:
     return urls[0] if urls else None
 
 
-def parse_ytdlp_json(raw_json: str, requester: str) -> Track:
-    data: Any = json.loads(raw_json)
+def parse_ytdlp_info(
+    data: Any,
+    requester: str,
+    *,
+    loudness_lufs: float | None = None,
+    timing: ExtractionTiming | None = None,
+) -> Track:
     if not isinstance(data, dict):
         msg = "Could not find a playable track."
         raise MusicError(msg)
@@ -334,6 +563,7 @@ def parse_ytdlp_json(raw_json: str, requester: str) -> Track:
     if duration > MAX_TRACK_SECONDS:
         msg = f"Keep tracks under {MAX_TRACK_SECONDS // 60} minutes."
         raise MusicError(msg)
+    selected_fmt: dict[str, Any] = data
     stream_url = str(data.get("url") or "")
     if not stream_url:
         formats = data.get("formats") or []
@@ -345,26 +575,51 @@ def parse_ytdlp_json(raw_json: str, requester: str) -> Track:
             and f.get("acodec") not in (None, "none")
         ]
         if audio_only:
-            stream_url = str(audio_only[-1]["url"])
+            selected_fmt = audio_only[-1]
+            stream_url = str(selected_fmt["url"])
     if not stream_url:
         msg = "Could not extract an audio stream for that track."
         raise MusicError(msg)
     title = str(data.get("title") or "Untitled track")[:120]
     webpage_url = str(data.get("webpage_url") or data.get("original_url") or "")
-    raw_headers = data.get("http_headers")
+    raw_headers = selected_fmt.get("http_headers") or data.get("http_headers")
     headers: dict[str, str] = {}
     if isinstance(raw_headers, dict):
         for key in ("User-Agent", "Referer", "Accept", "Accept-Language"):
             val = raw_headers.get(key)
             if isinstance(val, str) and "\r" not in val and "\n" not in val:
                 headers[key] = val
+    acodec_raw = selected_fmt.get("acodec") or data.get("acodec")
+    acodec = str(acodec_raw) if acodec_raw and str(acodec_raw) != "none" else ""
+    asr_raw = selected_fmt.get("asr") or data.get("asr")
+    sample_rate = (
+        int(asr_raw) if isinstance(asr_raw, (int, float)) and asr_raw > 0 else 0
+    )
+    ch_raw = selected_fmt.get("audio_channels") or data.get("audio_channels")
+    channels = int(ch_raw) if isinstance(ch_raw, (int, float)) and ch_raw > 0 else 0
+    abr_raw = selected_fmt.get("abr") or data.get("abr")
+    bitrate_kbps = (
+        float(abr_raw) if isinstance(abr_raw, (int, float)) and abr_raw > 0 else 0.0
+    )
+    if loudness_lufs is None:
+        raw_loud = data.get("loudness_lufs")
+        if isinstance(raw_loud, (int, float)) and math.isfinite(raw_loud):
+            loudness_lufs = float(raw_loud)
+        else:
+            pc = data.get("playerConfig")
+            ac = (
+                pc.get("audioConfig")
+                if isinstance(pc, dict)
+                else data.get("audioConfig")
+            )
+            loudness_lufs = extract_loudness_lufs(ac if isinstance(ac, dict) else None)
     fmt_parts = [
         str(x)
         for x in (
-            data.get("format_id"),
-            data.get("acodec"),
-            f"{round(float(data['abr']))}k" if data.get("abr") else None,
-            f"{int(data['asr'])}Hz" if data.get("asr") else None,
+            selected_fmt.get("format_id") or data.get("format_id"),
+            acodec or None,
+            f"{round(bitrate_kbps)}k" if bitrate_kbps else None,
+            f"{sample_rate}Hz" if sample_rate else None,
         )
         if x and str(x) != "none"
     ]
@@ -377,7 +632,17 @@ def parse_ytdlp_json(raw_json: str, requester: str) -> Track:
         http_headers=headers,
         fetched_at=time.monotonic(),
         format_desc="/".join(fmt_parts),
+        acodec=acodec,
+        sample_rate=sample_rate,
+        channels=channels,
+        bitrate_kbps=bitrate_kbps,
+        loudness_lufs=loudness_lufs,
+        timing=timing,
     )
+
+
+def parse_ytdlp_json(raw_json: str, requester: str) -> Track:
+    return parse_ytdlp_info(json.loads(raw_json), requester)
 
 
 async def _run_ytdlp(args: list[str], *, ytdlp: str | None = None) -> bytes:
@@ -413,23 +678,41 @@ async def _run_ytdlp(args: list[str], *, ytdlp: str | None = None) -> bytes:
 async def extract_track(
     query: str, requester: str, *, ytdlp: str | None = None
 ) -> Track:
+    t_total_0 = time.perf_counter()
     target = sanitize_query(query)
     candidates: list[str] = [target]
+    use_inproc = _use_inprocess_ytdlp(ytdlp)
+    search_ms = 0.0
     if target.startswith("ytsearch1:"):
         search_terms = target.removeprefix("ytsearch1:")
+        t_s0 = time.perf_counter()
         with contextlib.suppress(MusicError, ValueError, KeyError, TypeError):
-            flat = await _run_ytdlp(
-                [
-                    "--flat-playlist",
-                    "--no-warnings",
-                    "--ignore-config",
-                    "--dump-single-json",
-                    "--",
-                    f"ytsearch8:{search_terms}",
-                ],
-                ytdlp=ytdlp,
-            )
-            found = pick_playable_search_candidates(flat.decode("utf-8", "replace"))
+            found: list[SearchCandidate] = []
+            if use_inproc:
+                try:
+                    found = await asyncio.wait_for(
+                        asyncio.to_thread(_INPROC_YTDLP.search_flat, search_terms, 8),
+                        EXTRACT_TIMEOUT,
+                    )
+                except Exception:
+                    log.debug(
+                        "In-process yt_dlp search failed; falling back to CLI",
+                        exc_info=True,
+                    )
+                    use_inproc = False
+            if not use_inproc:
+                flat = await _run_ytdlp(
+                    [
+                        "--flat-playlist",
+                        "--no-warnings",
+                        "--ignore-config",
+                        "--dump-single-json",
+                        "--",
+                        f"ytsearch8:{search_terms}",
+                    ],
+                    ytdlp=ytdlp,
+                )
+                found = pick_playable_search_candidates(flat.decode("utf-8", "replace"))
             ranked = rank_search_candidates(search_terms, found)
             if ranked:
                 candidates = [c.url for c in ranked[:3]]
@@ -442,29 +725,77 @@ async def extract_track(
                     found[0].title,
                 )
                 candidates = [found[0].url]
+        search_ms = (time.perf_counter() - t_s0) * 1000.0
     last_err: MusicError | None = None
     for candidate in candidates:
+        t_e0 = time.perf_counter()
         try:
-            stdout = await _run_ytdlp(
-                [
-                    "--no-playlist",
-                    "--no-warnings",
-                    "--ignore-config",
-                    "-f",
-                    "bestaudio[acodec=opus]/bestaudio/best",
-                    "--dump-single-json",
-                    "--",
-                    candidate,
-                ],
-                ytdlp=ytdlp,
-            )
-            track = parse_ytdlp_json(stdout.decode("utf-8", "replace"), requester)
+            if use_inproc:
+                try:
+                    info, loud = await asyncio.wait_for(
+                        asyncio.to_thread(_INPROC_YTDLP.extract_info, candidate),
+                        EXTRACT_TIMEOUT,
+                    )
+                except TimeoutError as exc:
+                    msg = "Searching for that track timed out. Try again."
+                    raise MusicError(msg) from exc
+                except MusicError:
+                    raise
+                except Exception as exc:
+                    log.warning("In-process yt_dlp failed for %s: %s", candidate, exc)
+                    msg = "Could not load audio for that track."
+                    raise MusicError(msg) from exc
+                extract_ms = (time.perf_counter() - t_e0) * 1000.0
+                timing = ExtractionTiming(
+                    search_ms=round(search_ms, 1),
+                    extract_ms=round(extract_ms, 1),
+                    total_ms=round((time.perf_counter() - t_total_0) * 1000.0, 1),
+                    in_process=True,
+                )
+                track = parse_ytdlp_info(
+                    info, requester, loudness_lufs=loud, timing=timing
+                )
+            else:
+                stdout = await _run_ytdlp(
+                    [
+                        "--no-playlist",
+                        "--no-warnings",
+                        "--ignore-config",
+                        "-f",
+                        "bestaudio[acodec=opus]/bestaudio/best",
+                        "--dump-single-json",
+                        "--",
+                        candidate,
+                    ],
+                    ytdlp=ytdlp,
+                )
+                extract_ms = (time.perf_counter() - t_e0) * 1000.0
+                timing = ExtractionTiming(
+                    search_ms=round(search_ms, 1),
+                    extract_ms=round(extract_ms, 1),
+                    total_ms=round((time.perf_counter() - t_total_0) * 1000.0, 1),
+                    in_process=False,
+                )
+                track = parse_ytdlp_info(
+                    json.loads(stdout.decode("utf-8", "replace")),
+                    requester,
+                    timing=timing,
+                )
+            gain_db = compute_track_gain_db(track.loudness_lufs)
             log.info(
-                "Music resolved query=%r -> title=%r fmt=%s dur=%ds",
+                "Music resolved query=%r -> title=%r fmt=%s dur=%ds "
+                "lufs=%s gain_db=%+.2f inproc=%s search_ms=%.1f extract_ms=%.1f",
                 query[:80],
                 track.title,
                 track.format_desc or "-",
                 track.duration,
+                f"{track.loudness_lufs:.2f}"
+                if track.loudness_lufs is not None
+                else "-",
+                gain_db,
+                timing.in_process,
+                timing.search_ms,
+                timing.extract_ms,
             )
             return track
         except MusicError as exc:
@@ -484,37 +815,130 @@ async def refresh_track(track: Track, *, ytdlp: str | None = None) -> Track:
     return await extract_track(track.webpage_url, track.requester, ytdlp=ytdlp)
 
 
+def _ffmpeg_before_args(track: Track, *, seek_seconds: float = 0.0) -> list[str]:
+    before: list[str] = []
+    if track.stream_url.startswith(("http://", "https://")):
+        before.extend(
+            [
+                "-reconnect",
+                "1",
+                "-reconnect_streamed",
+                "1",
+                "-reconnect_on_network_error",
+                "1",
+                "-reconnect_on_http_error",
+                "4xx,5xx",
+                "-reconnect_delay_max",
+                "5",
+                "-rw_timeout",
+                "15000000",
+            ]
+        )
+    before.extend(
+        [
+            "-probesize",
+            "32768",
+            "-analyzeduration",
+            "0",
+        ]
+    )
+    if seek_seconds >= 1.0:
+        before.extend(["-ss", f"{seek_seconds:.2f}"])
+    if track.http_headers:
+        header_blob = "".join(f"{k}: {v}\r\n" for k, v in track.http_headers.items())
+        before.extend(["-headers", header_blob])
+    return before
+
+
+class OpusCopyAudioSource(discord.FFmpegAudio):
+    """Zero-transcode FFmpeg demuxer copying raw 20 ms Opus packets via Ogg."""
+
+    def __init__(
+        self,
+        stream_url: str,
+        *,
+        executable: str = "ffmpeg",
+        before_args: list[str] | None = None,
+    ) -> None:
+        args: list[str] = list(before_args or [])
+        args.extend(
+            [
+                "-i",
+                stream_url,
+                "-vn",
+                "-map_metadata",
+                "-1",
+                "-c:a",
+                "copy",
+                "-f",
+                "ogg",
+                "-loglevel",
+                "warning",
+                "pipe:1",
+            ]
+        )
+        super().__init__(
+            stream_url,
+            executable=executable,
+            args=args,
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self._packet_iter = OggStream(self._stdout).iter_packets()
+
+    @override
+    def read(self) -> bytes:
+        while True:
+            try:
+                pkt = next(self._packet_iter, b"")
+            except Exception:
+                self._check_process_returncode()
+                return b""
+            if not pkt:
+                self._check_process_returncode()
+                return b""
+            # Skip Ogg Opus identification & comment header packets (RFC 7845)
+            if pkt.startswith((b"OpusHead", b"OpusTags")):
+                continue
+            return pkt
+
+    @override
+    def is_opus(self) -> bool:
+        return True
+
+    @override
+    def cleanup(self) -> None:
+        stdout = getattr(self, "_stdout", None)
+        super().cleanup()
+        if stdout is not None:
+            with contextlib.suppress(Exception):
+                stdout.close()
+
+
 def build_ffmpeg_source(
     track: Track,
     *,
     ffmpeg: str | None = None,
     normalize: bool = True,
     seek_seconds: float = 0.0,
-) -> discord.FFmpegPCMAudio:
-    before = [
-        "-reconnect",
-        "1",
-        "-reconnect_streamed",
-        "1",
-        "-reconnect_on_network_error",
-        "1",
-        "-reconnect_on_http_error",
-        "4xx,5xx",
-        "-reconnect_delay_max",
-        "5",
-        "-rw_timeout",
-        "15000000",
-    ]
-    if seek_seconds >= 1.0:
-        before.extend(["-ss", f"{seek_seconds:.2f}"])
-    if track.http_headers:
-        header_blob = "".join(f"{k}: {v}\r\n" for k, v in track.http_headers.items())
-        before.extend(["-headers", header_blob])
+) -> discord.FFmpegAudio:
+    before = _ffmpeg_before_args(track, seek_seconds=seek_seconds)
+    exe = ffmpeg or os.environ.get("KOKORO_FFMPEG", "ffmpeg")
+    # Bit-exact Opus demuxing whenever the YouTube source is already 48 kHz stereo Opus
+    if normalize and track.can_opus_passthrough:
+        return OpusCopyAudioSource(
+            track.stream_url,
+            executable=exe,
+            before_args=before,
+        )
     before_str = " ".join(
         f'"{part}"' if (" " in part or "\r" in part) else part for part in before
     )
-    exe = ffmpeg or os.environ.get("KOKORO_FFMPEG", "ffmpeg")
-    opts = f"-vn -af {MUSIC_AUDIO_FILTER}" if normalize else "-vn"
+    # Skip redundant 48 kHz -> 48 kHz resampling when source is already 48 kHz PCM/AAC
+    if normalize and track.sample_rate != 48000:
+        opts = f"-vn -af {MUSIC_AUDIO_FILTER}"
+    else:
+        opts = "-vn"
     return discord.FFmpegPCMAudio(
         track.stream_url,
         executable=exe,
@@ -1403,29 +1827,66 @@ class Music(commands.Cog):
         state.skip_requested = False
         state.current_seek_offset = seek_seconds
         source = build_ffmpeg_source(track, seek_seconds=seek_seconds)
+        preroll_ms = 0.0
+        play_source: discord.AudioSource = source
+        if isinstance(source, discord.FFmpegAudio):
+            t_pre = time.perf_counter()
+            nb = NonBlockingAudioSource(source)
+            await asyncio.to_thread(
+                nb.wait_preroll, PREROLL_FRAMES, PREROLL_TIMEOUT_SECONDS
+            )
+            preroll_ms = (time.perf_counter() - t_pre) * 1000.0
+            play_source = nb
+        gain_db: float | None = (
+            compute_track_gain_db(track.loudness_lufs)
+            if track.loudness_lufs is not None or play_source.is_opus()
+            else None
+        )
         handoff_ms = (
             (time.perf_counter() - state.last_track_ended_at) * 1000
             if state.last_track_ended_at > 0
             else 0.0
         )
-        self.hub.play_music(
-            guild.id,
-            vc,
-            source,
-            on_done=lambda ev=done: loop.call_soon_threadsafe(ev.set),
-        )
+
+        def on_done_cb(ev: asyncio.Event = done) -> None:
+            loop.call_soon_threadsafe(ev.set)
+
+        if gain_db is not None:
+            self.hub.play_music(
+                guild.id,
+                vc,
+                play_source,
+                on_done=on_done_cb,
+                gain_db=gain_db,
+            )
+        else:
+            self.hub.play_music(
+                guild.id,
+                vc,
+                play_source,
+                on_done=on_done_cb,
+            )
         if state.resume_paused:
             state.resume_paused = False
             self.hub.mixer_for(guild.id).set_music_paused(paused=True)
             state.last_notice = "⏸️ Restored paused playback after restart."
+        mode = (
+            "opus-passthrough"
+            if play_source.is_opus() and (gain_db is None or gain_db == 0.0)
+            else ("opus-calibrated" if play_source.is_opus() else "pcm")
+        )
         log.info(
-            "Music playing guild=%s title=%r fmt=%s duration=%ds "
-            "seek=%.1fs handoff_ms=%.1f",
+            "Music playing guild=%s title=%r fmt=%s mode=%s lufs=%s gain_db=%s "
+            "duration=%ds seek=%.1fs preroll_ms=%.1f handoff_ms=%.1f",
             guild.id,
             track.title,
             track.format_desc or "-",
+            mode,
+            f"{track.loudness_lufs:.2f}" if track.loudness_lufs is not None else "-",
+            f"{gain_db:+.2f}" if gain_db is not None else "default",
             track.duration,
             seek_seconds,
+            preroll_ms,
             handoff_ms,
         )
         await self.refresh_controller(guild)
@@ -1472,17 +1933,7 @@ class Music(commands.Cog):
                         refreshed = await refresh_track(track)
                         if state.worker_gen != my_gen:
                             return
-                        track = Track(
-                            title=refreshed.title,
-                            webpage_url=refreshed.webpage_url,
-                            stream_url=refreshed.stream_url,
-                            duration=refreshed.duration,
-                            requester=refreshed.requester,
-                            http_headers=refreshed.http_headers,
-                            fetched_at=refreshed.fetched_at,
-                            start_at=track.start_at,
-                            format_desc=refreshed.format_desc,
-                        )
+                        track = replace(refreshed, start_at=track.start_at)
                         state.current = track
                     except MusicError as exc:
                         if state.worker_gen != my_gen:

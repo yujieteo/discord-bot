@@ -413,7 +413,7 @@ class MusicParserAndCogTests(unittest.IsolatedAsyncioTestCase):
         assert "1:24" in format_progress_bar(84.0, 225)
         assert "3:45" in format_progress_bar(84.0, 225)
         assert "soxr" in MUSIC_LOUDNORM_FILTER
-        assert "alimiter=" in MUSIC_LOUDNORM_FILTER
+        assert "alimiter=" not in MUSIC_LOUDNORM_FILTER
 
     async def test_play_overloads_game_vs_music_and_pause_queue_stop(self) -> None:
         hub = GuildAudioHub()
