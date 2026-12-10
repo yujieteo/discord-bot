@@ -42,6 +42,15 @@ from friendbot.speech import (
     upload,
 )
 from friendbot.storage import Store
+from friendbot.vc_arbiter import (
+    BotDisconnected,
+    BotMovedToEmpty,
+    ConnectVC,
+    GuildVoiceArbiter,
+    TtsIdleTimeout,
+    VoiceChannelEmpty,
+)
+from friendbot.vc_stage import VCStageHub
 from friendbot.voice_filters import (
     VOICE_FILTERS,
     OutputMode,
@@ -1028,6 +1037,8 @@ class TTS(commands.Cog):
         ask: "Ask | None" = None,
         hub: GuildAudioHub | None = None,
         rng: random.Random | None = None,
+        arbiter: GuildVoiceArbiter | None = None,
+        stage: VCStageHub | None = None,
     ) -> None:
         super().__init__()
         self.worker = worker
@@ -1037,6 +1048,9 @@ class TTS(commands.Cog):
         self.ask = ask
         self.hub = hub or GuildAudioHub()
         self.rng = rng or secrets.SystemRandom()
+        self.arbiter = arbiter or GuildVoiceArbiter()
+        self.stage = stage
+        self._activity_checks: list[Callable[[int], bool]] = []
         self.voices: dict[tuple[int, int], tuple[str, Voice]] = {}
         self.user_filters: dict[tuple[int, int], str] = {}
         self.super_defaults: dict[tuple[int, int], bool] = {}
@@ -1070,6 +1084,17 @@ class TTS(commands.Cog):
         self.music_stop: Callable[[discord.Guild], None] | None = None
         self.karaoke_stop: Callable[[int], bool] | None = None
         self.gameshow_stop: Callable[[int], bool] | None = None
+
+    def register_activity_check(self, check: Callable[[int], bool]) -> None:
+        if check not in self._activity_checks:
+            self._activity_checks.append(check)
+
+    def _has_active_vc_activity(self, guild_id: int) -> bool:
+        if self.hub.mixer_for(guild_id).has_music:
+            return True
+        if not self.arbiter.can_idle_disconnect(guild_id):
+            return True
+        return any(check(guild_id) for check in self._activity_checks)
 
     def _warm_worker(self) -> None:
         if self._warmup is not None and not self._warmup.done():
@@ -1246,6 +1271,7 @@ class TTS(commands.Cog):
             except Exception:
                 log.exception("Failed to connect to voice channel %s", channel.id)
                 return None
+            self.arbiter.apply(guild.id, ConnectVC(channel.id))
             return vc
 
     async def _ensure_connected(
@@ -1297,6 +1323,10 @@ class TTS(commands.Cog):
         self._clear_queue(guild.id)
         for key in [k for k in self.autotts_users if k[0] == guild.id]:
             self.autotts_users.pop(key, None)
+        self.arbiter.apply(
+            guild.id,
+            VoiceChannelEmpty() if disconnect else BotDisconnected(),
+        )
         if self.music_stop is not None:
             with contextlib.suppress(Exception):
                 self.music_stop(guild)
@@ -1307,15 +1337,29 @@ class TTS(commands.Cog):
             with contextlib.suppress(Exception):
                 self.gameshow_stop(guild.id)
         state = self.queues.pop(guild.id, None)
+        current_task = asyncio.current_task()
         if state is not None:
             state.skip_requested = True
             if state.active_stream is not None:
                 state.active_stream.abort()
-            if state.worker is not None and not state.worker.done():
+            if (
+                state.worker is not None
+                and not state.worker.done()
+                and state.worker is not current_task
+            ):
                 state.worker.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await state.worker
         self.hub.shutdown_guild(guild.id)
+        if self.stage is not None:
+            self.stage.publish(
+                guild.id,
+                activity="idle",
+                phase="idle",
+                title="Capyslop VC Stage",
+                subtitle="Disconnected from VC",
+                payload={},
+            )
         vc = guild_voice_client(guild)
         if vc is None:
             return False
@@ -2003,15 +2047,10 @@ class TTS(commands.Cog):
                 except TimeoutError:
                     if not state.items.empty():
                         continue
-                    mixer = self.hub.mixer_for(guild.id)
-                    if mixer.has_music:
+                    if self._has_active_vc_activity(guild.id):
                         continue
-                    if self.queues.get(guild.id) is state:
-                        self.queues.pop(guild.id, None)
-                    vc = guild_voice_client(guild)
-                    if vc is not None and vc.is_connected():
-                        with contextlib.suppress(Exception):
-                            await vc.disconnect(force=False)
+                    self.arbiter.apply(guild.id, TtsIdleTimeout())
+                    await self._shutdown_guild(guild, disconnect=True)
                     return
                 vc = guild_voice_client(guild)
                 if vc is None or not vc.is_connected():
@@ -2947,6 +2986,17 @@ class TTS(commands.Cog):
         if member.id == bot_user and after.channel is None:
             await self._shutdown_guild(guild, disconnect=False)
             return
+        if (
+            member.id == bot_user
+            and after.channel is not None
+            and before.channel != after.channel
+        ):
+            humans_after = [m for m in after.channel.members if not m.bot]
+            if not humans_after:
+                self.arbiter.apply(guild.id, BotMovedToEmpty(after.channel.id))
+                await self._shutdown_guild(guild, disconnect=True)
+                return
+            self.arbiter.apply(guild.id, ConnectVC(after.channel.id))
         if before.channel is not None and after.channel != before.channel:
             self.autotts_users.pop((guild.id, member.id), None)
         vc = guild_voice_client(guild)

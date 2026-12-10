@@ -33,6 +33,7 @@ These live in memory and are lost when the bot restarts.
 | Hanabi | `hanabi.py`, `HanabiSession` | lobby → playing → ended (solo `?hanabi solo` / `2-5` and direct `?hanabi @friends` start in playing) | `HanabiSession.phase`, a `HanabiPhase`. An ended session is removed from `Hanabi.sessions`. |
 | Nibble | `tabletop.py`, `Word` | guessing → solved, or out of slices, or timed out | The channel is in `Tabletop.words`. `Word.done` reads the found letters and the misses. |
 | Capy play | `capgames.py`, `minigames.py`, `capy_commands.py` | started → answered (won or lost) or too slow | The player is in `Capy.players`. Each answer returns a `Step` with `done` and `won`. |
+| Wordle | `wordle.py`, `WordleSession` | guessing → solved or out of guesses | `Wordle.sessions[(guild_id, user_id)]` with LRU cap `MAX_SESSIONS` and `WordleView` |
 
 Notes:
 
@@ -78,3 +79,17 @@ The map keeps the newest `RECENT_TURNS` replies in memory, and each turn is also
 | Speech queue | `speech.py`, `Speech` | queued → posted, one at a time | `tasks` and the lock |
 
 The model queue in `ask.py` and `imagegen.py` uses a lock. A request that has to wait gets a reaction until its turn starts.
+
+## Coupled voice channel & audio arbiter
+
+Voice activities share one Discord `VoiceClient`, one `VoiceMixer` (`GuildAudioHub`), and one live stage display (`VCStageHub`) per guild. Ownership and teardown transitions are specified as a pure Sans-I/O algebraic typestate kernel in `friendbot/vc_arbiter.py` (`step_guild_voice` and `step_worker`) and verified by bounded BFS and randomized stateful traces in `tests/test_state_machines.py`.
+
+| Machine | Where | Steps | How the step is kept |
+| --- | --- | --- | --- |
+| Guild VC arbiter | `vc_arbiter.py`, `GuildVoiceArbiter` | `Disconnected` → `IdleInVC` ↔ (`MusicOwned` \| `KaraokeOwned` \| `GameShowOwned`) → `Disconnected` | Frozen algebraic union `GuildVoiceState` with exhaustive `match`/`assert_never`. Only one exclusive activity may own a guild VC at a time; switching owners stops the prior owner; TTS idle timeout only disconnects from `IdleInVC`. |
+| Music queue & checkpoint | `music.py`, `GuildMusic`, `storage_voice.py` | idle → refreshing/playing ↔ paused → stopped; checkpointed to SQLite `music_sessions` on close and restored on ready | `GuildMusic.worker_gen` guards against stale cancelled workers clobbering newly enqueued tracks; `current` is populated before `refresh_track` so checkpoints conserve tracks across restarts. |
+| Synced karaoke | `karaoke.py`, `GuildKaraokeState` | text (inline MP4) → live VC (`vc`) → stopped | Per-guild `asyncio.Lock` serializes promotion and live pitch transposition; `stop_guild` stops and strips controller buttons; `cog_unload` delegates to `shutdown()`. |
+| Live voice game show | `gameshow.py`, `GameShow` | idle → starting → running (lobby/question/answer/vote/standings) → stopped | `_starting` guard eliminates `ensure_voice` TOCTOU; tracked open views are stopped and cleared on cancel/stop; stage resets to `idle`. |
+| Audio mixer & hub | `voice_mixer.py`, `VoiceMixer`, `GuildAudioHub` | idle → playing (speech/music/karaoke) ↔ paused → closed | `VoiceMixer` notifies `GuildAudioHub` on unpause so a paused mixer whose `AudioPlayer` exited via `_recover()` resumes `vc.play()` cleanly. |
+| Discord VC stage mirror | `vc_stage.py`, `_DiscordStageSlot` | idle → coalescing/flushing → closed | Single serialized `_flush_loop` woken by `asyncio.Event` (`_urgent` bypasses rate-limit sleep without spawning concurrent edit tasks). |
+| Gemini Live stream | `gemini_live.py`, `StreamingPCMSource` | buffering → streaming → aborted/finished | Per-utterance streaming PCM queue with mid-stream meta-leak guard and explicit `abort()`. |

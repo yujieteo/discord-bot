@@ -19,6 +19,7 @@ from friendbot.limits import can_post
 from friendbot.personas import Voice
 from friendbot.quip_judge import RIVAL_PROMPT, Judge, clean_answer, clean_rival
 from friendbot.tts import PRESETS_BY_KEY, TTS
+from friendbot.vc_arbiter import ClaimGameShow, GuildVoiceArbiter, ReleaseOwner
 from friendbot.vc_stage import StageActivity, VCStageHub, render_discord_stage
 
 log = logging.getLogger(__name__)
@@ -1116,10 +1117,65 @@ class GameShow(commands.Cog):
         self.host_voice = host_voice or PRESETS_BY_KEY["puck"].voice
         self.stage = stage
         self.active: dict[int, asyncio.Task[None]] = {}
+        self._starting: set[int] = set()
+        self._active_views: dict[
+            int, list[tuple[discord.ui.View, discord.Message | None]]
+        ] = {}
+        self._cleanup_tasks: set[asyncio.Task[None]] = set()
         self.host_styles: dict[int, str] = {}
         self.recent_trivia: dict[int, deque[tuple[str, str]]] = {}
         self.recent_wyr: dict[int, deque[tuple[str, str]]] = {}
         self.recent_quip: dict[int, deque[str]] = {}
+        self.music_stop: Callable[[discord.Guild], None] | None = None
+        self.karaoke_stop: Callable[[int], bool] | None = None
+        self.arbiter: GuildVoiceArbiter = (
+            getattr(tts, "arbiter", None) or GuildVoiceArbiter()
+        )
+        register = getattr(tts, "register_activity_check", None)
+        if callable(register):
+            register(self._has_active_show)
+
+    def _has_active_show(self, guild_id: int) -> bool:
+        if guild_id in self._starting:
+            return True
+        task = self.active.get(guild_id)
+        return task is not None and not task.done()
+
+    def _track_view(
+        self,
+        guild_id: int,
+        view: discord.ui.View,
+        msg: discord.Message | None = None,
+    ) -> None:
+        self._active_views.setdefault(guild_id, []).append((view, msg))
+
+    def _untrack_view(self, guild_id: int, view: discord.ui.View) -> None:
+        entries = self._active_views.get(guild_id)
+        if not entries:
+            return
+        remaining = [(v, m) for v, m in entries if v is not view]
+        if remaining:
+            self._active_views[guild_id] = remaining
+        else:
+            self._active_views.pop(guild_id, None)
+
+    async def _clear_message_view(self, msg: discord.Message) -> None:
+        with contextlib.suppress(discord.HTTPException):
+            await msg.edit(view=None)
+
+    def _close_guild_views(self, guild_id: int) -> None:
+        entries = self._active_views.pop(guild_id, ())
+        for view, msg in entries:
+            if hasattr(view, "closed"):
+                with contextlib.suppress(Exception):
+                    view.closed = True  # type: ignore[attr-defined]
+            view.stop()
+            if msg is not None:
+                with contextlib.suppress(RuntimeError):
+                    loop = asyncio.get_running_loop()
+                    task = loop.create_task(self._clear_message_view(msg))
+                    self._cleanup_tasks.add(task)
+                    task.add_done_callback(self._cleanup_tasks.discard)
 
     def _publish_stage(
         self,
@@ -1478,6 +1534,7 @@ class GameShow(commands.Cog):
                     ]
                 )
                 msg = await ctx.send(body, view=view, allowed_mentions=ui.NONE)
+                self._track_view(guild.id, view, msg)
                 self._publish_stage(
                     guild.id,
                     activity="trivia",
@@ -1529,6 +1586,7 @@ class GameShow(commands.Cog):
                     early_done=view.all_voted if vc_humans else None,
                 )
                 view.stop()
+                self._untrack_view(guild.id, view)
                 with contextlib.suppress(discord.HTTPException):
                     await msg.edit(view=None)
                 for b in bots:
@@ -1685,6 +1743,7 @@ class GameShow(commands.Cog):
                     f"-# Vote within {int(WYR_SECONDS)} seconds!"
                 )
                 msg = await ctx.send(body, view=view, allowed_mentions=ui.NONE)
+                self._track_view(guild.id, view, msg)
                 self._publish_stage(
                     guild.id,
                     activity="wyr",
@@ -1724,6 +1783,7 @@ class GameShow(commands.Cog):
                     early_done=view.all_voted if vc_humans else None,
                 )
                 view.stop()
+                self._untrack_view(guild.id, view)
                 with contextlib.suppress(discord.HTTPException):
                     await msg.edit(view=None)
                 bot_takes: list[str] = []
@@ -1998,6 +2058,7 @@ class GameShow(commands.Cog):
             submit_view.render_text(), view=submit_view, allowed_mentions=ui.NONE
         )
         submit_view.message = submit_msg
+        self._track_view(guild.id, submit_view, submit_msg)
         await self._host_say(
             guild, intro_line, use_super=use_super, prepared=intro_task
         )
@@ -2007,6 +2068,7 @@ class GameShow(commands.Cog):
             )
         submit_view.closed = True
         submit_view.stop()
+        self._untrack_view(guild.id, submit_view)
         with contextlib.suppress(discord.HTTPException):
             await submit_msg.edit(
                 content=submit_view.render_text() + "\n🔒 **Answers locked!**",
@@ -2183,6 +2245,7 @@ class GameShow(commands.Cog):
                 timeout=QUIP_VOTE_SECONDS + 10,
             )
             vote_view.message = vote_msg
+            self._track_view(guild.id, vote_view, vote_msg)
             with contextlib.suppress(discord.HTTPException):
                 await vote_msg.edit(content=vote_view.render_text(), view=vote_view)
             self._publish_stage(
@@ -2204,6 +2267,7 @@ class GameShow(commands.Cog):
                     guild, QUIP_VOTE_SECONDS, early_done=vote_view.all_voted
                 )
             vote_view.stop()
+            self._untrack_view(guild.id, vote_view)
             with contextlib.suppress(discord.HTTPException):
                 await vote_msg.edit(view=None)
 
@@ -2445,6 +2509,7 @@ class GameShow(commands.Cog):
             submit_view.render_text(), view=submit_view, allowed_mentions=ui.NONE
         )
         submit_view.message = submit_msg
+        self._track_view(guild.id, submit_view, submit_msg)
         await self._host_say(
             guild, intro_line, use_super=use_super, prepared=intro_task
         )
@@ -2454,6 +2519,7 @@ class GameShow(commands.Cog):
             )
         submit_view.closed = True
         submit_view.stop()
+        self._untrack_view(guild.id, submit_view)
         with contextlib.suppress(discord.HTTPException):
             await submit_msg.edit(
                 content=submit_view.render_text() + "\n🔒 **Final answers locked!**",
@@ -2592,6 +2658,7 @@ class GameShow(commands.Cog):
             timeout=QUIP_LAST_LASH_VOTE_SECONDS + 10,
         )
         vote_view.message = vote_msg
+        self._track_view(guild.id, vote_view, vote_msg)
         with contextlib.suppress(discord.HTTPException):
             await vote_msg.edit(content=vote_view.render_text(), view=vote_view)
         self._publish_stage(
@@ -2613,6 +2680,7 @@ class GameShow(commands.Cog):
                 guild, QUIP_LAST_LASH_VOTE_SECONDS, early_done=vote_view.all_voted
             )
         vote_view.stop()
+        self._untrack_view(guild.id, vote_view)
         with contextlib.suppress(discord.HTTPException):
             await vote_msg.edit(view=None)
 
@@ -2776,6 +2844,7 @@ class GameShow(commands.Cog):
                     lobby.render_text(), view=lobby, allowed_mentions=ui.NONE
                 )
                 lobby.message = lobby_msg
+                self._track_view(guild.id, lobby, lobby_msg)
                 await self._host_say(
                     guild, intro_line, use_super=use_super, prepared=intro_task
                 )
@@ -2783,6 +2852,7 @@ class GameShow(commands.Cog):
                     guild, QUIP_LOBBY_SECONDS, early_done=lobby.ready
                 )
                 lobby.stop()
+                self._untrack_view(guild.id, lobby)
                 locked_players = lobby.all_players()
                 with contextlib.suppress(discord.HTTPException):
                     await lobby_msg.edit(
@@ -2935,7 +3005,7 @@ class GameShow(commands.Cog):
             await ui.show(ctx, gameshow_lobby_card())
             return
         existing = self.active.get(guild.id)
-        if existing is not None and not existing.done():
+        if guild.id in self._starting or (existing is not None and not existing.done()):
             await ui.show(
                 ctx,
                 ui.card(
@@ -2945,58 +3015,82 @@ class GameShow(commands.Cog):
                 ),
             )
             return
-        vc = await self.tts.ensure_voice(ctx)
-        if vc is None:
-            return
+        self._starting.add(guild.id)
+        try:
+            vc = await self.tts.ensure_voice(ctx)
+            if vc is None:
+                return
+            vch_id = int(getattr(getattr(vc, "channel", None), "id", 0) or 0)
+            self.arbiter.apply(guild.id, ClaimGameShow(vch_id, mode))
+            music_stop = self.music_stop or getattr(self.tts, "music_stop", None)
+            if music_stop is not None:
+                with contextlib.suppress(Exception):
+                    music_stop(guild)
+            karaoke_stop = self.karaoke_stop or getattr(self.tts, "karaoke_stop", None)
+            if karaoke_stop is not None:
+                with contextlib.suppress(Exception):
+                    karaoke_stop(guild.id)
 
-        self.host_styles[guild.id] = host_style
+            self.host_styles[guild.id] = host_style
 
-        async def runner() -> None:
-            try:
-                if mode == "trivia":
-                    await self._run_trivia(
+            async def runner() -> None:
+                try:
+                    if mode == "trivia":
+                        await self._run_trivia(
+                            ctx,
+                            guild,
+                            rounds,
+                            topic,
+                            use_super=use_super,
+                            bot_count=bot_count,
+                        )
+                    elif mode == "wyr":
+                        await self._run_wyr(
+                            ctx,
+                            guild,
+                            rounds,
+                            use_super=use_super,
+                            bot_count=bot_count,
+                        )
+                    else:
+                        await self._run_quip(
+                            ctx,
+                            guild,
+                            rounds,
+                            use_super=use_super,
+                            bot_count=bot_count,
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    log.exception("Live voice game show crashed in guild %s", guild.id)
+                    await ui.show(
                         ctx,
-                        guild,
-                        rounds,
-                        topic,
-                        use_super=use_super,
-                        bot_count=bot_count,
+                        ui.card(
+                            "The game show hit a snag — capy tripped over a mic cable.",
+                            ui.FRIENDS,
+                        ),
+                        reply=False,
                     )
-                elif mode == "wyr":
-                    await self._run_wyr(
-                        ctx,
-                        guild,
-                        rounds,
-                        use_super=use_super,
-                        bot_count=bot_count,
-                    )
-                else:
-                    await self._run_quip(
-                        ctx,
-                        guild,
-                        rounds,
-                        use_super=use_super,
-                        bot_count=bot_count,
-                    )
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("Live voice game show crashed in guild %s", guild.id)
-                await ui.show(
-                    ctx,
-                    ui.card(
-                        "The game show hit a snag — capy tripped over a mic cable.",
-                        ui.FRIENDS,
-                    ),
-                    reply=False,
-                )
-            finally:
-                if self.active.get(guild.id) is task:
-                    self.active.pop(guild.id, None)
-                    self.host_styles.pop(guild.id, None)
+                finally:
+                    if self.active.get(guild.id) is task:
+                        self.active.pop(guild.id, None)
+                        self.host_styles.pop(guild.id, None)
+                        self._close_guild_views(guild.id)
+                        self.arbiter.apply(guild.id, ReleaseOwner("gameshow"))
+                        self._publish_stage(
+                            guild.id,
+                            activity="idle",
+                            phase="idle",
+                            title="Capyslop VC Stage",
+                            subtitle="Game show ended",
+                            payload={},
+                        )
 
-        task = asyncio.create_task(runner())
-        self.active[guild.id] = task
+            task = asyncio.create_task(runner())
+            self.active[guild.id] = task
+        finally:
+            self._starting.discard(guild.id)
 
     @commands.command(
         name="stage",
@@ -3047,16 +3141,35 @@ class GameShow(commands.Cog):
     def stop_guild(self, guild_id: int) -> bool:
         task = self.active.pop(guild_id, None)
         self.host_styles.pop(guild_id, None)
+        self._close_guild_views(guild_id)
+        self.arbiter.apply(guild_id, ReleaseOwner("gameshow"))
         if task is not None and not task.done():
             task.cancel()
+            self._publish_stage(
+                guild_id,
+                activity="idle",
+                phase="idle",
+                title="Capyslop VC Stage",
+                subtitle="Game show stopped",
+                payload={},
+            )
             return True
         return False
 
     @override
     async def cog_unload(self) -> None:
+        for gid in list(self.active):
+            self._close_guild_views(gid)
         for task in list(self.active.values()):
             if not task.done():
                 task.cancel()
         if self.active:
             await asyncio.gather(*self.active.values(), return_exceptions=True)
+        if self._cleanup_tasks:
+            cleanup = list(self._cleanup_tasks)
+            for t in cleanup:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*cleanup, return_exceptions=True)
+            self._cleanup_tasks.clear()
         self.active.clear()

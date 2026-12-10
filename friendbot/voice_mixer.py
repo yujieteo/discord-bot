@@ -297,6 +297,7 @@ class VoiceMixer(discord.AudioSource):
         self._last_karaoke_r: float = 0.0
         self._karaoke_fade_tail: tuple[float, float] | None = None
         self._clock_callback: Callable[[MixerClockSnapshot], object] | None = None
+        self._unpause_callback: Callable[[], object] | None = None
 
         # Master bus stereo true-peak limiter
         self._limiter = _MasterStereoLimiter(ceiling=MASTER_CEILING)
@@ -428,6 +429,7 @@ class VoiceMixer(discord.AudioSource):
     def toggle_music_pause(self) -> bool | None:
         cb: Callable[[MixerClockSnapshot], object] | None = None
         snap: MixerClockSnapshot | None = None
+        unpause_cb: Callable[[], object] | None = None
         with self._lock:
             if self._music is None:
                 return None
@@ -439,9 +441,14 @@ class VoiceMixer(discord.AudioSource):
                 self._karaoke_fade_tail = (self._last_karaoke_l, self._last_karaoke_r)
                 self._last_karaoke_l = 0.0
                 self._last_karaoke_r = 0.0
+            if not paused:
+                unpause_cb = self._unpause_callback
             cb = self._clock_callback
             if cb is not None:
                 snap = self._snapshot_locked()
+        if unpause_cb is not None:
+            with contextlib.suppress(Exception):
+                unpause_cb()
         if cb is not None and snap is not None:
             with contextlib.suppress(Exception):
                 cb(snap)
@@ -450,6 +457,7 @@ class VoiceMixer(discord.AudioSource):
     def set_music_paused(self, *, paused: bool) -> bool:
         cb: Callable[[MixerClockSnapshot], object] | None = None
         snap: MixerClockSnapshot | None = None
+        unpause_cb: Callable[[], object] | None = None
         with self._lock:
             if self._music is None:
                 return False
@@ -460,9 +468,14 @@ class VoiceMixer(discord.AudioSource):
                 self._karaoke_fade_tail = (self._last_karaoke_l, self._last_karaoke_r)
                 self._last_karaoke_l = 0.0
                 self._last_karaoke_r = 0.0
+            if not paused:
+                unpause_cb = self._unpause_callback
             cb = self._clock_callback
             if cb is not None:
                 snap = self._snapshot_locked()
+        if unpause_cb is not None:
+            with contextlib.suppress(Exception):
+                unpause_cb()
         if cb is not None and snap is not None:
             with contextlib.suppress(Exception):
                 cb(snap)
@@ -567,6 +580,10 @@ class VoiceMixer(discord.AudioSource):
     ) -> None:
         with self._lock:
             self._clock_callback = callback
+
+    def set_unpause_callback(self, callback: Callable[[], object] | None) -> None:
+        with self._lock:
+            self._unpause_callback = callback
 
     @property
     def has_speech(self) -> bool:
@@ -967,6 +984,7 @@ class GuildAudioHub:
     def __init__(self) -> None:
         self._mixers: dict[int, VoiceMixer] = {}
         self._speech_locks: dict[int, asyncio.Lock] = {}
+        self._voice_clients: dict[int, discord.VoiceClient] = {}
 
     def _speech_lock(self, guild_id: int) -> asyncio.Lock:
         lock = self._speech_locks.get(guild_id)
@@ -975,10 +993,18 @@ class GuildAudioHub:
             self._speech_locks[guild_id] = lock
         return lock
 
+    def _on_mixer_unpaused(self, guild_id: int) -> None:
+        vc = self._voice_clients.get(guild_id)
+        if vc is not None and vc.is_connected():
+            self.ensure_playing(guild_id, vc)
+
     def mixer_for(self, guild_id: int) -> VoiceMixer:
         mixer = self._mixers.get(guild_id)
         if mixer is None:
             mixer = VoiceMixer(idle_grace_frames=HUB_IDLE_GRACE_FRAMES)
+            mixer.set_unpause_callback(
+                lambda gid=guild_id: self._on_mixer_unpaused(gid)
+            )
             self._mixers[guild_id] = mixer
         return mixer
 
@@ -986,6 +1012,7 @@ class GuildAudioHub:
         mixer = self.mixer_for(guild_id)
         if not vc.is_connected():
             return mixer
+        self._voice_clients[guild_id] = vc
         if vc.is_playing() or vc.is_paused():
             _sync_opus_signal_type(vc, music_active=mixer.has_music)
             return mixer
@@ -1070,5 +1097,7 @@ class GuildAudioHub:
     def shutdown_guild(self, guild_id: int) -> None:
         mixer = self._mixers.pop(guild_id, None)
         self._speech_locks.pop(guild_id, None)
+        self._voice_clients.pop(guild_id, None)
         if mixer is not None:
+            mixer.set_unpause_callback(None)
             mixer.close()

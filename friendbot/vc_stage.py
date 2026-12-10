@@ -198,6 +198,8 @@ class _DiscordStageSlot:
         self.min_edit_interval = max(0.0, min_edit_interval)
         self.last_edit = 0.0
         self.pending: StageSnapshot | None = None
+        self._urgent = False
+        self._wake = asyncio.Event()
         self.task: asyncio.Task[None] | None = None
         self.closed = False
 
@@ -205,20 +207,25 @@ class _DiscordStageSlot:
         if self.closed:
             return
         self.pending = snap
-        if urgent and self.task is not None and not self.task.done():
-            self.task.cancel()
-            self.task = None
+        if urgent:
+            self._urgent = True
+        self._wake.set()
         if self.task is None or self.task.done():
-            self.task = asyncio.create_task(self._flush_loop(immediate=urgent))
+            self.task = asyncio.create_task(self._flush_loop())
 
-    async def _flush_loop(self, *, immediate: bool = False) -> None:
+    async def _flush_loop(self) -> None:
         try:
             while self.pending is not None and not self.closed:
-                if not immediate and self.min_edit_interval > 0:
+                if not self._urgent and self.min_edit_interval > 0:
                     wait = self.min_edit_interval - (time.monotonic() - self.last_edit)
                     if wait > 0:
-                        await asyncio.sleep(wait)
-                immediate = False
+                        self._wake.clear()
+                        with contextlib.suppress(TimeoutError):
+                            await asyncio.wait_for(self._wake.wait(), timeout=wait)
+                if self.closed:
+                    break
+                self._urgent = False
+                self._wake.clear()
                 snap = self.pending
                 self.pending = None
                 if snap is None or self.closed:
@@ -233,6 +240,8 @@ class _DiscordStageSlot:
     def close(self) -> None:
         self.closed = True
         self.pending = None
+        self._urgent = False
+        self._wake.set()
         if self.task is not None and not self.task.done():
             self.task.cancel()
 

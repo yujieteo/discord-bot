@@ -302,6 +302,9 @@ class Party(commands.Cog):
         if friend.bot or friend.id == ctx.author.id:
             await self.say(ctx, messages.PICK_OTHER)
             return
+        if channel in self.races:
+            await self.say(ctx, text.SPLASH_BUSY)
+            return
         loop = asyncio.get_running_loop()
         names = {ctx.author.id: name_of(ctx.author), friend.id: name_of(friend)}
         race = Race(
@@ -314,7 +317,8 @@ class Party(commands.Cog):
         try:
             await self.run_race(ctx, race)
         finally:
-            self.races.pop(channel, None)
+            if self.races.get(channel) is race:
+                self.races.pop(channel, None)
 
     async def take_splash(self, ctx: commands.Context[commands.Bot], word: str) -> None:
         race = self.races.get(ctx.channel.id)

@@ -320,6 +320,7 @@ class Kokoro:
         self.ready: asyncio.Future[None] | None = None
         self.pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.lock = asyncio.Lock()
+        self._write_lock = asyncio.Lock()
         self.serial = 0
 
     async def start(self) -> None:
@@ -338,12 +339,13 @@ class Kokoro:
                 )
                 self.reader = asyncio.create_task(self.read())
             if self.ready is not None:
+                ready = self.ready
                 try:
-                    await asyncio.wait_for(asyncio.shield(self.ready), TIMEOUT)
+                    await asyncio.wait_for(asyncio.shield(ready), TIMEOUT)
                 except BaseException:
                     await self.stop()
-                    if self.ready.done() and not self.ready.cancelled():
-                        self.ready.exception()
+                    if ready.done() and not ready.cancelled():
+                        ready.exception()
                     raise
 
     async def read(self) -> None:
@@ -573,7 +575,8 @@ class Kokoro:
             raise ValueError(msg)
         await self.start()
         process = self.process
-        if process is None or process.stdin is None:
+        reader = self.reader
+        if process is None or process.stdin is None or reader is None or reader.done():
             msg = "Kokoro worker is unavailable"
             raise RuntimeError(msg)
         self.serial += 1
@@ -590,8 +593,16 @@ class Kokoro:
                 "speed": speed,
                 "lang": lang or lang_for_voice(voice),
             }
-            process.stdin.write((json.dumps(request) + "\n").encode())
-            await process.stdin.drain()
+            async with self._write_lock:
+                if reader.done():
+                    msg = "Kokoro worker stopped before request could be written"
+                    raise RuntimeError(msg)
+                try:
+                    process.stdin.write((json.dumps(request) + "\n").encode())
+                    await process.stdin.drain()
+                except (BrokenPipeError, ConnectionResetError, OSError) as exc:
+                    msg = "Kokoro worker pipe closed"
+                    raise RuntimeError(msg) from exc
             data = await asyncio.wait_for(future, TIMEOUT)
             if data.get("ok") is not True:
                 msg = f"Kokoro synthesis failed: {data.get('error')}"
@@ -601,9 +612,12 @@ class Kokoro:
             self.pending.pop(key, None)
 
     async def stop(self) -> None:
-        process, reader = self.process, self.reader
+        process, reader, ready = self.process, self.reader, self.ready
         self.process = None
         self.reader = None
+        self.ready = None
+        if ready is not None and not ready.done():
+            ready.cancel()
         if process is not None:
             if process.stdin is not None:
                 process.stdin.close()
@@ -616,6 +630,15 @@ class Kokoro:
                     with contextlib.suppress(ProcessLookupError):
                         process.kill()
                 await process.wait()
+            except BaseException:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                if process.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        process.kill()
+                with contextlib.suppress(BaseException):
+                    await process.wait()
+                raise
         if reader is not None:
             await asyncio.gather(reader, return_exceptions=True)
 

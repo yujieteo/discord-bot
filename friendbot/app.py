@@ -127,6 +127,7 @@ class FriendBot(commands.Bot):
             ask=ask,
             hub=hub,
             rng=rng,
+            stage=self.vc_stage,
         )
         await self.add_cog(tts)
         music = Music(tts, hub, stage=self.vc_stage)
@@ -143,6 +144,9 @@ class FriendBot(commands.Bot):
         tts.gameshow_stop = gameshow.stop_guild
         tts.super_gameshow = gameshow.super_gameshow
         music.karaoke_stop = karaoke.stop_guild
+        music.gameshow_stop = gameshow.stop_guild
+        gameshow.music_stop = music.stop_guild
+        gameshow.karaoke_stop = karaoke.stop_guild
         draw = Draw(rng=rng, gemini=gemini_api)
         draw.super_default = ask.use_super_default
         await self.add_cog(draw)

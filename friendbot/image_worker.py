@@ -109,12 +109,16 @@ class ImageWorker:
                 )
             loop = asyncio.get_running_loop()
             deadline = loop.time() + START_TIMEOUT
-            while not await self.ready():
-                if self.process.returncode is not None or loop.time() > deadline:
-                    await self.stop()
-                    msg = "Image worker did not start"
-                    raise ImageError(msg)
-                await asyncio.sleep(POLL_SECONDS)
+            try:
+                while not await self.ready():
+                    if self.process.returncode is not None or loop.time() > deadline:
+                        await self.stop()
+                        msg = "Image worker did not start"
+                        raise ImageError(msg)
+                    await asyncio.sleep(POLL_SECONDS)
+            except BaseException:
+                await self.stop()
+                raise
 
     async def paint(self, prompt: str) -> bytes:
         return await self._paint_with(prompt, size=SIZE, steps=STEPS)

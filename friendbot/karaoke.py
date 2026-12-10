@@ -43,6 +43,12 @@ from friendbot.karaoke_stage import KaraokeBeamServer, KaraokeBeamSession
 from friendbot.karaoke_worker import analyze_track
 from friendbot.limits import can_post
 from friendbot.tts import TTS, guild_voice_client
+from friendbot.vc_arbiter import (
+    ClaimKaraoke,
+    GuildVoiceArbiter,
+    ReleaseOwner,
+    SetOwnerPaused,
+)
 from friendbot.vc_stage import VCStageHub
 from friendbot.voice_mixer import (
     FRAME_BYTES,
@@ -131,6 +137,8 @@ class PCM48AudioSource(discord.AudioSource):
     """Zero-jitter in-memory 48 kHz stereo PCM16 AudioSource with exact frame seek."""
 
     def __init__(self, wav_bytes: bytes, *, start_frame: int = 0) -> None:
+        self._pcm = b""
+        self._offset = 0
         with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
             if wf.getnchannels() != 2 or wf.getframerate() != BACKING_RATE:
                 msg = (
@@ -1126,14 +1134,48 @@ class Karaoke(commands.Cog):
         if self.beam_server is not None and self.beam_server.search_index is None:
             self.beam_server.search_index = self.search_index
         self.sessions: dict[int, GuildKaraokeState] = {}
+        self._locks: dict[int, asyncio.Lock] = {}
+        self._cleanup_tasks: set[asyncio.Task[None]] = set()
+        self.arbiter: GuildVoiceArbiter = (
+            getattr(tts, "arbiter", None) or GuildVoiceArbiter()
+        )
+        register = getattr(tts, "register_activity_check", None)
+        if callable(register):
+            register(self._has_active_vc_session)
+
+    def _guild_lock(self, session_key: int) -> asyncio.Lock:
+        lock = self._locks.get(session_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[session_key] = lock
+        return lock
+
+    def _has_active_vc_session(self, guild_id: int) -> bool:
+        state = self.sessions.get(guild_id)
+        return state is not None and state.mode == "vc"
+
+    async def _clear_message_view(self, msg: discord.Message) -> None:
+        with contextlib.suppress(discord.HTTPException):
+            await msg.edit(view=None)
 
     async def shutdown(self) -> None:
         for gid in list(self.sessions):
             self.stop_guild(gid)
+        if self._cleanup_tasks:
+            cleanup = list(self._cleanup_tasks)
+            for task in cleanup:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*cleanup, return_exceptions=True)
+            self._cleanup_tasks.clear()
         await self.search_coordinator.close()
         if self.beam_server is not None:
             await self.beam_server.stop()
         self.search_index.close()
+
+    @override
+    async def cog_unload(self) -> None:
+        await self.shutdown()
 
     def _public_beam_url(self, session_key: int) -> str:
         """Return a browser stage URL ONLY if explicitly configured publicly."""
@@ -1185,56 +1227,57 @@ class Karaoke(commands.Cog):
         target: int | None = None,
     ) -> str | None:
         """Transpose the active VC karaoke track without losing playback position."""
-        state = self.sessions.get(guild.id)
-        if state is None:
-            return "No active karaoke session."
-        new_semi = _clamp_semitones(
-            target if target is not None else state.pitch_semitones + (delta or 0)
-        )
-        if new_semi == state.pitch_semitones:
-            return None
-
-        mixer = self.hub.mixer_for(guild.id)
-        was_paused = mixer.music_paused
-        cur_elapsed = state.elapsed_seconds(mixer)
-        start_frame = max(0, round(cur_elapsed / 0.02))
-
-        shifted_wav = await asyncio.to_thread(
-            pitch_shift_wav_ffmpeg, state.analysis.instrumental_wav, new_semi
-        )
-        if self.sessions.get(guild.id) is not state:
-            return None
-
-        state.pitch_semitones = new_semi
-        state.active_wav = shifted_wav
-        state.seek_base_sec = start_frame * 0.02
-
-        vc = guild_voice_client(guild)
-        if vc is not None and vc.is_connected() and state.mode == "vc":
-            loop = asyncio.get_running_loop()
-            done_event = asyncio.Event()
-            state.done_event = done_event
-            source = PCM48AudioSource(shifted_wav, start_frame=start_frame)
-            self.hub.play_music(
-                guild.id,
-                vc,
-                source,
-                on_done=lambda: loop.call_soon_threadsafe(done_event.set),
+        async with self._guild_lock(guild.id):
+            state = self.sessions.get(guild.id)
+            if state is None:
+                return "No active karaoke session."
+            new_semi = _clamp_semitones(
+                target if target is not None else state.pitch_semitones + (delta or 0)
             )
-            if was_paused:
-                mixer.set_music_paused(paused=True)
+            if new_semi == state.pitch_semitones:
+                return None
 
-        if isinstance(state.controller_view, KaraokeControlView):
-            state.controller_view.sync_items()
-        state.teleprompter_wake.set()
-        if state.controller_msg is not None:
-            with contextlib.suppress(discord.HTTPException):
-                await state.controller_msg.edit(
-                    content=self._render_teleprompter_text(state, mixer),
-                    view=state.controller_view,
-                    allowed_mentions=ui.NONE,
+            mixer = self.hub.mixer_for(guild.id)
+            was_paused = mixer.music_paused
+            cur_elapsed = state.elapsed_seconds(mixer)
+            start_frame = max(0, round(cur_elapsed / 0.02))
+
+            shifted_wav = await asyncio.to_thread(
+                pitch_shift_wav_ffmpeg, state.analysis.instrumental_wav, new_semi
+            )
+            if self.sessions.get(guild.id) is not state:
+                return None
+
+            state.pitch_semitones = new_semi
+            state.active_wav = shifted_wav
+            state.seek_base_sec = start_frame * 0.02
+
+            vc = guild_voice_client(guild)
+            if vc is not None and vc.is_connected() and state.mode == "vc":
+                loop = asyncio.get_running_loop()
+                done_event = asyncio.Event()
+                state.done_event = done_event
+                source = PCM48AudioSource(shifted_wav, start_frame=start_frame)
+                self.hub.play_music(
+                    guild.id,
+                    vc,
+                    source,
+                    on_done=lambda: loop.call_soon_threadsafe(done_event.set),
                 )
-        return None
+                if was_paused:
+                    mixer.set_music_paused(paused=True)
+
+            if isinstance(state.controller_view, KaraokeControlView):
+                state.controller_view.sync_items()
+            state.teleprompter_wake.set()
+            if state.controller_msg is not None:
+                with contextlib.suppress(discord.HTTPException):
+                    await state.controller_msg.edit(
+                        content=self._render_teleprompter_text(state, mixer),
+                        view=state.controller_view,
+                        allowed_mentions=ui.NONE,
+                    )
+            return None
 
     async def rerender_text_session(
         self,
@@ -1463,6 +1506,7 @@ class Karaoke(commands.Cog):
 
     def stop_guild(self, guild_id: int) -> bool:
         state = self.sessions.pop(guild_id, None)
+        self.arbiter.apply(guild_id, ReleaseOwner("karaoke"))
         mixer = self.hub.mixer_for(guild_id)
         mixer.set_clock_callback(None)
         mixer.set_karaoke_mode(False)
@@ -1475,8 +1519,18 @@ class Karaoke(commands.Cog):
         state.teleprompter_wake.set()
         if state.teleprompter_task is not None and not state.teleprompter_task.done():
             state.teleprompter_task.cancel()
+        state.teleprompter_task = None
         if state.controller_view is not None:
             state.controller_view.stop()
+        state.controller_view = None
+        old_msg = state.controller_msg
+        state.controller_msg = None
+        if old_msg is not None:
+            with contextlib.suppress(RuntimeError):
+                loop = asyncio.get_running_loop()
+                task = loop.create_task(self._clear_message_view(old_msg))
+                self._cleanup_tasks.add(task)
+                task.add_done_callback(self._cleanup_tasks.discard)
         if state.temp_dir is not None:
             shutil.rmtree(state.temp_dir, ignore_errors=True)
         if self.stage is not None:
@@ -1588,99 +1642,116 @@ class Karaoke(commands.Cog):
         controller_msg: discord.Message | None,
     ) -> str | None:
         """Promote a ready text-channel karaoke session into live VC playback."""
-        state = self.sessions.get(guild.id)
-        if state is None:
-            return "That karaoke session is no longer active."
-        vc = guild_voice_client(guild)
-        if vc is None or not vc.is_connected():
-            vc = await self.tts._connect_channel(guild, channel)
-            if vc is None:
-                return "Could not join your voice channel."
+        async with self._guild_lock(guild.id):
+            state = self.sessions.get(guild.id)
+            if state is None:
+                return "That karaoke session is no longer active."
+            if state.mode == "vc":
+                return "Karaoke is already live in voice chat."
+            vc = guild_voice_client(guild)
+            if vc is None or not vc.is_connected():
+                vc = await self.tts._connect_channel(guild, channel)
+                if vc is None:
+                    return "Could not join your voice channel."
+            if self.sessions.get(guild.id) is not state or state.mode == "vc":
+                return None
 
-        music_stop = getattr(self.tts, "music_stop", None)
-        if music_stop is not None:
-            with contextlib.suppress(Exception):
-                music_stop(guild)
-        mixer = self.hub.mixer_for(guild.id)
-        mixer.set_karaoke_mode(True, backing_gain=1.0)
-        mixer.set_karaoke_muted(True)
+            self.arbiter.apply(guild.id, ClaimKaraoke(channel.id))
+            music_stop = getattr(self.tts, "music_stop", None)
+            if music_stop is not None:
+                with contextlib.suppress(Exception):
+                    music_stop(guild)
+            gameshow_stop = getattr(self.tts, "gameshow_stop", None)
+            if gameshow_stop is not None:
+                with contextlib.suppress(Exception):
+                    gameshow_stop(guild.id)
+            mixer = self.hub.mixer_for(guild.id)
+            mixer.set_karaoke_mode(True, backing_gain=1.0)
+            mixer.set_karaoke_muted(True)
 
-        eff_lines = state.effective_lines()
-        beam = await self._ensure_optional_beam_server()
-        if beam is not None:
-            if state.doc is not None:
-                beam.set_session(
-                    KaraokeBeamSession.from_document(
-                        guild_id=guild.id,
-                        doc=state.doc,
-                        karaoke_muted=True,
-                        backend=state.analysis.backend,
-                        alignment_offset_sec=(
-                            state.analysis.alignment_offset_sec + state.lyric_offset_sec
-                        ),
-                        lyric_offset_sec=state.lyric_offset_sec,
-                        mode="vc",
-                        audio_ogg=None,
-                    )
-                )
-            else:
-                beam.set_session(
-                    KaraokeBeamSession.from_lines(
-                        guild_id=guild.id,
-                        track_id=state.track_id,
-                        title=state.title,
-                        duration_sec=state.analysis.duration_sec,
-                        lines=eff_lines,
-                        karaoke_muted=True,
-                        backend=state.analysis.backend,
-                        alignment_offset_sec=(
-                            state.analysis.alignment_offset_sec + state.lyric_offset_sec
-                        ),
-                        mode="vc",
-                        audio_ogg=None,
-                    )
-                )
-
-        loop = asyncio.get_running_loop()
-
-        def _on_clock(snap: MixerClockSnapshot) -> None:
+            eff_lines = state.effective_lines()
+            beam = await self._ensure_optional_beam_server()
             if beam is not None:
-                beam.update_clock(guild.id, snap)
-            if snap.paused != mixer.music_paused or not snap.has_music:
-                loop.call_soon_threadsafe(state.teleprompter_wake.set)
+                if state.doc is not None:
+                    beam.set_session(
+                        KaraokeBeamSession.from_document(
+                            guild_id=guild.id,
+                            doc=state.doc,
+                            karaoke_muted=True,
+                            backend=state.analysis.backend,
+                            alignment_offset_sec=(
+                                state.analysis.alignment_offset_sec
+                                + state.lyric_offset_sec
+                            ),
+                            lyric_offset_sec=state.lyric_offset_sec,
+                            mode="vc",
+                            audio_ogg=None,
+                        )
+                    )
+                else:
+                    beam.set_session(
+                        KaraokeBeamSession.from_lines(
+                            guild_id=guild.id,
+                            track_id=state.track_id,
+                            title=state.title,
+                            duration_sec=state.analysis.duration_sec,
+                            lines=eff_lines,
+                            karaoke_muted=True,
+                            backend=state.analysis.backend,
+                            alignment_offset_sec=(
+                                state.analysis.alignment_offset_sec
+                                + state.lyric_offset_sec
+                            ),
+                            mode="vc",
+                            audio_ogg=None,
+                        )
+                    )
 
-        mixer.set_clock_callback(_on_clock)
+            loop = asyncio.get_running_loop()
 
-        done_event = asyncio.Event()
-        state.done_event = done_event
-        state.mode = "vc"
-        state.seek_base_sec = 0.0
-        source = PCM48AudioSource(state.active_wav)
-        self.hub.play_music(
-            guild.id,
-            vc,
-            source,
-            on_done=lambda: loop.call_soon_threadsafe(done_event.set),
-        )
+            def _on_clock(snap: MixerClockSnapshot) -> None:
+                if beam is not None:
+                    beam.update_clock(guild.id, snap)
+                if snap.paused != mixer.music_paused or not snap.has_music:
+                    loop.call_soon_threadsafe(state.teleprompter_wake.set)
 
-        if state.controller_view is not None:
-            state.controller_view.stop()
-        view = KaraokeControlView(self, guild)
-        state.controller_view = view
-        if controller_msg is not None:
-            state.controller_msg = controller_msg
-        state.teleprompter_task = asyncio.create_task(
-            self._teleprompter_loop(state, mixer)
-        )
-        self._publish_discord_stage(state, mixer)
-        if controller_msg is not None:
-            with contextlib.suppress(discord.HTTPException):
-                await controller_msg.edit(
-                    content=self._render_teleprompter_text(state, mixer),
-                    view=view,
-                    allowed_mentions=ui.NONE,
-                )
-        return None
+            mixer.set_clock_callback(_on_clock)
+
+            done_event = asyncio.Event()
+            state.done_event = done_event
+            state.mode = "vc"
+            state.seek_base_sec = 0.0
+            source = PCM48AudioSource(state.active_wav)
+            self.hub.play_music(
+                guild.id,
+                vc,
+                source,
+                on_done=lambda: loop.call_soon_threadsafe(done_event.set),
+            )
+
+            if (
+                state.teleprompter_task is not None
+                and not state.teleprompter_task.done()
+            ):
+                state.teleprompter_task.cancel()
+            if state.controller_view is not None:
+                state.controller_view.stop()
+            view = KaraokeControlView(self, guild)
+            state.controller_view = view
+            if controller_msg is not None:
+                state.controller_msg = controller_msg
+            state.teleprompter_task = asyncio.create_task(
+                self._teleprompter_loop(state, mixer)
+            )
+            self._publish_discord_stage(state, mixer)
+            if controller_msg is not None:
+                with contextlib.suppress(discord.HTTPException):
+                    await controller_msg.edit(
+                        content=self._render_teleprompter_text(state, mixer),
+                        view=view,
+                        allowed_mentions=ui.NONE,
+                    )
+            return None
 
     async def start_karaoke(
         self,
@@ -1703,16 +1774,18 @@ class Karaoke(commands.Cog):
             return
         if low in ("pause", "resume"):
             state = self.sessions.get(session_key)
-            if guild is None or state is None:
+            if guild is None or state is None or state.mode != "vc":
                 await ctx.reply(
                     "No live VC karaoke session is running.", allowed_mentions=ui.NONE
                 )
                 return
             mixer = self.hub.mixer_for(guild.id)
-            mixer.set_music_paused(paused=(low == "pause"))
+            paused = low == "pause"
+            mixer.set_music_paused(paused=paused)
+            self.arbiter.apply(guild.id, SetOwnerPaused("karaoke", paused))
             state.teleprompter_wake.set()
             await ctx.reply(
-                "⏸️ Karaoke paused." if low == "pause" else "▶️ Karaoke resumed.",
+                "⏸️ Karaoke paused." if paused else "▶️ Karaoke resumed.",
                 allowed_mentions=ui.NONE,
             )
             return
@@ -2211,75 +2284,83 @@ class Karaoke(commands.Cog):
             return
 
         # Live VC karaoke mode with event-driven in-Discord teleprompter
-        music_stop = getattr(self.tts, "music_stop", None)
-        if music_stop is not None:
-            with contextlib.suppress(Exception):
-                music_stop(guild)
-        mixer = self.hub.mixer_for(guild.id)
-        mixer.set_karaoke_mode(True, backing_gain=1.0)
-        mixer.set_karaoke_muted(True)
+        async with self._guild_lock(guild.id):
+            self.stop_guild(guild.id)
+            vch_id = int(getattr(getattr(vc, "channel", None), "id", 0) or 0)
+            self.arbiter.apply(guild.id, ClaimKaraoke(vch_id))
+            music_stop = getattr(self.tts, "music_stop", None)
+            if music_stop is not None:
+                with contextlib.suppress(Exception):
+                    music_stop(guild)
+            gameshow_stop = getattr(self.tts, "gameshow_stop", None)
+            if gameshow_stop is not None:
+                with contextlib.suppress(Exception):
+                    gameshow_stop(guild.id)
+            mixer = self.hub.mixer_for(guild.id)
+            mixer.set_karaoke_mode(True, backing_gain=1.0)
+            mixer.set_karaoke_muted(True)
 
-        loop = asyncio.get_running_loop()
-        done_event = asyncio.Event()
-        state = GuildKaraokeState(
-            guild_id=guild.id,
-            track_id=track_id,
-            title=display_title,
-            analysis=analysis,
-            done_event=done_event,
-            pitch_semitones=parsed.pitch_semitones,
-            lyric_offset_sec=parsed.lyric_offset_sec,
-            active_wav=active_wav,
-            mode="vc",
-            temp_dir=temp_dir,
-            doc=doc,
-        )
-
-        eff_lines = state.effective_lines()
-        if beam is not None:
-            beam.set_session(
-                KaraokeBeamSession.from_document(
-                    guild_id=guild.id,
-                    doc=doc,
-                    karaoke_muted=True,
-                    backend=analysis.backend,
-                    alignment_offset_sec=(
-                        analysis.alignment_offset_sec + parsed.lyric_offset_sec
-                    ),
-                    lyric_offset_sec=parsed.lyric_offset_sec,
-                    mode="vc",
-                )
+            loop = asyncio.get_running_loop()
+            done_event = asyncio.Event()
+            state = GuildKaraokeState(
+                guild_id=guild.id,
+                track_id=track_id,
+                title=display_title,
+                analysis=analysis,
+                done_event=done_event,
+                pitch_semitones=parsed.pitch_semitones,
+                lyric_offset_sec=parsed.lyric_offset_sec,
+                active_wav=active_wav,
+                mode="vc",
+                temp_dir=temp_dir,
+                doc=doc,
             )
 
-        def _on_clock(snap: MixerClockSnapshot) -> None:
+            eff_lines = state.effective_lines()
             if beam is not None:
-                beam.update_clock(guild.id, snap)
-            if not snap.has_music:
-                loop.call_soon_threadsafe(state.teleprompter_wake.set)
+                beam.set_session(
+                    KaraokeBeamSession.from_document(
+                        guild_id=guild.id,
+                        doc=doc,
+                        karaoke_muted=True,
+                        backend=analysis.backend,
+                        alignment_offset_sec=(
+                            analysis.alignment_offset_sec + parsed.lyric_offset_sec
+                        ),
+                        lyric_offset_sec=parsed.lyric_offset_sec,
+                        mode="vc",
+                    )
+                )
 
-        mixer.set_clock_callback(_on_clock)
+            def _on_clock(snap: MixerClockSnapshot) -> None:
+                if beam is not None:
+                    beam.update_clock(guild.id, snap)
+                if not snap.has_music:
+                    loop.call_soon_threadsafe(state.teleprompter_wake.set)
 
-        source = PCM48AudioSource(active_wav)
-        self.hub.play_music(
-            guild.id,
-            vc,
-            source,
-            on_done=lambda: loop.call_soon_threadsafe(done_event.set),
-        )
+            mixer.set_clock_callback(_on_clock)
 
-        self.sessions[guild.id] = state
-        view = KaraokeControlView(self, guild)
-        state.controller_view = view
-        state.controller_msg = status_msg
-        self._publish_discord_stage(state, mixer)
-        await status_msg.edit(
-            content=self._render_teleprompter_text(state, mixer),
-            view=view,
-            allowed_mentions=ui.NONE,
-        )
-        state.teleprompter_task = asyncio.create_task(
-            self._teleprompter_loop(state, mixer)
-        )
+            source = PCM48AudioSource(active_wav)
+            self.hub.play_music(
+                guild.id,
+                vc,
+                source,
+                on_done=lambda: loop.call_soon_threadsafe(done_event.set),
+            )
+
+            self.sessions[guild.id] = state
+            view = KaraokeControlView(self, guild)
+            state.controller_view = view
+            state.controller_msg = status_msg
+            self._publish_discord_stage(state, mixer)
+            await status_msg.edit(
+                content=self._render_teleprompter_text(state, mixer),
+                view=view,
+                allowed_mentions=ui.NONE,
+            )
+            state.teleprompter_task = asyncio.create_task(
+                self._teleprompter_loop(state, mixer)
+            )
 
     @commands.command(
         name="karaoke",

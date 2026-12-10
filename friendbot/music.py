@@ -20,6 +20,12 @@ from friendbot.gemini_live import needs_live_delivery
 from friendbot.limits import can_post, can_use_super
 from friendbot.storage import SavedMusicSession, Store
 from friendbot.tts import PRESETS, TTS, guild_voice_client, resolve_voice
+from friendbot.vc_arbiter import (
+    ClaimMusic,
+    GuildVoiceArbiter,
+    ReleaseOwner,
+    SetOwnerPaused,
+)
 from friendbot.vc_stage import VCStageHub
 from friendbot.voice_filters import VOICE_FILTERS
 from friendbot.voice_mixer import GuildAudioHub, VoiceMixer
@@ -139,6 +145,7 @@ class GuildMusic:
     channel: discord.abc.Messageable | None = None
     last_notice: str = ""
     last_track_ended_at: float = 0.0
+    worker_gen: int = 0
 
 
 def format_duration(seconds: int) -> str:
@@ -1132,6 +1139,23 @@ class Music(commands.Cog):
         self.guilds: dict[int, GuildMusic] = {}
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
         self.karaoke_stop: Callable[[int], bool] | None = None
+        self.gameshow_stop: Callable[[int], bool] | None = None
+        self.arbiter: GuildVoiceArbiter = (
+            getattr(tts, "arbiter", None) or GuildVoiceArbiter()
+        )
+        register = getattr(tts, "register_activity_check", None)
+        if callable(register):
+            register(self._has_active_session)
+
+    def _has_active_session(self, guild_id: int) -> bool:
+        state = self.guilds.get(guild_id)
+        if state is None:
+            return False
+        return (
+            state.current is not None
+            or bool(state.queue)
+            or (state.worker is not None and not state.worker.done())
+        )
 
     def _publish_stage(self, guild_id: int) -> None:
         if self.stage is None:
@@ -1182,12 +1206,23 @@ class Music(commands.Cog):
         return state
 
     def _ensure_worker(self, guild: discord.Guild) -> None:
-        if self.karaoke_stop is not None:
+        vc = guild_voice_client(guild)
+        ch = getattr(vc, "channel", None) if vc is not None else None
+        channel_id = int(getattr(ch, "id", 0) or 0)
+        self.arbiter.apply(guild.id, ClaimMusic(channel_id))
+        karaoke_stop = self.karaoke_stop or getattr(self.tts, "karaoke_stop", None)
+        if karaoke_stop is not None:
             with contextlib.suppress(Exception):
-                self.karaoke_stop(guild.id)
+                karaoke_stop(guild.id)
+        gameshow_stop = self.gameshow_stop or getattr(self.tts, "gameshow_stop", None)
+        if gameshow_stop is not None:
+            with contextlib.suppress(Exception):
+                gameshow_stop(guild.id)
         state = self._state(guild.id)
         if state.worker is None or state.worker.done():
-            state.worker = asyncio.create_task(self._play_loop(guild, state))
+            state.worker_gen += 1
+            gen = state.worker_gen
+            state.worker = asyncio.create_task(self._play_loop(guild, state, gen))
 
     def _cancel_prefetch(self, state: GuildMusic) -> None:
         if state.prefetch_task is not None and not state.prefetch_task.done():
@@ -1342,6 +1377,11 @@ class Music(commands.Cog):
             track = await extract_track(query, member.display_name)
         except MusicError as exc:
             return f"🎵 {exc}"
+        if not vc.is_connected():
+            return "Voice channel disconnected while loading track."
+        state = self._state(guild.id)
+        if len(state.queue) >= MAX_QUEUE:
+            return f"Music queue is full (max {MAX_QUEUE} tracks)."
         state.queue.append(track)
         state.last_notice = f"🎵 Added **{track.title}** ({member.display_name})."
         self._ensure_worker(guild)
@@ -1399,27 +1439,39 @@ class Music(commands.Cog):
         returncode = getattr(proc, "returncode", None)
         return elapsed, returncode if isinstance(returncode, int) else None
 
-    async def _play_loop(self, guild: discord.Guild, state: GuildMusic) -> None:
+    async def _play_loop(
+        self,
+        guild: discord.Guild,
+        state: GuildMusic,
+        gen: int | None = None,
+    ) -> None:
+        my_gen = state.worker_gen if gen is None else gen
         try:
-            while state.queue:
+            while state.queue and state.worker_gen == my_gen:
                 vc = guild_voice_client(guild)
                 if vc is None or not vc.is_connected():
                     state.queue.clear()
                     break
                 track = state.queue.popleft()
                 state.stop_requested = False
+                state.current = track
+                state.current_seek_offset = track.start_at
+                state.last_notice = ""
                 if (
                     state.prefetched is not None
                     and state.prefetched.webpage_url == track.webpage_url
                 ):
                     track = state.prefetched
                     state.prefetched = None
+                    state.current = track
                 elif track.webpage_url and (
                     not track.stream_url
                     or time.monotonic() - track.fetched_at > STREAM_URL_TTL
                 ):
                     try:
                         refreshed = await refresh_track(track)
+                        if state.worker_gen != my_gen:
+                            return
                         track = Track(
                             title=refreshed.title,
                             webpage_url=refreshed.webpage_url,
@@ -1431,20 +1483,26 @@ class Music(commands.Cog):
                             start_at=track.start_at,
                             format_desc=refreshed.format_desc,
                         )
+                        state.current = track
                     except MusicError as exc:
+                        if state.worker_gen != my_gen:
+                            return
+                        state.current = None
+                        state.current_seek_offset = 0.0
                         state.last_notice = f"⚠️ Could not load **{track.title}**: {exc}"
                         await self.refresh_controller(guild)
                         continue
-                state.current = track
-                state.current_seek_offset = track.start_at
-                state.last_notice = ""
                 seek_offset = track.start_at
                 stalled_attempts = 0
                 try:
                     for attempt in range(MAX_TRACK_RESUME_ATTEMPTS + 1):
+                        if state.worker_gen != my_gen:
+                            return
                         elapsed, rc = await self._play_single_attempt(
                             guild, vc, state, track, seek_seconds=seek_offset
                         )
+                        if state.worker_gen != my_gen:
+                            return
                         total_elapsed = seek_offset + elapsed
                         truncated_mid_song = (
                             track.duration >= 20
@@ -1491,6 +1549,8 @@ class Music(commands.Cog):
                             )
                             try:
                                 track = await refresh_track(track)
+                                if state.worker_gen != my_gen:
+                                    return
                                 state.current = track
                                 seek_offset = resume_at
                                 continue
@@ -1513,22 +1573,28 @@ class Music(commands.Cog):
                     raise
                 except Exception:
                     log.exception("Music playback error for %r", track.title)
-                    state.last_notice = (
-                        f"⚠️ Playback error for **{track.title}** — skipped."
-                    )
+                    if state.worker_gen == my_gen:
+                        state.last_notice = (
+                            f"⚠️ Playback error for **{track.title}** — skipped."
+                        )
                 finally:
-                    state.last_track_ended_at = time.perf_counter()
-                    state.current = None
-                    state.current_seek_offset = 0.0
-                    state.track_done = None
-                    state.skip_requested = False
+                    if state.worker_gen == my_gen:
+                        state.last_track_ended_at = time.perf_counter()
+                        state.current = None
+                        state.current_seek_offset = 0.0
+                        state.track_done = None
+                        state.skip_requested = False
         finally:
-            self._cancel_prefetch(state)
-            state.current = None
-            state.current_seek_offset = 0.0
-            state.track_done = None
-            state.last_track_ended_at = 0.0
-            await self.refresh_controller(guild)
+            if state.worker_gen == my_gen:
+                self._cancel_prefetch(state)
+                state.current = None
+                state.current_seek_offset = 0.0
+                state.track_done = None
+                state.last_track_ended_at = 0.0
+                if state.worker is asyncio.current_task():
+                    state.worker = None
+                self.arbiter.apply(guild.id, ReleaseOwner("music"))
+                await self.refresh_controller(guild)
 
     def skip_track(self, guild: discord.Guild, clear_all: bool = False) -> bool:
         state = self.guilds.get(guild.id)
@@ -1550,15 +1616,21 @@ class Music(commands.Cog):
     ) -> None:
         state = self.guilds.get(guild.id)
         if state is not None:
+            state.worker_gen += 1
             state.stop_requested = True
+            state.resume_paused = False
             state.queue.clear()
             state.current = None
+            state.current_seek_offset = 0.0
             state.prefetched = None
             self._cancel_prefetch(state)
             if state.track_done is not None:
                 state.track_done.set()
-            if state.worker is not None and not state.worker.done():
-                state.worker.cancel()
+                state.track_done = None
+            old_worker = state.worker
+            state.worker = None
+            if old_worker is not None and not old_worker.done():
+                old_worker.cancel()
             if retire_controller:
                 old_msg = state.controller_msg
                 if state.controller_view is not None:
@@ -1572,6 +1644,7 @@ class Music(commands.Cog):
                         task = loop.create_task(self._clear_message_view(old_msg))
                         self._cleanup_tasks.add(task)
                         task.add_done_callback(self._cleanup_tasks.discard)
+        self.arbiter.apply(guild.id, ReleaseOwner("music"))
         self.hub.mixer_for(guild.id).stop_music()
 
     async def _clear_message_view(self, msg: discord.Message) -> None:
@@ -1625,7 +1698,8 @@ class Music(commands.Cog):
                     ),
                     queue_json=json.dumps([t.to_dict() for t in queue_items]),
                     elapsed_s=round(elapsed, 2),
-                    paused=mixer.music_paused,
+                    paused=mixer.music_paused
+                    or (state.resume_paused if state is not None else False),
                     autotts_json=json.dumps(autotts_entries),
                     saved_at=now,
                 )
@@ -1732,6 +1806,19 @@ class Music(commands.Cog):
             except MusicError as exc:
                 await ui.show(ctx, ui.card(f"🎵 {exc}", ui.CAPY))
                 return
+        if not vc.is_connected():
+            await ui.show(
+                ctx,
+                ui.card("Disconnected from voice while loading that track.", ui.CAPY),
+            )
+            return
+        state = self._state(guild.id)
+        if len(state.queue) >= MAX_QUEUE:
+            await ui.show(
+                ctx,
+                ui.card(f"Music queue is full (max {MAX_QUEUE} tracks).", ui.CAPY),
+            )
+            return
         position = len(state.queue) + (1 if state.current is not None else 0)
         state.queue.append(track)
         if position > 0:
@@ -1774,6 +1861,7 @@ class Music(commands.Cog):
                 await ui.show(ctx, ui.card("No song is playing right now.", ui.CAPY))
                 return
         state = self._state(guild.id)
+        self.arbiter.apply(guild.id, SetOwnerPaused("music", paused))
         title = state.current.title if state.current else "current track"
         state.last_notice = (
             f"⏸️ Paused **{title}**." if paused else f"▶️ Resumed **{title}**."
@@ -1833,4 +1921,11 @@ class Music(commands.Cog):
         ]
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        if self._cleanup_tasks:
+            cleanup = list(self._cleanup_tasks)
+            for t in cleanup:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*cleanup, return_exceptions=True)
+            self._cleanup_tasks.clear()
         self.guilds.clear()
