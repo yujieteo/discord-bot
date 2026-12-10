@@ -141,10 +141,13 @@ class FriendBot(commands.Bot):
         await self.add_cog(gameshow)
         tts.music_skip = music.skip_track
         tts.music_stop = music.stop_guild
+        tts.karaoke_skip = karaoke.skip_track
         tts.karaoke_stop = karaoke.stop_guild
         tts.gameshow_stop = gameshow.stop_guild
         tts.super_gameshow = gameshow.super_gameshow
         music.karaoke_stop = karaoke.stop_guild
+        music.karaoke_pause = karaoke.toggle_pause_live
+        music.karaoke_queue_text = karaoke.render_queue_text
         music.gameshow_stop = gameshow.stop_guild
         gameshow.music_stop = music.stop_guild
         gameshow.karaoke_stop = karaoke.stop_guild

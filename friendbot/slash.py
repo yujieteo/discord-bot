@@ -453,19 +453,67 @@ class Slash(commands.Cog):
         )
 
     @app_commands.command(
-        name="play", description="Play or queue a song in your voice channel."
+        name="play",
+        description="Play/queue a song or playlist, or open the live VC controller.",
     )
-    @app_commands.describe(song="Song name or YouTube URL")
-    async def slash_play(self, interaction: discord.Interaction, song: str) -> None:
+    @app_commands.describe(
+        song="Song name, YouTube URL/playlist, or leave empty to open controls",
+        play_next="Insert at the front of the queue to play right after this song",
+    )
+    async def slash_play(
+        self,
+        interaction: discord.Interaction,
+        song: str = "",
+        play_next: bool = False,
+    ) -> None:
+        cleaned = song.strip()
+        if not cleaned:
+            await self._run(
+                interaction,
+                lambda ctx: self.music.open_controller(ctx),
+            )
+            return
         await self._run(
             interaction,
-            lambda ctx: self.music.play_track(ctx, song),
+            lambda ctx: self.music.play_track(ctx, cleaned, play_next=play_next),
         )
 
     @app_commands.command(name="queue", description="Show the VC music queue.")
     async def slash_queue(self, interaction: discord.Interaction) -> None:
         await self._run(
             interaction, lambda ctx: call_cmd(self.music.queue, self.music, ctx)
+        )
+
+    @app_commands.command(
+        name="loop",
+        description="Loop the current song, the entire queue, or turn loop off.",
+    )
+    @app_commands.describe(mode="Loop mode: single song, all songs in queue, or off")
+    async def slash_loop(
+        self,
+        interaction: discord.Interaction,
+        mode: Literal["single", "all", "off"] = "single",
+    ) -> None:
+        await self._run(
+            interaction,
+            lambda ctx: call_cmd(self.music.loop, self.music, ctx, mode=mode),
+            ack=f"🔁 Loop set to **{mode}**.",
+        )
+
+    @app_commands.command(
+        name="shuffle", description="Shuffle the music queue or toggle shuffle mode."
+    )
+    @app_commands.describe(mode="Toggle/shuffle now, turn on, or turn off")
+    async def slash_shuffle(
+        self,
+        interaction: discord.Interaction,
+        mode: Literal["toggle", "on", "off"] = "toggle",
+    ) -> None:
+        arg = "" if mode == "toggle" else mode
+        await self._run(
+            interaction,
+            lambda ctx: call_cmd(self.music.shuffle, self.music, ctx, mode=arg),
+            ack="🔀 Updated shuffle.",
         )
 
     @app_commands.command(
@@ -649,7 +697,7 @@ class Slash(commands.Cog):
         ),
     )
     @app_commands.describe(
-        song="Song name, URL, or control (pause/resume/key -2/sync +0.5/stop)",
+        song="Song/URL, empty for live controls, or queue/skip/replay/pause/clear/stop",
         pitch="Transpose key in semitones (-12 to +12, default 0)",
         offset="Lyric sync offset in seconds (e.g. -0.5 or +0.5)",
         text_only="Render an inline karaoke .mp4 video in chat even if in VC",
@@ -658,7 +706,7 @@ class Slash(commands.Cog):
     async def slash_karaoke(
         self,
         interaction: discord.Interaction,
-        song: str,
+        song: str = "",
         pitch: app_commands.Range[int, -12, 12] = 0,
         offset: app_commands.Range[float, -15.0, 15.0] = 0.0,
         text_only: bool = False,

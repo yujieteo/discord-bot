@@ -69,6 +69,8 @@ TOPICS: dict[str, tuple[str, ...]] = {
         "stage",
         "karaoke",
         "queue",
+        "loop",
+        "shuffle",
         "pause",
         "stop",
         "join",

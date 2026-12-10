@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import secrets
 import shutil
@@ -12,10 +13,10 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, override
+from typing import Any, Literal, override
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import discord
@@ -95,6 +96,7 @@ MAX_TRACK_SECONDS = 20 * 60
 EXTRACT_TIMEOUT = 25.0
 STREAM_URL_TTL = 20 * 60.0
 PREFETCH_LEAD_SECONDS = 25.0
+PROGRESS_TICK_SECONDS = 15.0
 CONTROLLER_TIMEOUT = 3600.0
 VOICE_STUDIO_TIMEOUT = 600.0
 MAX_TRACK_RESUME_ATTEMPTS = 3
@@ -304,6 +306,112 @@ def parse_opus_toc(packet: bytes) -> dict[str, object]:
     }
 
 
+LoopMode = Literal["off", "single", "all"]
+
+_LOOP_OFF_ALIASES = frozenset({"off", "none", "disable", "disabled", "0", "stop"})
+_LOOP_SINGLE_ALIASES = frozenset({"single", "one", "1", "track", "song", "current"})
+_LOOP_ALL_ALIASES = frozenset({"all", "queue", "playlist", "list"})
+
+
+def parse_loop_mode(raw: str) -> LoopMode | None:
+    low = raw.strip().casefold()
+    if low in _LOOP_OFF_ALIASES:
+        return "off"
+    if low in _LOOP_SINGLE_ALIASES:
+        return "single"
+    if low in _LOOP_ALL_ALIASES:
+        return "all"
+    return None
+
+
+def next_loop_mode(current: LoopMode) -> LoopMode:
+    if current == "off":
+        return "single"
+    if current == "single":
+        return "all"
+    return "off"
+
+
+def _shuffle_deque(queue: deque[Track], *, avoid_first_url: str = "") -> bool:
+    """Shuffle ``queue`` in place; returns True when order actually changed."""
+    if len(queue) < 2:
+        return False
+    orig = list(queue)
+    items = list(orig)
+    distinct = len({(t.webpage_url, t.title) for t in items})
+    for _ in range(4):
+        random.shuffle(items)
+        if items != orig or distinct < 2:
+            break
+    if items == orig and distinct >= 2:
+        items = items[1:] + items[:1]
+    if avoid_first_url and items[0].webpage_url == avoid_first_url:
+        for idx in range(1, len(items)):
+            if items[idx].webpage_url != avoid_first_url:
+                items[0], items[idx] = items[idx], items[0]
+                break
+    queue.clear()
+    queue.extend(items)
+    return items != orig
+
+
+def parse_timestamp(raw: str, *, current_elapsed: float = 0.0) -> float | None:
+    """Parse ``mm:ss``, ``hh:mm:ss``, ``90s``, or relative ``+15``/``-15`` offsets."""
+    cleaned = raw.strip().casefold()
+    if not cleaned:
+        return None
+    if cleaned[0] in {"+", "-"}:
+        body = cleaned[1:].rstrip("s")
+        if not body:
+            return None
+        try:
+            delta = float(body)
+        except ValueError:
+            return None
+        if not math.isfinite(delta):
+            return None
+        sign = 1.0 if cleaned[0] == "+" else -1.0
+        return max(0.0, current_elapsed + sign * delta)
+    if ":" in cleaned:
+        parts = cleaned.split(":")
+        if len(parts) not in {2, 3} or not all(p.isdigit() for p in parts):
+            return None
+        nums = [int(p) for p in parts]
+        if len(nums) == 2:
+            mins, secs = nums
+            if secs >= 60:
+                return None
+            return float(mins * 60 + secs)
+        hrs, mins, secs = nums
+        if mins >= 60 or secs >= 60:
+            return None
+        return float(hrs * 3600 + mins * 60 + secs)
+    body = cleaned.rstrip("s")
+    try:
+        secs_f = float(body)
+    except ValueError:
+        return None
+    if not math.isfinite(secs_f) or secs_f < 0.0:
+        return None
+    return secs_f
+
+
+def is_playlist_url(raw: str) -> bool:
+    """Return True for explicit non-mix YouTube playlist URLs (without single v=)."""
+    if "://" not in raw:
+        return False
+    parsed = urlparse(raw.strip())
+    host = (parsed.hostname or "").casefold()
+    if not host.endswith(("youtube.com", "youtu.be")):
+        return False
+    pairs = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    list_id = pairs.get("list", "").strip()
+    if not list_id or list_id.upper().startswith("RD"):
+        return False
+    has_video = host.endswith("youtu.be") or bool(pairs.get("v"))
+    return parsed.path.rstrip("/") == "/playlist" or not has_video
+
+
 @dataclass
 class GuildMusic:
     queue: deque[Track] = field(default_factory=deque)
@@ -312,8 +420,13 @@ class GuildMusic:
     worker: asyncio.Task[None] | None = None
     track_done: asyncio.Event | None = None
     skip_requested: bool = False
+    clear_all_requested: bool = False
     stop_requested: bool = False
+    seek_requested: float | None = None
     resume_paused: bool = False
+    loop_mode: LoopMode = "off"
+    shuffle: bool = False
+    shuffle_cycle_remaining: int = 0
     prefetched: Track | None = None
     prefetch_task: asyncio.Task[None] | None = None
     controller_msg: discord.Message | None = None
@@ -552,6 +665,12 @@ class _InProcessYtDlp:
         with self._search_lock:
             ydl = self._get_search_ydl()
             info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
+        return _pick_playable_candidates_from_dict(info)
+
+    def extract_flat_url(self, url: str) -> list[SearchCandidate]:
+        with self._search_lock:
+            ydl = self._get_search_ydl()
+            info = ydl.extract_info(url, download=False)
         return _pick_playable_candidates_from_dict(info)
 
     def reset(self) -> None:
@@ -903,6 +1022,80 @@ async def refresh_track(
     )
 
 
+async def extract_playlist_tracks(
+    url: str,
+    requester: str,
+    *,
+    limit: int = MAX_QUEUE,
+    ytdlp: str | None = None,
+) -> list[Track]:
+    """Extract up to ``limit`` tracks from a YouTube playlist URL.
+
+    The first playable entry is resolved immediately for fast startup; remaining
+    entries are queued lazily and refreshed on prefetch/playback.
+    """
+    target = sanitize_query(url)
+    cap = max(1, min(MAX_QUEUE, limit))
+    found: list[SearchCandidate] = []
+    if _use_inprocess_ytdlp(ytdlp):
+        try:
+            found = await asyncio.wait_for(
+                asyncio.to_thread(_INPROC_YTDLP.extract_flat_url, target),
+                EXTRACT_TIMEOUT,
+            )
+        except Exception:
+            log.debug(
+                "In-process yt_dlp playlist flat extract failed; falling back to CLI",
+                exc_info=True,
+            )
+    if not found:
+        flat = await _run_ytdlp(
+            [
+                "--flat-playlist",
+                "--no-warnings",
+                "--ignore-config",
+                "--playlist-end",
+                str(cap),
+                "--dump-single-json",
+                "--",
+                target,
+            ],
+            ytdlp=ytdlp,
+        )
+        found = pick_playable_search_candidates(flat.decode("utf-8", "replace"))
+    found = found[:cap]
+    if not found:
+        msg = "No playable tracks found in that playlist."
+        raise MusicError(msg)
+    first_track: Track | None = None
+    first_idx = 0
+    for idx, cand in enumerate(found[:3]):
+        try:
+            first_track = await extract_track(cand.url, requester, ytdlp=ytdlp)
+            first_idx = idx
+            break
+        except MusicError:
+            continue
+    if first_track is None:
+        msg = "Could not load audio from that playlist."
+        raise MusicError(msg)
+    tracks: list[Track] = [first_track]
+    for cand in found[first_idx + 1 :]:
+        if not cand.url:
+            continue
+        tracks.append(
+            Track(
+                title=(cand.title or "Untitled track")[:120],
+                webpage_url=cand.url,
+                stream_url="",
+                duration=cand.duration,
+                requester=requester,
+                fetched_at=0.0,
+            )
+        )
+    return tracks
+
+
 def _ffmpeg_before_args(track: Track, *, seek_seconds: float = 0.0) -> list[str]:
     before: list[str] = []
     if track.stream_url.startswith(("http://", "https://")):
@@ -1076,6 +1269,13 @@ def build_ffmpeg_source(
 
 def render_controller_text(state: GuildMusic, mixer: VoiceMixer) -> str:
     lines: list[str] = []
+    mode_badges: list[str] = []
+    if state.loop_mode == "single":
+        mode_badges.append("🔂 **Loop: Single**")
+    elif state.loop_mode == "all":
+        mode_badges.append("🔁 **Loop: All**")
+    if state.shuffle:
+        mode_badges.append("🔀 **Shuffle: ON**")
     if state.current is not None:
         status = "⏸️ **Paused**" if mixer.music_paused else "▶️ **Now Playing**"
         link = (
@@ -1088,23 +1288,33 @@ def render_controller_text(state: GuildMusic, mixer: VoiceMixer) -> str:
             state.current.duration,
         )
         lines.append(f"{status}: {link}")
-        lines.append(f"{progress} · requested by **{state.current.requester}**")
+        meta = f"{progress} · requested by **{state.current.requester}**"
+        if mode_badges:
+            meta += " · " + " · ".join(mode_badges)
+        lines.append(meta)
     elif state.queue:
-        lines.append("🎵 **Loading next track…**")
+        header = "🎵 **Loading next track…**"
+        if mode_badges:
+            header += " · " + " · ".join(mode_badges)
+        lines.append(header)
     else:
         lines.append(
             "🎵 **Music & Voice Studio** — click **🎵 Add Song** or "
             "**🎙️ Voice & Super** below."
         )
+        if mode_badges:
+            lines.append(" · ".join(mode_badges))
     if state.queue:
         lines.append("")
-        lines.append(f"**Up next ({len(state.queue)}):**")
-        for idx, item in enumerate(list(state.queue)[:8], start=1):
+        total_dur = sum(t.duration for t in state.queue if t.duration > 0)
+        dur_suffix = f" · {format_duration(total_dur)}" if total_dur > 0 else ""
+        lines.append(f"**Up next ({len(state.queue)}{dur_suffix}):**")
+        for idx, item in enumerate(list(state.queue)[:10], start=1):
             lines.append(
                 f"`{idx}.` {item.title} (`{format_duration(item.duration)}`) — "
                 f"{item.requester}"
             )
-        extra = len(state.queue) - 8
+        extra = len(state.queue) - 10
         if extra > 0:
             lines.append(f"-# …and {extra} more in queue")
     if state.last_notice:
@@ -1152,9 +1362,9 @@ class AddSongModal(discord.ui.Modal, title="Add Song to Queue"):
             if err:
                 await interaction.followup.send(err, ephemeral=True)
             else:
-                await interaction.followup.send(
-                    f"🎵 Added **{raw[:80]}**!", ephemeral=True
-                )
+                st = self.music._state(self.guild.id)
+                confirm = st.last_notice or f"🎵 Added **{raw[:80]}**!"
+                await interaction.followup.send(confirm, ephemeral=True)
 
 
 class QueueRemoveSelect(discord.ui.Select["MusicPlayerView"]):
@@ -1174,7 +1384,7 @@ class QueueRemoveSelect(discord.ui.Select["MusicPlayerView"]):
                 ],
                 value=str(idx - 1),
             )
-            for idx, track in enumerate(tracks[:15], start=1)
+            for idx, track in enumerate(tracks[:25], start=1)
         ]
         kwargs: dict[str, Any] = {
             "placeholder": "🗑️ Remove a queued track…",
@@ -1534,6 +1744,9 @@ class MusicPlayerView(discord.ui.View):
             paused = mixer_now.toggle_music_pause()
             st = self.music._state(self.guild.id)
             if paused is not None:
+                self.music.arbiter.apply(
+                    self.guild.id, SetOwnerPaused("music", paused)
+                )
                 st.last_notice = "⏸️ Paused." if paused else "▶️ Resumed."
             await self.music.edit_controller_interaction(interaction, self.guild)
 
@@ -1602,6 +1815,66 @@ class MusicPlayerView(discord.ui.View):
 
         refresh_btn.callback = on_refresh
         self.add_item(refresh_btn)
+
+        loop_single_on = state.loop_mode == "single"
+        loop_single_btn: discord.ui.Button[MusicPlayerView] = discord.ui.Button(
+            label="🔂 Loop 1: ON" if loop_single_on else "🔂 Loop 1",
+            style=(
+                discord.ButtonStyle.success
+                if loop_single_on
+                else discord.ButtonStyle.secondary
+            ),
+            custom_id=f"mp:{self._cid}:loop_single",
+            row=1,
+        )
+
+        async def on_loop_single(interaction: discord.Interaction) -> None:
+            st = self.music._state(self.guild.id)
+            target: LoopMode = "off" if st.loop_mode == "single" else "single"
+            self.music.set_loop_mode(self.guild, target)
+            await self.music.edit_controller_interaction(interaction, self.guild)
+
+        loop_single_btn.callback = on_loop_single
+        self.add_item(loop_single_btn)
+
+        loop_all_on = state.loop_mode == "all"
+        loop_all_btn: discord.ui.Button[MusicPlayerView] = discord.ui.Button(
+            label="🔁 Loop All: ON" if loop_all_on else "🔁 Loop All",
+            style=(
+                discord.ButtonStyle.success
+                if loop_all_on
+                else discord.ButtonStyle.secondary
+            ),
+            custom_id=f"mp:{self._cid}:loop_all",
+            row=1,
+        )
+
+        async def on_loop_all(interaction: discord.Interaction) -> None:
+            st = self.music._state(self.guild.id)
+            target: LoopMode = "off" if st.loop_mode == "all" else "all"
+            self.music.set_loop_mode(self.guild, target)
+            await self.music.edit_controller_interaction(interaction, self.guild)
+
+        loop_all_btn.callback = on_loop_all
+        self.add_item(loop_all_btn)
+
+        shuffle_btn: discord.ui.Button[MusicPlayerView] = discord.ui.Button(
+            label="🔀 Shuffle: ON" if state.shuffle else "🔀 Shuffle",
+            style=(
+                discord.ButtonStyle.success
+                if state.shuffle
+                else discord.ButtonStyle.secondary
+            ),
+            custom_id=f"mp:{self._cid}:shuffle",
+            row=1,
+        )
+
+        async def on_shuffle(interaction: discord.Interaction) -> None:
+            self.music.toggle_shuffle(self.guild)
+            await self.music.edit_controller_interaction(interaction, self.guild)
+
+        shuffle_btn.callback = on_shuffle
+        self.add_item(shuffle_btn)
 
         voice_btn: discord.ui.Button[MusicPlayerView] = discord.ui.Button(
             label="🎙️ Voice & Super",
@@ -1690,6 +1963,10 @@ class Music(commands.Cog):
         self.guilds: dict[int, GuildMusic] = {}
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
         self.karaoke_stop: Callable[[int], bool] | None = None
+        self.karaoke_pause: (
+            Callable[[discord.Guild, bool | None], Awaitable[str | None]] | None
+        ) = None
+        self.karaoke_queue_text: Callable[[int], str] | None = None
         self.gameshow_stop: Callable[[int], bool] | None = None
         self.arbiter: GuildVoiceArbiter = (
             getattr(tts, "arbiter", None) or GuildVoiceArbiter()
@@ -1745,6 +2022,8 @@ class Music(commands.Cog):
                 ),
                 "duration": state.current.duration,
                 "paused": paused,
+                "loop_mode": state.loop_mode,
+                "shuffle": state.shuffle,
                 "queue": [t.title for t in list(state.queue)[:8]],
             },
         )
@@ -1757,23 +2036,40 @@ class Music(commands.Cog):
         return state
 
     def _ensure_worker(self, guild: discord.Guild) -> None:
-        vc = guild_voice_client(guild)
-        ch = getattr(vc, "channel", None) if vc is not None else None
-        channel_id = int(getattr(ch, "id", 0) or 0)
-        self.arbiter.apply(guild.id, ClaimMusic(channel_id))
-        karaoke_stop = self.karaoke_stop or getattr(self.tts, "karaoke_stop", None)
-        if karaoke_stop is not None:
-            with contextlib.suppress(Exception):
-                karaoke_stop(guild.id)
-        gameshow_stop = self.gameshow_stop or getattr(self.tts, "gameshow_stop", None)
-        if gameshow_stop is not None:
-            with contextlib.suppress(Exception):
-                gameshow_stop(guild.id)
         state = self._state(guild.id)
+        already_running = (
+            state.worker is not None
+            and not state.worker.done()
+            and self.arbiter.owner_of(guild.id) == "music"
+        )
+        if not already_running:
+            vc = guild_voice_client(guild)
+            ch = getattr(vc, "channel", None) if vc is not None else None
+            channel_id = int(getattr(ch, "id", 0) or 0)
+            self.arbiter.apply(guild.id, ClaimMusic(channel_id))
+            karaoke_stop = self.karaoke_stop or getattr(self.tts, "karaoke_stop", None)
+            if karaoke_stop is not None:
+                with contextlib.suppress(Exception):
+                    karaoke_stop(guild.id)
+            gameshow_stop = self.gameshow_stop or getattr(
+                self.tts, "gameshow_stop", None
+            )
+            if gameshow_stop is not None:
+                with contextlib.suppress(Exception):
+                    gameshow_stop(guild.id)
         if state.worker is None or state.worker.done():
             state.worker_gen += 1
             gen = state.worker_gen
             state.worker = asyncio.create_task(self._play_loop(guild, state, gen))
+
+    def _next_expected_track(self, state: GuildMusic) -> Track | None:
+        if state.loop_mode == "single" and state.current is not None:
+            return state.current
+        if state.queue:
+            return state.queue[0]
+        if state.loop_mode == "all" and state.current is not None:
+            return state.current
+        return None
 
     def _cancel_prefetch(self, state: GuildMusic) -> None:
         if state.prefetch_task is not None and not state.prefetch_task.done():
@@ -1782,10 +2078,8 @@ class Music(commands.Cog):
 
     def _schedule_prefetch(self, state: GuildMusic, current_duration: int) -> None:
         self._cancel_prefetch(state)
-        if not state.queue:
-            return
-        upcoming = state.queue[0]
-        if not upcoming.webpage_url:
+        upcoming = self._next_expected_track(state)
+        if upcoming is None or not upcoming.webpage_url:
             return
         delay = max(0.0, current_duration - PREFETCH_LEAD_SECONDS)
 
@@ -1793,16 +2087,14 @@ class Music(commands.Cog):
             try:
                 if delay > 0:
                     await asyncio.sleep(delay)
-                if (
-                    not state.queue
-                    or state.queue[0].webpage_url != upcoming.webpage_url
-                ):
+                expected = self._next_expected_track(state)
+                if expected is None or expected.webpage_url != upcoming.webpage_url:
                     return
-                age = time.monotonic() - state.queue[0].fetched_at
-                if age < STREAM_URL_TTL * 0.5 and state.queue[0].stream_url:
-                    state.prefetched = state.queue[0]
+                age = time.monotonic() - expected.fetched_at
+                if age < STREAM_URL_TTL * 0.5 and expected.stream_url:
+                    state.prefetched = expected
                     return
-                refreshed = await refresh_track(state.queue[0])
+                refreshed = await refresh_track(expected)
                 state.prefetched = refreshed
                 log.info("Music prefetched fresh stream for %r", refreshed.title)
             except asyncio.CancelledError:
@@ -1811,6 +2103,57 @@ class Music(commands.Cog):
                 log.warning("Speculative music prefetch failed", exc_info=True)
 
         state.prefetch_task = asyncio.create_task(_prefetch())
+
+    def set_loop_mode(self, guild: discord.Guild, mode: LoopMode) -> LoopMode:
+        state = self._state(guild.id)
+        state.loop_mode = mode
+        if mode == "all" and state.shuffle and state.shuffle_cycle_remaining <= 0:
+            state.shuffle_cycle_remaining = len(state.queue)
+        expected = self._next_expected_track(state)
+        if state.prefetched is not None and (
+            expected is None or state.prefetched.webpage_url != expected.webpage_url
+        ):
+            state.prefetched = None
+        if mode == "single":
+            state.last_notice = "🔂 Loop set to **Single** (repeating current track)."
+        elif mode == "all":
+            state.last_notice = "🔁 Loop set to **All** (repeating entire queue)."
+        else:
+            state.last_notice = "➡️ Loop turned **OFF**."
+        return mode
+
+    def toggle_shuffle(
+        self,
+        guild: discord.Guild,
+        *,
+        enabled: bool | None = None,
+        reshuffle: bool = False,
+    ) -> tuple[bool, int]:
+        state = self._state(guild.id)
+        target = (not state.shuffle) if enabled is None else enabled
+        state.shuffle = target
+        shuffled_count = 0
+        if target or reshuffle:
+            if len(state.queue) >= 2:
+                _shuffle_deque(state.queue)
+                shuffled_count = len(state.queue)
+                expected = self._next_expected_track(state)
+                if state.prefetched is not None and (
+                    expected is None
+                    or state.prefetched.webpage_url != expected.webpage_url
+                ):
+                    state.prefetched = None
+            state.shuffle_cycle_remaining = len(state.queue)
+            if shuffled_count >= 2:
+                state.last_notice = (
+                    f"🔀 Shuffle **ON** — shuffled **{shuffled_count}** queued tracks."
+                )
+            else:
+                state.last_notice = "🔀 Shuffle **ON**."
+        else:
+            state.shuffle_cycle_remaining = 0
+            state.last_notice = "🔀 Shuffle **OFF**."
+        return state.shuffle, shuffled_count
 
     async def _retire_controller(self, state: GuildMusic) -> None:
         old_view = state.controller_view
@@ -1840,6 +2183,11 @@ class Music(commands.Cog):
                 view=state.controller_view,
                 allowed_mentions=ui.NONE,
             )
+        except discord.NotFound:
+            if state.controller_view is not None:
+                state.controller_view.stop()
+            state.controller_msg = None
+            state.controller_view = None
         except discord.HTTPException:
             log.debug("Controller message edit failed in guild %s", guild.id)
 
@@ -1905,36 +2253,115 @@ class Music(commands.Cog):
             state.prefetched = None
         return removed
 
+    def _voice_conflict_message(
+        self, guild: discord.Guild, user_channel: Any
+    ) -> str | None:
+        vc = guild_voice_client(guild)
+        if vc is None or not vc.is_connected() or user_channel is None:
+            return None
+        cur_ch = getattr(vc, "channel", None)
+        if cur_ch is None or cur_ch == user_channel:
+            return None
+        owner = self.arbiter.owner_of(guild.id)
+        if owner is None:
+            return None
+        members = getattr(cur_ch, "members", None) or ()
+        if not any(not getattr(m, "bot", False) for m in members):
+            return None
+        label = getattr(cur_ch, "mention", None) or f"#{getattr(cur_ch, 'name', 'VC')}"
+        return (
+            f"I'm currently active in {label} — join there or stop playback first!"
+        )
+
+    def seek_track(self, guild: discord.Guild, target_seconds: float) -> float | None:
+        state = self.guilds.get(guild.id)
+        if state is None or state.current is None:
+            return None
+        target = max(0.0, target_seconds)
+        if state.current.duration > 2:
+            target = min(target, float(state.current.duration - 2))
+        state.seek_requested = target
+        self.hub.mixer_for(guild.id).stop_music()
+        if state.track_done is not None:
+            state.track_done.set()
+        return target
+
+    def clear_queue_only(self, guild: discord.Guild) -> int:
+        state = self.guilds.get(guild.id)
+        if state is None:
+            return 0
+        count = len(state.queue)
+        state.queue.clear()
+        state.prefetched = None
+        state.shuffle_cycle_remaining = 0
+        return count
+
     async def enqueue_from_interaction(
         self,
         interaction: discord.Interaction,
         guild: discord.Guild,
         query: str,
+        *,
+        play_next: bool = False,
     ) -> str | None:
         member = interaction.user
+        voice_state = getattr(member, "voice", None)
+        user_ch = getattr(voice_state, "channel", None)
+        conflict = self._voice_conflict_message(guild, user_ch)
+        if conflict is not None:
+            return conflict
         vc = guild_voice_client(guild)
         if vc is None or not vc.is_connected():
-            voice_state = getattr(member, "voice", None)
-            channel = getattr(voice_state, "channel", None)
-            if channel is None:
+            if user_ch is None:
                 return "Join a voice channel first!"
-            vc = await self.tts._connect_channel(guild, channel)
+            vc = await self.tts._connect_channel(guild, user_ch)
             if vc is None:
                 return "Could not join your voice channel."
         state = self._state(guild.id)
-        if len(state.queue) >= MAX_QUEUE:
+        slots = MAX_QUEUE - len(state.queue)
+        if slots <= 0:
             return f"Music queue is full (max {MAX_QUEUE} tracks)."
         try:
-            track = await extract_track(query, member.display_name)
+            if is_playlist_url(query):
+                tracks = await extract_playlist_tracks(
+                    query, member.display_name, limit=slots
+                )
+            else:
+                tracks = [await extract_track(query, member.display_name)]
         except MusicError as exc:
             return f"🎵 {exc}"
         if not vc.is_connected():
             return "Voice channel disconnected while loading track."
         state = self._state(guild.id)
-        if len(state.queue) >= MAX_QUEUE:
+        slots_now = MAX_QUEUE - len(state.queue)
+        if slots_now <= 0:
             return f"Music queue is full (max {MAX_QUEUE} tracks)."
-        state.queue.append(track)
-        state.last_notice = f"🎵 Added **{track.title}** ({member.display_name})."
+        tracks = tracks[:slots_now]
+        if play_next and len(tracks) == 1:
+            state.queue.appendleft(tracks[0])
+            if state.prefetched is not None:
+                state.prefetched = None
+            state.last_notice = (
+                f"⏭️ Playing next: **{tracks[0].title}** ({member.display_name})."
+            )
+        elif len(tracks) > 1:
+            state.queue.extend(tracks)
+            state.last_notice = (
+                f"🎵 Queued **{len(tracks)}** tracks from playlist "
+                f"(starting with **{tracks[0].title}**)."
+            )
+        else:
+            pos = len(state.queue) + (1 if state.current is not None else 0)
+            state.queue.append(tracks[0])
+            if pos > 0:
+                state.last_notice = (
+                    f"🎵 Queued **#{pos}**: **{tracks[0].title}** "
+                    f"(`{format_duration(tracks[0].duration)}`)."
+                )
+            else:
+                state.last_notice = f"🎵 Now loading **{tracks[0].title}**!"
+        if state.shuffle:
+            state.shuffle_cycle_remaining += len(tracks)
         self._ensure_worker(guild)
         await self.refresh_controller(guild)
         return None
@@ -2026,8 +2453,30 @@ class Music(commands.Cog):
         await self.refresh_controller(guild)
         remaining = max(0, int(track.duration - seek_seconds))
         self._schedule_prefetch(state, remaining)
-        await done.wait()
-        self._cancel_prefetch(state)
+
+        async def _progress_ticker() -> None:
+            try:
+                while not done.is_set():
+                    await asyncio.sleep(PROGRESS_TICK_SECONDS)
+                    if done.is_set() or state.current is not track:
+                        break
+                    if (
+                        state.controller_msg is not None
+                        and not self.hub.mixer_for(guild.id).music_paused
+                    ):
+                        await self.refresh_controller(guild)
+            except asyncio.CancelledError:
+                raise
+
+        ticker = asyncio.create_task(_progress_ticker())
+        try:
+            await done.wait()
+        finally:
+            if not ticker.done():
+                ticker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await ticker
+            self._cancel_prefetch(state)
         mixer = self.hub.mixer_for(guild.id)
         elapsed = mixer.music_elapsed_seconds
         proc = getattr(source, "_process", None)
@@ -2063,14 +2512,16 @@ class Music(commands.Cog):
                     break
                 track = state.queue.popleft()
                 state.stop_requested = False
+                state.clear_all_requested = False
                 state.current = track
                 state.current_seek_offset = track.start_at
                 state.last_notice = ""
+                track_failed = False
                 if (
                     state.prefetched is not None
                     and state.prefetched.webpage_url == track.webpage_url
                 ):
-                    track = state.prefetched
+                    track = replace(state.prefetched, start_at=track.start_at)
                     state.prefetched = None
                     state.current = track
                 elif track.webpage_url and (
@@ -2094,7 +2545,8 @@ class Music(commands.Cog):
                 seek_offset = track.start_at
                 stalled_attempts = 0
                 try:
-                    for attempt in range(MAX_TRACK_RESUME_ATTEMPTS + 1):
+                    attempt = 0
+                    while attempt <= MAX_TRACK_RESUME_ATTEMPTS:
                         if state.worker_gen != my_gen:
                             return
                         elapsed, rc = await self._play_single_attempt(
@@ -2102,6 +2554,11 @@ class Music(commands.Cog):
                         )
                         if state.worker_gen != my_gen:
                             return
+                        if state.seek_requested is not None:
+                            seek_offset = state.seek_requested
+                            state.seek_requested = None
+                            stalled_attempts = 0
+                            continue
                         total_elapsed = seek_offset + elapsed
                         truncated_mid_song = (
                             track.duration >= 20
@@ -2166,6 +2623,7 @@ class Music(commands.Cog):
                                     return
                                 state.current = track
                                 seek_offset = resume_at
+                                attempt += 1
                                 continue
                             except MusicError:
                                 pass
@@ -2176,6 +2634,7 @@ class Music(commands.Cog):
                             track.duration,
                             rc,
                         )
+                        track_failed = True
                         state.last_notice = (
                             f"⚠️ Playback interrupted for **{track.title}** — moved on."
                             if total_elapsed >= 5.0
@@ -2185,6 +2644,7 @@ class Music(commands.Cog):
                 except asyncio.CancelledError:
                     raise
                 except Exception:
+                    track_failed = True
                     log.exception("Music playback error for %r", track.title)
                     if state.worker_gen == my_gen:
                         state.last_notice = (
@@ -2192,11 +2652,41 @@ class Music(commands.Cog):
                         )
                 finally:
                     if state.worker_gen == my_gen:
+                        was_skipped = state.skip_requested
+                        was_stopped = state.stop_requested
+                        was_clear_all = state.clear_all_requested
+                        if (
+                            not was_stopped
+                            and not was_clear_all
+                            and not track_failed
+                            and vc.is_connected()
+                        ):
+                            looped = replace(track, start_at=0.0)
+                            if state.loop_mode == "single" and not was_skipped:
+                                state.queue.appendleft(looped)
+                            elif state.loop_mode == "all" and (
+                                not was_skipped or state.queue
+                            ):
+                                state.queue.append(looped)
+                                if state.shuffle:
+                                    state.shuffle_cycle_remaining -= 1
+                                    if (
+                                        state.shuffle_cycle_remaining <= 0
+                                        and len(state.queue) >= 2
+                                    ):
+                                        _shuffle_deque(
+                                            state.queue,
+                                            avoid_first_url=track.webpage_url,
+                                        )
+                                        state.shuffle_cycle_remaining = len(
+                                            state.queue
+                                        )
                         state.last_track_ended_at = time.perf_counter()
                         state.current = None
                         state.current_seek_offset = 0.0
                         state.track_done = None
                         state.skip_requested = False
+                        state.clear_all_requested = False
         finally:
             if state.worker_gen == my_gen:
                 self._cancel_prefetch(state)
@@ -2216,6 +2706,7 @@ class Music(commands.Cog):
         had_work = state.current is not None or bool(state.queue)
         state.skip_requested = True
         if clear_all:
+            state.clear_all_requested = True
             state.queue.clear()
             state.prefetched = None
         mixer = self.hub.mixer_for(guild.id)
@@ -2227,11 +2718,16 @@ class Music(commands.Cog):
     def stop_guild(
         self, guild: discord.Guild, *, retire_controller: bool = True
     ) -> None:
+        owner_before = self.arbiter.owner_of(guild.id)
         state = self.guilds.get(guild.id)
         if state is not None:
             state.worker_gen += 1
             state.stop_requested = True
+            state.clear_all_requested = True
             state.resume_paused = False
+            state.loop_mode = "off"
+            state.shuffle = False
+            state.shuffle_cycle_remaining = 0
             state.queue.clear()
             state.current = None
             state.current_seek_offset = 0.0
@@ -2258,7 +2754,8 @@ class Music(commands.Cog):
                         self._cleanup_tasks.add(task)
                         task.add_done_callback(self._cleanup_tasks.discard)
         self.arbiter.apply(guild.id, ReleaseOwner("music"))
-        self.hub.mixer_for(guild.id).stop_music()
+        if owner_before != "karaoke":
+            self.hub.mixer_for(guild.id).stop_music()
 
     async def _clear_message_view(self, msg: discord.Message) -> None:
         with contextlib.suppress(discord.HTTPException):
@@ -2399,15 +2896,223 @@ class Music(commands.Cog):
             )
         return restored
 
-    async def play_track(self, ctx: commands.Context[commands.Bot], query: str) -> None:
+    async def _apply_loop_command(
+        self, ctx: commands.Context[commands.Bot], mode: str
+    ) -> None:
         guild = ctx.guild
         if guild is None:
+            return
+        state = self._state(guild.id)
+        raw = mode.strip()
+        if not raw:
+            target = next_loop_mode(state.loop_mode)
+        else:
+            parsed = parse_loop_mode(raw)
+            if parsed is None:
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        "Usage: `?loop single`, `?loop all`, or `?loop off` "
+                        "(also works via `?play loop single|all|off`).",
+                        ui.CAPY,
+                    ),
+                )
+                return
+            target = parsed
+        self.set_loop_mode(guild, target)
+        emoji = {"single": "🔂", "all": "🔁", "off": "➡️"}[target]
+        if state.controller_msg is not None:
+            await self.refresh_controller(guild)
+            with contextlib.suppress(discord.HTTPException):
+                await ctx.message.add_reaction(emoji)
+        else:
+            await self.post_controller(ctx, guild)
+
+    async def _apply_shuffle_command(
+        self, ctx: commands.Context[commands.Bot], mode: str
+    ) -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
+        state = self._state(guild.id)
+        low = mode.strip().casefold()
+        if low in {"on", "enable", "enabled", "true", "1"}:
+            self.toggle_shuffle(guild, enabled=True, reshuffle=True)
+        elif low in {"off", "disable", "disabled", "false", "0"}:
+            self.toggle_shuffle(guild, enabled=False)
+        elif not low:
+            if state.shuffle and len(state.queue) >= 2:
+                self.toggle_shuffle(guild, enabled=True, reshuffle=True)
+            else:
+                self.toggle_shuffle(guild)
+        else:
+            await ui.show(
+                ctx,
+                ui.card(
+                    "Usage: `?shuffle`, `?shuffle on`, or `?shuffle off` "
+                    "(also works via `?play shuffle`).",
+                    ui.CAPY,
+                ),
+            )
+            return
+        if state.controller_msg is not None:
+            await self.refresh_controller(guild)
+            with contextlib.suppress(discord.HTTPException):
+                await ctx.message.add_reaction("🔀")
+        else:
+            await self.post_controller(ctx, guild)
+
+    async def _apply_seek_command(
+        self, ctx: commands.Context[commands.Bot], raw_ts: str
+    ) -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
+        state = self.guilds.get(guild.id)
+        if state is None or state.current is None:
+            await ui.show(ctx, ui.card("No song is playing right now.", ui.CAPY))
+            return
+        mixer = self.hub.mixer_for(guild.id)
+        cur_elapsed = state.current_seek_offset + mixer.music_elapsed_seconds
+        target = parse_timestamp(raw_ts, current_elapsed=cur_elapsed)
+        if target is None:
+            await ui.show(
+                ctx,
+                ui.card(
+                    "Usage: `?play seek <mm:ss>` (e.g. `1:30`, `45`, `+15`, `-15`).",
+                    ui.CAPY,
+                ),
+            )
+            return
+        applied = self.seek_track(guild, target)
+        if applied is None:
+            await ui.show(ctx, ui.card("No song is playing right now.", ui.CAPY))
+            return
+        state.last_notice = f"⏩ Seeked to `{format_duration(int(applied))}`."
+        if state.controller_msg is not None:
+            await self.refresh_controller(guild)
+            with contextlib.suppress(discord.HTTPException):
+                await ctx.message.add_reaction("⏩")
+        else:
+            await self.post_controller(ctx, guild)
+
+    async def play_track(
+        self,
+        ctx: commands.Context[commands.Bot],
+        query: str,
+        *,
+        play_next: bool = False,
+    ) -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
+        cleaned = " ".join(query.split()).strip()
+        raw_parts = cleaned.split()
+        low_parts = [p.casefold() for p in raw_parts]
+        cur_state = self.guilds.get(guild.id)
+        music_active = cur_state is not None and (
+            cur_state.current is not None or bool(cur_state.queue)
+        )
+        if low_parts and not play_next:
+            if low_parts[0] in {"loop", "repeat"} and (
+                len(low_parts) == 1
+                or (len(low_parts) == 2 and parse_loop_mode(low_parts[1]) is not None)
+            ):
+                await self._apply_loop_command(
+                    ctx, low_parts[1] if len(low_parts) == 2 else ""
+                )
+                return
+            if low_parts[0] == "shuffle" and (
+                len(low_parts) == 1
+                or (
+                    len(low_parts) == 2
+                    and low_parts[1] in {"on", "off", "enable", "disable"}
+                )
+            ):
+                await self._apply_shuffle_command(
+                    ctx, low_parts[1] if len(low_parts) == 2 else ""
+                )
+                return
+            if low_parts[0] == "next" and len(raw_parts) >= 2:
+                await self.play_track(
+                    ctx, " ".join(raw_parts[1:]), play_next=True
+                )
+                return
+            if low_parts[0] == "seek" and len(raw_parts) == 2:
+                await self._apply_seek_command(ctx, raw_parts[1])
+                return
+            if (
+                low_parts[0] in {"remove", "rm", "del"}
+                and len(raw_parts) == 2
+                and raw_parts[1].isdigit()
+            ):
+                removed = self.remove_queued_track(guild, int(raw_parts[1]) - 1)
+                if removed is None:
+                    await ui.show(
+                        ctx,
+                        ui.card("That track number is not in the queue.", ui.CAPY),
+                    )
+                    return
+                st = self._state(guild.id)
+                st.last_notice = f"🗑️ Removed **{removed.title}** from queue."
+                if st.controller_msg is not None:
+                    await self.refresh_controller(guild)
+                    with contextlib.suppress(discord.HTTPException):
+                        await ctx.message.add_reaction("🗑️")
+                else:
+                    await self.post_controller(ctx, guild)
+                return
+            if len(low_parts) == 1:
+                verb = low_parts[0]
+                if verb in {"queue", "q", "np", "nowplaying"}:
+                    await self._run_queue(ctx)
+                    return
+                if music_active:
+                    if verb in {"pause", "resume", "unpause"}:
+                        ctx.invoked_with = verb
+                        await self._run_pause(ctx)
+                        return
+                    if verb == "stop":
+                        await self._run_stop(ctx)
+                        return
+                    if verb == "skip":
+                        self.skip_track(guild, clear_all=False)
+                        st = self._state(guild.id)
+                        st.last_notice = "⏭️ Skipped track."
+                        if st.controller_msg is not None:
+                            await self.refresh_controller(guild)
+                            with contextlib.suppress(discord.HTTPException):
+                                await ctx.message.add_reaction("⏭️")
+                        else:
+                            await self.post_controller(ctx, guild)
+                        return
+                    if verb in {"replay", "restart"}:
+                        await self._apply_seek_command(ctx, "0")
+                        return
+                    if verb == "clear" and cur_state is not None and cur_state.queue:
+                        cleared = self.clear_queue_only(guild)
+                        cur_state.last_notice = (
+                            f"🗑️ Cleared **{cleared}** upcoming track(s)."
+                        )
+                        if cur_state.controller_msg is not None:
+                            await self.refresh_controller(guild)
+                            with contextlib.suppress(discord.HTTPException):
+                                await ctx.message.add_reaction("🗑️")
+                        else:
+                            await self.post_controller(ctx, guild)
+                        return
+        author_voice = getattr(ctx.author, "voice", None)
+        user_ch = getattr(author_voice, "channel", None)
+        conflict = self._voice_conflict_message(guild, user_ch)
+        if conflict is not None:
+            await ui.show(ctx, ui.card(conflict, ui.CAPY))
             return
         vc = await self.tts.ensure_voice(ctx)
         if vc is None:
             return
         state = self._state(guild.id)
-        if len(state.queue) >= MAX_QUEUE:
+        slots = MAX_QUEUE - len(state.queue)
+        if slots <= 0:
             await ui.show(
                 ctx,
                 ui.card(f"Music queue is full (max {MAX_QUEUE} tracks).", ui.CAPY),
@@ -2415,7 +3120,12 @@ class Music(commands.Cog):
             return
         async with ctx.typing():
             try:
-                track = await extract_track(query, ctx.author.display_name)
+                if is_playlist_url(cleaned):
+                    tracks = await extract_playlist_tracks(
+                        cleaned, ctx.author.display_name, limit=slots
+                    )
+                else:
+                    tracks = [await extract_track(cleaned, ctx.author.display_name)]
             except MusicError as exc:
                 await ui.show(ctx, ui.card(f"🎵 {exc}", ui.CAPY))
                 return
@@ -2426,19 +3136,74 @@ class Music(commands.Cog):
             )
             return
         state = self._state(guild.id)
-        if len(state.queue) >= MAX_QUEUE:
+        slots_now = MAX_QUEUE - len(state.queue)
+        if slots_now <= 0:
             await ui.show(
                 ctx,
                 ui.card(f"Music queue is full (max {MAX_QUEUE} tracks).", ui.CAPY),
             )
             return
-        position = len(state.queue) + (1 if state.current is not None else 0)
-        state.queue.append(track)
-        if position > 0:
-            state.last_notice = f"🎵 Queued #{position}: **{track.title}**"
+        tracks = tracks[:slots_now]
+        if play_next and len(tracks) == 1:
+            state.queue.appendleft(tracks[0])
+            if state.prefetched is not None:
+                state.prefetched = None
+            state.last_notice = f"⏭️ Playing next: **{tracks[0].title}**"
+        elif len(tracks) > 1:
+            state.queue.extend(tracks)
+            state.last_notice = (
+                f"🎵 Queued **{len(tracks)}** tracks from playlist "
+                f"(starting with **{tracks[0].title}**)."
+            )
         else:
-            state.last_notice = ""
+            position = len(state.queue) + (1 if state.current is not None else 0)
+            state.queue.append(tracks[0])
+            if position > 0:
+                state.last_notice = f"🎵 Queued #{position}: **{tracks[0].title}**"
+            else:
+                state.last_notice = ""
+        if state.shuffle:
+            state.shuffle_cycle_remaining += len(tracks)
         self._ensure_worker(guild)
+        await self.post_controller(ctx, guild)
+
+    @commands.command(
+        aliases=("repeat",),
+        help=(
+            "Loop the current song or entire queue: "
+            "?loop single, ?loop all, or ?loop off."
+        ),
+    )
+    @commands.guild_only()
+    async def loop(
+        self, ctx: commands.Context[commands.Bot], mode: str = ""
+    ) -> None:
+        await self._apply_loop_command(ctx, mode)
+
+    @commands.command(
+        help=(
+            "Shuffle the upcoming music queue or toggle shuffle mode "
+            "(?shuffle, ?shuffle on, ?shuffle off)."
+        ),
+    )
+    @commands.guild_only()
+    async def shuffle(
+        self, ctx: commands.Context[commands.Bot], mode: str = ""
+    ) -> None:
+        await self._apply_shuffle_command(ctx, mode)
+
+    async def _run_queue(self, ctx: commands.Context[commands.Bot]) -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
+        if (
+            self.arbiter.owner_of(guild.id) == "karaoke"
+            and self.karaoke_queue_text is not None
+        ):
+            await ctx.reply(
+                self.karaoke_queue_text(guild.id), allowed_mentions=ui.NONE
+            )
+            return
         await self.post_controller(ctx, guild)
 
     @commands.command(
@@ -2447,22 +3212,28 @@ class Music(commands.Cog):
     )
     @commands.guild_only()
     async def queue(self, ctx: commands.Context[commands.Bot]) -> None:
-        guild = ctx.guild
-        if guild is None:
-            return
-        await self.post_controller(ctx, guild)
+        await self._run_queue(ctx)
 
-    @commands.command(
-        aliases=("resume", "unpause"),
-        help="Pause or resume the currently playing song.",
-    )
-    @commands.guild_only()
-    async def pause(self, ctx: commands.Context[commands.Bot]) -> None:
+    async def _run_pause(self, ctx: commands.Context[commands.Bot]) -> None:
         guild = ctx.guild
         if guild is None:
             return
-        mixer = self.hub.mixer_for(guild.id)
         invoked = (ctx.invoked_with or "pause").casefold()
+        if (
+            self.arbiter.owner_of(guild.id) == "karaoke"
+            and self.karaoke_pause is not None
+        ):
+            target_paused: bool | None = (
+                False if invoked in {"resume", "unpause"} else None
+            )
+            notice = await self.karaoke_pause(guild, target_paused)
+            if notice:
+                with contextlib.suppress(discord.HTTPException):
+                    await ctx.message.add_reaction(
+                        "⏸️" if "Paused" in notice else "▶️"
+                    )
+                return
+        mixer = self.hub.mixer_for(guild.id)
         if invoked in {"resume", "unpause"}:
             if not mixer.set_music_paused(paused=False):
                 await ui.show(ctx, ui.card("No song is playing right now.", ui.CAPY))
@@ -2487,13 +3258,27 @@ class Music(commands.Cog):
             await self.post_controller(ctx, guild)
 
     @commands.command(
-        help="Stop music playback and clear the music queue.",
+        aliases=("resume", "unpause"),
+        help="Pause or resume the currently playing song.",
     )
     @commands.guild_only()
-    async def stop(self, ctx: commands.Context[commands.Bot]) -> None:
+    async def pause(self, ctx: commands.Context[commands.Bot]) -> None:
+        await self._run_pause(ctx)
+
+    async def _run_stop(self, ctx: commands.Context[commands.Bot]) -> None:
         guild = ctx.guild
         if guild is None:
             return
+        if self.arbiter.owner_of(guild.id) == "karaoke":
+            karaoke_stop = self.karaoke_stop or getattr(self.tts, "karaoke_stop", None)
+            if karaoke_stop is not None and karaoke_stop(guild.id):
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        "⏹️ Stopped karaoke and cleared the karaoke queue.", ui.CAPY
+                    ),
+                )
+                return
         had_music = self.hub.mixer_for(guild.id).has_music or bool(
             self.guilds.get(guild.id) and self.guilds[guild.id].queue
         )
@@ -2515,6 +3300,13 @@ class Music(commands.Cog):
             else "No music is playing right now."
         )
         await ui.show(ctx, ui.card(body, ui.CAPY))
+
+    @commands.command(
+        help="Stop music playback and clear the music queue.",
+    )
+    @commands.guild_only()
+    async def stop(self, ctx: commands.Context[commands.Bot]) -> None:
+        await self._run_stop(ctx)
 
     @override
     async def cog_unload(self) -> None:
