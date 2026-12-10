@@ -8,6 +8,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from friendbot import ui
+from friendbot.adventure import Adventure
 from friendbot.ask import Ask
 from friendbot.gameshow import GameShow
 from friendbot.hub import Hub
@@ -149,6 +150,7 @@ class Slash(commands.Cog):
         karaoke: Karaoke | None = None,
         gameshow: GameShow,
         wordle: Wordle,
+        adventure: Adventure | None = None,
     ) -> None:
         super().__init__()
         self.bot = bot
@@ -160,6 +162,7 @@ class Slash(commands.Cog):
         self.karaoke = karaoke
         self.gameshow = gameshow
         self.wordle = wordle
+        self.adventure = adventure
 
     async def _run(
         self,
@@ -683,6 +686,22 @@ class Slash(commands.Cog):
             lambda ctx: karaoke.start_karaoke(ctx, raw),
             guild_only=False,
         )
+
+    @app_commands.command(
+        name="adventure",
+        description=(
+            "Play The Sunken Bell of Reedmire (visual CYOA with passcode saves)."
+        ),
+    )
+    async def slash_adventure(self, interaction: discord.Interaction) -> None:
+        adventure = self.adventure
+        if adventure is None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Adventure is not enabled on this bot.", ephemeral=True
+                )
+            return
+        await adventure.open_launcher_from_slash(interaction)
 
     @commands.command(hidden=True, help="Sync Discord slash commands (owner only).")
     @commands.is_owner()

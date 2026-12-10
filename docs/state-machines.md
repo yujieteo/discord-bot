@@ -61,6 +61,7 @@ These are kept in SQLite, so they survive a restart. Most of the rules are pure 
 | Dream | `capy_dreams.dream_if_due`, `capy_dream` table | one dream per faint | the stored `wake` time matches the current faint |
 | Capy project | `storage_projects.py`, `continuity.Project` | active → completed or stopped. Restart makes it active again. | `status`, a `ProjectStatus`. The finish, stop and progress updates check `status = 'active'`. Start and restart write `active` directly. |
 | Memory callback cooldown | `continuity.py`, near `CALLBACK_COOLDOWN` | free to recall a memory → waiting for `CALLBACK_COOLDOWN` | the time of the last callback for each friend, in the database |
+| Visual Adventure & Passcode Save Vault | `adventure_engine.py`, `adventure_store.py`, `adventure.py`, `adventure_saves` | `StoryBeat` ↔ `CombatState` → `EndingState`, gated by per-save passcode vault (`New Story` / `Load Passcode` / `Bookmark Fork`) | Frozen algebraic union `AdventurePhase` (`StoryBeat \| CombatState \| EndingState`) with exhaustive `match`/`assert_never`. Saves are indexed in SQLite by `HMAC-SHA256(pepper, guild:passcode)` and verified with per-slot salted `scrypt` + `hmac.compare_digest` behind a per-user backoff limiter. Every committed turn uses optimistic locking (`WHERE slot_id = ? AND version = ? AND lease_gen = ?`); reloading a passcode bumps `lease_gen`, closes the prior live `AdventurePlayView`, and every button carries `(expected_turn, expected_lease)` behind a per-slot `asyncio.Lock`. |
 
 ## Conversations
 

@@ -37,6 +37,7 @@ TOPICS: dict[str, tuple[str, ...]] = {
         "maze",
     ),
     "🎲 Games": (
+        "adventure",
         "quip",
         "wyr",
         "ducks",

@@ -1,3 +1,4 @@
+from friendbot.adventure_store import AdventureSaveRecord, AdventureStorage
 from friendbot.storage_activity import ActivityStorage
 from friendbot.storage_awards import AwardStorage
 from friendbot.storage_capy import CapyStorage
@@ -19,6 +20,7 @@ from friendbot.storage_voice import (
 )
 
 __all__ = [
+    "AdventureSaveRecord",
     "AuraTitle",
     "Award",
     "CapyEvent",
@@ -32,6 +34,7 @@ __all__ = [
 
 
 class Store(
+    AdventureStorage,
     AwardStorage,
     CapyStorage,
     ActivityStorage,

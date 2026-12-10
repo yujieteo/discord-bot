@@ -147,6 +147,23 @@ CREATE TABLE IF NOT EXISTS music_sessions (
     autotts_json TEXT NOT NULL DEFAULT '[]',
     saved_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS adventure_saves (
+    slot_id TEXT PRIMARY KEY,
+    guild_id INTEGER NOT NULL,
+    passcode_salt BLOB NOT NULL,
+    passcode_hash BLOB NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    lease_gen INTEGER NOT NULL DEFAULT 1,
+    owner_user_id INTEGER NOT NULL,
+    scene_title TEXT NOT NULL DEFAULT '',
+    turn INTEGER NOT NULL DEFAULT 0,
+    ended INTEGER NOT NULL DEFAULT 0,
+    state_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS adventure_saves_guild
+    ON adventure_saves (guild_id, updated_at);
 CREATE INDEX IF NOT EXISTS capy_memory_gifts
     ON capy_log (guild_id, user_id, kind, id);
 CREATE INDEX IF NOT EXISTS capy_memory_aura

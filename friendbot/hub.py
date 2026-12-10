@@ -111,7 +111,8 @@ def menu_card(
                 "- **🦫 Capy (`?capy`)** — check HP, level, mood & leaderboards",
                 "- **🎁 Give Gift (`?givecapy`)** — feed capy & build gift combos",
                 "- **🏛️ Museum (`?museum`)** — browse the funniest server gifts",
-                "- **🎲 Games** — Four-in-a-Row (`?four`), Hanabi (`?hanabi`), "
+                "- **🎲 Games** — Adventure (`?adventure` / `/adventure`), "
+                "Four-in-a-Row (`?four`), Hanabi (`?hanabi`), "
                 "Quip (`?quip`), Would You Rather (`?wyr`), Tarot (`?tarot`)",
             ]
         ),
@@ -242,6 +243,7 @@ def menu_card(
             ui.Action("✨ Super Mode Settings", "super"),
         ],
         [
+            ui.Action("🔔 Reedmire Adventure", "adventure"),
             ui.Action("🔴 Four-in-a-Row", "four"),
             ui.Action("🎭 Chat Quip", "quip"),
             ui.Action("🤔 Chat Would You Rather", "wyr"),

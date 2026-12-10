@@ -10,6 +10,7 @@ from discord.ext import commands, tasks
 
 from friendbot import menus, messages, ui
 from friendbot.about import About
+from friendbot.adventure import Adventure
 from friendbot.arcade import Arcade
 from friendbot.art import Art
 from friendbot.ask import Ask
@@ -168,6 +169,8 @@ class FriendBot(commands.Bot):
         await self.add_cog(Arcade(self.store, rng))
         await self.add_cog(Tabletop(self.store, rng))
         await self.add_cog(Hanabi(self.store, rng))
+        adventure = Adventure(self.store, rng)
+        await self.add_cog(adventure)
         wordle = Wordle()
         await self.add_cog(wordle)
         capy = Capy(self, self.store, rng, ask)
@@ -197,6 +200,7 @@ class FriendBot(commands.Bot):
                 karaoke=karaoke,
                 gameshow=gameshow,
                 wordle=wordle,
+                adventure=adventure,
             )
         )
         await self.add_cog(About(self, capy.summary_for))
