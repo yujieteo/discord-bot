@@ -252,9 +252,9 @@ class SuperAutottsMenuAndRestartTests(unittest.IsolatedAsyncioTestCase):
             # Even with Super OFF, picking a Gemini-4-Live calibrated preset uses Live
             tts.set_super_pref(TEXACKERS, 777, enabled=False)
             assert tts.autotts_users[key] is False
-            tts.voices[key] = resolve_voice("jason") or (
+            tts.voices[key] = resolve_voice("britf") or (
                 "",
-                PRESETS_BY_KEY["jason"].voice,
+                PRESETS_BY_KEY["britf"].voice,
             )
             assert tts._effective_super(TEXACKERS, 777, explicit=False) is True
 
@@ -343,20 +343,20 @@ class SuperAutottsMenuAndRestartTests(unittest.IsolatedAsyncioTestCase):
             await tts2.cog_unload()
             store.close()
 
-    def test_jason_and_trump_presets_and_xml_tag_leak_guard(self) -> None:
-        for key, alias, gem_voice in (
-            ("jason", "jasonduval", "en-us-storyteller-4"),
-            ("trump", "donaldtrump", "en-us-commercial-5"),
-        ):
-            res = resolve_voice(key)
-            assert res is not None
-            assert resolve_voice(alias) == res
-            _, voice = res
-            assert voice.name in KOKORO_VOICES
-            assert gemini_voice_for(voice) == gem_voice
-            assert gemini_language_for(voice) == "en-US"
-            assert needs_live_delivery(voice)
+    def test_britf_asmr_preset_and_removed_inaccurate_presets(self) -> None:
+        res = resolve_voice("britf")
+        assert res is not None
+        assert resolve_voice("asmr") == res
+        assert resolve_voice("asmrbrit") == res
+        assert resolve_voice("britishfemale") == res
+        _, voice = res
+        assert voice.name in KOKORO_VOICES
+        assert gemini_voice_for(voice) == "en-gb-commercial-6"
+        assert gemini_language_for(voice) == "en-GB"
+        assert needs_live_delivery(voice)
 
+        assert resolve_voice("jason") is None
+        assert resolve_voice("trump") is None
         assert not looks_like_meta_leak(
             "<speaker:effect_voice>Listen folks, believe me.</speaker:effect_voice>",
             "Listen folks, believe me.",

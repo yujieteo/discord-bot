@@ -166,6 +166,22 @@ PRESETS: tuple[Preset, ...] = (
         ),
     ),
     Preset(
+        "britf",
+        "BritF · ASMR British female",
+        Voice(
+            "bf_isabella",
+            -1,
+            0.9,
+            gemini_voice="en-gb-commercial-6",
+            language_code="en-GB",
+            delivery_cue=(
+                "unmistakably Southern British RP woman, soft velvety close-mic "
+                "ASMR whisper-warmth, intimate breathy unhurried soothing cadence, "
+                "subtly alluring and calm"
+            ),
+        ),
+    ),
+    Preset(
         "nyau",
         "Nyau · catish femboy Australian",
         Voice(
@@ -196,54 +212,23 @@ PRESETS: tuple[Preset, ...] = (
             ),
         ),
     ),
-    Preset(
-        "jason",
-        "Jason · Jason Duval (GTA VI)",
-        Voice(
-            "am_fenrir",
-            -1,
-            0.98,
-            gemini_voice="en-us-storyteller-4",
-            language_code="en-US",
-            delivery_cue=(
-                "rugged late-20s Florida Gulf Coast American male, low gravelly "
-                "laid-back drawl, calm dry confidence, relaxed masculine cadence"
-            ),
-        ),
-    ),
-    Preset(
-        "trump",
-        "Trump · Donald Trump",
-        Voice(
-            "am_adam",
-            -2,
-            0.95,
-            gemini_voice="en-us-commercial-5",
-            language_code="en-US",
-            delivery_cue=(
-                "older Queens New York raspy boastful showman cadence, punchy "
-                "emphatic stress on superlatives, sharp pauses, unmistakable "
-                "New York swagger"
-            ),
-        ),
-    ),
 )
 PRESETS_BY_KEY: dict[str, Preset] = {preset.key: preset for preset in PRESETS}
 VOICE_ALIASES: dict[str, str] = {
     "british": "brit",
     "sexybrit": "brit",
     "sexybritish": "brit",
+    "britishfemale": "britf",
+    "britwoman": "britf",
+    "asmrbrit": "britf",
+    "asmr": "britf",
+    "lady": "britf",
     "catboy": "nyau",
     "femboy": "nyau",
     "catish": "nyau",
     "auschinese": "auscn",
     "ozcn": "auscn",
     "chineseaus": "auscn",
-    "jasonduval": "jason",
-    "duval": "jason",
-    "gtavi": "jason",
-    "donaldtrump": "trump",
-    "donald": "trump",
 }
 KOKORO_VOICES: frozenset[str] = frozenset(
     {
