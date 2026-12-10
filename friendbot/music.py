@@ -104,7 +104,7 @@ MUSIC_TARGET_LUFS = kokoro_audio.TARGET_LUFS_STEREO  # -18.0 LUFS stereo
 MUSIC_MAX_BOOST_DB = 8.0
 MUSIC_MAX_CUT_DB = -18.0
 PREROLL_FRAMES = 3  # 60 ms startup buffer before handing to VoiceMixer
-PREROLL_TIMEOUT_SECONDS = 0.25
+PREROLL_TIMEOUT_SECONDS = 0.60
 # High-precision SoXR resample used ONLY when input is not already 48 kHz;
 # limiting lives solely in VoiceMixer's master 4x true-peak ceiling.
 MUSIC_AUDIO_FILTER = (
@@ -525,6 +525,12 @@ class _InProcessYtDlp:
             info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
         return _pick_playable_candidates_from_dict(info)
 
+    def reset(self) -> None:
+        with self._extract_lock:
+            self._extract_ydl = None
+        with self._search_lock:
+            self._search_ydl = None
+
     def extract_info(self, target: str) -> tuple[dict[str, Any], float | None]:
         with self._extract_lock:
             self._captured_loudness = None
@@ -721,12 +727,16 @@ async def _run_ytdlp(args: list[str], *, ytdlp: str | None = None) -> bytes:
 
 
 async def extract_track(
-    query: str, requester: str, *, ytdlp: str | None = None
+    query: str,
+    requester: str,
+    *,
+    ytdlp: str | None = None,
+    force_cli: bool = False,
 ) -> Track:
     t_total_0 = time.perf_counter()
     target = sanitize_query(query)
     candidates: list[str] = [target]
-    use_inproc = _use_inprocess_ytdlp(ytdlp)
+    use_inproc = False if force_cli else _use_inprocess_ytdlp(ytdlp)
     search_ms = 0.0
     if target.startswith("ytsearch1:"):
         search_terms = target.removeprefix("ytsearch1:")
@@ -854,10 +864,14 @@ async def extract_track(
     raise MusicError(msg)
 
 
-async def refresh_track(track: Track, *, ytdlp: str | None = None) -> Track:
+async def refresh_track(
+    track: Track, *, ytdlp: str | None = None, force_cli: bool = False
+) -> Track:
     if not track.webpage_url:
         return track
-    return await extract_track(track.webpage_url, track.requester, ytdlp=ytdlp)
+    return await extract_track(
+        track.webpage_url, track.requester, ytdlp=ytdlp, force_cli=force_cli
+    )
 
 
 def _ffmpeg_before_args(track: Track, *, seek_seconds: float = 0.0) -> list[str]:
@@ -895,6 +909,32 @@ def _ffmpeg_before_args(track: Track, *, seek_seconds: float = 0.0) -> list[str]
     return before
 
 
+class _BoundedStderr:
+    """Thread-safe bounded stderr sink for discord.py FFmpegAudio._pipe_reader."""
+
+    def __init__(self, max_bytes: int = 2048) -> None:
+        self._max = max_bytes
+        self._buf = bytearray()
+        self._lock = threading.Lock()
+
+    def write(self, data: bytes) -> int:
+        if not data:
+            return 0
+        with self._lock:
+            self._buf.extend(data)
+            if len(self._buf) > self._max:
+                del self._buf[: len(self._buf) - self._max]
+        return len(data)
+
+    def tail(self) -> str:
+        with self._lock:
+            text = self._buf.decode("utf-8", "replace").strip()
+        if not text:
+            return ""
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        return " | ".join(lines[-3:])[:300]
+
+
 class OpusCopyAudioSource(discord.FFmpegAudio):
     """Zero-transcode FFmpeg demuxer copying raw 20 ms Opus packets via Ogg."""
 
@@ -905,6 +945,8 @@ class OpusCopyAudioSource(discord.FFmpegAudio):
         executable: str = "ffmpeg",
         before_args: list[str] | None = None,
     ) -> None:
+        self._stderr_sink = _BoundedStderr()
+        self.last_returncode: int | None = None
         args: list[str] = list(before_args or [])
         args.extend(
             [
@@ -927,9 +969,13 @@ class OpusCopyAudioSource(discord.FFmpegAudio):
             executable=executable,
             args=args,
             stdin=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=self._stderr_sink,  # type: ignore[arg-type]
         )
         self._packet_iter = OggStream(self._stdout).iter_packets()
+
+    @property
+    def stderr_tail(self) -> str:
+        return self._stderr_sink.tail()
 
     @override
     def read(self) -> bytes:
@@ -953,6 +999,10 @@ class OpusCopyAudioSource(discord.FFmpegAudio):
 
     @override
     def cleanup(self) -> None:
+        proc = getattr(self, "_process", None)
+        rc = getattr(proc, "returncode", None)
+        if isinstance(rc, int):
+            self.last_returncode = rc
         stdout = getattr(self, "_stdout", None)
         super().cleanup()
         if stdout is not None:
@@ -966,11 +1016,12 @@ def build_ffmpeg_source(
     ffmpeg: str | None = None,
     normalize: bool = True,
     seek_seconds: float = 0.0,
+    allow_opus_copy: bool = True,
 ) -> discord.FFmpegAudio:
     before = _ffmpeg_before_args(track, seek_seconds=seek_seconds)
     exe = ffmpeg or os.environ.get("KOKORO_FFMPEG", "ffmpeg")
     # Bit-exact Opus demuxing whenever the YouTube source is already 48 kHz stereo Opus
-    if normalize and track.can_opus_passthrough:
+    if normalize and allow_opus_copy and track.can_opus_passthrough:
         return OpusCopyAudioSource(
             track.stream_url,
             executable=exe,
@@ -1950,6 +2001,20 @@ class Music(commands.Cog):
         elapsed = mixer.music_elapsed_seconds
         proc = getattr(source, "_process", None)
         returncode = getattr(proc, "returncode", None)
+        if not isinstance(returncode, int):
+            saved_rc = getattr(source, "last_returncode", None)
+            returncode = saved_rc if isinstance(saved_rc, int) else None
+        err_tail = getattr(source, "stderr_tail", "")
+        if err_tail and (returncode not in (None, 0) or elapsed < 2.0):
+            qs = dict(parse_qsl(urlparse(track.stream_url).query))
+            log.warning(
+                "Music FFmpeg stderr for %r (rc=%s elapsed=%.1fs c=%s): %s",
+                track.title,
+                returncode,
+                elapsed,
+                qs.get("c", "-"),
+                err_tail,
+            )
         return elapsed, returncode if isinstance(returncode, int) else None
 
     async def _play_loop(
@@ -2051,7 +2116,21 @@ class Music(commands.Cog):
                                 resume_at,
                             )
                             try:
-                                track = await refresh_track(track)
+                                use_cli_fallback = elapsed < 1.5 and bool(
+                                    track.timing and track.timing.in_process
+                                )
+                                if use_cli_fallback:
+                                    _INPROC_YTDLP.reset()
+                                    log.info(
+                                        "Music retrying %r with fresh CLI yt-dlp "
+                                        "after early drop",
+                                        track.title,
+                                    )
+                                track = (
+                                    await refresh_track(track, force_cli=True)
+                                    if use_cli_fallback
+                                    else await refresh_track(track)
+                                )
                                 if state.worker_gen != my_gen:
                                     return
                                 state.current = track
