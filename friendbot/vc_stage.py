@@ -64,7 +64,9 @@ def render_discord_stage(snap: StageSnapshot) -> str:
         lines.append(f"*{snap.subtitle}*")
 
     if snap.activity == "idle":
-        lines.append("Waiting for a VC activity — start `?play` or `?gameshow`!")
+        lines.append(
+            "Waiting for a VC activity — start `?play`, `?karaoke`, or `?gameshow`!"
+        )
     elif snap.activity == "music":
         track = str(p.get("track") or "Nothing playing")
         requester = str(p.get("requester") or "")
@@ -87,10 +89,15 @@ def render_discord_stage(snap: StageSnapshot) -> str:
         elapsed = float(p.get("elapsed", 0.0))
         duration = float(p.get("duration", 0.0))
         paused = bool(p.get("paused", False))
-        singing = bool(p.get("singing", True))
+        pitch = int(p.get("pitch_semitones", 0) or 0)
+        offset = float(p.get("lyric_offset_sec", 0.0) or 0.0)
         badge = "⏸️ Paused" if paused else "🎤 Karaoke Live"
-        vocal_tag = "🦫 Capyslop singing" if singing else "🎹 Backing only"
-        lines.append(f"{badge}: **{track}** · {vocal_tag}")
+        meta: list[str] = ["🎹 Backing track"]
+        if pitch:
+            meta.append(f"Key {pitch:+d} st")
+        if abs(offset) >= 0.01:
+            meta.append(f"Sync {offset:+.2f}s")
+        lines.append(f"{badge}: **{track}** · {' · '.join(meta)}")
         if duration > 0:
             bar = _bar(elapsed, duration, 14)
             lines.append(f"`{bar}` `{_fmt_mmss(elapsed)} / {_fmt_mmss(duration)}`")
@@ -254,7 +261,7 @@ class VCStageHub:
             activity="idle",
             phase="idle",
             title="Capyslop VC Stage",
-            subtitle="Ready for Music, Trivia, Would You Rather, or Quiplash",
+            subtitle="Ready for Music, Karaoke, Trivia, Would You Rather, or Quiplash",
             payload={},
             updated_at=time.time(),
         )

@@ -502,3 +502,167 @@ class InteractionResilienceRegressionTests(unittest.IsolatedAsyncioTestCase):
         join_inter.guild = None
         join_inter.response.send_message = AsyncMock(side_effect=_fake_not_found())
         await join_btn.callback(join_inter)
+
+
+class StructuralParityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_help_topics_and_slash_commands_parity_and_limits(self) -> None:
+        import os
+        import re
+        import tempfile
+        from pathlib import Path
+
+        from friendbot import app, slash
+        from friendbot import help as help_mod
+        from friendbot.tts import PRESETS
+        from friendbot.voice_filters import VOICE_FILTERS
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_db = os.environ.get("DISCORD_BOT_DB")
+            os.environ["DISCORD_BOT_DB"] = str(Path(tmp) / "parity.db")
+            try:
+                bot = app.build_bot()
+                bot.tree.sync = AsyncMock(return_value=[])
+                try:
+                    await bot.setup_hook()
+                    non_hidden = {c.name for c in bot.commands if not c.hidden}
+                    in_topics = {n for names in help_mod.TOPICS.values() for n in names}
+                    assert in_topics <= non_hidden, sorted(in_topics - non_hidden)
+                    uncategorized = non_hidden - in_topics
+                    assert uncategorized == {"about", "help"}, sorted(uncategorized)
+
+                    hc = help_mod.help_card(list(bot.commands), bot.description)
+                    assert hc.pages
+                    for page in hc.pages:
+                        assert 1 <= len(page) <= 4000
+
+                    top_slash = bot.tree.get_commands()
+                    assert len(top_slash) <= 100
+                    for sc in top_slash:
+                        assert re.match(r"^[-_\w]{1,32}$", sc.name)
+                        assert sc.name == sc.name.lower()
+                        desc = getattr(sc, "description", "") or ""
+                        assert 1 <= len(desc) <= 100, (sc.name, len(desc))
+                        params = getattr(sc, "parameters", [])
+                        assert len(params) <= 25
+                        for p in params:
+                            pdesc = getattr(p, "description", "") or ""
+                            assert len(pdesc) <= 100
+                            choices = getattr(p, "choices", []) or []
+                            assert len(choices) <= 25
+                            for ch in choices:
+                                assert len(ch.name) <= 100
+                                assert len(str(ch.value)) <= 100
+
+                    assert [c.value for c in slash.VOICE_PRESET_CHOICES] == [
+                        p.key for p in PRESETS
+                    ]
+                    assert [c.value for c in slash.FILTER_CHOICES] == [
+                        "clean",
+                        *(f.key for f in VOICE_FILTERS),
+                    ]
+                finally:
+                    await bot.close()
+            finally:
+                if old_db is None:
+                    os.environ.pop("DISCORD_BOT_DB", None)
+                else:
+                    os.environ["DISCORD_BOT_DB"] = old_db
+
+    def test_removed_karaoke_singing_not_advertised_on_user_surfaces(self) -> None:
+        from pathlib import Path
+
+        from friendbot import hub, vc_stage
+
+        card = hub.menu_card(
+            voice_label="Heart",
+            filter_name="",
+            super_allowed=True,
+            super_on=False,
+        )
+        all_hub_text = "\n".join(card.pages)
+        assert "gemini live singing" not in all_hub_text.casefold()
+
+        snap = vc_stage.StageSnapshot(
+            guild_id=1,
+            seq=1,
+            activity="karaoke",
+            phase="playing",
+            title="Test Karaoke",
+            payload={
+                "track": "Bohemian Rhapsody",
+                "elapsed": 12.0,
+                "duration": 355.0,
+                "paused": False,
+                "pitch_semitones": -2,
+                "lyric_offset_sec": 0.25,
+                "current_line": "Is this the real life",
+                "next_line": "Is this just fantasy",
+            },
+        )
+        rendered = vc_stage.render_discord_stage(snap)
+        assert "capyslop singing" not in rendered.casefold()
+        assert "-2" in rendered
+
+        html = (
+            Path(__file__).resolve().parent.parent / "friendbot" / "karaoke_stage.html"
+        ).read_text(encoding="utf-8")
+        assert "capyslop singing" not in html.casefold()
+
+    def test_super_help_card_lists_supported_commands(self) -> None:
+        from friendbot.tts import super_help_card
+
+        card = super_help_card("Heart", "Kore", ready=True, sticky=True)
+        toggle_line = card.pages[0].splitlines()[1]
+        for cmd in (
+            "?ask",
+            "?draw",
+            "?review",
+            "?court",
+            "?givecapy",
+            "?tts",
+            "?sing",
+            "?choir",
+            "?translate",
+            "?skit",
+            "?gameshow",
+        ):
+            assert cmd in toggle_line, f"{cmd} missing from sticky super_help_card"
+
+    def test_storage_sql_references_only_declared_schema_tables(self) -> None:
+        import ast
+        import re
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent / "friendbot"
+        schema_txt = (root / "storage_schema.py").read_text(encoding="utf-8")
+        schema_tables = set(
+            re.findall(
+                r"CREATE TABLE IF NOT EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)",
+                schema_txt,
+                re.I,
+            )
+        )
+        assert schema_tables
+        for pyf in sorted(root.glob("storage*.py")):
+            tree = ast.parse(pyf.read_text(encoding="utf-8"), filename=str(pyf))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    s = node.value
+                    if any(
+                        kw in s.upper()
+                        for kw in ("SELECT ", "INSERT ", "UPDATE ", "DELETE ")
+                    ):
+                        for m in re.finditer(
+                            r"\b(?:FROM|INTO|UPDATE|JOIN)\s+([a-zA-Z_][a-zA-Z0-9_]*)",
+                            s,
+                            re.I,
+                        ):
+                            tbl = m.group(1)
+                            if tbl.lower() in {
+                                "sqlite_master",
+                                "select",
+                                "values",
+                                "set",
+                            }:
+                                continue
+                            assert tbl in schema_tables, (pyf.name, node.lineno, tbl)

@@ -733,8 +733,9 @@ def super_help_card(
     sticky: bool = False,
 ) -> ui.Card:
     toggle_line = (
-        "✨ **Your Super Mode is ON** — normal commands (`?ask`, `?draw`, `?tts`, "
-        "`?choir`, `?translate`, `?skit`, `?gameshow`) automatically use Gemini! "
+        "✨ **Your Super Mode is ON** — normal commands (`?ask`, `?draw`, `?review`, "
+        "`?court`, `?givecapy`, `?tts`, `?autotts`, `?sing`, `?choir`, `?translate`, "
+        "`?skit`, `?gameshow`) automatically use Gemini! "
         "Run `?super off` to switch back to local."
         if sticky
         else "💡 Tip: Run **`?super on`** (or click below) so normal commands "

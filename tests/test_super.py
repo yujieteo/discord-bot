@@ -281,9 +281,10 @@ class SuperParserTests(unittest.TestCase):
                 language_code=gemini_language_for(voice),
                 delivery_cue=gemini_delivery_cue_for(voice),
             )
-            assert "languageCode" not in tr_setup["setup"]["generationConfig"][
-                "speechConfig"
-            ]
+            assert (
+                "languageCode"
+                not in tr_setup["setup"]["generationConfig"]["speechConfig"]
+            )
 
         assert resolve_voice("british") == resolve_voice("brit")
         assert resolve_voice("catboy") == resolve_voice("nyau")

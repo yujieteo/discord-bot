@@ -513,7 +513,7 @@
       durationMs = msg.duration_ms || 0;
       mode = msg.mode || "vc";
       titleEl.textContent = msg.title || "Capyslop Karaoke";
-      const vocalTag = msg.karaoke_muted ? "Backing only" : "Capyslop singing in sync";
+      const vocalTag = "Synced karaoke backing";
       if (mode === "text" && msg.has_browser_audio && msg.audio_url) {
         audioWrap.style.display = "block";
         if (loadedAudioUrl !== msg.audio_url) {
@@ -559,7 +559,7 @@
       if (!msg.active) {
         subEl.textContent = "Track finished — run ?karaoke <song> in Discord";
       } else {
-        subEl.textContent = msg.karaoke_muted ? "Backing only" : "Capyslop singing in sync";
+        subEl.textContent = "Synced karaoke backing";
       }
     }
   }
