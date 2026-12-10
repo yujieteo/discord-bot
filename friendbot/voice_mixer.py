@@ -43,6 +43,8 @@ MASTER_CEILING = kokoro_audio.LIMITER_CEILING  # -1.41 dBFS -> <= -1.0 dBTP
 # under 4x oversampled reconstruction, allowing zero-allocation C fast paths.
 TRUE_PEAK_FAST_THRESHOLD = 24500
 OPUS_PASSTHROUGH_GAIN_TOLERANCE_DB = 1.0
+OPUS_PASSTHROUGH_LOW_BITRATE_TOLERANCE_DB = 6.0
+OPUS_LOW_BITRATE_THRESHOLD_KBPS = 96
 OPUS_HISTORY_FRAMES = 5
 FADE_TAIL_SAMPLES = 288  # 6 ms raised-cosine de-click tail on mid-speech skip/cut
 NONBLOCKING_BUFFER_FRAMES = 25  # 500 ms producer ring buffer for blocking sources
@@ -464,6 +466,7 @@ class VoiceMixer(discord.AudioSource):
         on_done: Callable[[], object] | None = None,
         *,
         gain_db: float | None = None,
+        passthrough_tolerance_db: float = OPUS_PASSTHROUGH_GAIN_TOLERANCE_DB,
     ) -> None:
         old: discord.AudioSource | None = None
         old_done: Callable[[], object] | None = None
@@ -471,7 +474,7 @@ class VoiceMixer(discord.AudioSource):
         if gain_db is None:
             target_vol = 1.0 if is_opus else DEFAULT_MUSIC_VOLUME
             passthrough_ok = is_opus
-        elif is_opus and abs(gain_db) <= OPUS_PASSTHROUGH_GAIN_TOLERANCE_DB:
+        elif is_opus and abs(gain_db) <= passthrough_tolerance_db:
             target_vol = 1.0
             passthrough_ok = True
         else:
@@ -1341,6 +1344,20 @@ def _channel_target_bitrate_kbps(vc: discord.VoiceClient) -> int:
     return 128
 
 
+def passthrough_tolerance_db_for_bitrate(vc_kbps: int) -> float:
+    """Return bit-exact Opus passthrough deadband (dB) tuned to VC bitrate.
+
+    On >=96 kbps channels (e.g. 128 kbps boosted TeXackers), libopus unconstrained
+    VBR preserves high fidelity cleanly so we tighten loudness calibration to ±1.0 LU.
+    On 64 kbps unboosted channels, re-encoding 130+ kbps YouTube Opus down to 64 kbps
+    costs noticeable HF detail, so we keep bit-exact passthrough across ±6.0 LU and
+    only calibrate extreme loudness outliers or active TTS/karaoke mixes.
+    """
+    if vc_kbps < OPUS_LOW_BITRATE_THRESHOLD_KBPS:
+        return OPUS_PASSTHROUGH_LOW_BITRATE_TOLERANCE_DB
+    return OPUS_PASSTHROUGH_GAIN_TOLERANCE_DB
+
+
 def _sync_opus_signal_type(vc: discord.VoiceClient, *, music_active: bool) -> None:
     """Dynamically tune Opus encoder CTLs for crisp music vs. resilient voice."""
     encoder = getattr(vc, "encoder", None)
@@ -1572,6 +1589,7 @@ class GuildAudioHub:
         on_done: Callable[[], object] | None = None,
         *,
         gain_db: float | None = None,
+        passthrough_tolerance_db: float | None = None,
     ) -> None:
         if not vc.is_connected():
             if on_done is not None:
@@ -1584,7 +1602,17 @@ class GuildAudioHub:
             if isinstance(source, discord.FFmpegAudio)
             else source
         )
-        mixer.set_music(wrapped, on_done=on_done, gain_db=gain_db)
+        tol = (
+            passthrough_tolerance_db
+            if passthrough_tolerance_db is not None
+            else passthrough_tolerance_db_for_bitrate(_channel_target_bitrate_kbps(vc))
+        )
+        mixer.set_music(
+            wrapped,
+            on_done=on_done,
+            gain_db=gain_db,
+            passthrough_tolerance_db=tol,
+        )
         self.ensure_playing(guild_id, vc)
         _sync_opus_signal_type(vc, music_active=True)
 

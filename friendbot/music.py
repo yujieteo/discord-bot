@@ -6,23 +6,21 @@ import math
 import os
 import re
 import secrets
+import shutil
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, override
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import discord
 from discord.ext import commands
 from discord.oggparse import OggStream
-
-try:
-    import yt_dlp as _yt_dlp
-except ImportError:  # pragma: no cover - yt_dlp is provided by Nix devShell
-    _yt_dlp = None  # type: ignore[assignment]
 
 from friendbot import kokoro_audio, ui
 from friendbot.gemini_live import needs_live_delivery
@@ -42,7 +40,53 @@ from friendbot.voice_mixer import (
     GuildAudioHub,
     NonBlockingAudioSource,
     VoiceMixer,
+    _channel_target_bitrate_kbps,
+    passthrough_tolerance_db_for_bitrate,
 )
+
+
+def _load_inprocess_ytdlp() -> Any:
+    """Import yt_dlp directly, auto-discovering Nix wrapper site-packages if needed."""
+    try:
+        import yt_dlp
+
+        return yt_dlp
+    except ImportError:
+        pass
+    bin_path = os.environ.get("YTDLP_BIN") or shutil.which("yt-dlp")
+    if not bin_path:
+        return None
+    py_tag = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    resolved = Path(bin_path).resolve()
+    candidate_dirs: list[str] = []
+    # Nix Python wrappers list their exact site-packages closure in .yt-dlp-wrapped
+    wrapped = resolved.parent / f".{resolved.name}-wrapped"
+    if wrapped.is_file():
+        with contextlib.suppress(OSError):
+            head = wrapped.read_text("utf-8", "ignore")[:8192]
+            pattern = r"(/[^'\"]+?/lib/python\d+\.\d+/site-packages)"
+            for match in re.findall(pattern, head):
+                if f"/{py_tag}/" in match and Path(match).is_dir():
+                    candidate_dirs.append(match)
+    sibling_sp = resolved.parent.parent / "lib" / py_tag / "site-packages"
+    if sibling_sp.is_dir():
+        candidate_dirs.append(str(sibling_sp))
+    added = False
+    for path_str in candidate_dirs:
+        if path_str not in sys.path:
+            sys.path.append(path_str)
+            added = True
+    if not added:
+        return None
+    try:
+        import yt_dlp
+
+        return yt_dlp
+    except Exception:
+        return None
+
+
+_yt_dlp: Any = _load_inprocess_ytdlp()
 
 log = logging.getLogger(__name__)
 
@@ -211,16 +255,17 @@ def compute_track_gain_db(
     loudness_lufs: float | None,
     *,
     target_lufs: float = MUSIC_TARGET_LUFS,
+    passthrough_tolerance_db: float = OPUS_PASSTHROUGH_GAIN_TOLERANCE_DB,
 ) -> float:
     """Compute static, zero-pumping gain in dB to align a track to target_lufs.
 
-    Returns 0.0 dB when loudness is unknown or already within the Opus passthrough
-    tolerance band (±1.0 LU) so native Opus streams stay 100% bit-identical.
+    Returns 0.0 dB when loudness is unknown or already within the channel's
+    Opus passthrough tolerance band so native Opus streams stay bit-identical.
     """
     if loudness_lufs is None or not math.isfinite(loudness_lufs):
         return 0.0
     delta = target_lufs - loudness_lufs
-    if abs(delta) <= OPUS_PASSTHROUGH_GAIN_TOLERANCE_DB:
+    if abs(delta) <= passthrough_tolerance_db:
         return 0.0
     clamped = max(MUSIC_MAX_CUT_DB, min(MUSIC_MAX_BOOST_DB, delta))
     return round(clamped, 2)
@@ -496,7 +541,7 @@ _INPROC_YTDLP = _InProcessYtDlp()
 
 
 def _use_inprocess_ytdlp(ytdlp: str | None) -> bool:
-    return _yt_dlp is not None and ytdlp is None and not os.environ.get("YTDLP_BIN")
+    return _yt_dlp is not None and ytdlp is None
 
 
 async def search_track_candidates(
@@ -1837,8 +1882,10 @@ class Music(commands.Cog):
             )
             preroll_ms = (time.perf_counter() - t_pre) * 1000.0
             play_source = nb
+        vc_kbps = _channel_target_bitrate_kbps(vc)
+        tol_db = passthrough_tolerance_db_for_bitrate(vc_kbps)
         gain_db: float | None = (
-            compute_track_gain_db(track.loudness_lufs)
+            compute_track_gain_db(track.loudness_lufs, passthrough_tolerance_db=tol_db)
             if track.loudness_lufs is not None or play_source.is_opus()
             else None
         )
@@ -1858,6 +1905,7 @@ class Music(commands.Cog):
                 play_source,
                 on_done=on_done_cb,
                 gain_db=gain_db,
+                passthrough_tolerance_db=tol_db,
             )
         else:
             self.hub.play_music(
@@ -1875,10 +1923,14 @@ class Music(commands.Cog):
             if play_source.is_opus() and (gain_db is None or gain_db == 0.0)
             else ("opus-calibrated" if play_source.is_opus() else "pcm")
         )
+        boost_tier = int(getattr(guild, "premium_tier", 0) or 0)
         log.info(
-            "Music playing guild=%s title=%r fmt=%s mode=%s lufs=%s gain_db=%s "
-            "duration=%ds seek=%.1fs preroll_ms=%.1f handoff_ms=%.1f",
+            "Music playing guild=%s vc_kbps=%d boost=%d title=%r fmt=%s "
+            "mode=%s lufs=%s gain_db=%s duration=%ds seek=%.1fs "
+            "preroll_ms=%.1f handoff_ms=%.1f",
             guild.id,
+            vc_kbps,
+            boost_tier,
             track.title,
             track.format_desc or "-",
             mode,

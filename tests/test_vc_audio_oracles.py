@@ -44,6 +44,7 @@ from friendbot.voice_mixer import (
     PrecisionAudioPlayer,
     VoiceMixer,
     _sync_opus_signal_type,
+    passthrough_tolerance_db_for_bitrate,
     read_opus_encoder_ctls,
 )
 from speech import worker as speech_worker
@@ -791,6 +792,24 @@ class PlayAudioPipelineOracles(unittest.TestCase):
         assert music.compute_track_gain_db(-24.0) == 6.0
         assert music.compute_track_gain_db(-7.0) == -11.0
         assert music.compute_track_gain_db(-35.0) == 8.0
+
+        # 128 kbps boosted VC (e.g. TeXackers) calibrates -14 LUFS pop cleanly;
+        # 64 kbps unboosted VC keeps bit-exact 130+ kbps YouTube Opus passthrough
+        # across ±6.0 LU so we never downcode normal music to 64 kbps.
+        tol_128 = passthrough_tolerance_db_for_bitrate(128)
+        tol_64 = passthrough_tolerance_db_for_bitrate(64)
+        assert tol_128 == 1.0
+        assert tol_64 == 6.0
+        assert (
+            music.compute_track_gain_db(-14.0, passthrough_tolerance_db=tol_128) == -4.0
+        )
+        assert (
+            music.compute_track_gain_db(-14.0, passthrough_tolerance_db=tol_64) == 0.0
+        )
+        # Extreme -7 LUFS brickwall still calibrates even on 64 kbps VCs
+        assert (
+            music.compute_track_gain_db(-7.0, passthrough_tolerance_db=tol_64) == -11.0
+        )
 
     def test_cross_track_loudness_and_bit_exact_opus_passthrough(self) -> None:
         with tempfile.TemporaryDirectory() as td:
