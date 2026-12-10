@@ -341,6 +341,7 @@ class GuildQueue:
     def __init__(self) -> None:
         self.items: asyncio.Queue[Utterance] = asyncio.Queue(maxsize=MAX_QUEUE)
         self.worker: asyncio.Task[None] | None = None
+        self.speaking = False
         self.skip_requested = False
         self.active_stream: StreamingPCMSource | None = None
         self.queued_by_user: dict[int, int] = {}
@@ -1066,6 +1067,8 @@ class TTS(commands.Cog):
         ) = None
         self.music_skip: Callable[[discord.Guild, bool], bool] | None = None
         self.music_stop: Callable[[discord.Guild], None] | None = None
+        self.karaoke_stop: Callable[[int], bool] | None = None
+        self.gameshow_stop: Callable[[int], bool] | None = None
 
     def _warm_worker(self) -> None:
         if self._warmup is not None and not self._warmup.done():
@@ -1291,9 +1294,17 @@ class TTS(commands.Cog):
         disconnect: bool = True,
     ) -> bool:
         self._clear_queue(guild.id)
+        for key in [k for k in self.autotts_users if k[0] == guild.id]:
+            self.autotts_users.pop(key, None)
         if self.music_stop is not None:
             with contextlib.suppress(Exception):
                 self.music_stop(guild)
+        if self.karaoke_stop is not None:
+            with contextlib.suppress(Exception):
+                self.karaoke_stop(guild.id)
+        if self.gameshow_stop is not None:
+            with contextlib.suppress(Exception):
+                self.gameshow_stop(guild.id)
         state = self.queues.pop(guild.id, None)
         if state is not None:
             state.skip_requested = True
@@ -1997,6 +2008,7 @@ class TTS(commands.Cog):
                 vc = guild_voice_client(guild)
                 if vc is None or not vc.is_connected():
                     return
+                state.speaking = True
                 try:
                     await self._speak_utterance(guild, state, item)
                 except asyncio.CancelledError:
@@ -2012,6 +2024,8 @@ class TTS(commands.Cog):
                         item.ctx,
                         "Speech failed for that message. Try again in a moment.",
                     )
+                finally:
+                    state.speaking = False
         finally:
             if self.queues.get(guild.id) is state:
                 self.queues.pop(guild.id, None)
@@ -3311,11 +3325,16 @@ class TTS(commands.Cog):
             "silence",
             "clear",
         }
+        had_queued_tts = state is not None and not state.items.empty()
         if clear_all:
             self._clear_queue(guild.id)
         mixer = self.hub.mixer_for(guild.id)
         active = False
-        if state is not None:
+        if state is not None and (
+            state.speaking
+            or state.active_stream is not None
+            or (clear_all and had_queued_tts)
+        ):
             state.skip_requested = True
             if state.active_stream is not None:
                 state.active_stream.abort()

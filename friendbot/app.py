@@ -139,7 +139,10 @@ class FriendBot(commands.Bot):
         await self.add_cog(gameshow)
         tts.music_skip = music.skip_track
         tts.music_stop = music.stop_guild
+        tts.karaoke_stop = karaoke.stop_guild
+        tts.gameshow_stop = gameshow.stop_guild
         tts.super_gameshow = gameshow.super_gameshow
+        music.karaoke_stop = karaoke.stop_guild
         draw = Draw(rng=rng, gemini=gemini_api)
         draw.super_default = ask.use_super_default
         await self.add_cog(draw)

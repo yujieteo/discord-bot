@@ -7,6 +7,7 @@ import re
 import secrets
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, override
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -1129,6 +1130,7 @@ class Music(commands.Cog):
         self.stage = stage
         self.guilds: dict[int, GuildMusic] = {}
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
+        self.karaoke_stop: Callable[[int], bool] | None = None
 
     def _publish_stage(self, guild_id: int) -> None:
         if self.stage is None:
@@ -1179,6 +1181,9 @@ class Music(commands.Cog):
         return state
 
     def _ensure_worker(self, guild: discord.Guild) -> None:
+        if self.karaoke_stop is not None:
+            with contextlib.suppress(Exception):
+                self.karaoke_stop(guild.id)
         state = self._state(guild.id)
         if state.worker is None or state.worker.done():
             state.worker = asyncio.create_task(self._play_loop(guild, state))

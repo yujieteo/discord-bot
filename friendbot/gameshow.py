@@ -2907,9 +2907,7 @@ class GameShow(commands.Cog):
         bot_count, topic = parse_bot_count(raw_topic)
         host_style, topic = parse_host_style(topic)
         if mode == "stop":
-            task = self.active.pop(guild.id, None)
-            if task is not None and not task.done():
-                task.cancel()
+            if self.stop_guild(guild.id):
                 await ui.show(
                     ctx, ui.card("🛑 Ended the live voice game show.", ui.FRIENDS)
                 )
@@ -3030,6 +3028,14 @@ class GameShow(commands.Cog):
         self, ctx: commands.Context[commands.Bot], args: str = ""
     ) -> None:
         await self.start_show(ctx, args, use_super=True)
+
+    def stop_guild(self, guild_id: int) -> bool:
+        task = self.active.pop(guild_id, None)
+        self.host_styles.pop(guild_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+            return True
+        return False
 
     @override
     async def cog_unload(self) -> None:

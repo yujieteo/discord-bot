@@ -1581,6 +1581,9 @@ class Karaoke(commands.Cog):
             if vc is None:
                 return "Could not join your voice channel."
 
+        if self.tts.music_stop is not None:
+            with contextlib.suppress(Exception):
+                self.tts.music_stop(guild)
         mixer = self.hub.mixer_for(guild.id)
         mixer.set_karaoke_mode(True, backing_gain=1.0)
         mixer.set_karaoke_muted(True)
@@ -2191,6 +2194,9 @@ class Karaoke(commands.Cog):
             return
 
         # Live VC karaoke mode with event-driven in-Discord teleprompter
+        if self.tts.music_stop is not None:
+            with contextlib.suppress(Exception):
+                self.tts.music_stop(guild)
         mixer = self.hub.mixer_for(guild.id)
         mixer.set_karaoke_mode(True, backing_gain=1.0)
         mixer.set_karaoke_muted(True)

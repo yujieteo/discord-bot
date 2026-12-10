@@ -159,3 +159,101 @@ class ControllerViewRegressionTests(unittest.IsolatedAsyncioTestCase):
         await auto_btn.callback(interaction)
         interaction.response.send_message.assert_awaited_once()
         assert interaction.response.send_message.await_args.kwargs.get("ephemeral")
+
+
+class VoiceLifecycleRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_skip_skips_music_when_tts_queue_exists_but_idle(self) -> None:
+        hub = GuildAudioHub()
+        tts = TTS(MagicMock(), hub=hub)
+        music = Music(tts, hub)
+        tts.music_skip = music.skip_track
+
+        guild = _make_guild()
+        # Simulate prior TTS usage: queue state exists, but nothing is speaking
+        tts._queue(guild.id)
+
+        mstate = music._state(guild.id)
+        mstate.current = Track(
+            title="Active Song",
+            webpage_url="https://example.com/song",
+            stream_url="https://example.com/song.opus",
+            duration=180,
+            requester="alice",
+        )
+        mstate.track_done = asyncio.Event()
+
+        ctx = MagicMock()
+        ctx.guild = guild
+        ctx.invoked_with = "skip"
+        ctx.message = MagicMock()
+        ctx.message.add_reaction = AsyncMock()
+        ctx.send = AsyncMock()
+        ctx.reply = AsyncMock()
+
+        await tts.skip.callback(tts, ctx, "")
+        assert mstate.skip_requested is True
+        assert mstate.track_done.is_set() is True
+
+    async def test_shutdown_guild_clears_autotts_and_stops_karaoke_and_gameshow(
+        self,
+    ) -> None:
+        from friendbot import gameshow
+
+        hub = GuildAudioHub()
+        tts = TTS(MagicMock(), hub=hub)
+        karaoke_cog = karaoke.Karaoke(tts, hub)
+        gs = gameshow.GameShow(tts, MagicMock(), MagicMock())
+        tts.karaoke_stop = karaoke_cog.stop_guild
+        tts.gameshow_stop = gs.stop_guild
+
+        guild = _make_guild()
+        tts.autotts_users[(guild.id, 101)] = True
+        tts.autotts_users[(999999, 101)] = True  # other guild must stay untouched
+
+        analysis = SimpleNamespace(duration_sec=120.0, lines=[], backend="test")
+        karaoke_cog.sessions[guild.id] = karaoke.GuildKaraokeState(
+            guild_id=guild.id,
+            track_id="k1",
+            title="Karaoke Track",
+            analysis=cast(Any, analysis),
+            done_event=asyncio.Event(),
+        )
+        gs_task = asyncio.create_task(asyncio.sleep(60))
+        gs.active[guild.id] = gs_task
+
+        await tts._shutdown_guild(guild, disconnect=False)
+        await asyncio.sleep(0)
+
+        assert (guild.id, 101) not in tts.autotts_users
+        assert (999999, 101) in tts.autotts_users
+        assert guild.id not in karaoke_cog.sessions
+        assert guild.id not in gs.active
+        assert gs_task.cancelled()
+
+    async def test_app_wires_vc_stop_hooks_and_mutual_exclusion(self) -> None:
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from friendbot import app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_db = os.environ.get("DISCORD_BOT_DB")
+            os.environ["DISCORD_BOT_DB"] = str(Path(tmp) / "hook_test.db")
+            try:
+                bot = app.build_bot()
+                bot.tree.sync = AsyncMock(return_value=[])
+                try:
+                    await bot.setup_hook()
+                    tts_cog = cast(TTS, bot.get_cog("TTS"))
+                    music_cog = cast(Music, bot.get_cog("Music"))
+                    assert tts_cog.karaoke_stop is not None
+                    assert tts_cog.gameshow_stop is not None
+                    assert music_cog.karaoke_stop is not None
+                finally:
+                    await bot.close()
+            finally:
+                if old_db is None:
+                    os.environ.pop("DISCORD_BOT_DB", None)
+                else:
+                    os.environ["DISCORD_BOT_DB"] = old_db
