@@ -63,6 +63,7 @@
               python
               pkgs.ffmpeg-headless
               pkgs.poppler-utils
+              pkgs.typst
               pkgs.yt-dlp
             ];
           };

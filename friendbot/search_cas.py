@@ -126,6 +126,22 @@ def format_result(expr) -> tuple[str, str | None]:
             pass
     return exact, approx
 
+def safe_latex(obj) -> str:
+    try:
+        return str(sp.latex(obj))
+    except Exception:
+        return ""
+
+def emit(op_name: str, exact_s: str, approx_s: str | None, latex_s: str = "") -> None:
+    payload = {
+        "op": op_name,
+        "exact": exact_s,
+        "approx": approx_s,
+        "latex": latex_s,
+    }
+    print(json.dumps(payload))
+    sys.exit(0)
+
 raw = sys.stdin.read().strip()
 
 # Modular exponentiation: a^b mod m
@@ -172,15 +188,16 @@ if m_op:
             expr = parse_math(expr_str)
             res = sp.integrate(expr, (var, lo, hi))
             exact, approx = format_result(res)
-            print(json.dumps({"op": "integrate", "exact": exact, "approx": approx}))
-            sys.exit(0)
+            lhs_tex = (
+                f"\\int_{{{safe_latex(lo)}}}^{{{safe_latex(hi)}}} "
+                f"{safe_latex(expr)}\\,d{var}"
+            )
+            emit("integrate", exact, approx, f"{lhs_tex} = {safe_latex(res)}")
         expr = parse_math(arg)
         res = sp.integrate(expr, var)
         exact, approx = format_result(res)
-        print(
-            json.dumps({"op": "integrate", "exact": f"{exact} + C", "approx": approx})
-        )
-        sys.exit(0)
+        lhs_tex = f"\\int {safe_latex(expr)}\\,d{var}"
+        emit("integrate", f"{exact} + C", approx, f"{lhs_tex} = {safe_latex(res)} + C")
     if op in ("diff", "differentiate", "derivative"):
         parts = arg.rsplit(" ", 1)
         var = sp.Symbol("x")
@@ -189,21 +206,23 @@ if m_op:
         expr = parse_math(arg)
         res = sp.diff(expr, var)
         exact, approx = format_result(res)
-        print(json.dumps({"op": "diff", "exact": exact, "approx": approx}))
-        sys.exit(0)
+        lhs_tex = f"\\frac{{d}}{{d{var}}}\\left({safe_latex(expr)}\\right)"
+        emit("diff", exact, approx, f"{lhs_tex} = {safe_latex(res)}")
     if op == "factor":
         expr = parse_math(arg)
         res = sp.factorint(int(expr)) if expr.is_Integer else sp.factor(expr)
-        print(json.dumps({"op": "factor", "exact": str(res), "approx": None}))
-        sys.exit(0)
+        lat = "" if isinstance(res, dict) else f"{safe_latex(expr)} = {safe_latex(res)}"
+        emit("factor", str(res), None, lat)
     if op == "expand":
-        exact, approx = format_result(sp.expand(parse_math(arg)))
-        print(json.dumps({"op": "expand", "exact": exact, "approx": approx}))
-        sys.exit(0)
+        expr = parse_math(arg)
+        res = sp.expand(expr)
+        exact, approx = format_result(res)
+        emit("expand", exact, approx, f"{safe_latex(expr)} = {safe_latex(res)}")
     if op == "simplify":
-        exact, approx = format_result(sp.simplify(parse_math(arg)))
-        print(json.dumps({"op": "simplify", "exact": exact, "approx": approx}))
-        sys.exit(0)
+        expr = parse_math(arg)
+        res = sp.simplify(expr)
+        exact, approx = format_result(res)
+        emit("simplify", exact, approx, f"{safe_latex(expr)} = {safe_latex(res)}")
     if op == "solve":
         if "=" in arg:
             lhs, rhs = arg.split("=", 1)
@@ -212,8 +231,7 @@ if m_op:
             eq = parse_math(arg)
         syms = sorted(eq.free_symbols, key=lambda s: s.name)
         res = sp.solve(eq, syms[0]) if syms else sp.solve(eq)
-        print(json.dumps({"op": "solve", "exact": str(res), "approx": None}))
-        sys.exit(0)
+        emit("solve", str(res), None, safe_latex(res))
     if op == "limit":
         # e.g. limit sin(x)/x as x -> 0
         m_lim = re.match(r"^(.+?)\s+(?:as\s+)?([a-zA-Z])\s*(?:->|→)\s*(.+)$", arg)
@@ -222,16 +240,16 @@ if m_op:
         expr = parse_math(m_lim.group(1))
         var = sp.Symbol(m_lim.group(2))
         pt = parse_math(m_lim.group(3))
-        exact, approx = format_result(sp.limit(expr, var, pt))
-        print(json.dumps({"op": "limit", "exact": exact, "approx": approx}))
-        sys.exit(0)
+        res = sp.limit(expr, var, pt)
+        exact, approx = format_result(res)
+        lhs_tex = f"\\lim_{{{var} \\to {safe_latex(pt)}}} {safe_latex(expr)}"
+        emit("limit", exact, approx, f"{lhs_tex} = {safe_latex(res)}")
     if op == "series":
         expr = parse_math(arg)
         syms = sorted(expr.free_symbols, key=lambda s: s.name)
         var = syms[0] if syms else sp.Symbol("x")
         res = sp.series(expr, var, 0, 6)
-        print(json.dumps({"op": "series", "exact": str(res), "approx": None}))
-        sys.exit(0)
+        emit("series", str(res), None, f"{safe_latex(expr)} = {safe_latex(res)}")
     if op == "isprime":
         val = int(parse_math(arg))
         print(
@@ -262,7 +280,7 @@ if "=" in raw and "==" not in raw:
 
 expr = parse_math(raw)
 exact, approx = format_result(expr)
-print(json.dumps({"op": "eval", "exact": exact, "approx": approx}))
+emit("eval", exact, approx, safe_latex(expr))
 """
 
 
@@ -276,6 +294,7 @@ class CasResult:
     input_expr: str
     exact: str
     approx: str | None = None
+    latex: str = ""
 
 
 def validate_cas_input(raw: str) -> str:
@@ -388,9 +407,11 @@ async def evaluate_cas(raw: str, *, timeout_s: float = CAS_TIMEOUT_SECS) -> CasR
         exact = exact[:1199] + "…"
     approx_raw = data.get("approx")
     approx = None if approx_raw is None else str(approx_raw)[:120]
+    latex_raw = str(data.get("latex") or "").strip()[:600]
     return CasResult(
         op=str(data.get("op", "eval")),
         input_expr=expr,
         exact=exact,
         approx=approx,
+        latex=latex_raw,
     )

@@ -1,4 +1,5 @@
 """Automated IR benchmark, CAS sandbox, fault-injection, and NSFW tests for search."""
+# ruff: noqa: RUF001
 
 from __future__ import annotations
 
@@ -19,6 +20,12 @@ from aiohttp import web
 from friendbot.app import FriendBot
 from friendbot.search import Search, build_search_card
 from friendbot.search_cas import CasError, evaluate_cas, validate_cas_input
+from friendbot.search_math import (
+    needs_typst_render,
+    render_tex_unicode,
+    render_typst_png,
+    tex_to_typst_math,
+)
 from friendbot.search_refs import (
     ExtractionQualityError,
     parse_1lab_tarball,
@@ -487,7 +494,8 @@ class SearchTextAndCasTests(unittest.IsolatedAsyncioTestCase):
         assert "x² → ∞" in cleaned
         assert "<b>" not in cleaned
         assert r"\mathbb" not in cleaned
-        assert clean_latex(r"\frac{a}{b}") == "(a)/(b)"
+        assert clean_latex(r"\frac{a}{b}") == "a/b"
+        assert clean_latex(r"\frac{a+b}{c+d}") == "(a+b)/(c+d)"
 
     async def test_sympy_cas_sandbox_evaluations_and_adversarial_blocks(self) -> None:
         r1 = await evaluate_cas("factor x^4 - 1")
@@ -1056,6 +1064,89 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
             assert found and "behaving like sheaves" in found[0][0].summary
         finally:
             store.close()
+
+    def test_math_ast_torture_suite_and_typst_png_render(self) -> None:
+        # 1. Stacks 002L & 00LY: \mathcal{I}, F_\bullet
+        s1 = render_tex_unicode(
+            r"Suppose $M : \mathcal{I} \to \mathcal{C}$ and "
+            r"$F_\bullet$ is a resolution."
+        )
+        assert "ℐ → 𝒞" in s1 and "mathcal" not in s1
+        assert "F_•" in s1 and "bullet" not in s1
+
+        # 2. pi-Base: \{x\}, \langle, \rangle, \setminus, \mathbb{N}
+        s2 = render_tex_unicode(
+            r"$\Delta = \{\langle x, x \rangle : x \in X\}$ and "
+            r"$X \setminus \{p\}$ with $2\mathbb{N} = \{2n : n \in \mathbb{N}\}$"
+        )
+        assert "⟨x, x⟩" in s2 and "{p}" in s2 and "∖" in s2 and "2ℕ" in s2
+        assert "\\" not in s2 and "langle" not in s2 and "mathbb" not in s2
+
+        # 3. Napkin / Gabber-Ramero: \left NEVER collides with \le (`≤ft`)
+        s3 = render_tex_unicode(
+            r"$\left(\frac{L/K}{\bullet}\right) : I_K \surjto \operatorname{Gal}(L/K)$ "
+            r"for $\QQ \subseteq \CC$"
+        )
+        assert "≤ft" not in s3 and "↠" in s3 and "ℚ ⊆ ℂ" in s3 and "Gal" in s3
+
+        # 4. Open Logic: \ollabel stripped, \lexists NEVER becomes `≤xists`
+        s4 = render_tex_unicode(
+            r"\ollabel{thm:compactness} $\lforall[y][(Y(y) \lif \lexists[x][R(x,y)])]$"
+        )
+        assert "ollabel" not in s4 and "≤xists" not in s4
+        assert "∀y" in s4 and "∃x" in s4 and "→" in s4
+
+        # 5. HoTT macros & \cref stripped cleanly
+        s5 = render_tex_unicode(
+            r"$\uset$ is a category with $\langle \blank, \blank \rangle$; "
+            r"see \cref{sec:sip}."
+        )
+        assert "Set" in s5 and "⟨–, –⟩" in s5 and "cref" not in s5
+
+        # 6. HTML <sup> lowering before tag strip (GroupNames 2^3·3 never 23·3)
+        s6 = clean_snippet("order 24 = 2<sup>3</sup>&middot;3 and &pi;<sub>0</sub>(S)")
+        assert "2³" in s6 and "23" not in s6 and "π₀(S)" in s6
+
+        # 7. zbMATH escaped \\(L\\) & all-or-nothing scripts + Markdown `_` escape
+        s7 = render_tex_unicode(
+            r"Langlands \\(L\\)-functions with $x^{2n+1}$ and $f_q + g_y$"
+        )
+        assert "L-functions" in s7 and "x²ⁿ⁺¹" in s7
+        assert r"f\_q + g\_y" in s7  # escaped so Discord won't italicize
+
+        # 8. 2D complexity detection & Typst AST emission
+        assert not needs_typst_render(r"$f : X \to Y$")
+        assert needs_typst_render(r"\int_0^\infty \frac{1}{1+x^4}\,dx")
+        assert needs_typst_render(r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}")
+        t_int = tex_to_typst_math(
+            r"\int_0^\infty \frac{1}{1+x^4}\,dx = \frac{\sqrt{2}\pi}{4}"
+        )
+        assert "integral" in t_int and "infinity" in t_int and "sqrt(2)" in t_int
+
+        # 9. Live sandboxed Typst PNG compilation + SHA-256 disk cache
+        async def _verify_typst() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                cache = Path(tmp) / "math_cache"
+                t0 = time.monotonic()
+                png = await render_typst_png(
+                    [r"\int_0^\infty \frac{1}{1+x^4}\,dx = \frac{\sqrt{2}\pi}{4}"],
+                    cache_dir=cache,
+                )
+                dt_cold = time.monotonic() - t0
+                assert png is not None
+                assert png.startswith(b"\x89PNG\r\n\x1a\n")
+                assert len(png) > 1000
+                assert dt_cold < 5.0
+                # Second call must hit SHA-256 disk cache
+                t1 = time.monotonic()
+                png2 = await render_typst_png(
+                    [r"\int_0^\infty \frac{1}{1+x^4}\,dx = \frac{\sqrt{2}\pi}{4}"],
+                    cache_dir=cache,
+                )
+                dt_warm = time.monotonic() - t1
+                assert png2 == png and dt_warm < 0.1
+
+        asyncio.run(_verify_typst())
 
 
 if __name__ == "__main__":

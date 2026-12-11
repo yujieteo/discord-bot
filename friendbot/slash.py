@@ -1131,8 +1131,13 @@ class Slash(commands.Cog):
         card = await search.run_search_card(
             query, channel=interaction.channel, forced_source=forced
         )
+        make_file = getattr(card, "make_initial_file", None)
+        initial_file = make_file() if callable(make_file) else None
+        send_kwargs: dict[str, Any] = {"view": card, "allowed_mentions": ui.NONE}
+        if isinstance(initial_file, discord.File):
+            send_kwargs["file"] = initial_file
         with contextlib.suppress(discord.HTTPException):
-            await interaction.followup.send(view=card, allowed_mentions=ui.NONE)
+            await interaction.followup.send(**send_kwargs)
 
     @commands.command(hidden=True, help="Sync Discord slash commands (owner only).")
     @commands.is_owner()

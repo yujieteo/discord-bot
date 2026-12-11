@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import logging
 import os
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
+import discord
 from discord.ext import commands
 
 from friendbot import ui
 from friendbot.clips import is_channel_nsfw
+from friendbot.limits import can_post
+from friendbot.search_math import needs_typst_render, render_typst_png
 from friendbot.search_sources import (
     ALL_SYNC_SOURCES,
     NSFWRequiredError,
@@ -95,7 +101,125 @@ def format_hit_page(
     return f"{header}\n\n{snippet}\n\n{footer}"
 
 
-def build_search_card(response: SearchResponse) -> ui.Card:
+class RenderMathButton(discord.ui.Button["ui.Card"]):
+    def __init__(self) -> None:
+        super().__init__(label="📐 Render Math", style=ui.SECONDARY)
+
+    @override
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if isinstance(self.view, SearchCard):
+            await self.view.render_current_math(interaction)
+
+
+class SearchCard(ui.Card):
+    """Search card with optional Tier-2 Typst PNG math rendering & on-demand button."""
+
+    def __init__(
+        self,
+        pages: Sequence[str],
+        colour: int,
+        *,
+        topics: Sequence[str] = (),
+        page_math: Sequence[Sequence[str]] = (),
+        cache_dir: Path | None = None,
+        initial_png: bytes | None = None,
+    ) -> None:
+        self.page_math: list[list[str]] = [list(m) for m in page_math]
+        self.cache_dir: Path | None = cache_dir
+        self.initial_png: bytes | None = initial_png
+        self._rendered_pages: dict[int, bytes] = (
+            {0: initial_png} if initial_png is not None else {}
+        )
+        super().__init__(
+            pages,
+            colour,
+            topics=topics,
+            image="math.png" if initial_png is not None else "",
+        )
+        if any(self.page_math) and self.timeout is None:
+            self.timeout = ui.TIMEOUT
+
+    def make_initial_file(self) -> discord.File | None:
+        if self.initial_png is None:
+            return None
+        return discord.File(io.BytesIO(self.initial_png), filename="math.png")
+
+    @override
+    def rows(self) -> list[discord.ui.ActionRow[ui.Card]]:
+        rows = super().rows()
+        if self.closed:
+            return rows
+        has_math = self.page < len(self.page_math) and bool(self.page_math[self.page])
+        if has_math and not self.image:
+            rows.append(discord.ui.ActionRow(RenderMathButton()))
+        return rows
+
+    @override
+    async def turn(self, interaction: discord.Interaction, page: int) -> None:
+        if not can_post(interaction.channel):
+            return
+        self.page = max(0, min(page, len(self.pages) - 1))
+        cached_png = self._rendered_pages.get(self.page)
+        self.image = "math.png" if cached_png is not None else ""
+        self.build()
+        files = (
+            [discord.File(io.BytesIO(cached_png), filename="math.png")]
+            if cached_png is not None
+            else []
+        )
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await interaction.response.edit_message(
+                view=self, attachments=files, allowed_mentions=ui.NONE
+            )
+
+    async def render_current_math(self, interaction: discord.Interaction) -> None:
+        if not can_post(interaction.channel):
+            return
+        if self.page >= len(self.page_math) or not self.page_math[self.page]:
+            return
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await interaction.response.defer()
+        png = self._rendered_pages.get(self.page)
+        if png is None:
+            png = await render_typst_png(
+                self.page_math[self.page], cache_dir=self.cache_dir
+            )
+        if png is None:
+            return
+        self._rendered_pages[self.page] = png
+        self.image = "math.png"
+        self.build()
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await interaction.edit_original_response(
+                view=self,
+                attachments=[discord.File(io.BytesIO(png), filename="math.png")],
+                allowed_mentions=ui.NONE,
+            )
+
+
+def _extract_hit_formulas(hit: SearchHit) -> list[str]:
+    if not hit.raw_math:
+        return []
+    return [ln.strip() for ln in hit.raw_math.splitlines() if ln.strip()][:3]
+
+
+def _should_auto_render_hit(hit: SearchHit) -> bool:
+    if not hit.raw_math:
+        return False
+    if hit.source_id == "cas":
+        return any(
+            tok in hit.raw_math
+            for tok in ("\\frac", "\\int", "\\sum", "\\sqrt", "\\lim", "\\begin{", "^")
+        )
+    return needs_typst_render(hit.raw_math)
+
+
+def build_search_card(
+    response: SearchResponse,
+    *,
+    cache_dir: Path | None = None,
+    initial_png: bytes | None = None,
+) -> ui.Card:
     if response.notice and not response.hits:
         return ui.card(f"🔍 {response.notice}", ui.ART)
     if not response.hits:
@@ -108,16 +232,21 @@ def build_search_card(response: SearchResponse) -> ui.Card:
 
     pages: list[str] = []
     topics: list[str] = []
+    page_math: list[list[str]] = []
     total = len(response.hits)
     for idx, hit in enumerate(response.hits):
         pages.append(format_hit_page(hit, response, index=idx, total=total))
         label = f"{hit.source_label}: {hit.title}"
         topics.append(label[:95])
+        page_math.append(_extract_hit_formulas(hit))
 
-    return ui.Card(
+    return SearchCard(
         pages,
         ui.ART,
         topics=topics if len(pages) > 1 else (),
+        page_math=page_math,
+        cache_dir=cache_dir,
+        initial_png=initial_png,
     )
 
 
@@ -188,6 +317,9 @@ class Search(commands.Cog):
             if search_store is not None
             else SearchStore(default_search_db_path(store.path))
         )
+        self.math_cache_dir: Path | None = (
+            store.path.parent / "math_png_cache" if store.path is not None else None
+        )
         self.engine: UniversalSearchEngine = (
             engine
             if engine is not None
@@ -230,7 +362,16 @@ class Search(commands.Cog):
             return ui.card(f"🔞 {exc}", ui.ART)
         except SearchError as exc:
             return ui.card(f"🔍 {exc}", ui.ART)
-        return build_search_card(response)
+        initial_png: bytes | None = None
+        if response.hits and _should_auto_render_hit(response.hits[0]):
+            formulas = _extract_hit_formulas(response.hits[0])
+            if formulas:
+                initial_png = await render_typst_png(
+                    formulas, cache_dir=self.math_cache_dir
+                )
+        return build_search_card(
+            response, cache_dir=self.math_cache_dir, initial_png=initial_png
+        )
 
     @commands.command(
         name="s",
@@ -289,4 +430,7 @@ class Search(commands.Cog):
             return
 
         card = await self.run_search_card(cleaned, channel=ctx.channel)
-        await ui.show(ctx, card)
+        initial_file = (
+            card.make_initial_file() if isinstance(card, SearchCard) else None
+        )
+        await ui.show(ctx, card, file=initial_file)

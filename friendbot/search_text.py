@@ -7,6 +7,8 @@ import html
 import re
 from dataclasses import dataclass
 
+from friendbot.search_math import lower_html_math, render_tex_unicode
+
 BANG_ALIASES: dict[str, str] = {
     "cas": "cas",
     "calc": "cas",
@@ -179,129 +181,6 @@ _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"[ \t]{2,}")
 _BLANK_LINES_RE = re.compile(r"\n{3,}")
 
-_LATEX_SYMBOLS: tuple[tuple[str, str], ...] = (
-    (r"\mathbb{N}", "ℕ"),
-    (r"\mathbb{Z}", "ℤ"),
-    (r"\mathbb{Q}", "ℚ"),
-    (r"\mathbb{R}", "ℝ"),
-    (r"\mathbb{C}", "ℂ"),
-    (r"\mathbb{F}", "𝔽"),
-    (r"\mathbb{P}", "ℙ"),
-    (r"\mathbb{A}", "𝔸"),
-    (r"\mathcal{O}", "𝒪"),
-    (r"\mathcal{F}", "ℱ"),
-    (r"\mathcal{G}", "𝒢"),
-    (r"\mathcal{C}", "𝒞"),
-    (r"\mathcal{D}", "𝒟"),
-    (r"\mathfrak{p}", "𝔭"),
-    (r"\mathfrak{q}", "𝔮"),
-    (r"\mathfrak{m}", "𝔪"),
-    (r"\mathfrak{g}", "𝔤"),
-    (r"\infty", "∞"),
-    (r"\emptyset", "∅"),
-    (r"\varnothing", "∅"),
-    (r"\forall", "∀"),
-    (r"\exists", "∃"),
-    (r"\subseteq", "⊆"),
-    (r"\subset", "⊂"),
-    (r"\supseteq", "⊇"),
-    (r"\supset", "⊃"),
-    (r"\notin", "∉"),
-    (r"\in", "∈"),
-    (r"\cup", "∪"),
-    (r"\cap", "∩"),
-    (r"\times", "×"),
-    (r"\otimes", "⊗"),
-    (r"\oplus", "⊕"),
-    (r"\cdot", "·"),
-    (r"\circ", "∘"),
-    (r"\mapsto", "↦"),
-    (r"\longrightarrow", "⟶"),
-    (r"\Longrightarrow", "⟹"),
-    (r"\Longleftrightarrow", "⟺"),
-    (r"\leftrightarrow", "↔"),
-    (r"\Rightarrow", "⇒"),
-    (r"\Leftrightarrow", "⇔"),
-    (r"\rightarrow", "→"),
-    (r"\leftarrow", "←"),
-    (r"\to", "→"),
-    (r"\leq", "≤"),
-    (r"\le", "≤"),
-    (r"\geq", "≥"),
-    (r"\ge", "≥"),
-    (r"\neq", "≠"),
-    (r"\ne", "≠"),
-    (r"\approx", "≈"),
-    (r"\equiv", "≡"),
-    (r"\cong", "≅"),
-    (r"\simeq", "≃"),
-    (r"\sim", "∼"),
-    (r"\pm", "±"),
-    (r"\mp", "∓"),
-    (r"\partial", "∂"),
-    (r"\nabla", "∇"),
-    (r"\sum", "∑"),
-    (r"\prod", "∏"),
-    (r"\int", "∫"),
-    (r"\sqrt", "√"),
-    (r"\alpha", "α"),
-    (r"\beta", "β"),
-    (r"\gamma", "γ"),
-    (r"\delta", "δ"),
-    (r"\epsilon", "ε"),
-    (r"\varepsilon", "ε"),
-    (r"\zeta", "ζ"),
-    (r"\eta", "η"),
-    (r"\theta", "θ"),
-    (r"\iota", "ι"),
-    (r"\kappa", "κ"),
-    (r"\lambda", "λ"),
-    (r"\mu", "μ"),
-    (r"\nu", "ν"),
-    (r"\xi", "ξ"),
-    (r"\pi", "π"),
-    (r"\rho", "ρ"),
-    (r"\sigma", "σ"),
-    (r"\tau", "τ"),
-    (r"\phi", "φ"),
-    (r"\varphi", "φ"),
-    (r"\chi", "χ"),
-    (r"\psi", "ψ"),
-    (r"\omega", "ω"),
-    (r"\Gamma", "Γ"),
-    (r"\Delta", "Δ"),
-    (r"\Theta", "Θ"),
-    (r"\Lambda", "Λ"),
-    (r"\Pi", "Π"),
-    (r"\Sigma", "Σ"),
-    (r"\Phi", "Φ"),
-    (r"\Psi", "Ψ"),
-    (r"\Omega", "Ω"),
-    (r"\ldots", "…"),
-    (r"\cdots", "⋯"),
-    (r"\dots", "…"),
-    (r"\neg", "¬"),
-    (r"\land", "∧"),
-    (r"\lor", "∨"),
-    (r"\vdash", "⊢"),
-    (r"\models", "⊨"),
-    (r"\colon", ":"),
-    (r"\,", " "),
-    (r"\;", " "),
-    (r"\!", ""),
-    (r"\quad", " "),
-)
-
-_SUP_MAP = str.maketrans("0123456789+-=()n", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ")
-_SUB_MAP = str.maketrans("0123456789+-=()aeoxXijkmn", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓₓᵢⱼₖₘₙ")
-_LATEX_WRAP_RE = re.compile(
-    r"\\(?:text|mathrm|mathbf|mathit|operatorname|emph|textbf|textit|mathsf|tt)\{([^{}]*)\}"
-)
-_LATEX_FRAC_RE = re.compile(r"\\frac\{([^{}]+)\}\{([^{}]+)\}")
-_LATEX_SUP_RE = re.compile(r"\^\{([0-9+\-=()n]+)\}|\^([0-9n])")
-_LATEX_SUB_RE = re.compile(r"_\{([0-9+\-=()aeoxXijkmn]+)\}|_([0-9ijkmnxX])")
-_LATEX_CMD_RE = re.compile(r"\\([a-zA-Z]+)")
-
 
 @dataclass(frozen=True)
 class ParsedQuery:
@@ -454,15 +333,10 @@ def classify_query(raw: str) -> ParsedQuery:
 
 
 def strip_html(text: str) -> str:
-    """Remove HTML scripts/styles/tags and unescape entities cleanly."""
+    """Lower HTML math (MathML/sup/sub), remove scripts/styles/tags, and unescape."""
     if not text:
         return ""
-    s = re.sub(
-        r"<(?:script|style|noscript)[^>]*>.*?</(?:script|style|noscript)>",
-        "",
-        text,
-        flags=re.I | re.S,
-    )
+    s = lower_html_math(text)
     s = re.sub(r"<(?:br|p|div|li)[^>]*>", "\n", s, flags=re.I)
     s = _HTML_TAG_RE.sub("", s)
     s = html.unescape(s)
@@ -471,35 +345,8 @@ def strip_html(text: str) -> str:
 
 
 def clean_latex(text: str) -> str:
-    """Normalize common LaTeX commands into readable Unicode for Discord Markdown."""
-    if not text:
-        return ""
-    s = text.replace("$$", "").replace("$", "").replace(r"\(", "").replace(r"\)", "")
-    s = s.replace(r"\[", "").replace(r"\]", "")
-    for _ in range(3):
-        prev = s
-        s = _LATEX_WRAP_RE.sub(r"\1", s)
-        s = _LATEX_FRAC_RE.sub(r"(\1)/(\2)", s)
-        if s == prev:
-            break
-    for cmd, uni in _LATEX_SYMBOLS:
-        s = s.replace(cmd, uni)
-
-    def _sup(m: re.Match[str]) -> str:
-        val = m.group(1) or m.group(2) or ""
-        return val.translate(_SUP_MAP)
-
-    def _sub(m: re.Match[str]) -> str:
-        val = m.group(1) or m.group(2) or ""
-        return val.translate(_SUB_MAP)
-
-    s = _LATEX_SUP_RE.sub(_sup, s)
-    s = _LATEX_SUB_RE.sub(_sub, s)
-    s = s.replace(r"\left", "").replace(r"\right", "")
-    s = _LATEX_CMD_RE.sub(r"\1", s)
-    s = s.replace("{", "").replace("}", "")
-    s = _WHITESPACE_RE.sub(" ", s)
-    return _BLANK_LINES_RE.sub("\n\n", s).strip()
+    """Normalize TeX/LaTeX into Discord-safe Unicode via the AST math renderer."""
+    return render_tex_unicode(text)
 
 
 def clean_snippet(text: str, *, max_len: int = 900) -> str:

@@ -24,6 +24,7 @@ import aiohttp
 
 from friendbot.clips_media import SSRFValidatingResolver
 from friendbot.search_cas import CasError, evaluate_cas
+from friendbot.search_math import extract_math_fragments
 from friendbot.search_ref_seed import (
     FRIEDL_PDF,
     GR_ARXIV,
@@ -281,6 +282,7 @@ class SearchHit:
     is_nsfw: bool = False
     latency_ms: int = 0
     cached: bool = False
+    raw_math: str = ""
 
 
 @dataclass(frozen=True)
@@ -1106,6 +1108,7 @@ class UniversalSearchEngine:
                 return []
             title, snippet, canon_url = parsed
             self.store.update_doc_summary("stacks", tag, snippet, title=title)
+            raw_m = "\n".join(extract_math_fragments(raw, max_fragments=3))
             ms = int((time.monotonic() - t0) * 1000)
             return [
                 SearchHit(
@@ -1119,6 +1122,7 @@ class UniversalSearchEngine:
                     attribution="GFDL · Stacks Project",
                     latency_ms=ms,
                     cached=cached,
+                    raw_math=raw_m,
                 )
             ]
 
@@ -1230,6 +1234,7 @@ class UniversalSearchEngine:
                 self.store.update_doc_summary(
                     "nlab", slug, snippet, title=f"{title} (nLab)"
                 )
+                raw_m = "\n".join(extract_math_fragments(raw, max_fragments=3))
                 ms = int((time.monotonic() - t0) * 1000)
                 return [
                     SearchHit(
@@ -1243,6 +1248,7 @@ class UniversalSearchEngine:
                         attribution="nLab",
                         latency_ms=ms,
                         cached=cached,
+                        raw_math=raw_m,
                     )
                 ]
         except SearchError:
@@ -1493,6 +1499,7 @@ class UniversalSearchEngine:
             q_excerpt = clean_snippet(
                 strip_html(str(item.get("body", ""))), max_len=240
             )
+            raw_se_parts = [str(item.get("body", ""))]
             if qid in ans_by_qid:
                 ans_text, ans_score, is_acc = ans_by_qid[qid]
                 label = "Accepted Answer" if is_acc else "Top Answer"
@@ -1501,6 +1508,9 @@ class UniversalSearchEngine:
                 parts_se.append(f"**{label}** (score {ans_score}): {ans_text}")
             elif q_excerpt:
                 parts_se.append(q_excerpt)
+            raw_m = "\n".join(
+                extract_math_fragments("\n".join(raw_se_parts), max_fragments=3)
+            )
             hits.append(
                 SearchHit(
                     source_id=source_id,
@@ -1513,6 +1523,7 @@ class UniversalSearchEngine:
                     attribution=f"CC-BY-SA · {SOURCE_LABELS[source_id]}",
                     latency_ms=ms,
                     cached=cached,
+                    raw_math=raw_m,
                 )
             )
         return hits
@@ -1641,6 +1652,7 @@ class UniversalSearchEngine:
                 attribution="BSD · Local SymPy CAS (free offline)",
                 latency_ms=ms,
                 cached=True,
+                raw_math=res.latex,
             )
         ]
 
