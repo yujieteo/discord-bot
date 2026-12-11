@@ -52,6 +52,39 @@
               });
             in [ discordpy ps.psutil ps.sympy ]
           );
+          typstWithPkgs = pkgs.typst.withPackages (p: [
+            p.mitex
+            p.fletcher
+            p.curryst
+            p.cetz
+          ]);
+          texLiveMath = pkgs.texlive.combine {
+            inherit (pkgs.texlive)
+              scheme-basic
+              xetex
+              amsmath
+              amsfonts
+              mathtools
+              stmaryrd
+              tikz-cd
+              pgf
+              standalone
+              xcolor
+              ebproof
+              bussproofs
+              cancel
+              unicode-math
+              fontspec
+              preview
+              varwidth
+              lm
+              etoolbox
+              environ
+              xypic
+              l3kernel
+              l3packages
+              ;
+          };
           typstFonts = pkgs.symlinkJoin {
             name = "capybot-typst-fonts";
             paths = [
@@ -76,7 +109,8 @@
               python
               pkgs.ffmpeg-headless
               pkgs.poppler-utils
-              pkgs.typst
+              texLiveMath
+              typstWithPkgs
               pkgs.yt-dlp
             ];
             CAPY_TYPST_FONTS = "${typstFonts}/share/fonts";

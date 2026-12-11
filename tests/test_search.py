@@ -19,6 +19,10 @@ from types import SimpleNamespace
 from aiohttp import web
 
 from friendbot.app import FriendBot
+from friendbot.math_engine import (
+    render_math_pipeline,
+    validate_macro,
+)
 from friendbot.math_themes import (
     MATH_FONTS,
     MATH_THEMES,
@@ -1283,6 +1287,134 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
                     await bot.close()
 
         asyncio.run(_verify_render_and_studio())
+
+    def test_dual_engine_mitex_xelatex_fletcher_exploits_and_macros(self) -> None:
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                cache = Path(tmp) / "math_cache"
+                nord = resolve_math_style(theme="nord", math_font="stix")
+
+                # 1. Fast MiTeX WASM path (aligned + substack + underbrace)
+                r_mi = await render_math_pipeline(
+                    r"\begin{aligned}"
+                    r"\operatorname{Hom}_A(M \otimes_B N, P) &\xrightarrow{\sim} "
+                    r"\operatorname{Hom}_B(M, \operatorname{Hom}_A(N, P)) \\"
+                    r"\sum_{\substack{1 \le i \le n \\ i \text{ odd}}} "
+                    r"\underbrace{a_i + \cdots + a_i}_{k} &= k \sum_i a_i"
+                    r"\end{aligned}",
+                    mode="latex",
+                    style=nord,
+                    cache_dir=cache,
+                )
+                assert r_mi.engine == "Typst · MiTeX"
+                assert len(r_mi.pages) == 1
+                assert r_mi.pages[0].startswith(b"\x89PNG\r\n\x1a\n")
+
+                # 2. Full XeLaTeX path: real tikz-cd commutative diagram
+                r_cd = await render_math_pipeline(
+                    r"\begin{tikzcd}"
+                    "\n"
+                    r'A \arrow[r, "f"] \arrow[d, "g"'
+                    "'"
+                    r'] & B \arrow[d, "h"] \\'
+                    "\n"
+                    r'C \arrow[r, "k"'
+                    "'"
+                    r"] & D"
+                    "\n"
+                    r"\end{tikzcd}",
+                    mode="latex",
+                    style=nord,
+                    cache_dir=cache,
+                )
+                assert r_cd.engine == "XeLaTeX"
+                assert len(r_cd.pages) == 1
+                assert r_cd.pages[0].startswith(b"\x89PNG\r\n\x1a\n")
+
+                # 3. Full XeLaTeX path: ebproof proof tree + \cancel
+                r_pf = await render_math_pipeline(
+                    r"\begin{prooftree}"
+                    "\n"
+                    r"\hypo{\Gamma \vdash A} \hypo{\Gamma \vdash B}"
+                    "\n"
+                    r"\infer2[\wedge I]{\Gamma \vdash A \wedge B}"
+                    "\n"
+                    r"\end{prooftree}",
+                    mode="latex",
+                    style=resolve_math_style(theme="everforest"),
+                    cache_dir=cache,
+                )
+                assert r_pf.engine == "XeLaTeX"
+                assert r_pf.pages[0].startswith(b"\x89PNG\r\n\x1a\n")
+
+                # 4. Native Typst offline fletcher diagram & curryst proof tree
+                r_fl = await render_math_pipeline(
+                    "diagram(node((0,0), $A$), node((1,0), $B$), "
+                    'edge((0,0), (1,0), "->", $f$))',
+                    mode="typst",
+                    style=nord,
+                    cache_dir=cache,
+                )
+                assert r_fl.engine == "Typst"
+                assert r_fl.pages[0].startswith(b"\x89PNG\r\n\x1a\n")
+
+                r_cu = await render_math_pipeline(
+                    "prooftree(rule($Gamma tack.r A and B$, "
+                    "$Gamma tack.r A$, $Gamma tack.r B$))",
+                    mode="typst",
+                    style=nord,
+                    cache_dir=cache,
+                )
+                assert r_cu.engine == "Typst"
+                assert r_cu.pages[0].startswith(b"\x89PNG\r\n\x1a\n")
+
+                # 5. Adversarial exploit suite (TeX & Typst) — 0 leaks, clean rejection
+                for bad_mode, bad_src in (
+                    ("latex", r"\input{/etc/passwd}"),
+                    ("latex", r"\write18{id}"),
+                    ("latex", r"\csname input\endcsname{/etc/passwd}"),
+                    ("latex", r"\directlua{os.execute('id')}"),
+                    ("typst", '#read("/etc/passwd")'),
+                    ("typst", '#eval("re" + "ad(\\"/etc/passwd\\")")'),
+                    ("typst", '#import "@preview/unknown-evil:0.1.0": *'),
+                    ("typst", "#let f(x) = f(x)\n#f(1)"),
+                    ("typst", "#box(height: 50000pt)[x]"),
+                ):
+                    with self.assertRaises(MathRenderError) as cm:
+                        await render_math_pipeline(bad_src, mode=bad_mode, style=nord)
+                    assert "root:" not in str(cm.exception)
+
+                # 6. Preamble-offset error diagnostic points to user line, not wrapper
+                with self.assertRaises(MathRenderError) as err_ctx:
+                    await render_math_pipeline(
+                        "$x + 1$\n#unknown_sym_xyz",
+                        mode="typst",
+                        style=nord,
+                    )
+                assert "line 2" in str(err_ctx.exception)
+
+                # 7. Per-user macro validation, persistence, and expansion
+                canon, exp = validate_macro("R", r"\mathbb{R}")
+                assert (canon, exp) == (r"\R", r"\mathbb{R}")
+                with self.assertRaises(MathRenderError):
+                    validate_macro(r"\R", r"\R + 1")
+                st = SearchStore(Path(tmp) / "m.db")
+                try:
+                    st.set_user_macro(7, r"\R", r"\mathbb{R}")
+                    macros = st.list_user_macros(7)
+                    assert macros == {r"\R": r"\mathbb{R}"}
+                    r_mac = await render_math_pipeline(
+                        r"f : \R \to \R",
+                        mode="latex",
+                        style=nord,
+                        macros=macros,
+                        cache_dir=cache,
+                    )
+                    assert r_mac.pages[0].startswith(b"\x89PNG\r\n\x1a\n")
+                finally:
+                    st.close()
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":

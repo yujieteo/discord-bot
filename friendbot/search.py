@@ -6,6 +6,7 @@ import contextlib
 import io
 import logging
 import os
+from collections import OrderedDict
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, override
@@ -16,6 +17,11 @@ from discord.ext import commands
 from friendbot import ui
 from friendbot.clips import is_channel_nsfw
 from friendbot.limits import can_post
+from friendbot.math_engine import (
+    RenderResult,
+    render_math_pipeline,
+    validate_macro,
+)
 from friendbot.math_themes import (
     MATH_FONTS,
     MATH_THEMES,
@@ -284,7 +290,7 @@ class MathStyleStudio(ui.Card):
 
 
 class MathRenderCard(ui.Card):
-    """Rendered LaTeX/Typst card with a 1-click inline theme switcher."""
+    """Multi-page rendered LaTeX/Typst card with 1-click inline theme switcher."""
 
     def __init__(
         self,
@@ -292,27 +298,37 @@ class MathRenderCard(ui.Card):
         raw_input: str,
         mode: str,
         style: MathStyle,
+        macros: dict[str, str],
         cache_dir: Path | None,
-        initial_png: bytes,
+        result: RenderResult,
     ) -> None:
         self.raw_input = raw_input
         self.mode = mode
         self.style = style
+        self.macros = dict(macros)
         self.cache_dir = cache_dir
-        self.initial_png: bytes | None = initial_png
+        self.result = result
+        self.png_pages: tuple[bytes, ...] = result.pages
+        self.initial_png: bytes | None = result.pages[0] if result.pages else None
         super().__init__(
-            [self._caption()],
+            self._page_captions(),
             ui.ART,
-            image="math.png",
+            image="math.png" if self.initial_png is not None else "",
         )
         self.timeout = ui.TIMEOUT
 
-    def _caption(self) -> str:
-        mode_lbl = "Typst" if self.mode == "typst" else "LaTeX"
-        return (
-            f"-# 📐 **{mode_lbl}** · {self.style.theme.name} · "
-            f"{self.style.math_font.label} · `?tex style` to customize"
-        )
+    def _page_captions(self) -> list[str]:
+        total = max(1, len(self.png_pages))
+        timing = "cached" if self.result.cached else f"{self.result.compile_ms}ms"
+        captions: list[str] = []
+        for idx in range(total):
+            pg = f" · page {idx + 1}/{total}" if total > 1 else ""
+            captions.append(
+                f"-# 📐 **{self.result.engine}** ({timing}){pg} · "
+                f"{self.style.theme.name} · {self.style.math_font.label} · "
+                "`?tex style`"
+            )
+        return captions
 
     def make_initial_file(self) -> discord.File | None:
         if self.initial_png is None:
@@ -321,16 +337,33 @@ class MathRenderCard(ui.Card):
 
     @override
     def rows(self) -> list[discord.ui.ActionRow[ui.Card]]:
+        rows = super().rows()
         if self.closed:
-            return []
-        return [
+            return rows
+        rows.append(
             discord.ui.ActionRow(
                 _ThemeSelect(
                     self.style.theme.key,
                     placeholder="🎨 Restyle this formula (quick theme switch)",
                 )
             )
-        ]
+        )
+        return rows
+
+    @override
+    async def turn(self, interaction: discord.Interaction, page: int) -> None:
+        if not can_post(interaction.channel):
+            return
+        self.page = max(0, min(page, len(self.png_pages) - 1))
+        self.image = "math.png"
+        self.build()
+        png = self.png_pages[self.page]
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await interaction.response.edit_message(
+                view=self,
+                attachments=[discord.File(io.BytesIO(png), filename="math.png")],
+                allowed_mentions=ui.NONE,
+            )
 
     async def restyle(self, interaction: discord.Interaction, *, theme: str) -> None:
         if not can_post(interaction.channel):
@@ -343,21 +376,29 @@ class MathRenderCard(ui.Card):
             text_font=self.style.text_font.key,
         )
         try:
-            png = await render_user_math_png(
+            new_res = await render_math_pipeline(
                 self.raw_input,
                 mode=self.mode,
                 style=new_style,
+                macros=self.macros,
                 cache_dir=self.cache_dir,
             )
         except MathRenderError:
             return
         self.style = new_style
-        self.pages = [self._caption()]
+        self.result = new_res
+        self.png_pages = new_res.pages
+        self.page = min(self.page, len(self.png_pages) - 1)
+        self.pages = self._page_captions()
         self.build()
         with contextlib.suppress(discord.NotFound, discord.HTTPException):
             await interaction.edit_original_response(
                 view=self,
-                attachments=[discord.File(io.BytesIO(png), filename="math.png")],
+                attachments=[
+                    discord.File(
+                        io.BytesIO(self.png_pages[self.page]), filename="math.png"
+                    )
+                ],
                 allowed_mentions=ui.NONE,
             )
 
@@ -598,6 +639,7 @@ class Search(commands.Cog):
         self.math_cache_dir: Path | None = (
             store.path.parent / "math_png_cache" if store.path is not None else None
         )
+        self._recent_renders: OrderedDict[int, discord.Message] = OrderedDict()
         self.engine: UniversalSearchEngine = (
             engine
             if engine is not None
@@ -665,6 +707,58 @@ class Search(commands.Cog):
             initial_png=png,
         )
 
+    def _handle_macro_subcommand(self, user_id: int, rest: str) -> ui.Card:
+        tokens = rest.strip().split(None, 2)
+        action = tokens[0].casefold() if tokens else "list"
+        if action in {"list", "ls", "show"}:
+            macros = self.search_store.list_user_macros(user_id)
+            if not macros:
+                return ui.card(
+                    "🧩 **Your Math Macros** *(none saved yet)*\n"
+                    "Add shorthands with `?tex macro add \\R \\mathbb{R}` "
+                    "or `?tex macro add \\Spec \\operatorname{Spec}`.",
+                    ui.ART,
+                )
+            lines = [f"🧩 **Your Math Macros** ({len(macros)}/40)"]
+            for k, v in macros.items():
+                lines.append(f"• `{k}` → `{v}`")
+            lines.append(
+                "-# Remove with `?tex macro del \\name` or `?tex macro clear`."
+            )
+            return ui.card("\n".join(lines), ui.ART)
+        if action in {"add", "set"}:
+            if len(tokens) < 3:
+                return ui.card(
+                    "Usage: `?tex macro add <\\name> <expansion>` "
+                    "(e.g. `?tex macro add \\R \\mathbb{R}`).",
+                    ui.ART,
+                )
+            try:
+                canon, exp = validate_macro(tokens[1], tokens[2])
+                count = self.search_store.set_user_macro(user_id, canon, exp)
+            except (MathRenderError, ValueError) as exc:
+                return ui.card(f"🧩 {exc}", ui.ART)
+            return ui.card(
+                f"🧩 Saved macro `{canon}` → `{exp}` ({count}/40 saved).",
+                ui.ART,
+            )
+        if action in {"del", "rm", "remove", "delete"}:
+            if len(tokens) < 2:
+                return ui.card("Usage: `?tex macro del <\\name>`.", ui.ART)
+            raw_n = tokens[1].strip()
+            canon = raw_n if raw_n.startswith("\\") else f"\\{raw_n}"
+            if self.search_store.delete_user_macro(user_id, canon):
+                return ui.card(f"🧩 Deleted macro `{canon}`.", ui.ART)
+            return ui.card(f"🧩 No saved macro named `{canon}`.", ui.ART)
+        if action == "clear":
+            n = self.search_store.clear_user_macros(user_id)
+            return ui.card(f"🧩 Cleared **{n}** saved macro(s).", ui.ART)
+        return ui.card(
+            "Macro commands: `?tex macro list`, `?tex macro add \\R \\mathbb{R}`, "
+            "`?tex macro del \\R`, `?tex macro clear`.",
+            ui.ART,
+        )
+
     async def run_math_render_card(
         self,
         raw_input: str,
@@ -679,17 +773,24 @@ class Search(commands.Cog):
         low = expr.strip().casefold()
         if not low or low in {"style", "styles", "theme", "themes", "font", "fonts"}:
             return await self.build_style_studio(user_id or 0)
+        if low == "macro" or low == "macros" or low.startswith(("macro ", "macros ")):
+            rest = expr.strip().split(None, 1)[1] if " " in expr.strip() else "list"
+            return self._handle_macro_subcommand(user_id or 0, rest)
         style = self.user_math_style(
             user_id,
             theme=theme or flag_t,
             math_font=math_font or flag_m,
             text_font=text_font or flag_f,
         )
+        macros = (
+            self.search_store.list_user_macros(user_id) if user_id is not None else {}
+        )
         try:
-            png = await render_user_math_png(
+            res = await render_math_pipeline(
                 expr,
                 mode=mode,
                 style=style,
+                macros=macros,
                 cache_dir=self.math_cache_dir,
             )
         except MathRenderError as exc:
@@ -698,9 +799,53 @@ class Search(commands.Cog):
             raw_input=expr,
             mode=mode,
             style=style,
+            macros=macros,
             cache_dir=self.math_cache_dir,
-            initial_png=png,
+            result=res,
         )
+
+    def _track_render_reply(
+        self, trigger_id: int, reply_msg: discord.Message | None
+    ) -> None:
+        if reply_msg is None or not trigger_id:
+            return
+        self._recent_renders[trigger_id] = reply_msg
+        self._recent_renders.move_to_end(trigger_id)
+        while len(self._recent_renders) > 200:
+            self._recent_renders.popitem(last=False)
+
+    @commands.Cog.listener("on_message_edit")
+    async def on_math_message_edit(
+        self, before: discord.Message, after: discord.Message
+    ) -> None:
+        if after.author.bot or before.content == after.content:
+            return
+        reply_msg = self._recent_renders.get(after.id)
+        if reply_msg is None or not can_post(after.channel):
+            return
+        text = after.content.strip()
+        mode: str | None = None
+        payload = ""
+        for pfx, m in (
+            ("?tex", "latex"),
+            ("?latex", "latex"),
+            ("?typst", "typst"),
+            ("?typ", "typst"),
+        ):
+            if text.casefold() == pfx or text.casefold().startswith(pfx + " "):
+                mode = m
+                payload = text[len(pfx) :].strip()
+                break
+        if mode is None:
+            return
+        card = await self.run_math_render_card(
+            payload, mode=mode, user_id=after.author.id
+        )
+        make_file = getattr(card, "make_initial_file", None)
+        initial_file = make_file() if callable(make_file) else None
+        files = [initial_file] if isinstance(initial_file, discord.File) else []
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await reply_msg.edit(view=card, attachments=files, allowed_mentions=ui.NONE)
 
     async def run_search_card(
         self,
@@ -825,6 +970,7 @@ class Search(commands.Cog):
             card,
             file=initial_file if isinstance(initial_file, discord.File) else None,
         )
+        self._track_render_reply(ctx.message.id, card.message)
 
     @commands.command(
         name="typst",
@@ -832,7 +978,8 @@ class Search(commands.Cog):
         brief="Render native Typst math or markup with curated themes and fonts.",
         help=(
             "Render native Typst math or markup as a crisp HiDPI PNG.\n"
-            "Run `?typst style` to pick your colour scheme, math font, and text font.\n"
+            "Supports offline `fletcher` diagrams & `curryst` proof trees, "
+            "edit-in-place, and `?typst style` / `?typst macro`.\n"
             "Inline flags: `?typst -t everforest -m libertinus "
             "sum_(n=1)^oo 1/n^2 = pi^2/6`."
         ),
@@ -850,3 +997,4 @@ class Search(commands.Cog):
             card,
             file=initial_file if isinstance(initial_file, discord.File) else None,
         )
+        self._track_render_reply(ctx.message.id, card.message)

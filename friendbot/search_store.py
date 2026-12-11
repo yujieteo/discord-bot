@@ -95,6 +95,13 @@ CREATE TABLE IF NOT EXISTS user_math_style (
     text_font TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS user_math_macros (
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    expansion TEXT NOT NULL,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, name)
+);
 CREATE TABLE IF NOT EXISTS ref_units (
     unit_id TEXT PRIMARY KEY,
     book_id TEXT NOT NULL,
@@ -1381,3 +1388,53 @@ class SearchStore:
                 (int(user_id), new_t, new_m, new_f, ts),
             ).close()
         return (new_t or None), (new_m or None), (new_f or None)
+
+    def list_user_macros(self, user_id: int) -> dict[str, str]:
+        cur = self.db.execute(
+            "SELECT name, expansion FROM user_math_macros "
+            "WHERE user_id = ? ORDER BY name ASC",
+            (int(user_id),),
+        )
+        res = {str(r[0]): str(r[1]) for r in cur.fetchall()}
+        cur.close()
+        return res
+
+    def set_user_macro(
+        self, user_id: int, name: str, expansion: str, *, max_macros: int = 40
+    ) -> int:
+        existing = self.list_user_macros(user_id)
+        if name not in existing and len(existing) >= max_macros:
+            raise ValueError(f"Macro limit reached (max {max_macros} per user).")
+        ts = int(time.time())
+        with self.db:
+            self.db.execute(
+                """
+                INSERT INTO user_math_macros (user_id, name, expansion, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, name) DO UPDATE SET
+                    expansion = excluded.expansion,
+                    updated_at = excluded.updated_at
+                """,
+                (int(user_id), name, expansion, ts),
+            ).close()
+        return len(existing) + (0 if name in existing else 1)
+
+    def delete_user_macro(self, user_id: int, name: str) -> bool:
+        with self.db:
+            cur = self.db.execute(
+                "DELETE FROM user_math_macros WHERE user_id = ? AND name = ?",
+                (int(user_id), name),
+            )
+            deleted = cur.rowcount > 0
+            cur.close()
+        return deleted
+
+    def clear_user_macros(self, user_id: int) -> int:
+        with self.db:
+            cur = self.db.execute(
+                "DELETE FROM user_math_macros WHERE user_id = ?",
+                (int(user_id),),
+            )
+            deleted = cur.rowcount
+            cur.close()
+        return deleted
