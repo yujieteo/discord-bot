@@ -394,15 +394,43 @@ class SuperAutottsMenuAndRestartTests(unittest.IsolatedAsyncioTestCase):
         assert resolve_voice("default") == adam
 
         expected = {
-            "brit": ("en-gb-podcaster-1", "en-GB", ("british", "sexybrit", "uk")),
-            "scot": ("en-gb-podcaster-5", "en-GB", ("scottish", "glasgow")),
-            "ital": ("it-it-storyteller-2", "", ("italian", "mario", "chef", "don")),
-            "paris": ("fr-fr-assistant-6", "", ("french", "parisian", "snobby")),
-            "desi": ("en-in-csagent-2", "en-IN", ("indian", "auntie", "guru")),
-            "oz": ("en-au-training-1", "en-AU", ("aussie", "australian", "bogan")),
-            "cn": ("yue-hk-advisor-1", "", ("chinese", "cantonese", "mandarin", "hk")),
-            "jp": ("ja-jp-csagent-10", "", ("japanese", "japan", "anime", "tokyo")),
-            "kr": ("ko-kr-csagent-2", "", ("korean", "korea", "konglish", "busan")),
+            "brit": (
+                "en-gb-podcaster-1",
+                "en-GB",
+                ("alistair", "british", "sexybrit", "uk"),
+            ),
+            "scot": ("en-gb-podcaster-5", "en-GB", ("callum", "scottish", "glasgow")),
+            "ital": (
+                "it-it-storyteller-2",
+                "",
+                ("lorenzo", "italian", "mario", "chef", "don"),
+            ),
+            "paris": (
+                "fr-fr-assistant-6",
+                "",
+                ("colette", "french", "parisian", "snobby"),
+            ),
+            "desi": ("en-in-csagent-2", "en-IN", ("priya", "indian", "auntie", "guru")),
+            "oz": (
+                "en-au-training-1",
+                "en-AU",
+                ("shazza", "aussie", "australian", "bogan"),
+            ),
+            "cn": (
+                "yue-hk-advisor-1",
+                "",
+                ("mei", "auntiemei", "chinese", "cantonese", "mandarin", "hk"),
+            ),
+            "jp": (
+                "ja-jp-csagent-10",
+                "",
+                ("kenji", "japanese", "japan", "anime", "tokyo"),
+            ),
+            "kr": (
+                "ko-kr-csagent-2",
+                "",
+                ("minho", "korean", "korea", "konglish", "busan"),
+            ),
         }
         for key, (gem_voice, lang, aliases) in expected.items():
             resolved = resolve_voice(key)
@@ -529,9 +557,9 @@ class SuperAutottsMenuAndRestartTests(unittest.IsolatedAsyncioTestCase):
 
                 tts = TTS(AsyncMock(), store=store)
                 stats_text = tts._voice_stats_text(TEXACKERS)
-                assert "Paris · snobby Parisian" in stats_text
+                assert "Colette · judgmental Parisian snob" in stats_text
                 assert "100% finished" in stats_text
-                assert "Brit · sexy British male** ⭐" in stats_text
+                assert "Alistair · 2am velvet British seducer** ⭐" in stats_text
                 assert "50% finished" in stats_text
 
                 # ?voice random rotates away from the user's current voice

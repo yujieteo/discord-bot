@@ -150,10 +150,14 @@ class Preset:
 
 
 PRESETS: tuple[Preset, ...] = (
-    Preset("adam", "Adam · clear male (default)", Voice("am_adam", 0, 1.0)),
+    Preset(
+        "adam",
+        "Adam · normal guy in a madhouse (default)",
+        Voice("am_adam", 0, 1.0),
+    ),
     Preset(
         "brit",
-        "Brit · sexy British male",
+        "Alistair · 2am velvet British seducer",
         Voice(
             "bm_daniel",
             -2,
@@ -168,7 +172,7 @@ PRESETS: tuple[Preset, ...] = (
     ),
     Preset(
         "scot",
-        "Scot · fiery Glasgow brogue",
+        "Callum · furious Glasgow pub uncle",
         Voice(
             "bm_lewis",
             1,
@@ -185,7 +189,7 @@ PRESETS: tuple[Preset, ...] = (
     ),
     Preset(
         "ital",
-        "Ital · theatrical Italian",
+        "Lorenzo · dramatic Italian opera chef",
         Voice(
             "im_nicola",
             1,
@@ -202,7 +206,7 @@ PRESETS: tuple[Preset, ...] = (
     ),
     Preset(
         "paris",
-        "Paris · snobby Parisian",
+        "Colette · judgmental Parisian snob",
         Voice(
             "ff_siwis",
             2,
@@ -219,7 +223,7 @@ PRESETS: tuple[Preset, ...] = (
     ),
     Preset(
         "desi",
-        "Desi · dramatic Indian auntie",
+        "Priya · scolding Indian auntie",
         Voice(
             "hf_alpha",
             2,
@@ -236,7 +240,7 @@ PRESETS: tuple[Preset, ...] = (
     ),
     Preset(
         "oz",
-        "Oz · chaotic Aussie bogan",
+        "Shazza · unhinged Aussie bogan",
         Voice(
             "bf_lily",
             1,
@@ -253,7 +257,7 @@ PRESETS: tuple[Preset, ...] = (
     ),
     Preset(
         "cn",
-        "CN · dramatic Chinese ESL",
+        "Auntie Mei · fierce HK Cantonese ESL",
         Voice(
             "zf_xiaoni",
             1,
@@ -269,7 +273,7 @@ PRESETS: tuple[Preset, ...] = (
     ),
     Preset(
         "jp",
-        "JP · hyper Japanese ESL",
+        "Kenji · hyper anime Japanese ESL",
         Voice(
             "jm_kumo",
             2,
@@ -286,7 +290,7 @@ PRESETS: tuple[Preset, ...] = (
     ),
     Preset(
         "kr",
-        "KR · punchy Korean ESL",
+        "Minho · fiery Busan Korean ESL",
         Voice(
             "am_puck",
             1,
@@ -310,40 +314,50 @@ VOICE_ALIASES: dict[str, str] = {
     "default": "adam",
     "clean": "adam",
     "neutral": "adam",
+    "alistair": "brit",
     "british": "brit",
     "sexybrit": "brit",
     "sexybritish": "brit",
     "uk": "brit",
+    "callum": "scot",
     "scottish": "scot",
     "glasgow": "scot",
     "scots": "scot",
+    "lorenzo": "ital",
     "italian": "ital",
     "mario": "ital",
     "chef": "ital",
     "opera": "ital",
     "don": "ital",
     "mafia": "ital",
+    "colette": "paris",
     "french": "paris",
     "parisian": "paris",
     "snobby": "paris",
     "madame": "paris",
+    "priya": "desi",
     "indian": "desi",
     "auntie": "desi",
     "aunty": "desi",
     "guru": "desi",
+    "shazza": "oz",
     "aussie": "oz",
     "australian": "oz",
     "bogan": "oz",
     "strine": "oz",
+    "mei": "cn",
+    "auntiemei": "cn",
     "chinese": "cn",
     "cantonese": "cn",
     "mandarin": "cn",
     "hk": "cn",
     "china": "cn",
+    "kenji": "jp",
     "japanese": "jp",
     "japan": "jp",
     "anime": "jp",
     "tokyo": "jp",
+    "minho": "kr",
     "korean": "kr",
     "korea": "kr",
     "konglish": "kr",

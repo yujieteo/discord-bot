@@ -204,7 +204,7 @@ class EaseOfUseTests(unittest.IsolatedAsyncioTestCase):
             assert cog2.super_default_for(TEXACKERS, 42) is True
             assert cog2.filter_for(TEXACKERS, 42) == "megaphone"
             label, _ = cog2.voice_for(TEXACKERS, 42)
-            assert "Scot" in label
+            assert "Callum" in label
 
             # --clean overrides saved default filter for one utterance
             flags = parse_voice_flags("--clean hello there")
