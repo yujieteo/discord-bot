@@ -23,6 +23,7 @@ from friendbot.hub import Hub
 from friendbot.imagegen import Draw
 from friendbot.karaoke import Karaoke
 from friendbot.limits import can_post
+from friendbot.math_themes import MATH_FONTS, MATH_THEMES, TEXT_FONTS
 from friendbot.music import Music
 from friendbot.search import SEARCH_SOURCE_CHOICES, Search
 from friendbot.storage_clips import ClipStorageError
@@ -1129,7 +1130,10 @@ class Slash(commands.Cog):
             return
         forced = source.value if source is not None and source.value else None
         card = await search.run_search_card(
-            query, channel=interaction.channel, forced_source=forced
+            query,
+            channel=interaction.channel,
+            forced_source=forced,
+            user_id=interaction.user.id,
         )
         make_file = getattr(card, "make_initial_file", None)
         initial_file = make_file() if callable(make_file) else None
@@ -1138,6 +1142,131 @@ class Slash(commands.Cog):
             send_kwargs["file"] = initial_file
         with contextlib.suppress(discord.HTTPException):
             await interaction.followup.send(**send_kwargs)
+
+    async def _run_slash_math(
+        self,
+        interaction: discord.Interaction,
+        *,
+        mode: str,
+        formula: str,
+        theme: app_commands.Choice[str] | None,
+        math_font: app_commands.Choice[str] | None,
+        text_font: app_commands.Choice[str] | None,
+    ) -> None:
+        search = self.search
+        if search is None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Math renderer is not enabled on this bot.", ephemeral=True
+                )
+            return
+        if not can_post(interaction.channel):
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Capyslop isn't enabled in this channel.", ephemeral=True
+                )
+            return
+        try:
+            await interaction.response.defer()
+        except discord.HTTPException:
+            return
+        card = await search.run_math_render_card(
+            formula,
+            mode=mode,
+            user_id=interaction.user.id,
+            theme=theme.value if theme is not None else None,
+            math_font=math_font.value if math_font is not None else None,
+            text_font=text_font.value if text_font is not None else None,
+        )
+        make_file = getattr(card, "make_initial_file", None)
+        initial_file = make_file() if callable(make_file) else None
+        send_kwargs: dict[str, Any] = {"view": card, "allowed_mentions": ui.NONE}
+        if isinstance(initial_file, discord.File):
+            send_kwargs["file"] = initial_file
+        with contextlib.suppress(discord.HTTPException):
+            await interaction.followup.send(**send_kwargs)
+
+    @app_commands.command(
+        name="tex",
+        description="Render LaTeX math (leave blank to open the Theme & Font Studio)",
+    )
+    @app_commands.describe(
+        formula="LaTeX math or prose + $...$ (omit to open Theme & Font Studio)",
+        theme="Optional colour theme override (Nord, Catppuccin, Everforest, Paper...)",
+        math_font="Optional OpenType math font (STIX, NewCM, Libertinus, Fira, Plex)",
+        text_font="Optional prose font (Inter, STIX, Garamond, Libertinus, Plex...)",
+    )
+    @app_commands.choices(
+        theme=[
+            app_commands.Choice(name=th.name[:100], value=th.key)
+            for th in MATH_THEMES.values()
+        ],
+        math_font=[
+            app_commands.Choice(name=f.label[:100], value=f.key)
+            for f in MATH_FONTS.values()
+        ],
+        text_font=[
+            app_commands.Choice(name=f.label[:100], value=f.key)
+            for f in TEXT_FONTS.values()
+        ],
+    )
+    async def slash_tex(
+        self,
+        interaction: discord.Interaction,
+        formula: str = "",
+        theme: app_commands.Choice[str] | None = None,
+        math_font: app_commands.Choice[str] | None = None,
+        text_font: app_commands.Choice[str] | None = None,
+    ) -> None:
+        await self._run_slash_math(
+            interaction,
+            mode="latex",
+            formula=formula,
+            theme=theme,
+            math_font=math_font,
+            text_font=text_font,
+        )
+
+    @app_commands.command(
+        name="typst",
+        description="Render native Typst math/markup (leave blank for Theme Studio)",
+    )
+    @app_commands.describe(
+        formula="Typst math or markup (omit to open Theme & Font Studio)",
+        theme="Optional colour theme override (Nord, Catppuccin, Everforest, Paper...)",
+        math_font="Optional OpenType math font (STIX, NewCM, Libertinus, Fira, Plex)",
+        text_font="Optional prose font (Inter, STIX, Garamond, Libertinus, Plex...)",
+    )
+    @app_commands.choices(
+        theme=[
+            app_commands.Choice(name=th.name[:100], value=th.key)
+            for th in MATH_THEMES.values()
+        ],
+        math_font=[
+            app_commands.Choice(name=f.label[:100], value=f.key)
+            for f in MATH_FONTS.values()
+        ],
+        text_font=[
+            app_commands.Choice(name=f.label[:100], value=f.key)
+            for f in TEXT_FONTS.values()
+        ],
+    )
+    async def slash_typst(
+        self,
+        interaction: discord.Interaction,
+        formula: str = "",
+        theme: app_commands.Choice[str] | None = None,
+        math_font: app_commands.Choice[str] | None = None,
+        text_font: app_commands.Choice[str] | None = None,
+    ) -> None:
+        await self._run_slash_math(
+            interaction,
+            mode="typst",
+            formula=formula,
+            theme=theme,
+            math_font=math_font,
+            text_font=text_font,
+        )
 
     @commands.command(hidden=True, help="Sync Discord slash commands (owner only).")
     @commands.is_owner()

@@ -14,6 +14,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from friendbot.math_themes import (
+    STYLE_VERSION,
+    MathRenderError,
+    MathStyle,
+    resolve_math_style,
+    validate_render_input,
+)
+
 # ── Canonical Unicode TR#25 / unicode-math Symbol Tables ─────────────────
 
 TEX_SYMBOLS: dict[str, str] = {
@@ -1810,46 +1818,157 @@ def tex_to_typst_math(tex: str) -> str:
     ).strip()
 
 
-_TYPST_BIN_CACHE: str | None = None
+_TYPST_ENV_CACHE: tuple[str, str] | None = None
 
 
-async def _resolve_typst() -> str | None:
-    """Resolve `typst` from PATH or Nix flake devShell (systemd sandbox safe)."""
-    global _TYPST_BIN_CACHE
-    if _TYPST_BIN_CACHE is not None:
-        return _TYPST_BIN_CACHE or None
-    found = shutil.which("typst")
-    if found:
-        _TYPST_BIN_CACHE = found
-        return found
+async def _resolve_typst_env() -> tuple[str | None, str | None]:
+    """Resolve `(typst_bin, font_dir)` from PATH/env or Nix flake devShell."""
+    global _TYPST_ENV_CACHE
+    if _TYPST_ENV_CACHE is not None:
+        tb, fd = _TYPST_ENV_CACHE
+        return (tb or None), (fd or None)
+
+    found_bin = shutil.which("typst")
+    found_fonts = os.environ.get("CAPY_TYPST_FONTS", "").strip()
+    if found_bin and found_fonts and Path(found_fonts).is_dir():
+        _TYPST_ENV_CACHE = (found_bin, found_fonts)
+        return found_bin, found_fonts
+
     nix_bin = shutil.which("nix")
     if nix_bin:
         repo_root = Path(__file__).resolve().parent.parent
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                nix_bin,
-                "develop",
-                str(repo_root),
-                "--command",
-                "sh",
-                "-c",
-                "command -v typst",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
+        for extra in (("--offline",), ()):
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    nix_bin,
+                    "develop",
+                    str(repo_root),
+                    *extra,
+                    "--command",
+                    "sh",
+                    "-c",
+                    'printf "%s\n%s\n" "$(command -v typst)" "$CAPY_TYPST_FONTS"',
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout=20.0)
+                lines = out.decode("utf-8", "replace").splitlines()
+                cand_bin = lines[0].strip() if len(lines) > 0 else ""
+                cand_fonts = lines[1].strip() if len(lines) > 1 else ""
+                if proc.returncode == 0 and cand_bin and os.access(cand_bin, os.X_OK):
+                    fdir = (
+                        cand_fonts if cand_fonts and Path(cand_fonts).is_dir() else ""
+                    )
+                    _TYPST_ENV_CACHE = (cand_bin, fdir)
+                    return cand_bin, (fdir or None)
+            except (OSError, TimeoutError):
+                continue
+
+    if found_bin:
+        _TYPST_ENV_CACHE = (found_bin, "")
+        return found_bin, None
+    _TYPST_ENV_CACHE = ("", "")
+    return None, None
+
+
+def _latex_body_to_typst(raw_latex: str) -> str:
+    """Convert pure LaTeX math or mixed prose+`$...$` into Typst content markup."""
+    s = _ESCAPED_MATH_DELIM_RE.sub(r"\\\1", raw_latex.strip())
+    if not _MATH_SPAN_RE.search(s):
+        return f"$ {tex_to_typst_math(s)} $"
+
+    out: list[str] = []
+    last = 0
+    for m in _MATH_SPAN_RE.finditer(s):
+        prose = s[last : m.start()]
+        if prose:
+            # Escape Typst markup chars in prose while keeping newlines
+            esc = (
+                prose.replace("\\", "\\\\")
+                .replace("#", "\\#")
+                .replace("$", "\\$")
+                .replace("@", "\\@")
+                .replace("<", "\\<")
+                .replace(">", "\\>")
             )
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=20.0)
-            cand = out.decode("utf-8", "replace").strip()
-            if proc.returncode == 0 and cand and os.access(cand, os.X_OK):
-                _TYPST_BIN_CACHE = cand
-                return cand
-        except (OSError, TimeoutError):
-            pass
-    _TYPST_BIN_CACHE = ""
-    return None
+            out.append(esc)
+        is_display = bool(m.group(1) or m.group(2))
+        inner = m.group(1) or m.group(2) or m.group(3) or m.group(4) or ""
+        tmath = tex_to_typst_math(inner)
+        if is_display:
+            out.append(f"\n$ {tmath} $\n")
+        else:
+            out.append(f"${tmath}$")
+        last = m.end()
+    tail = s[last:]
+    if tail:
+        out.append(
+            tail.replace("\\", "\\\\")
+            .replace("#", "\\#")
+            .replace("$", "\\$")
+            .replace("@", "\\@")
+            .replace("<", "\\<")
+            .replace(">", "\\>")
+        )
+    return "".join(out).strip()
 
 
-def build_typst_document(formulas: Sequence[str]) -> str:
-    """Build a dual-theme high-contrast framed Typst document for 1-3 math formulas."""
+def _typst_user_body(raw_typst: str) -> str:
+    """Prepare native Typst input: wrap bare math in `$ ... $`, pass markup as-is."""
+    s = raw_typst.strip()
+    if "$" in s or re.search(r"(?:^|\s)#[a-zA-Z]", s) or s.startswith(("=", "-", "+ ")):
+        return s
+    return f"$ {s} $"
+
+
+def _wrap_themed_typst_card(
+    body_markup: str,
+    *,
+    style: MathStyle | None = None,
+    header_tag: str = "",
+    center_body: bool = True,
+) -> str:
+    """Wrap Typst content in an optically calibrated, Discord-safe themed card."""
+    st = style or resolve_math_style()
+    th = st.theme
+    header_block = ""
+    if header_tag:
+        safe_tag = _typst_escape_str(header_tag)
+        header_block = (
+            f'#text(size: 8.5pt, weight: "medium", fill: rgb("{th.muted}"))'
+            f'["{safe_tag}"]\n'
+            f"#v(4pt)\n"
+        )
+    align_expr = "align(center, c)" if center_body else "c"
+    math_fam = _typst_escape_str(st.math_font.typst_family)
+    text_fam = _typst_escape_str(st.text_font.typst_family)
+    return (
+        f"// style:{STYLE_VERSION}:{th.key}:{st.math_font.key}:{st.text_font.key}\n"
+        "#set page(width: auto, height: auto, margin: 2pt, fill: none)\n"
+        f'#set text(font: "{text_fam}", fill: rgb("{th.ink}"), size: 13pt)\n'
+        "#set par(leading: 0.72em)\n"
+        f'#show math.equation: set text(font: "{math_fam}", size: 13.5pt)\n'
+        f'#show heading: set text(fill: rgb("{th.accent}"))\n'
+        f'#block(fill: rgb("{th.bg}"), stroke: 0.75pt + rgb("{th.border}"), '
+        "radius: 9pt, inset: (x: 18pt, y: 14pt))[\n"
+        f"{header_block}"
+        "#context {\n"
+        f"  let c = [{body_markup}]\n"
+        "  let m = measure(c)\n"
+        "  let w = calc.max(96pt, calc.min(m.width + 2pt, 360pt))\n"
+        f"  block(width: w, {align_expr})\n"
+        "}\n"
+        "]\n"
+    )
+
+
+def build_typst_document(
+    formulas: Sequence[str],
+    *,
+    style: MathStyle | None = None,
+    header_tag: str = "",
+) -> str:
+    """Build a themed, optically framed Typst document for 1-3 LaTeX formulas."""
     blocks = []
     for raw in formulas[:3]:
         tmath = tex_to_typst_math(raw)
@@ -1858,25 +1977,47 @@ def build_typst_document(formulas: Sequence[str]) -> str:
     if not blocks:
         return ""
     body = "\n#v(6pt)\n".join(blocks)
-    # #1E1F22 pill + #F2F3F5 ink gives 15.1:1 WCAG contrast on Dark & Light themes
-    return (
-        '#set page(width: auto, height: auto, margin: 12pt, fill: rgb("#1e1f22"))\n'
-        '#set text(fill: rgb("#f2f3f5"), size: 13pt)\n'
-        f"{body}\n"
+    return _wrap_themed_typst_card(
+        body, style=style, header_tag=header_tag, center_body=True
     )
 
 
-async def render_typst_png(
-    formulas: Sequence[str],
+def build_user_math_document(
+    raw_input: str,
+    *,
+    mode: str = "latex",
+    style: MathStyle | None = None,
+    header_tag: str = "",
+) -> str:
+    """Build a themed Typst document from user LaTeX or native Typst input."""
+    validated = validate_render_input(raw_input)
+    if mode == "typst":
+        body = _typst_user_body(validated)
+    else:
+        body = _latex_body_to_typst(validated)
+    center = body.startswith("$") and body.endswith("$") and body.count("$") == 2
+    return _wrap_themed_typst_card(
+        body, style=style, header_tag=header_tag, center_body=center
+    )
+
+
+async def _compile_typst_doc(
+    doc: str,
     *,
     cache_dir: Path | None = None,
     timeout_s: float = 3.0,
+    raise_on_error: bool = False,
 ) -> bytes | None:
-    """Compile formulas to HiDPI PNG via sandboxed local `typst` with SHA-256 cache."""
-    doc = build_typst_document(formulas)
     if not doc:
         return None
-    digest = hashlib.sha256(doc.encode("utf-8")).hexdigest()
+    typst_bin, font_dir = await _resolve_typst_env()
+    if not typst_bin:
+        if raise_on_error:
+            raise MathRenderError("Typst compiler is unavailable on this host.")
+        return None
+
+    cache_key = f"{STYLE_VERSION}:{font_dir or ''}:{doc}"
+    digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()
     cache_path: Path | None = None
     if cache_dir is not None:
         cache_path = cache_dir / f"{digest}.png"
@@ -1888,31 +2029,40 @@ async def render_typst_png(
             except OSError:
                 pass
 
-    typst_bin = await _resolve_typst()
-    if not typst_bin:
-        return None
-
     with tempfile.TemporaryDirectory(prefix="capy-typst-") as tmp:
         src_path = Path(tmp) / "math.typ"
         out_path = Path(tmp) / "math.png"
         src_path.write_text(doc, encoding="utf-8")
+        cmd = [typst_bin, "compile", "--format", "png", "--ppi", "288"]
+        if font_dir:
+            cmd.extend(["--ignore-system-fonts", "--font-path", font_dir])
+        cmd.extend(["--root", tmp, str(src_path), str(out_path)])
         try:
             proc = await asyncio.create_subprocess_exec(
-                typst_bin,
-                "compile",
-                "--format",
-                "png",
-                "--ppi",
-                "288",
-                str(src_path),
-                str(out_path),
+                *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-        except (OSError, TimeoutError):
+            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+        except TimeoutError as exc:
+            if raise_on_error:
+                raise MathRenderError(
+                    f"Typst render timed out (>{timeout_s:.1f}s limit)."
+                ) from exc
+            return None
+        except OSError as exc:
+            if raise_on_error:
+                raise MathRenderError(f"Typst failed to launch: {exc}") from exc
             return None
         if proc.returncode != 0 or not out_path.is_file():
+            if raise_on_error:
+                err_lines = [
+                    ln.strip()
+                    for ln in stderr.decode("utf-8", "replace").splitlines()
+                    if ln.strip()
+                ]
+                hint = err_lines[0][:180] if err_lines else "Compilation failed."
+                raise MathRenderError(f"Typst error: {hint}")
             return None
         png_bytes = out_path.read_bytes()
         if not png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -1924,3 +2074,37 @@ async def render_typst_png(
             except OSError:
                 pass
         return png_bytes
+
+
+async def render_typst_png(
+    formulas: Sequence[str],
+    *,
+    style: MathStyle | None = None,
+    header_tag: str = "",
+    cache_dir: Path | None = None,
+    timeout_s: float = 3.0,
+) -> bytes | None:
+    """Compile LaTeX formulas to a themed HiDPI PNG via sandboxed local `typst`."""
+    doc = build_typst_document(formulas, style=style, header_tag=header_tag)
+    return await _compile_typst_doc(doc, cache_dir=cache_dir, timeout_s=timeout_s)
+
+
+async def render_user_math_png(
+    raw_input: str,
+    *,
+    mode: str = "latex",
+    style: MathStyle | None = None,
+    header_tag: str = "",
+    cache_dir: Path | None = None,
+    timeout_s: float = 3.0,
+) -> bytes:
+    """Compile user LaTeX or native Typst into a themed HiDPI PNG (raises on error)."""
+    doc = build_user_math_document(
+        raw_input, mode=mode, style=style, header_tag=header_tag
+    )
+    png = await _compile_typst_doc(
+        doc, cache_dir=cache_dir, timeout_s=timeout_s, raise_on_error=True
+    )
+    if png is None:
+        raise MathRenderError("Typst produced no PNG output.")
+    return png

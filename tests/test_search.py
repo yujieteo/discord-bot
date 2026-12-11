@@ -7,6 +7,7 @@ import asyncio
 import gzip
 import io
 import json
+import struct
 import tarfile
 import tempfile
 import time
@@ -18,12 +19,27 @@ from types import SimpleNamespace
 from aiohttp import web
 
 from friendbot.app import FriendBot
-from friendbot.search import Search, build_search_card
+from friendbot.math_themes import (
+    MATH_FONTS,
+    MATH_THEMES,
+    MathRenderError,
+    apca_contrast,
+    parse_style_flags,
+    resolve_math_style,
+    validate_render_input,
+)
+from friendbot.search import (
+    MathRenderCard,
+    MathStyleStudio,
+    Search,
+    build_search_card,
+)
 from friendbot.search_cas import CasError, evaluate_cas, validate_cas_input
 from friendbot.search_math import (
     needs_typst_render,
     render_tex_unicode,
     render_typst_png,
+    render_user_math_png,
     tex_to_typst_math,
 )
 from friendbot.search_refs import (
@@ -1147,6 +1163,126 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
                 assert png2 == png and dt_warm < 0.1
 
         asyncio.run(_verify_typst())
+
+    def test_math_themes_apca_sandbox_layout_bounds_and_studio(self) -> None:
+        # 1. Every theme must pass strict APCA perceptual contrast thresholds
+        for key, th in MATH_THEMES.items():
+            lc_ink = abs(apca_contrast(th.ink, th.bg))
+            lc_muted = abs(apca_contrast(th.muted, th.bg))
+            assert lc_ink >= 75.0, f"{key} ink APCA {lc_ink:.1f} < 75"
+            assert lc_muted >= 55.0, f"{key} muted APCA {lc_muted:.1f} < 55"
+
+        # 2. Adversarial Typst inputs blocked before compilation
+        for bad in (
+            '#read("/etc/passwd")',
+            '#import "@preview/cetz:0.2.0": *',
+            '#image("secret.png")',
+            "#while true { [a] }",
+            "x" * 2500,
+        ):
+            with self.assertRaises(MathRenderError):
+                validate_render_input(bad)
+
+        # 3. Inline style flag parsing + alias resolution
+        t, m, f, expr = parse_style_flags(r"-t ef --math fira -f garamond x^2 + y^2")
+        assert (t, m, f) == ("ef", "fira", "garamond")
+        assert expr == "x^2 + y^2"
+        st = resolve_math_style(theme=t, math_font=m, text_font=f)
+        assert st.theme.key == "everforest"
+        assert st.math_font.key == "fira"
+        assert st.text_font.key == "garamond"
+
+        # 4. Per-user preference persistence + live themed PNG layout bounds
+        async def _verify_render_and_studio() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                store = SearchStore(Path(tmp) / "search.db")
+                cache = Path(tmp) / "math_cache"
+                try:
+                    store.set_user_math_style(
+                        42, theme="nord", math_font="fira", text_font="inter"
+                    )
+                    assert store.get_user_math_style(42) == ("nord", "fira", "inter")
+
+                    # Check tiny, wide, matrix, prose, and native Typst bounds
+                    cases = [
+                        ("latex", r"x^2 + 1", "nord", "fira", "inter"),
+                        (
+                            "latex",
+                            r"x^{12}-1 = (x-1)(x+1)(x^2+1)"
+                            r"(x^2-x+1)(x^2+x+1)(x^4-x^2+1)",
+                            "tokyo-night",
+                            "plex",
+                            "plex",
+                        ),
+                        (
+                            "latex",
+                            r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
+                            "everforest",
+                            "libertinus",
+                            "libertinus",
+                        ),
+                        (
+                            "typst",
+                            r"sum_(n=1)^oo 1/n^2 = pi^2/6",
+                            "paper",
+                            "stix",
+                            "garamond",
+                        ),
+                    ]
+                    for mode, src, tk, mk, fk in cases:
+                        style = resolve_math_style(theme=tk, math_font=mk, text_font=fk)
+                        png = await render_user_math_png(
+                            src, mode=mode, style=style, cache_dir=cache
+                        )
+                        assert png.startswith(b"\x89PNG\r\n\x1a\n")
+                        w, h = struct.unpack(">II", png[16:24])
+                        assert 240 <= w <= 1700, f"Unexpected width {w} for {src}"
+                        assert h >= 100
+                        # Deterministic cache hit
+                        png2 = await render_user_math_png(
+                            src, mode=mode, style=style, cache_dir=cache
+                        )
+                        assert png2 == png
+
+                    # Verify every bundled math font compiles cleanly
+                    for mf_key in MATH_FONTS:
+                        style = resolve_math_style(theme="catppuccin", math_font=mf_key)
+                        png = await render_user_math_png(
+                            r"\int_0^1 x^2\,dx = \frac{1}{3}",
+                            mode="latex",
+                            style=style,
+                            cache_dir=cache,
+                        )
+                        assert png.startswith(b"\x89PNG\r\n\x1a\n")
+                finally:
+                    store.close()
+
+            # Verify ?tex, ?typst, /tex, /typst and Studio card wiring
+            with tempfile.TemporaryDirectory() as tmp:
+                bot_store = Store(Path(tmp) / "bot.db")
+                bot = FriendBot(bot_store)
+                await bot.setup_hook()
+                try:
+                    cmd_names = {c.name for c in bot.commands}
+                    slash_names = {c.name for c in bot.tree.get_commands()}
+                    assert {"tex", "typst"} <= cmd_names
+                    assert {"tex", "typst"} <= slash_names
+                    assert isinstance(bot.search, Search)
+                    studio = await bot.search.run_math_render_card(
+                        "style", mode="latex", user_id=99
+                    )
+                    assert isinstance(studio, MathStyleStudio)
+                    assert studio.make_initial_file() is not None
+                    rendered = await bot.search.run_math_render_card(
+                        r"-t nord \pi^2 / 6", mode="latex", user_id=99
+                    )
+                    assert isinstance(rendered, MathRenderCard)
+                    assert rendered.style.theme.key == "nord"
+                    assert rendered.make_initial_file() is not None
+                finally:
+                    await bot.close()
+
+        asyncio.run(_verify_render_and_studio())
 
 
 if __name__ == "__main__":

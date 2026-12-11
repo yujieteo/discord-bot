@@ -16,7 +16,20 @@ from discord.ext import commands
 from friendbot import ui
 from friendbot.clips import is_channel_nsfw
 from friendbot.limits import can_post
-from friendbot.search_math import needs_typst_render, render_typst_png
+from friendbot.math_themes import (
+    MATH_FONTS,
+    MATH_THEMES,
+    TEXT_FONTS,
+    MathRenderError,
+    MathStyle,
+    parse_style_flags,
+    resolve_math_style,
+)
+from friendbot.search_math import (
+    needs_typst_render,
+    render_typst_png,
+    render_user_math_png,
+)
 from friendbot.search_sources import (
     ALL_SYNC_SOURCES,
     NSFWRequiredError,
@@ -101,6 +114,254 @@ def format_hit_page(
     return f"{header}\n\n{snippet}\n\n{footer}"
 
 
+STUDIO_SAMPLE_LATEX = (
+    r"Theorem (Euler & Riemann). For $\operatorname{Re}(s) > 1$:"
+    r"$$\zeta(s) = \sum_{n=1}^{\infty} \frac{1}{n^s} = \prod_{p} \frac{1}{1 - p^{-s}}, "
+    r"\qquad \int_0^\infty \frac{x^3}{e^x - 1}\,dx = \frac{\pi^4}{15}$$"
+    r"Sheaf $\mathcal{O}_X \to \mathbb{Q}$ on $\operatorname{Spec}(A)$."
+)
+
+
+class _ThemeSelect(discord.ui.Select["ui.Card"]):
+    def __init__(self, current_key: str, *, placeholder: str) -> None:
+        options = [
+            discord.SelectOption(
+                label=th.name[:100],
+                value=th.key,
+                description=f"{th.group} · {'Dark' if th.is_dark else 'Light'}"[:100],
+                default=th.key == current_key,
+            )
+            for th in MATH_THEMES.values()
+        ]
+        super().__init__(placeholder=placeholder, options=options[:25])
+
+    @override
+    async def callback(self, interaction: discord.Interaction) -> None:
+        chosen = self.values[0]
+        if isinstance(self.view, MathStyleStudio):
+            await self.view.apply_change(interaction, theme=chosen)
+        elif isinstance(self.view, MathRenderCard):
+            await self.view.restyle(interaction, theme=chosen)
+
+
+class _MathFontSelect(discord.ui.Select["ui.Card"]):
+    def __init__(self, current_key: str) -> None:
+        options = [
+            discord.SelectOption(
+                label=f.label[:100],
+                value=f.key,
+                description=f.note[:100],
+                default=f.key == current_key,
+            )
+            for f in MATH_FONTS.values()
+        ]
+        super().__init__(placeholder="∑ Choose Math Font", options=options[:25])
+
+    @override
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if isinstance(self.view, MathStyleStudio):
+            await self.view.apply_change(interaction, math_font=self.values[0])
+
+
+class _TextFontSelect(discord.ui.Select["ui.Card"]):
+    def __init__(self, current_key: str) -> None:
+        options = [
+            discord.SelectOption(
+                label=f.label[:100],
+                value=f.key,
+                description=f.note[:100],
+                default=f.key == current_key,
+            )
+            for f in TEXT_FONTS.values()
+        ]
+        super().__init__(placeholder="Aa Choose Text Font", options=options[:25])
+
+    @override
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if isinstance(self.view, MathStyleStudio):
+            await self.view.apply_change(interaction, text_font=self.values[0])
+
+
+def _format_studio_text(style: MathStyle) -> str:
+    return (
+        "🎨 **Math Style Studio** *(saved per user)*\n"
+        f"• **Theme:** `{style.theme.key}` ({style.theme.name})\n"
+        f"• **Math font:** `{style.math_font.key}` ({style.math_font.label})\n"
+        f"• **Text font:** `{style.text_font.key}` ({style.text_font.label})\n"
+        "-# Pick below to update live — applies automatically to `?tex`, `?typst`, "
+        "`/tex`, `/typst`, and `?s` math cards."
+    )
+
+
+class MathStyleStudio(ui.Card):
+    """Interactive 3-dropdown theme + math font + text font studio with live preview."""
+
+    def __init__(
+        self,
+        *,
+        user_id: int,
+        style: MathStyle,
+        store: SearchStore,
+        cache_dir: Path | None,
+        initial_png: bytes,
+    ) -> None:
+        self.owner_id = user_id
+        self.style = style
+        self.search_store = store
+        self.cache_dir = cache_dir
+        self.initial_png: bytes | None = initial_png
+        super().__init__(
+            [_format_studio_text(style)],
+            ui.ART,
+            image="math.png",
+        )
+        self.timeout = ui.TIMEOUT
+
+    def make_initial_file(self) -> discord.File | None:
+        if self.initial_png is None:
+            return None
+        return discord.File(io.BytesIO(self.initial_png), filename="math.png")
+
+    @override
+    def rows(self) -> list[discord.ui.ActionRow[ui.Card]]:
+        if self.closed:
+            return []
+        return [
+            discord.ui.ActionRow(
+                _ThemeSelect(self.style.theme.key, placeholder="🎨 Choose Colour Theme")
+            ),
+            discord.ui.ActionRow(_MathFontSelect(self.style.math_font.key)),
+            discord.ui.ActionRow(_TextFontSelect(self.style.text_font.key)),
+        ]
+
+    async def apply_change(
+        self,
+        interaction: discord.Interaction,
+        *,
+        theme: str | None = None,
+        math_font: str | None = None,
+        text_font: str | None = None,
+    ) -> None:
+        if not can_post(interaction.channel):
+            return
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await interaction.response.defer()
+        uid = interaction.user.id
+        if theme is not None and math_font is None and text_font is None:
+            # Changing theme keeps explicit fonts if set, else uses theme defaults
+            _, cur_m, cur_f = self.search_store.get_user_math_style(uid)
+            t_k, m_k, f_k = self.search_store.set_user_math_style(
+                uid, theme=theme, math_font=cur_m or "", text_font=cur_f or ""
+            )
+        else:
+            t_k, m_k, f_k = self.search_store.set_user_math_style(
+                uid, theme=theme, math_font=math_font, text_font=text_font
+            )
+        new_style = resolve_math_style(theme=t_k, math_font=m_k, text_font=f_k)
+        header = (
+            f"{new_style.theme.name} · {new_style.math_font.label} "
+            f"+ {new_style.text_font.label}"
+        )
+        try:
+            png = await render_user_math_png(
+                STUDIO_SAMPLE_LATEX,
+                mode="latex",
+                style=new_style,
+                header_tag=header,
+                cache_dir=self.cache_dir,
+            )
+        except MathRenderError:
+            return
+        self.style = new_style
+        self.pages = [_format_studio_text(new_style)]
+        self.build()
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await interaction.edit_original_response(
+                view=self,
+                attachments=[discord.File(io.BytesIO(png), filename="math.png")],
+                allowed_mentions=ui.NONE,
+            )
+
+
+class MathRenderCard(ui.Card):
+    """Rendered LaTeX/Typst card with a 1-click inline theme switcher."""
+
+    def __init__(
+        self,
+        *,
+        raw_input: str,
+        mode: str,
+        style: MathStyle,
+        cache_dir: Path | None,
+        initial_png: bytes,
+    ) -> None:
+        self.raw_input = raw_input
+        self.mode = mode
+        self.style = style
+        self.cache_dir = cache_dir
+        self.initial_png: bytes | None = initial_png
+        super().__init__(
+            [self._caption()],
+            ui.ART,
+            image="math.png",
+        )
+        self.timeout = ui.TIMEOUT
+
+    def _caption(self) -> str:
+        mode_lbl = "Typst" if self.mode == "typst" else "LaTeX"
+        return (
+            f"-# 📐 **{mode_lbl}** · {self.style.theme.name} · "
+            f"{self.style.math_font.label} · `?tex style` to customize"
+        )
+
+    def make_initial_file(self) -> discord.File | None:
+        if self.initial_png is None:
+            return None
+        return discord.File(io.BytesIO(self.initial_png), filename="math.png")
+
+    @override
+    def rows(self) -> list[discord.ui.ActionRow[ui.Card]]:
+        if self.closed:
+            return []
+        return [
+            discord.ui.ActionRow(
+                _ThemeSelect(
+                    self.style.theme.key,
+                    placeholder="🎨 Restyle this formula (quick theme switch)",
+                )
+            )
+        ]
+
+    async def restyle(self, interaction: discord.Interaction, *, theme: str) -> None:
+        if not can_post(interaction.channel):
+            return
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await interaction.response.defer()
+        new_style = resolve_math_style(
+            theme=theme,
+            math_font=self.style.math_font.key,
+            text_font=self.style.text_font.key,
+        )
+        try:
+            png = await render_user_math_png(
+                self.raw_input,
+                mode=self.mode,
+                style=new_style,
+                cache_dir=self.cache_dir,
+            )
+        except MathRenderError:
+            return
+        self.style = new_style
+        self.pages = [self._caption()]
+        self.build()
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await interaction.edit_original_response(
+                view=self,
+                attachments=[discord.File(io.BytesIO(png), filename="math.png")],
+                allowed_mentions=ui.NONE,
+            )
+
+
 class RenderMathButton(discord.ui.Button["ui.Card"]):
     def __init__(self) -> None:
         super().__init__(label="📐 Render Math", style=ui.SECONDARY)
@@ -123,10 +384,14 @@ class SearchCard(ui.Card):
         page_math: Sequence[Sequence[str]] = (),
         cache_dir: Path | None = None,
         initial_png: bytes | None = None,
+        style: MathStyle | None = None,
+        search_store: SearchStore | None = None,
     ) -> None:
         self.page_math: list[list[str]] = [list(m) for m in page_math]
         self.cache_dir: Path | None = cache_dir
         self.initial_png: bytes | None = initial_png
+        self.style: MathStyle | None = style
+        self.search_store: SearchStore | None = search_store
         self._rendered_pages: dict[int, bytes] = (
             {0: initial_png} if initial_png is not None else {}
         )
@@ -179,10 +444,19 @@ class SearchCard(ui.Card):
             return
         with contextlib.suppress(discord.NotFound, discord.HTTPException):
             await interaction.response.defer()
+        active_style = self.style
+        if self.search_store is not None:
+            t_k, m_k, f_k = self.search_store.get_user_math_style(interaction.user.id)
+            if t_k or m_k or f_k:
+                active_style = resolve_math_style(
+                    theme=t_k, math_font=m_k, text_font=f_k
+                )
         png = self._rendered_pages.get(self.page)
         if png is None:
             png = await render_typst_png(
-                self.page_math[self.page], cache_dir=self.cache_dir
+                self.page_math[self.page],
+                style=active_style,
+                cache_dir=self.cache_dir,
             )
         if png is None:
             return
@@ -219,6 +493,8 @@ def build_search_card(
     *,
     cache_dir: Path | None = None,
     initial_png: bytes | None = None,
+    style: MathStyle | None = None,
+    search_store: SearchStore | None = None,
 ) -> ui.Card:
     if response.notice and not response.hits:
         return ui.card(f"🔍 {response.notice}", ui.ART)
@@ -247,6 +523,8 @@ def build_search_card(
         page_math=page_math,
         cache_dir=cache_dir,
         initial_png=initial_png,
+        style=style,
+        search_store=search_store,
     )
 
 
@@ -345,12 +623,92 @@ class Search(commands.Cog):
             return bangs[:limit]
         return self.search_store.autocomplete_titles(cleaned, limit=limit)
 
+    def user_math_style(
+        self,
+        user_id: int | None,
+        *,
+        theme: str | None = None,
+        math_font: str | None = None,
+        text_font: str | None = None,
+    ) -> MathStyle:
+        saved_t, saved_m, saved_f = (
+            self.search_store.get_user_math_style(user_id)
+            if user_id is not None
+            else (None, None, None)
+        )
+        return resolve_math_style(
+            theme=theme or saved_t,
+            math_font=math_font or saved_m,
+            text_font=text_font or saved_f,
+        )
+
+    async def build_style_studio(self, user_id: int) -> ui.Card:
+        style = self.user_math_style(user_id)
+        header = (
+            f"{style.theme.name} · {style.math_font.label} + {style.text_font.label}"
+        )
+        try:
+            png = await render_user_math_png(
+                STUDIO_SAMPLE_LATEX,
+                mode="latex",
+                style=style,
+                header_tag=header,
+                cache_dir=self.math_cache_dir,
+            )
+        except MathRenderError as exc:
+            return ui.card(f"📐 {exc}", ui.ART)
+        return MathStyleStudio(
+            user_id=user_id,
+            style=style,
+            store=self.search_store,
+            cache_dir=self.math_cache_dir,
+            initial_png=png,
+        )
+
+    async def run_math_render_card(
+        self,
+        raw_input: str,
+        *,
+        mode: str,
+        user_id: int | None = None,
+        theme: str | None = None,
+        math_font: str | None = None,
+        text_font: str | None = None,
+    ) -> ui.Card:
+        flag_t, flag_m, flag_f, expr = parse_style_flags(raw_input)
+        low = expr.strip().casefold()
+        if not low or low in {"style", "styles", "theme", "themes", "font", "fonts"}:
+            return await self.build_style_studio(user_id or 0)
+        style = self.user_math_style(
+            user_id,
+            theme=theme or flag_t,
+            math_font=math_font or flag_m,
+            text_font=text_font or flag_f,
+        )
+        try:
+            png = await render_user_math_png(
+                expr,
+                mode=mode,
+                style=style,
+                cache_dir=self.math_cache_dir,
+            )
+        except MathRenderError as exc:
+            return ui.card(f"📐 {exc}", ui.ART)
+        return MathRenderCard(
+            raw_input=expr,
+            mode=mode,
+            style=style,
+            cache_dir=self.math_cache_dir,
+            initial_png=png,
+        )
+
     async def run_search_card(
         self,
         raw_query: str,
         *,
         channel: Any,
         forced_source: str | None = None,
+        user_id: int | None = None,
     ) -> ui.Card:
         try:
             response = await self.engine.search(
@@ -362,15 +720,20 @@ class Search(commands.Cog):
             return ui.card(f"🔞 {exc}", ui.ART)
         except SearchError as exc:
             return ui.card(f"🔍 {exc}", ui.ART)
+        style = self.user_math_style(user_id)
         initial_png: bytes | None = None
         if response.hits and _should_auto_render_hit(response.hits[0]):
             formulas = _extract_hit_formulas(response.hits[0])
             if formulas:
                 initial_png = await render_typst_png(
-                    formulas, cache_dir=self.math_cache_dir
+                    formulas, style=style, cache_dir=self.math_cache_dir
                 )
         return build_search_card(
-            response, cache_dir=self.math_cache_dir, initial_png=initial_png
+            response,
+            cache_dir=self.math_cache_dir,
+            initial_png=initial_png,
+            style=style,
+            search_store=self.search_store,
         )
 
     @commands.command(
@@ -429,8 +792,61 @@ class Search(commands.Cog):
             await ui.show(ctx, ui.card("\n".join(lines), ui.ART))
             return
 
-        card = await self.run_search_card(cleaned, channel=ctx.channel)
+        card = await self.run_search_card(
+            cleaned, channel=ctx.channel, user_id=ctx.author.id
+        )
         initial_file = (
             card.make_initial_file() if isinstance(card, SearchCard) else None
         )
         await ui.show(ctx, card, file=initial_file)
+
+    @commands.command(
+        name="tex",
+        aliases=["latex"],
+        brief="Render LaTeX math with curated themes and OpenType math/text fonts.",
+        help=(
+            "Render LaTeX math (or mixed prose + `$...$`) as a crisp HiDPI PNG.\n"
+            "Run `?tex style` to open the live Theme & Font Studio (Nord, Catppuccin, "
+            "Everforest, Gruvbox, Tokyo Night, Rosé Pine, Warm Paper, STIX/NewCM/"
+            "Libertinus/Fira/Plex fonts).\n"
+            "Inline flags: `?tex -t nord -m fira \\int_0^\\infty e^{-x^2}\\,dx`."
+        ),
+    )
+    async def render_latex_cmd(
+        self, ctx: commands.Context[commands.Bot], *, formula: str = ""
+    ) -> None:
+        card = await self.run_math_render_card(
+            formula, mode="latex", user_id=ctx.author.id
+        )
+        make_file = getattr(card, "make_initial_file", None)
+        initial_file = make_file() if callable(make_file) else None
+        await ui.show(
+            ctx,
+            card,
+            file=initial_file if isinstance(initial_file, discord.File) else None,
+        )
+
+    @commands.command(
+        name="typst",
+        aliases=["typ"],
+        brief="Render native Typst math or markup with curated themes and fonts.",
+        help=(
+            "Render native Typst math or markup as a crisp HiDPI PNG.\n"
+            "Run `?typst style` to pick your colour scheme, math font, and text font.\n"
+            "Inline flags: `?typst -t everforest -m libertinus "
+            "sum_(n=1)^oo 1/n^2 = pi^2/6`."
+        ),
+    )
+    async def render_typst_cmd(
+        self, ctx: commands.Context[commands.Bot], *, formula: str = ""
+    ) -> None:
+        card = await self.run_math_render_card(
+            formula, mode="typst", user_id=ctx.author.id
+        )
+        make_file = getattr(card, "make_initial_file", None)
+        initial_file = make_file() if callable(make_file) else None
+        await ui.show(
+            ctx,
+            card,
+            file=initial_file if isinstance(initial_file, discord.File) else None,
+        )

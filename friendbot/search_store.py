@@ -88,6 +88,13 @@ CREATE TABLE IF NOT EXISTS sync_meta (
     synced_at INTEGER NOT NULL DEFAULT 0,
     detail TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS user_math_style (
+    user_id INTEGER PRIMARY KEY,
+    theme TEXT NOT NULL DEFAULT '',
+    math_font TEXT NOT NULL DEFAULT '',
+    text_font TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS ref_units (
     unit_id TEXT PRIMARY KEY,
     book_id TEXT NOT NULL,
@@ -1328,3 +1335,49 @@ class SearchStore:
             )
             for r in rows
         ]
+
+    def get_user_math_style(
+        self, user_id: int
+    ) -> tuple[str | None, str | None, str | None]:
+        cur = self.db.execute(
+            "SELECT theme, math_font, text_font FROM user_math_style WHERE user_id = ?",
+            (int(user_id),),
+        )
+        row = cur.fetchone()
+        cur.close()
+        if row is None:
+            return None, None, None
+        return (
+            (str(row[0]) or None),
+            (str(row[1]) or None),
+            (str(row[2]) or None),
+        )
+
+    def set_user_math_style(
+        self,
+        user_id: int,
+        *,
+        theme: str | None = None,
+        math_font: str | None = None,
+        text_font: str | None = None,
+    ) -> tuple[str | None, str | None, str | None]:
+        cur_t, cur_m, cur_f = self.get_user_math_style(user_id)
+        new_t = theme if theme is not None else (cur_t or "")
+        new_m = math_font if math_font is not None else (cur_m or "")
+        new_f = text_font if text_font is not None else (cur_f or "")
+        ts = int(time.time())
+        with self.db:
+            self.db.execute(
+                """
+                INSERT INTO user_math_style (
+                    user_id, theme, math_font, text_font, updated_at
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    theme = excluded.theme,
+                    math_font = excluded.math_font,
+                    text_font = excluded.text_font,
+                    updated_at = excluded.updated_at
+                """,
+                (int(user_id), new_t, new_m, new_f, ts),
+            ).close()
+        return (new_t or None), (new_m or None), (new_f or None)

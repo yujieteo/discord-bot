@@ -52,6 +52,19 @@
               });
             in [ discordpy ps.psutil ps.sympy ]
           );
+          typstFonts = pkgs.symlinkJoin {
+            name = "capybot-typst-fonts";
+            paths = [
+              pkgs.newcomputermodern
+              pkgs.stix-two
+              pkgs.libertinus
+              pkgs.fira-math
+              pkgs.inter
+              pkgs.eb-garamond
+              pkgs.ibm-plex
+              pkgs.jetbrains-mono
+            ];
+          };
         in {
           speech = pkgs.mkShell {
             packages = [ pkgs.python312 pkgs.uv pkgs.curl pkgs.coreutils ];
@@ -66,6 +79,7 @@
               pkgs.typst
               pkgs.yt-dlp
             ];
+            CAPY_TYPST_FONTS = "${typstFonts}/share/fonts";
           };
         });
     };
