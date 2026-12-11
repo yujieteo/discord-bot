@@ -886,11 +886,28 @@ class UniversalSearchEngine:
             ed_list = item.get("editorial_contributions") or []
             if ed_list and isinstance(ed_list[0], dict):
                 editorial = clean_snippet(str(ed_list[0].get("text", "")), max_len=450)
+            src_name = clean_snippet(
+                str((item.get("source") or {}).get("source", "")), max_len=140
+            )
+            msc_items = [
+                f"`{m.get('code', '')}` {m.get('text', '')}".strip()
+                for m in (item.get("msc") or [])[:3]
+                if isinstance(m, dict) and (m.get("code") or m.get("text"))
+            ]
+            kw_items = [
+                str(k) for k in (item.get("keywords") or [])[:5] if isinstance(k, str)
+            ]
             parts = []
             if authors:
                 parts.append(f"**Authors:** {', '.join(authors)} ({year})")
+            if src_name:
+                parts.append(f"**Source:** {src_name}")
             if editorial:
                 parts.append(editorial)
+            elif msc_items:
+                parts.append("**MSC:** " + " · ".join(msc_items))
+            if kw_items:
+                parts.append("**Keywords:** " + ", ".join(kw_items))
             hits.append(
                 SearchHit(
                     source_id="zbmath",
@@ -1019,7 +1036,44 @@ class UniversalSearchEngine:
             if m_title
             else f"{gname} — GroupNames"
         )
-        plain = clean_snippet(strip_html(raw), max_len=420)
+        raw_lines = [
+            ln.strip()
+            for ln in strip_html(raw).splitlines()
+            if ln.strip()
+            and ln.strip()
+            not in {
+                "Copied to",
+                "clipboard",
+                "Copied to clipboard",
+                "Go",
+                "Label",
+                "← prev ←",
+                "→ next →",
+                title,
+            }
+        ]
+        series_rows: list[str] = []
+        for tr_m in re.finditer(r"<tr[^>]*>(.*?)</tr>", raw, re.I | re.S):
+            row_txt = clean_snippet(strip_html(tr_m.group(1)), max_len=160)
+            if any(
+                row_txt.startswith(pfx)
+                for pfx in (
+                    "Derived series",
+                    "Chief series",
+                    "Lower central",
+                    "Upper central",
+                )
+            ):
+                series_rows.append(f"• {row_txt}")
+        head_lines = [
+            ln
+            for ln in raw_lines[:10]
+            if not ln.startswith(("←", "→")) and len(ln) >= 2
+        ][:4]
+        parts_gn = list(dict.fromkeys(head_lines))
+        if series_rows:
+            parts_gn.append("\n".join(series_rows[:4]))
+        plain = clean_snippet("\n".join(parts_gn), max_len=650)
         ms = int((time.monotonic() - t0) * 1000)
         return [
             SearchHit(
@@ -1051,6 +1105,7 @@ class UniversalSearchEngine:
             if parsed is None:
                 return []
             title, snippet, canon_url = parsed
+            self.store.update_doc_summary("stacks", tag, snippet, title=title)
             ms = int((time.monotonic() - t0) * 1000)
             return [
                 SearchHit(
@@ -1077,40 +1132,57 @@ class UniversalSearchEngine:
         pairs = parse_stacks_search_html(raw, limit=6)
         if not pairs:
             return []
-        top_tag, top_lbl = pairs[0]
-        try:
-            tag_url = self.http.url_for(
-                "stacks", "https://stacks.math.columbia.edu", f"/tag/{top_tag}"
-            )
-            tag_raw, tag_cached = await self.http.fetch_text(
-                "stacks", tag_url, ttl_secs=TTL_LONG_S, timeout_s=3.0
-            )
-            parsed_top = parse_stacks_tag_html(top_tag, tag_raw)
-            if parsed_top is not None:
-                t_title, t_snip, t_url = parsed_top
+
+        async def _fetch_stacks_tag(
+            tag_code: str,
+        ) -> tuple[str, str, str, str, bool] | None:
+            try:
+                t_url = self.http.url_for(
+                    "stacks", "https://stacks.math.columbia.edu", f"/tag/{tag_code}"
+                )
+                t_raw, t_cached = await self.http.fetch_text(
+                    "stacks", t_url, ttl_secs=TTL_LONG_S, timeout_s=3.0
+                )
+                parsed_t = parse_stacks_tag_html(tag_code, t_raw)
+                if parsed_t is None:
+                    return None
+                return tag_code, parsed_t[0], parsed_t[1], parsed_t[2], t_cached
+            except SearchError:
+                return None
+
+        fetched = await asyncio.gather(*[_fetch_stacks_tag(t) for t, _ in pairs[:2]])
+        rich_hits: list[SearchHit] = []
+        ms = int((time.monotonic() - t0) * 1000)
+        for idx, item in enumerate(fetched):
+            if item is None:
+                continue
+            tag_code, t_title, t_snip, t_url, tag_cached = item
+            self.store.update_doc_summary("stacks", tag_code, t_snip, title=t_title)
+            if idx == 0 and len(pairs) > 2:
                 also = [
                     f"[Tag {t}](https://stacks.math.columbia.edu/tag/{t})"
-                    for t, _ in pairs[1:4]
+                    for t, _ in pairs[2:5]
                 ]
                 if also:
                     t_snip = f"{t_snip}\n\n**More Stacks tags:** " + " · ".join(also)
-                ms = int((time.monotonic() - t0) * 1000)
-                return [
-                    SearchHit(
-                        source_id="stacks",
-                        source_label=SOURCE_LABELS["stacks"],
-                        title=t_title,
-                        url=t_url,
-                        snippet=t_snip,
-                        match_tier=1,
-                        raw_score=0.92,
-                        attribution="GFDL · Stacks Project",
-                        latency_ms=ms,
-                        cached=cached and tag_cached,
-                    )
-                ]
-        except SearchError:
-            pass
+            rich_hits.append(
+                SearchHit(
+                    source_id="stacks",
+                    source_label=SOURCE_LABELS["stacks"],
+                    title=t_title,
+                    url=t_url,
+                    snippet=t_snip,
+                    match_tier=1 if idx == 0 else 2,
+                    raw_score=max(0.78, 0.92 - idx * 0.06),
+                    attribution="GFDL · Stacks Project",
+                    latency_ms=ms,
+                    cached=cached and tag_cached,
+                )
+            )
+        if rich_hits:
+            return rich_hits
+
+        top_tag, top_lbl = pairs[0]
 
         ms = int((time.monotonic() - t0) * 1000)
         lines = [
@@ -1155,6 +1227,9 @@ class UniversalSearchEngine:
             parsed = parse_nlab_page_html(slug, raw)
             if parsed is not None:
                 title, snippet, canon_url = parsed
+                self.store.update_doc_summary(
+                    "nlab", slug, snippet, title=f"{title} (nLab)"
+                )
                 ms = int((time.monotonic() - t0) * 1000)
                 return [
                     SearchHit(
@@ -1198,6 +1273,9 @@ class UniversalSearchEngine:
             parsed_top = parse_nlab_page_html(top_slug, raw_top)
             if parsed_top is not None:
                 t_title, t_snip, t_url = parsed_top
+                self.store.update_doc_summary(
+                    "nlab", top_slug, t_snip, title=f"{t_title} (nLab)"
+                )
                 also = [
                     f"[{lbl}](https://ncatlab.org/nlab/show/{sl})"
                     for sl, lbl in matches[1:4]
@@ -1268,7 +1346,39 @@ class UniversalSearchEngine:
         pairs = parse_kerodon_search_html(raw, limit=5)
         if not pairs:
             return []
+
+        async def _fetch_kerodon_tag(tag_code: str) -> tuple[RefUnit, bool] | None:
+            try:
+                t_url = self.http.url_for(
+                    "kerodon", "https://kerodon.net", f"/tag/{tag_code}"
+                )
+                t_raw, t_cached = await self.http.fetch_text(
+                    "kerodon", t_url, ttl_secs=TTL_LONG_S, timeout_s=3.0
+                )
+                unit = parse_kerodon_tag_html(tag_code, t_raw)
+                return (unit, t_cached) if unit is not None else None
+            except SearchError:
+                return None
+
+        fetched_k = await asyncio.gather(*[_fetch_kerodon_tag(t) for t, _ in pairs[:2]])
         ms = int((time.monotonic() - t0) * 1000)
+        rich_k: list[SearchHit] = []
+        for idx, item in enumerate(fetched_k):
+            if item is None:
+                continue
+            unit, t_cached = item
+            rich_k.append(
+                self._ref_unit_to_hit(
+                    unit,
+                    match_tier=1 if idx == 0 else 2,
+                    score=max(0.80, 0.94 - idx * 0.06),
+                    latency_ms=ms,
+                    cached=cached and t_cached,
+                )
+            )
+        if rich_k:
+            return rich_k
+
         lines = [
             f"• **[Tag {tag}](https://kerodon.net/tag/{tag})** — {lbl}"
             for tag, lbl in pairs
@@ -1297,11 +1407,76 @@ class UniversalSearchEngine:
         url = self.http.url_for(
             source_id,
             "https://api.stackexchange.com",
-            f"/2.3/search/advanced?order=desc&sort=votes&q={q}&pagesize=3&site={site}",
+            f"/2.3/search/advanced?order=desc&sort=votes&q={q}"
+            f"&pagesize=3&site={site}&filter=withbody",
         )
         raw, cached = await self.http.fetch_text(source_id, url, ttl_secs=TTL_SHORT_S)
         data = json.loads(raw)
         items = data.get("items", []) if isinstance(data, dict) else []
+
+        # Batch-fetch accepted answers (or top answer for #1) to show actual answers
+        ans_by_qid: dict[int, tuple[str, int, bool]] = {}
+        accepted_ids = [
+            int(it["accepted_answer_id"])
+            for it in items[:3]
+            if isinstance(it, dict) and it.get("accepted_answer_id")
+        ]
+        if accepted_ids:
+            try:
+                ids_str = ";".join(str(aid) for aid in accepted_ids)
+                a_url = self.http.url_for(
+                    source_id,
+                    "https://api.stackexchange.com",
+                    f"/2.3/answers/{ids_str}?site={site}&filter=withbody",
+                )
+                a_raw, _ = await self.http.fetch_text(
+                    source_id, a_url, ttl_secs=TTL_SHORT_S, timeout_s=2.5
+                )
+                a_data = json.loads(a_raw)
+                for a_it in a_data.get("items", []) if isinstance(a_data, dict) else []:
+                    qid = int(a_it.get("question_id", 0))
+                    ab = clean_snippet(
+                        strip_html(str(a_it.get("body", ""))), max_len=520
+                    )
+                    if qid and ab:
+                        ans_by_qid[qid] = (ab, int(a_it.get("score", 0)), True)
+            except (SearchError, ValueError, KeyError):
+                pass
+
+        if items and isinstance(items[0], dict):
+            top_qid = int(items[0].get("question_id", 0))
+            if (
+                top_qid
+                and top_qid not in ans_by_qid
+                and int(items[0].get("answer_count", 0))
+            ):
+                try:
+                    qa_url = self.http.url_for(
+                        source_id,
+                        "https://api.stackexchange.com",
+                        f"/2.3/questions/{top_qid}/answers?order=desc&sort=votes"
+                        f"&pagesize=1&site={site}&filter=withbody",
+                    )
+                    qa_raw, _ = await self.http.fetch_text(
+                        source_id, qa_url, ttl_secs=TTL_SHORT_S, timeout_s=2.0
+                    )
+                    qa_data = json.loads(qa_raw)
+                    qa_items = (
+                        qa_data.get("items", []) if isinstance(qa_data, dict) else []
+                    )
+                    if qa_items:
+                        ab = clean_snippet(
+                            strip_html(str(qa_items[0].get("body", ""))), max_len=520
+                        )
+                        if ab:
+                            ans_by_qid[top_qid] = (
+                                ab,
+                                int(qa_items[0].get("score", 0)),
+                                False,
+                            )
+                except (SearchError, ValueError, KeyError):
+                    pass
+
         ms = int((time.monotonic() - t0) * 1000)
         hits: list[SearchHit] = []
         for idx, item in enumerate(items[:3]):
@@ -1309,17 +1484,30 @@ class UniversalSearchEngine:
             link = str(item.get("link", ""))
             score = int(item.get("score", 0))
             ans = int(item.get("answer_count", 0))
+            qid = int(item.get("question_id", 0))
             tags = ", ".join(f"`{t}`" for t in (item.get("tags") or [])[:4])
-            body = f"**Score:** {score} · **Answers:** {ans}"
+            meta = f"**Score:** {score} · **Answers:** {ans}"
             if tags:
-                body += f"\n**Tags:** {tags}"
+                meta += f" · {tags}"
+            parts_se = [meta]
+            q_excerpt = clean_snippet(
+                strip_html(str(item.get("body", ""))), max_len=240
+            )
+            if qid in ans_by_qid:
+                ans_text, ans_score, is_acc = ans_by_qid[qid]
+                label = "Accepted Answer" if is_acc else "Top Answer"
+                if q_excerpt:
+                    parts_se.append(f"**Question:** {q_excerpt}")
+                parts_se.append(f"**{label}** (score {ans_score}): {ans_text}")
+            elif q_excerpt:
+                parts_se.append(q_excerpt)
             hits.append(
                 SearchHit(
                     source_id=source_id,
                     source_label=SOURCE_LABELS[source_id],
                     title=title or f"{SOURCE_LABELS[source_id]} Q&A",
                     url=link,
-                    snippet=body,
+                    snippet="\n\n".join(parts_se),
                     match_tier=2 if idx == 0 else 3,
                     raw_score=max(0.45, 0.82 - idx * 0.12),
                     attribution=f"CC-BY-SA · {SOURCE_LABELS[source_id]}",
@@ -1617,22 +1805,75 @@ class UniversalSearchEngine:
                     xml_names = [n for n in zf.namelist() if n.endswith(".xml")]
                     if xml_names:
                         root = ET.fromstring(zf.read(xml_names[0]))
+                        id_to_name: dict[str, str] = {}
                         for gc in root.iter("GraphClass"):
                             gid = gc.attrib.get("id", "")
-                            name = (gc.findtext("name") or "").strip()
-                            if not gid or not name:
+                            nm = (gc.findtext("name") or "").strip()
+                            if gid and nm:
+                                id_to_name[gid] = clean_latex(nm)
+                        supers_map: dict[str, list[str]] = {}
+                        subs_map: dict[str, list[str]] = {}
+                        for inc in root.iter("incl"):
+                            sup = inc.attrib.get("super", "")
+                            sub = inc.attrib.get("sub", "")
+                            if sup in id_to_name and sub in id_to_name:
+                                supers_map.setdefault(sub, []).append(id_to_name[sup])
+                                subs_map.setdefault(sup, []).append(id_to_name[sub])
+                        key_probs = (
+                            "Recognition",
+                            "Colourability",
+                            "3-Colourability",
+                            "Clique",
+                            "Independent set",
+                            "Domination",
+                            "Hamiltonian cycle",
+                            "Graph isomorphism",
+                            "Feedback vertex set",
+                            "Clique cover",
+                            "Maximum cut",
+                        )
+                        for gc in root.iter("GraphClass"):
+                            gid = gc.attrib.get("id", "")
+                            clean_name = id_to_name.get(gid, "")
+                            if not gid or not clean_name:
                                 continue
-                            clean_name = clean_latex(name)
+                            prob_map: dict[str, str] = {}
+                            for pr in gc.findall("problem"):
+                                pn = (pr.attrib.get("name") or "").strip()
+                                cx = (pr.attrib.get("complexity") or "").strip()
+                                if pn and cx and cx.lower() != "unknown":
+                                    prob_map[pn] = cx
+                            c_parts = [
+                                f"{pn}: `{prob_map[pn]}`"
+                                for pn in key_probs
+                                if pn in prob_map
+                            ][:6]
+                            summary_lines: list[str] = []
+                            if c_parts:
+                                summary_lines.append(
+                                    "**Complexity:** " + " · ".join(c_parts)
+                                )
+                            sups = list(dict.fromkeys(supers_map.get(gid, [])))[:4]
+                            subs = list(dict.fromkeys(subs_map.get(gid, [])))[:4]
+                            if sups:
+                                summary_lines.append(
+                                    "**Superclasses:** " + ", ".join(sups)
+                                )
+                            if subs:
+                                summary_lines.append(
+                                    "**Subclasses:** " + ", ".join(subs)
+                                )
+                            summary_txt = (
+                                "\n".join(summary_lines)
+                                or f"Graph class **{clean_name}** (`{gid}`) in ISGCI."
+                            )
                             docs.append(
                                 IndexedDoc(
                                     doc_id=f"isgci:{gid}",
                                     source_id="isgci",
                                     external_id=gid,
                                     title=f"{clean_name} (ISGCI {gid})",
-                                    summary=(
-                                        f"Graph class **{clean_name}** (`{gid}`) "
-                                        "in ISGCI."
-                                    ),
+                                    summary=summary_txt,
                                     url=f"https://www.graphclasses.org/classes/{gid}.html",
                                     tags_text=f"{gid} {clean_name} graph class",
                                     license="ISGCI",
@@ -2151,8 +2392,27 @@ class UniversalSearchEngine:
         elif mod == "stacks":
             preferred.add("stacks")
             local_stacks = self._search_tier_a_local(q, source_id="stacks", limit=4)
-            local_hits.extend(local_stacks)
-            if not local_stacks or parsed.explicit_source == "stacks":
+            has_rich_stacks = False
+            for hit in local_stacks:
+                if hit.snippet.startswith("Stacks Project Tag "):
+                    local_hits.append(
+                        SearchHit(
+                            source_id=hit.source_id,
+                            source_label=hit.source_label,
+                            title=hit.title,
+                            url=hit.url,
+                            snippet=hit.snippet,
+                            match_tier=3,
+                            raw_score=0.25,
+                            attribution=hit.attribution,
+                            latency_ms=hit.latency_ms,
+                            cached=hit.cached,
+                        )
+                    )
+                else:
+                    has_rich_stacks = True
+                    local_hits.append(hit)
+            if not has_rich_stacks or parsed.explicit_source == "stacks":
                 live_tasks["stacks"] = self._search_stacks_live(q)
         elif mod == "kerodon":
             preferred.add("kerodon")
@@ -2266,7 +2526,8 @@ class UniversalSearchEngine:
 
         run_timeout = (
             6.5
-            if parsed.explicit_source in {"nlab", "kerodon", "stacks"}
+            if parsed.explicit_source
+            in {"nlab", "kerodon", "stacks", "mathoverflow", "mathse"}
             else self.federated_timeout_s
         )
         live_hits, timed_out, failed = await self._run_bounded_tasks(
@@ -2276,6 +2537,7 @@ class UniversalSearchEngine:
             [*local_hits, *live_hits],
             preferred_sources=frozenset(preferred),
         )
+        fused = await self._enrich_stub_hits(fused)
         # Belt-and-suspenders safety invariant: strip any NSFW hit in SFW channels
         if not is_nsfw_channel:
             fused = [h for h in fused if not h.is_nsfw]
@@ -2287,3 +2549,99 @@ class UniversalSearchEngine:
             failed_sources=tuple(failed),
             total_ms=int((time.monotonic() - t0) * 1000),
         )
+
+    async def _enrich_stub_hits(self, hits: list[SearchHit]) -> list[SearchHit]:
+        """Lazily hydrate top nLab/Stacks stub hits and write-through cache them."""
+        targets: list[tuple[int, SearchHit]] = []
+        for idx, h in enumerate(hits[:4]):
+            if (
+                h.source_id == "nlab"
+                and h.snippet.startswith("nLab page:")
+                and "/nlab/show/" in h.url
+            ) or (
+                h.source_id == "stacks"
+                and h.snippet.startswith("Stacks Project Tag ")
+                and "/tag/" in h.url
+            ):
+                targets.append((idx, h))
+            if len(targets) >= 3:
+                break
+        if not targets:
+            return hits
+
+        async def _hydrate_one(
+            idx: int, hit: SearchHit
+        ) -> tuple[int, SearchHit] | None:
+            t0 = time.monotonic()
+            try:
+                if hit.source_id == "nlab":
+                    slug = hit.url.rsplit("/nlab/show/", 1)[-1]
+                    url = self.http.url_for(
+                        "nlab", "https://ncatlab.org", f"/nlab/show/{slug}"
+                    )
+                    raw, cached = await self.http.fetch_text(
+                        "nlab", url, ttl_secs=TTL_LONG_S, timeout_s=2.2
+                    )
+                    parsed = parse_nlab_page_html(slug, raw)
+                    if parsed is None:
+                        return None
+                    p_title, p_snip, p_url = parsed
+                    full_title = f"{p_title} (nLab)"
+                    self.store.update_doc_summary(
+                        "nlab", slug, p_snip, title=full_title
+                    )
+                    return idx, SearchHit(
+                        source_id=hit.source_id,
+                        source_label=hit.source_label,
+                        title=full_title,
+                        url=p_url,
+                        snippet=p_snip,
+                        match_tier=hit.match_tier,
+                        raw_score=hit.raw_score,
+                        attribution=hit.attribution,
+                        latency_ms=int((time.monotonic() - t0) * 1000),
+                        cached=cached,
+                    )
+                if hit.source_id == "stacks":
+                    tag = hit.url.rsplit("/tag/", 1)[-1].upper()
+                    url = self.http.url_for(
+                        "stacks", "https://stacks.math.columbia.edu", f"/tag/{tag}"
+                    )
+                    raw, cached = await self.http.fetch_text(
+                        "stacks", url, ttl_secs=TTL_LONG_S, timeout_s=2.2
+                    )
+                    parsed = parse_stacks_tag_html(tag, raw)
+                    if parsed is None:
+                        return None
+                    p_title, p_snip, p_url = parsed
+                    self.store.update_doc_summary("stacks", tag, p_snip, title=p_title)
+                    return idx, SearchHit(
+                        source_id=hit.source_id,
+                        source_label=hit.source_label,
+                        title=p_title,
+                        url=p_url,
+                        snippet=p_snip,
+                        match_tier=hit.match_tier,
+                        raw_score=hit.raw_score,
+                        attribution=hit.attribution,
+                        latency_ms=int((time.monotonic() - t0) * 1000),
+                        cached=cached,
+                    )
+            except SearchError:
+                return None
+            return None
+
+        try:
+            results = await asyncio.wait_for(
+                asyncio.gather(*[_hydrate_one(i, h) for i, h in targets]),
+                timeout=2.8,
+            )
+        except TimeoutError:
+            return hits
+
+        updated = list(hits)
+        for item in results:
+            if item is not None:
+                i, new_hit = item
+                updated[i] = new_hit
+        return updated

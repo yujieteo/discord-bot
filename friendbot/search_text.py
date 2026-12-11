@@ -454,10 +454,16 @@ def classify_query(raw: str) -> ParsedQuery:
 
 
 def strip_html(text: str) -> str:
-    """Remove HTML tags and unescape entities cleanly."""
+    """Remove HTML scripts/styles/tags and unescape entities cleanly."""
     if not text:
         return ""
-    s = re.sub(r"<(?:br|p|div|li)[^>]*>", "\n", text, flags=re.I)
+    s = re.sub(
+        r"<(?:script|style|noscript)[^>]*>.*?</(?:script|style|noscript)>",
+        "",
+        text,
+        flags=re.I | re.S,
+    )
+    s = re.sub(r"<(?:br|p|div|li)[^>]*>", "\n", s, flags=re.I)
     s = _HTML_TAG_RE.sub("", s)
     s = html.unescape(s)
     s = _WHITESPACE_RE.sub(" ", s)

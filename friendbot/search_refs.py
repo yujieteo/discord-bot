@@ -374,17 +374,26 @@ def parse_kerodon_search_html(
 ) -> list[tuple[str, str]]:
     """Extract ``(tag, label)`` hits from a `kerodon.net/search?query=...` page."""
     seen: set[str] = set()
-    hits: list[tuple[str, str]] = []
+    titled: list[tuple[str, str]] = []
+    numeric: list[tuple[str, str]] = []
     for m in _KERODON_TAG_LINK_RE.finditer(html_text):
         tag = m.group(1).upper()
+        lbl = clean_snippet(strip_html(m.group(2)), max_len=140) or f"Tag {tag}"
+        is_num = bool(re.fullmatch(r"\d+(?:\.\d+)*", lbl))
         if tag in seen:
+            if not is_num:
+                # Upgrade numeric breadcrumb label with descriptive text
+                numeric = [(t, label) for t, label in numeric if t != tag]
+                if not any(t == tag for t, _ in titled):
+                    titled.append((tag, lbl))
             continue
         seen.add(tag)
-        lbl = clean_snippet(strip_html(m.group(2)), max_len=140) or f"Tag {tag}"
-        hits.append((tag, lbl))
-        if len(hits) >= limit:
-            break
-    return hits
+        if is_num:
+            numeric.append((tag, lbl))
+        else:
+            titled.append((tag, lbl))
+    combined = titled + numeric
+    return combined[:limit]
 
 
 def _strip_nlab_mathml(html_fragment: str) -> str:
@@ -530,7 +539,25 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
 
     meta: dict[str, object] = {}
     cur_list_key: str | None = None
+    cur_block_key: str | None = None
+    block_lines: list[str] = []
+
+    def _flush_block() -> None:
+        nonlocal cur_block_key, block_lines
+        if cur_block_key is not None:
+            meta[cur_block_key] = "\n".join(block_lines).strip()
+            cur_block_key = None
+            block_lines = []
+
     for line in fm_text.splitlines():
+        if cur_block_key is not None:
+            if not line.strip():
+                block_lines.append("")
+                continue
+            if line.startswith((" ", "\t")):
+                block_lines.append(line.strip())
+                continue
+            _flush_block()
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         if line.startswith(("  - ", "- ")) and cur_list_key is not None:
@@ -543,7 +570,11 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
             key, val = line.split(":", 1)
             k = key.strip()
             v = val.strip()
-            if not v:
+            if v in {"|", "|-", "|+", ">", ">-", ">+"}:
+                cur_list_key = None
+                cur_block_key = k
+                block_lines = []
+            elif not v:
                 meta[k] = []
                 cur_list_key = k
             else:
@@ -556,6 +587,7 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
                 elif v.startswith("'") and v.endswith("'"):
                     v = v.strip("'")
                 meta[k] = v
+    _flush_block()
     return meta, body
 
 

@@ -43,8 +43,8 @@ from friendbot.search_sources import (
     SearchHttpClient,
     UniversalSearchEngine,
 )
-from friendbot.search_store import SearchStore
-from friendbot.search_text import classify_query, clean_latex, clean_snippet
+from friendbot.search_store import IndexedDoc, SearchStore
+from friendbot.search_text import classify_query, clean_latex, clean_snippet, strip_html
 from friendbot.storage import Store
 
 FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "search_eval.jsonl"
@@ -990,6 +990,72 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
         assert cb.is_open("test") is True
         now[0] += 121.0
         assert cb.is_open("test") is False
+
+    def test_rich_previews_script_strip_yaml_blocks_and_write_through_cache(
+        self,
+    ) -> None:
+        # 1. strip_html strips <script>/<style> (no MathJax config leaks)
+        cleaned = strip_html(
+            "<script>MathJax.Hub.Config({tex2jax: {}});</script>"
+            "<style>.nav{display:none}</style>"
+            "<article><p>Definition 1. A flat morphism.</p></article>"
+        )
+        assert "MathJax" not in cleaned
+        assert "display:none" not in cleaned
+        assert "Definition 1. A flat morphism." in cleaned
+
+        # 2. Adjectives YAML multi-line block scalar (`description: |`)
+        adj_buf = io.BytesIO()
+        with tarfile.open(fileobj=adj_buf, mode="w:gz") as tf:
+            yaml_body = (
+                b"name: smooth\n"
+                b"type: morphism\n"
+                b"description: |\n"
+                b"  A morphism is smooth if it is flat and\n"
+                b"  locally of finite presentation with regular fibers.\n"
+            )
+            ti = tarfile.TarInfo("data-main/adjectives/morphism/smooth.yaml")
+            ti.size = len(yaml_body)
+            tf.addfile(ti, io.BytesIO(yaml_body))
+        adj_items = parse_adjectives_tarball(adj_buf.getvalue())
+        assert len(adj_items) == 1
+        assert adj_items[0][2] != "|"
+        assert "locally of finite presentation" in adj_items[0][2]
+
+        # 3. Kerodon search prefers titled links over numeric section breadcrumbs
+        k_pairs = parse_kerodon_search_html(
+            '<a href="/tag/0001">1</a>'
+            '<a href="/tag/0508">1.2</a>'
+            '<a href="/tag/000E">Kan Complexes</a>'
+        )
+        assert k_pairs[0] == ("000E", "Kan Complexes")
+
+        # 4. Write-through enrichment persists across stub re-syncs
+        store = SearchStore(":memory:")
+        try:
+            stub = IndexedDoc(
+                doc_id="nlab:topos",
+                source_id="nlab",
+                external_id="topos",
+                title="topos (nLab)",
+                summary="nLab page: topos.",
+                url="https://ncatlab.org/nlab/show/topos",
+                tags_text="topos nlab",
+                license="nLab",
+            )
+            store.replace_source_docs("nlab", [stub], detail="all_pages")
+            assert store.update_doc_summary(
+                "nlab",
+                "topos",
+                "A topos is a category behaving like sheaves on a space.",
+                title="topos (nLab)",
+            )
+            # Re-sync with stub preserves the enriched definition
+            store.replace_source_docs("nlab", [stub], detail="all_pages")
+            found = store.search_local("topos", source_id="nlab", limit=1)
+            assert found and "behaving like sheaves" in found[0][0].summary
+        finally:
+            store.close()
 
 
 if __name__ == "__main__":

@@ -774,6 +774,40 @@ class SearchStore:
         now: int | None = None,
     ) -> int:
         ts = int(time.time()) if now is None else now
+        preserved: dict[str, tuple[str, str]] = {}
+        if source_id in {"nlab", "stacks"}:
+            cur = self.db.execute(
+                "SELECT external_id, title, summary FROM search_docs "
+                "WHERE source_id = ?",
+                (source_id,),
+            )
+            for ext_id, old_title, old_sum in cur.fetchall():
+                s_sum = str(old_sum or "")
+                if s_sum and not s_sum.startswith(
+                    ("nLab page:", "Stacks Project Tag ")
+                ):
+                    preserved[str(ext_id)] = (str(old_title), s_sum)
+            cur.close()
+        if preserved:
+            docs = [
+                IndexedDoc(
+                    doc_id=d.doc_id,
+                    source_id=d.source_id,
+                    external_id=d.external_id,
+                    title=preserved[d.external_id][0]
+                    if d.external_id in preserved
+                    and d.summary.startswith(("nLab page:", "Stacks Project Tag "))
+                    else d.title,
+                    summary=preserved[d.external_id][1]
+                    if d.external_id in preserved
+                    and d.summary.startswith(("nLab page:", "Stacks Project Tag "))
+                    else d.summary,
+                    url=d.url,
+                    tags_text=d.tags_text,
+                    license=d.license,
+                )
+                for d in docs
+            ]
         with self.db:
             self.db.execute(
                 "DELETE FROM search_docs WHERE source_id = ?", (source_id,)
@@ -834,6 +868,46 @@ class SearchStore:
                 (source_id, len(docs), ts, detail),
             ).close()
         return len(docs)
+
+    def update_doc_summary(
+        self,
+        source_id: str,
+        external_id: str,
+        summary: str,
+        *,
+        title: str | None = None,
+    ) -> bool:
+        """Write-through enrich a stub doc's summary and FTS5 entry."""
+        if not summary.strip():
+            return False
+        cur = self.db.execute(
+            "SELECT id, title, tags_text FROM search_docs "
+            "WHERE source_id = ? AND external_id = ?",
+            (source_id, external_id),
+        )
+        row = cur.fetchone()
+        cur.close()
+        if row is None:
+            return False
+        doc_id, cur_title, tags_text = str(row[0]), str(row[1]), str(row[2])
+        new_title = title if title else cur_title
+        ts = int(time.time())
+        with self.db:
+            self.db.execute(
+                "UPDATE search_docs SET title = ?, norm_title = ?, summary = ?, "
+                "updated_at = ? WHERE id = ?",
+                (new_title, new_title.casefold(), summary, ts, doc_id),
+            ).close()
+            self.db.execute(
+                "DELETE FROM search_docs_fts WHERE doc_id = ?", (doc_id,)
+            ).close()
+            self.db.execute(
+                "INSERT INTO search_docs_fts "
+                "(doc_id, source_id, title, summary, tags_text) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (doc_id, source_id, new_title, summary, tags_text),
+            ).close()
+        return True
 
     def replace_oeis_sequences(
         self,
