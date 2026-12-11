@@ -304,6 +304,39 @@ PRESETS: tuple[Preset, ...] = (
             ),
         ),
     ),
+    Preset(
+        "george",
+        "George · lively Atlanta barbershop bro",
+        Voice(
+            "am_fenrir",
+            1,
+            1.04,
+            gemini_voice="en-us-commercial-17",
+            language_code="en-US",
+            delivery_cue=(
+                "expressive charismatic African American Southern male, lively "
+                "Atlanta barbershop cadence, rich soulful rhythm, punchy "
+                "emphatic stress and warm swagger"
+            ),
+        ),
+    ),
+    Preset(
+        "german",
+        "Helga · ruthless German commander",
+        Voice(
+            "bf_emma",
+            -1,
+            1.04,
+            gemini_voice="de-de-assistant-7",
+            language_code="",
+            delivery_cue=(
+                "maximum exaggerated thick German-accented English woman, "
+                "sharp clipped staccato consonants, heavy guttural German R "
+                "sounds, hard V-for-W and Z-for-TH coloration, dramatic "
+                "intense German cadence"
+            ),
+        ),
+    ),
 )
 PRESETS_BY_KEY: dict[str, Preset] = {preset.key: preset for preset in PRESETS}
 PRESET_KEY_BY_VOICE: dict[Voice, str] = {preset.voice: preset.key for preset in PRESETS}
@@ -363,6 +396,15 @@ VOICE_ALIASES: dict[str, str] = {
     "konglish": "kr",
     "busan": "kr",
     "seoul": "kr",
+    "atlanta": "george",
+    "barbershop": "george",
+    "soul": "george",
+    "helga": "german",
+    "de": "german",
+    "deutsch": "german",
+    "klaus": "german",
+    "professor": "german",
+    "herzog": "german",
 }
 KOKORO_VOICES: frozenset[str] = frozenset(
     {

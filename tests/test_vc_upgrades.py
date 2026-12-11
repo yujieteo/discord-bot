@@ -378,9 +378,11 @@ class SuperAutottsMenuAndRestartTests(unittest.IsolatedAsyncioTestCase):
             "cn",
             "jp",
             "kr",
+            "george",
+            "german",
         ]
-        assert len(PRESETS_BY_KEY) == 10
-        assert len(CHARACTER_PRESETS) == 9
+        assert len(PRESETS_BY_KEY) == 12
+        assert len(CHARACTER_PRESETS) == 11
         for preset in PRESETS:
             assert len(preset.label) <= 100
             assert len(preset.key) <= 100
@@ -431,6 +433,16 @@ class SuperAutottsMenuAndRestartTests(unittest.IsolatedAsyncioTestCase):
                 "",
                 ("minho", "korean", "korea", "konglish", "busan"),
             ),
+            "george": (
+                "en-us-commercial-17",
+                "en-US",
+                ("atlanta", "barbershop", "soul"),
+            ),
+            "german": (
+                "de-de-assistant-7",
+                "",
+                ("helga", "de", "deutsch", "klaus", "professor", "herzog"),
+            ),
         }
         for key, (gem_voice, lang, aliases) in expected.items():
             resolved = resolve_voice(key)
@@ -478,7 +490,6 @@ class SuperAutottsMenuAndRestartTests(unittest.IsolatedAsyncioTestCase):
             "dublin",
             "noir",
             "belle",
-            "herzog",
             "cape",
             "britf",
             "nyau",

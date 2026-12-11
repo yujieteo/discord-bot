@@ -254,6 +254,8 @@ class SuperParserTests(unittest.TestCase):
             "cn": ("yue-hk-advisor-1", ""),
             "jp": ("ja-jp-csagent-10", ""),
             "kr": ("ko-kr-csagent-2", ""),
+            "george": ("en-us-commercial-17", "en-US"),
+            "german": ("de-de-assistant-7", ""),
         }
         for key, (gem_voice, lang) in expected.items():
             resolved = resolve_voice(key)
