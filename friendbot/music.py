@@ -1481,7 +1481,11 @@ class QuickVoiceSelect(discord.ui.Select["QuickVoiceStudioView"]):
                 label=preset.label[:100],
                 value=preset.key,
                 description=(
-                    f"Gemini 4 Live ({preset.voice.language_code})"
+                    (
+                        f"Gemini 4 Live ({preset.voice.language_code})"
+                        if preset.voice.language_code
+                        else "Gemini 4 Live · caricature"
+                    )
                     if needs_live_delivery(preset.voice)
                     else "Local Kokoro / Gemini Live"
                 )[:100],

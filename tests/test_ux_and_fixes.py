@@ -197,14 +197,14 @@ class EaseOfUseTests(unittest.IsolatedAsyncioTestCase):
             await cog.filters.callback(cog, typed_ctx, choice="megaphone")
             assert cog.filter_for(TEXACKERS, 42) == "megaphone"
 
-            await cog.voice.callback(cog, typed_ctx, name="michael")
+            await cog.voice.callback(cog, typed_ctx, name="scot")
 
             # Verify persistence across a brand-new TTS cog instance
             cog2 = TTS(worker, gemini=gemini, store=store)
             assert cog2.super_default_for(TEXACKERS, 42) is True
             assert cog2.filter_for(TEXACKERS, 42) == "megaphone"
             label, _ = cog2.voice_for(TEXACKERS, 42)
-            assert "Michael" in label
+            assert "Scot" in label
 
             # --clean overrides saved default filter for one utterance
             flags = parse_voice_flags("--clean hello there")

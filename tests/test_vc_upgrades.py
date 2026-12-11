@@ -275,9 +275,9 @@ class SuperAutottsMenuAndRestartTests(unittest.IsolatedAsyncioTestCase):
             # Even with Super OFF, picking a Gemini-4-Live calibrated preset uses Live
             tts.set_super_pref(TEXACKERS, 777, enabled=False)
             assert tts.autotts_users[key] is False
-            tts.voices[key] = resolve_voice("britf") or (
+            tts.voices[key] = resolve_voice("paris") or (
                 "",
-                PRESETS_BY_KEY["britf"].voice,
+                PRESETS_BY_KEY["paris"].voice,
             )
             assert tts._effective_super(TEXACKERS, 777, explicit=False) is True
 
@@ -366,48 +366,37 @@ class SuperAutottsMenuAndRestartTests(unittest.IsolatedAsyncioTestCase):
             await tts2.cog_unload()
             store.close()
 
-    def test_britf_asmr_preset_and_removed_inaccurate_presets(self) -> None:
-        res = resolve_voice("britf")
-        assert res is not None
-        assert resolve_voice("asmr") == res
-        assert resolve_voice("asmrbrit") == res
-        assert resolve_voice("britishfemale") == res
-        _, voice = res
-        assert voice.name in KOKORO_VOICES
-        assert gemini_voice_for(voice) == "en-gb-commercial-6"
-        assert gemini_language_for(voice) == "en-GB"
-        assert needs_live_delivery(voice)
-
-        assert resolve_voice("jason") is None
-        assert resolve_voice("trump") is None
-        assert not looks_like_meta_leak(
-            "<speaker:effect_voice>Listen folks, believe me.</speaker:effect_voice>",
-            "Listen folks, believe me.",
-        )
-
-    def test_ten_contrast_voices_aliases_and_discord_cap(self) -> None:
-        assert len(PRESETS) == 25
-        assert len(PRESETS_BY_KEY) == 25
+    def test_pruned_orthogonal_spotlight_roster_and_caricatures(self) -> None:
+        assert [p.key for p in PRESETS] == [
+            "adam",
+            "brit",
+            "scot",
+            "ital",
+            "paris",
+            "desi",
+            "oz",
+        ]
+        assert len(PRESETS_BY_KEY) == 7
+        assert len(CHARACTER_PRESETS) == 6
         for preset in PRESETS:
             assert len(preset.label) <= 100
             assert len(preset.key) <= 100
             assert preset_key_for(preset.voice) == preset.key
 
+        # Kept benchmarks: adam (baseline) and brit (sexy British male)
+        adam = resolve_voice("adam")
+        assert adam is not None
+        assert not needs_live_delivery(adam[1])
+        assert adam[1].name == "am_adam"
+        assert resolve_voice("default") == adam
+
         expected = {
-            "atten": (
-                "en-gb-storyteller-4",
-                "en-GB",
-                ("attenborough", "bbc", "nature"),
-            ),
-            "scot": ("en-gb-podcaster-8", "en-GB", ("scottish", "glasgow")),
-            "dublin": ("en-ie-advisor-1", "en-IE", ("irish", "poet")),
-            "noir": ("en-us-storyteller-13", "en-US", ("detective", "hardboiled")),
-            "belle": ("en-us-tavi", "en-US", ("southern", "gothic")),
-            "paris": ("fr-fr-podcaster-7", "en-GB", ("french", "sommelier")),
-            "herzog": ("de-de-storyteller-8", "en-GB", ("german", "professor", "doom")),
-            "don": ("it-it-csagent-5", "en-US", ("italian", "godfather")),
-            "guru": ("en-in-podcaster-1", "en-IN", ("indian", "oracle")),
-            "cape": ("en-za-storyteller-2", "en-ZA", ("southafrican", "posh")),
+            "brit": ("en-gb-podcaster-1", "en-GB", ("british", "sexybrit", "uk")),
+            "scot": ("en-gb-podcaster-5", "en-GB", ("scottish", "glasgow")),
+            "ital": ("it-it-storyteller-2", "", ("italian", "mario", "chef", "don")),
+            "paris": ("fr-fr-assistant-6", "", ("french", "parisian", "snobby")),
+            "desi": ("en-in-csagent-2", "en-IN", ("indian", "auntie", "guru")),
+            "oz": ("en-au-training-1", "en-AU", ("aussie", "australian", "bogan")),
         }
         for key, (gem_voice, lang, aliases) in expected.items():
             resolved = resolve_voice(key)
@@ -428,7 +417,10 @@ class SuperAutottsMenuAndRestartTests(unittest.IsolatedAsyncioTestCase):
                 delivery_cue=gemini_delivery_cue_for(voice),
             )
             speech_cfg = setup["setup"]["generationConfig"]["speechConfig"]
-            assert speech_cfg["languageCode"] == lang
+            if lang:
+                assert speech_cfg["languageCode"] == lang
+            else:
+                assert "languageCode" not in speech_cfg
             assert (
                 speech_cfg["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"]
                 == gem_voice
@@ -445,7 +437,27 @@ class SuperAutottsMenuAndRestartTests(unittest.IsolatedAsyncioTestCase):
                 not in tr_setup["setup"]["generationConfig"]["speechConfig"]
             )
 
-        assert len(CHARACTER_PRESETS) == 14
+        # Bloated/overlapping presets were pruned from the spotlight menu
+        for removed in (
+            "heart",
+            "atten",
+            "dublin",
+            "noir",
+            "belle",
+            "herzog",
+            "cape",
+            "britf",
+            "nyau",
+            "auscn",
+            "jason",
+            "trump",
+        ):
+            assert resolve_voice(removed) is None, removed
+
+        assert not looks_like_meta_leak(
+            "<speaker:effect_voice>Listen folks, believe me.</speaker:effect_voice>",
+            "Listen folks, believe me.",
+        )
 
     def test_slang_conditioning_and_production_leak_guard(self) -> None:
         out = speech.speech_text(
@@ -511,7 +523,7 @@ class SuperAutottsMenuAndRestartTests(unittest.IsolatedAsyncioTestCase):
 
                 tts = TTS(AsyncMock(), store=store)
                 stats_text = tts._voice_stats_text(TEXACKERS)
-                assert "Paris · sultry French sommelier" in stats_text
+                assert "Paris · snobby Parisian" in stats_text
                 assert "100% finished" in stats_text
                 assert "Brit · sexy British male** ⭐" in stats_text
                 assert "50% finished" in stats_text

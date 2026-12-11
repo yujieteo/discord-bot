@@ -18,7 +18,7 @@ from friendbot.ask_errors import LlmError
 from friendbot.limits import can_post
 from friendbot.personas import Voice
 from friendbot.quip_judge import RIVAL_PROMPT, Judge, clean_answer, clean_rival
-from friendbot.tts import PRESETS_BY_KEY, TTS
+from friendbot.tts import GAMESHOW_HOST_VOICE, TTS
 from friendbot.vc_arbiter import ClaimGameShow, GuildVoiceArbiter, ReleaseOwner
 from friendbot.vc_stage import StageActivity, VCStageHub, render_discord_stage
 
@@ -1114,7 +1114,7 @@ class GameShow(commands.Cog):
         self.tts = tts
         self.ask = ask
         self.rng = rng or secrets.SystemRandom()
-        self.host_voice = host_voice or PRESETS_BY_KEY["puck"].voice
+        self.host_voice = host_voice or GAMESHOW_HOST_VOICE
         self.stage = stage
         self.active: dict[int, asyncio.Task[None]] = {}
         self._starting: set[int] = set()

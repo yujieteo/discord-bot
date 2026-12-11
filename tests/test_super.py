@@ -246,8 +246,11 @@ class SuperParserTests(unittest.TestCase):
     def test_texackers_voice_presets_and_setup_payload(self) -> None:
         expected = {
             "brit": ("en-gb-podcaster-1", "en-GB"),
-            "nyau": ("en-au-assistant-6", "en-AU"),
-            "auscn": ("zh-cn-techagent-1", "en-AU"),
+            "scot": ("en-gb-podcaster-5", "en-GB"),
+            "ital": ("it-it-storyteller-2", ""),
+            "paris": ("fr-fr-assistant-6", ""),
+            "desi": ("en-in-csagent-2", "en-IN"),
+            "oz": ("en-au-training-1", "en-AU"),
         }
         for key, (gem_voice, lang) in expected.items():
             resolved = resolve_voice(key)
@@ -266,7 +269,10 @@ class SuperParserTests(unittest.TestCase):
                 delivery_cue=gemini_delivery_cue_for(voice),
             )
             speech_cfg = setup["setup"]["generationConfig"]["speechConfig"]
-            assert speech_cfg["languageCode"] == lang
+            if lang:
+                assert speech_cfg["languageCode"] == lang
+            else:
+                assert "languageCode" not in speech_cfg
             assert speech_cfg["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == (
                 gem_voice
             )
@@ -287,10 +293,10 @@ class SuperParserTests(unittest.TestCase):
             )
 
         assert resolve_voice("british") == resolve_voice("brit")
-        assert resolve_voice("catboy") == resolve_voice("nyau")
-        assert resolve_voice("femboy") == resolve_voice("nyau")
-        assert resolve_voice("auschinese") == resolve_voice("auscn")
-        assert not needs_live_delivery(PRESETS_BY_KEY["heart"].voice)
+        assert resolve_voice("italian") == resolve_voice("ital")
+        assert resolve_voice("french") == resolve_voice("paris")
+        assert resolve_voice("aussie") == resolve_voice("oz")
+        assert not needs_live_delivery(PRESETS_BY_KEY["adam"].voice)
 
     def test_meta_leak_guard_catches_persona_commentary(self) -> None:
         expected = "Yeah nah mate, grab a coffee."
@@ -407,7 +413,7 @@ class GeminiApiLoopbackTests(unittest.IsolatedAsyncioTestCase):
             endpoint=f"ws://127.0.0.1:{port}/ws",
             rest_tts_model="models/gemini-3.8-flash-lite-tts",
         )
-        voice = PRESETS_BY_KEY["nyau"].voice
+        voice = PRESETS_BY_KEY["oz"].voice
         try:
             with (
                 patch.dict(os.environ, {"GEMINI_API_KEY": "secret-test-key"}),
@@ -431,7 +437,7 @@ class GeminiApiLoopbackTests(unittest.IsolatedAsyncioTestCase):
             speech_cfg = setup["generationConfig"]["speechConfig"]
             assert speech_cfg["languageCode"] == "en-AU"
             assert speech_cfg["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"] == (
-                "en-au-assistant-6"
+                "en-au-training-1"
             )
             inst = setup["systemInstruction"]["parts"][0]["text"]
             assert voice.delivery_cue in inst

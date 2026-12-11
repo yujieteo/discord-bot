@@ -129,7 +129,9 @@ SUPER_SUBCOMMANDS: dict[str, str] = {
     "voice": "voice",
     "voices": "voice",
 }
-DEFAULT_PRESET = "heart"
+DEFAULT_PRESET = "adam"
+GRANDPA_VOICE = Voice("am_onyx", -2, 0.8)
+GAMESHOW_HOST_VOICE = Voice("am_puck", 0, 1.0)
 SENTENCE_SPLIT = re.compile(
     r"(?:(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bSt\.)(?<!\bvs\.)(?<!\bMrs\.)"
     r"(?<!\bProf\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<=[.!?])\s+|(?<=[\u3002\uff01\uff1f])\s*)"
@@ -148,17 +150,7 @@ class Preset:
 
 
 PRESETS: tuple[Preset, ...] = (
-    Preset("heart", "Heart · warm female (default)", Voice("af_heart", 0, 1.0)),
-    Preset("bella", "Bella · clear female", Voice("af_bella", 0, 1.0)),
-    Preset("nova", "Nova · bright female", Voice("af_nova", 0, 1.0)),
-    Preset("sky", "Sky · light female", Voice("af_sky", 0, 1.0)),
-    Preset("emma", "Emma · British female", Voice("bf_emma", 0, 1.0)),
-    Preset("michael", "Michael · warm male", Voice("am_michael", 0, 1.0)),
-    Preset("adam", "Adam · clear male", Voice("am_adam", 0, 1.0)),
-    Preset("fenrir", "Fenrir · deep male", Voice("am_fenrir", 0, 1.0)),
-    Preset("puck", "Puck · lively male", Voice("am_puck", 0, 1.0)),
-    Preset("george", "George · British male", Voice("bm_george", 0, 1.0)),
-    Preset("grandpa", "Grandpa · capyslop voice", Voice("am_onyx", -2, 0.8)),
+    Preset("adam", "Adam · clear male (default)", Voice("am_adam", 0, 1.0)),
     Preset(
         "brit",
         "Brit · sexy British male",
@@ -175,199 +167,82 @@ PRESETS: tuple[Preset, ...] = (
         ),
     ),
     Preset(
-        "britf",
-        "BritF · ASMR British female",
-        Voice(
-            "bf_isabella",
-            -1,
-            0.9,
-            gemini_voice="en-gb-commercial-6",
-            language_code="en-GB",
-            delivery_cue=(
-                "unmistakably Southern British RP woman, soft velvety close-mic "
-                "ASMR whisper-warmth, intimate breathy unhurried soothing cadence, "
-                "subtly alluring and calm"
-            ),
-        ),
-    ),
-    Preset(
-        "nyau",
-        "Nyau · catish femboy Australian",
-        Voice(
-            "bf_lily",
-            2,
-            1.02,
-            gemini_voice="en-au-assistant-6",
-            language_code="en-AU",
-            delivery_cue=(
-                "young Sydney Australian accent, bright softly breathy playful "
-                "androgynous femboy voice with teasing affectionate feline warmth"
-            ),
-        ),
-    ),
-    Preset(
-        "auscn",
-        "AusCN · Australian Chinese",
-        Voice(
-            "zf_xiaoni",
-            0,
-            1.0,
-            gemini_voice="zh-cn-techagent-1",
-            language_code="en-AU",
-            delivery_cue=(
-                "young Sydney Chinese-Australian English accent, natural Aussie "
-                "vowels with subtle Chinese-Australian cadence and smooth Mandarin "
-                "or Cantonese pronunciation"
-            ),
-        ),
-    ),
-    Preset(
-        "atten",
-        "Atten · BBC nature narrator",
-        Voice(
-            "bm_george",
-            -2,
-            0.9,
-            gemini_voice="en-gb-storyteller-4",
-            language_code="en-GB",
-            delivery_cue=(
-                "reverent hushed British nature documentary narrator, deep "
-                "velvety unhurried awe"
-            ),
-        ),
-    ),
-    Preset(
         "scot",
-        "Scot · velvet Glasgow rogue",
+        "Scot · fiery Glasgow brogue",
         Voice(
             "bm_lewis",
-            -2,
-            0.94,
-            gemini_voice="en-gb-podcaster-8",
+            1,
+            1.08,
+            gemini_voice="en-gb-podcaster-5",
             language_code="en-GB",
             delivery_cue=(
-                "warm low Glasgow Scottish male, dry conspiratorial charm, "
-                "unhurried cadence"
+                "thick exaggerated fiery Glasgow Scottish accent, punchy loud "
+                "pub-rant energy, heavy rolled R sounds, sharp glottal T sounds, "
+                "unmistakable strong Scottish brogue"
             ),
         ),
     ),
     Preset(
-        "dublin",
-        "Dublin · late-night Irish poet",
+        "ital",
+        "Ital · theatrical Italian",
         Voice(
-            "bm_fable",
-            -1,
-            0.94,
-            gemini_voice="en-ie-advisor-1",
-            language_code="en-IE",
+            "im_nicola",
+            1,
+            1.05,
+            gemini_voice="it-it-storyteller-2",
+            language_code="",
             delivery_cue=(
-                "low intimate Dublin Irish male, lyrical late-night storyteller, "
-                "warm deadpan"
-            ),
-        ),
-    ),
-    Preset(
-        "noir",
-        "Noir · 3am rain detective",
-        Voice(
-            "am_onyx",
-            -3,
-            0.88,
-            gemini_voice="en-us-storyteller-13",
-            language_code="en-US",
-            delivery_cue=(
-                "low gravelly 3am noir detective, world-weary East Coast drawl, "
-                "dry pauses"
-            ),
-        ),
-    ),
-    Preset(
-        "belle",
-        "Belle · sultry Southern gothic",
-        Voice(
-            "af_nicole",
-            -2,
-            0.9,
-            gemini_voice="en-us-tavi",
-            language_code="en-US",
-            delivery_cue=(
-                "warm honey-slow Gulf Coast Southern woman, intimate poised "
-                "deadpan drawl"
+                "thick exaggerated theatrical Italian accent speaking English, "
+                "fast animated passionate cadence, heavy rolled R sounds, "
+                "dramatic melodic pitch swings, emphatic expressive bounce"
             ),
         ),
     ),
     Preset(
         "paris",
-        "Paris · sultry French sommelier",
+        "Paris · snobby Parisian",
         Voice(
             "ff_siwis",
-            -2,
-            0.92,
-            gemini_voice="fr-fr-podcaster-7",
-            language_code="en-GB",
+            2,
+            1.04,
+            gemini_voice="fr-fr-assistant-6",
+            language_code="",
             delivery_cue=(
-                "sultry Parisian French-accented woman speaking English, breathy "
-                "unhurried art-house poise"
+                "thick exaggerated snobby Parisian French accent speaking "
+                "English, bright theatrical female flair, heavy guttural French "
+                "R sounds, dropped H sounds, dramatic scoffing melody"
             ),
         ),
     ),
     Preset(
-        "herzog",
-        "Herzog · German doom professor",
+        "desi",
+        "Desi · dramatic Indian auntie",
         Voice(
-            "bm_lewis",
-            -3,
-            0.88,
-            gemini_voice="de-de-storyteller-8",
-            language_code="en-GB",
-            delivery_cue=(
-                "solemn German-accented philosopher speaking English, deep dry "
-                "academic gravity, calm unhurried cadence"
-            ),
-        ),
-    ),
-    Preset(
-        "don",
-        "Don · velvet Italian aristocrat",
-        Voice(
-            "im_nicola",
-            -2,
-            0.92,
-            gemini_voice="it-it-csagent-5",
-            language_code="en-US",
-            delivery_cue=(
-                "calm low Italian-accented gentleman speaking English, hushed "
-                "aristocratic authority, poised measured cadence"
-            ),
-        ),
-    ),
-    Preset(
-        "guru",
-        "Guru · cosmic Indian oracle",
-        Voice(
-            "hm_omega",
-            -1,
-            0.93,
-            gemini_voice="en-in-podcaster-1",
+            "hf_alpha",
+            2,
+            1.1,
+            gemini_voice="en-in-csagent-2",
             language_code="en-IN",
             delivery_cue=(
-                "serene deep Indian English philosopher, warm velvety cadence, "
-                "calm cosmic gravitas"
+                "thick exaggerated dramatic Indian auntie English accent, fast "
+                "scolding bouncy syllable-timed cadence, heavy retroflex T and D "
+                "consonants, rolled R sounds, high expressive pitch swings"
             ),
         ),
     ),
     Preset(
-        "cape",
-        "Cape · posh Cape Town contralto",
+        "oz",
+        "Oz · chaotic Aussie bogan",
         Voice(
-            "bf_isabella",
-            -2,
-            0.93,
-            gemini_voice="en-za-storyteller-2",
-            language_code="en-ZA",
+            "bf_lily",
+            1,
+            1.08,
+            gemini_voice="en-au-training-1",
+            language_code="en-AU",
             delivery_cue=(
-                "low velvety Cape Town South African woman, cool posh luxury "
-                "poise, razor-dry deadpan"
+                "thick exaggerated broad Australian bogan accent, bright fast "
+                "cheeky high-energy delivery, heavy drawn Aussie vowels and "
+                "strong upward inflection"
             ),
         ),
     ),
@@ -378,63 +253,34 @@ CHARACTER_PRESETS: tuple[Preset, ...] = tuple(
     preset for preset in PRESETS if needs_live_delivery(preset.voice)
 )
 VOICE_ALIASES: dict[str, str] = {
+    "default": "adam",
+    "clean": "adam",
+    "neutral": "adam",
     "british": "brit",
     "sexybrit": "brit",
     "sexybritish": "brit",
-    "britishfemale": "britf",
-    "britwoman": "britf",
-    "asmrbrit": "britf",
-    "asmr": "britf",
-    "lady": "britf",
-    "catboy": "nyau",
-    "femboy": "nyau",
-    "catish": "nyau",
-    "auschinese": "auscn",
-    "ozcn": "auscn",
-    "chineseaus": "auscn",
-    "attenborough": "atten",
-    "bbc": "atten",
-    "nature": "atten",
-    "documentary": "atten",
-    "doc": "atten",
+    "uk": "brit",
     "scottish": "scot",
     "glasgow": "scot",
     "scots": "scot",
-    "irish": "dublin",
-    "ireland": "dublin",
-    "poet": "dublin",
-    "celtic": "dublin",
-    "detective": "noir",
-    "hardboiled": "noir",
-    "midnight": "noir",
-    "southern": "belle",
-    "gothic": "belle",
-    "south": "belle",
-    "honey": "belle",
+    "italian": "ital",
+    "mario": "ital",
+    "chef": "ital",
+    "opera": "ital",
+    "don": "ital",
+    "mafia": "ital",
     "french": "paris",
     "parisian": "paris",
-    "sommelier": "paris",
+    "snobby": "paris",
     "madame": "paris",
-    "german": "herzog",
-    "professor": "herzog",
-    "prof": "herzog",
-    "werner": "herzog",
-    "doom": "herzog",
-    "italian": "don",
-    "godfather": "don",
-    "mafia": "don",
-    "consigliere": "don",
-    "signore": "don",
-    "indian": "guru",
-    "oracle": "guru",
-    "sage": "guru",
-    "swami": "guru",
-    "cosmic": "guru",
-    "southafrican": "cape",
-    "sa": "cape",
-    "capetown": "cape",
-    "posh": "cape",
-    "contralto": "cape",
+    "indian": "desi",
+    "auntie": "desi",
+    "aunty": "desi",
+    "guru": "desi",
+    "aussie": "oz",
+    "australian": "oz",
+    "bogan": "oz",
+    "strine": "oz",
 }
 KOKORO_VOICES: frozenset[str] = frozenset(
     {
@@ -608,7 +454,7 @@ def persona_voice(persona_key: str) -> Voice:
     found = persona_of(persona_key).voice
     if found is not None:
         return found
-    return PRESETS_BY_KEY["grandpa"].voice
+    return GRANDPA_VOICE
 
 
 def pad_pcm(pcm: bytes) -> bytes:
@@ -1654,7 +1500,7 @@ class TTS(commands.Cog):
         cleaned = text.strip()[:900]
         if not cleaned:
             return b""
-        chosen = voice or PRESETS_BY_KEY["grandpa"].voice
+        chosen = voice or GRANDPA_VOICE
         if use_super and self.gemini is not None and self.gemini.available():
             synth_pcm = cast(
                 Callable[..., Awaitable[bytes]] | None,
@@ -1695,7 +1541,7 @@ class TTS(commands.Cog):
             return
         if not text.strip():
             return
-        chosen = voice or PRESETS_BY_KEY["grandpa"].voice
+        chosen = voice or GRANDPA_VOICE
         isolated = GuildQueue()
         item = Utterance(
             text.strip()[:900],

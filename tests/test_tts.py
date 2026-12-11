@@ -392,10 +392,10 @@ class AudioLevelingTests(unittest.TestCase):
 
 class VoiceHelpersTests(unittest.TestCase):
     def test_resolve_voice_presets_and_raw_kokoro_ids(self) -> None:
-        heart = resolve_voice("Heart")
-        assert heart is not None and heart[1] == Voice("af_heart", 0, 1.0)
-        grandpa = resolve_voice("grandpa")
-        assert grandpa is not None and grandpa[1] == Voice("am_onyx", -2, 0.8)
+        adam = resolve_voice("Adam")
+        assert adam is not None and adam[1] == Voice("am_adam", 0, 1.0)
+        brit = resolve_voice("brit")
+        assert brit is not None and brit[1].gemini_voice == "en-gb-podcaster-1"
         raw = resolve_voice("bm_lewis")
         assert raw is not None and raw[1] == Voice("bm_lewis", 0, 1.0)
         assert resolve_voice("not_a_real_voice") is None
@@ -448,7 +448,7 @@ class TTSCogTests(unittest.IsolatedAsyncioTestCase):
             "hello everyone",
             "how is it going",
         ]
-        assert all(voice == Voice("af_heart", 0, 1.0) for _, voice in worker.calls)
+        assert all(voice == Voice("am_adam", 0, 1.0) for _, voice in worker.calls)
         vc = guild.voice_client
         assert isinstance(vc, FakeVoiceClient)
         assert len(vc.played) == 2
@@ -584,7 +584,7 @@ class TTSCogTests(unittest.IsolatedAsyncioTestCase):
         ctx_a, _ = make_ctx(guild, vc_chan, author_id=1, voice_channel=vc_chan)
         ctx_b, _ = make_ctx(guild, vc_chan, author_id=2, voice_channel=vc_chan)
 
-        await cog.voice.callback(cog, ctx_a, name="michael")
+        await cog.voice.callback(cog, ctx_a, name="am_michael")
         await cog.voice.callback(cog, ctx_a, name="bogus_voice")
         await cog.tts.callback(cog, ctx_a, text="from user one")
         await cog.tts.callback(cog, ctx_b, text="from user two")
@@ -592,7 +592,7 @@ class TTSCogTests(unittest.IsolatedAsyncioTestCase):
 
         assert worker.calls == [
             ("from user one", Voice("am_michael", 0, 1.0)),
-            ("from user two", Voice("af_heart", 0, 1.0)),
+            ("from user two", Voice("am_adam", 0, 1.0)),
         ]
         await cog.cog_unload()
 
@@ -667,7 +667,7 @@ class TTSCogTests(unittest.IsolatedAsyncioTestCase):
 
         assert sent_help
         assert worker.sing_calls == [
-            ("hello world", Voice("af_heart", 0, 1.0), "tpain", (60, 67))
+            ("hello world", Voice("am_adam", 0, 1.0), "tpain", (60, 67))
         ]
         vc = guild.voice_client
         assert isinstance(vc, FakeVoiceClient)
@@ -691,8 +691,8 @@ class TTSCogTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.05)
 
         assert gemini.calls == [
-            ("(whispering) hello there", Voice("af_heart", 0, 1.0), False),
-            ("(opera) happy birthday to you", Voice("af_heart", 0, 1.0), True),
+            ("(whispering) hello there", Voice("am_adam", 0, 1.0), False),
+            ("(opera) happy birthday to you", Voice("am_adam", 0, 1.0), True),
         ]
         vc = guild.voice_client
         assert isinstance(vc, FakeVoiceClient)
