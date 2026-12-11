@@ -33,6 +33,7 @@ from friendbot.limits import can_post
 from friendbot.music import Music
 from friendbot.party import Party
 from friendbot.profiles import Profiles
+from friendbot.purge import Purge
 from friendbot.quips import Quips
 from friendbot.review import Review
 from friendbot.slash import Slash
@@ -207,6 +208,7 @@ class FriendBot(commands.Bot):
             )
         )
         await self.add_cog(About(self, capy.summary_for))
+        await self.add_cog(Purge(self))
         if not self.maintenance_loop.is_running():
             self.maintenance_loop.start()
 
