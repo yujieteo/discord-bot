@@ -176,9 +176,10 @@ PRESETS: tuple[Preset, ...] = (
             gemini_voice="en-gb-podcaster-5",
             language_code="en-GB",
             delivery_cue=(
-                "thick exaggerated fiery Glasgow Scottish accent, punchy loud "
-                "pub-rant energy, heavy rolled R sounds, sharp glottal T sounds, "
-                "unmistakable strong Scottish brogue"
+                "maximum exaggerated thick fiery Glasgow Scottish brogue, "
+                "booming indignant pub-rant energy, aggressively rolled R "
+                "sounds, sharp glottal T stops, wildly expressive Scottish "
+                "vowels"
             ),
         ),
     ),
@@ -192,9 +193,10 @@ PRESETS: tuple[Preset, ...] = (
             gemini_voice="it-it-storyteller-2",
             language_code="",
             delivery_cue=(
-                "thick exaggerated theatrical Italian accent speaking English, "
-                "fast animated passionate cadence, heavy rolled R sounds, "
-                "dramatic melodic pitch swings, emphatic expressive bounce"
+                "maximum exaggerated theatrical Italian-accented English, "
+                "passionately animated hand-waving opera-chef energy, heavy "
+                "rolled R sounds, dramatic melodic sing-song pitch swings, "
+                "exaggerated open vowels"
             ),
         ),
     ),
@@ -208,9 +210,10 @@ PRESETS: tuple[Preset, ...] = (
             gemini_voice="fr-fr-assistant-6",
             language_code="",
             delivery_cue=(
-                "thick exaggerated snobby Parisian French accent speaking "
-                "English, bright theatrical female flair, heavy guttural French "
-                "R sounds, dropped H sounds, dramatic scoffing melody"
+                "maximum exaggerated haughty snobby Parisian French-accented "
+                "English, dramatic theatrical scoffing flair, heavy guttural "
+                "French R sounds, dropped H sounds, Z-for-TH coloration, "
+                "soaring nasal Parisian melody"
             ),
         ),
     ),
@@ -224,9 +227,10 @@ PRESETS: tuple[Preset, ...] = (
             gemini_voice="en-in-csagent-2",
             language_code="en-IN",
             delivery_cue=(
-                "thick exaggerated dramatic Indian auntie English accent, fast "
-                "scolding bouncy syllable-timed cadence, heavy retroflex T and D "
-                "consonants, rolled R sounds, high expressive pitch swings"
+                "maximum exaggerated dramatic Indian auntie English accent, "
+                "rapid-fire scolding bouncy syllable-timed cadence, heavy "
+                "retroflex T and D consonants, rolled R sounds, huge "
+                "expressive pitch swings"
             ),
         ),
     ),
@@ -240,9 +244,59 @@ PRESETS: tuple[Preset, ...] = (
             gemini_voice="en-au-training-1",
             language_code="en-AU",
             delivery_cue=(
-                "thick exaggerated broad Australian bogan accent, bright fast "
-                "cheeky high-energy delivery, heavy drawn Aussie vowels and "
-                "strong upward inflection"
+                "maximum exaggerated broad Australian bogan Strine accent, "
+                "super bright fast cheeky high-energy delivery, wildly "
+                "stretched Aussie diphthongs, dramatic upward inflection on "
+                "every clause"
+            ),
+        ),
+    ),
+    Preset(
+        "cn",
+        "CN · dramatic Chinese ESL",
+        Voice(
+            "zf_xiaoni",
+            1,
+            1.02,
+            gemini_voice="yue-hk-advisor-1",
+            language_code="",
+            delivery_cue=(
+                "maximum exaggerated thick Hong Kong Chinese-accented English, "
+                "sharp staccato Cantonese tonal bounces on English words, "
+                "clipped endings, dramatic scolding auntie cadence"
+            ),
+        ),
+    ),
+    Preset(
+        "jp",
+        "JP · hyper Japanese ESL",
+        Voice(
+            "jm_kumo",
+            2,
+            1.08,
+            gemini_voice="ja-jp-csagent-10",
+            language_code="",
+            delivery_cue=(
+                "maximum exaggerated thick Japanese-accented English, heavy "
+                "Japanese flap R and L on English words, crisp mora-timed "
+                "rhythm, extra vowel releases, hyper-energetic dramatic anime "
+                "delivery"
+            ),
+        ),
+    ),
+    Preset(
+        "kr",
+        "KR · punchy Korean ESL",
+        Voice(
+            "am_puck",
+            1,
+            1.06,
+            gemini_voice="ko-kr-csagent-2",
+            language_code="",
+            delivery_cue=(
+                "maximum exaggerated thick Busan Korean-accented English, "
+                "sharp aspirated Korean consonants on English words, heavy "
+                "P-for-F and B-for-V coloration, punchy dramatic Korean cadence"
             ),
         ),
     ),
@@ -281,6 +335,20 @@ VOICE_ALIASES: dict[str, str] = {
     "australian": "oz",
     "bogan": "oz",
     "strine": "oz",
+    "chinese": "cn",
+    "cantonese": "cn",
+    "mandarin": "cn",
+    "hk": "cn",
+    "china": "cn",
+    "japanese": "jp",
+    "japan": "jp",
+    "anime": "jp",
+    "tokyo": "jp",
+    "korean": "kr",
+    "korea": "kr",
+    "konglish": "kr",
+    "busan": "kr",
+    "seoul": "kr",
 }
 KOKORO_VOICES: frozenset[str] = frozenset(
     {
