@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gzip
 import hashlib
 import io
@@ -16,6 +17,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import aiohttp
@@ -31,7 +33,11 @@ from friendbot.search_ref_seed import (
     VAKIL_PDF,
 )
 from friendbot.search_refs import (
+    ExtractionQualityError,
     RefUnit,
+    parse_1lab_tarball,
+    parse_adjectives_tarball,
+    parse_czoo_json,
     parse_etc_html,
     parse_kerodon_search_html,
     parse_kerodon_tag_html,
@@ -40,6 +46,9 @@ from friendbot.search_refs import (
     parse_nlab_page_html,
     parse_nlab_search_html,
     parse_pdf_pages,
+    parse_pibase_tarball,
+    parse_stacks_search_html,
+    parse_stacks_tag_html,
     parse_tex_tarball,
 )
 from friendbot.search_store import IndexedDoc, SearchStore
@@ -84,6 +93,7 @@ ALLOWED_SEARCH_HOSTS: frozenset[str] = frozenset(
         "stacks.math.columbia.edu",
         "ncatlab.org",
         "raw.githubusercontent.com",
+        "codeload.github.com",
         "api.github.com",
         "www.graphclasses.org",
         "kerodon.net",
@@ -161,6 +171,93 @@ REF_BOOK_IDS: frozenset[str] = frozenset(
 TIER_A_SOURCES: frozenset[str] = frozenset(
     {"pibase", "stacks", "adjectives", "rmzoo", "czoo", "isgci", "nlab", "oeis"}
 )
+
+MILNE_BOOKS: tuple[tuple[str, str], ...] = (
+    ("/math/xnotes/svi.pdf", "Milne — Introduction to Shimura Varieties"),
+    ("/math/xnotes/Shimura.pdf", "Milne — Shimura Varieties and Motives"),
+    ("/math/CourseNotes/AG.pdf", "Milne — Algebraic Geometry"),
+    ("/math/CourseNotes/ANT.pdf", "Milne — Algebraic Number Theory"),
+    ("/math/CourseNotes/AV.pdf", "Milne — Abelian Varieties"),
+    ("/math/CourseNotes/CFT.pdf", "Milne — Class Field Theory"),
+    ("/math/CourseNotes/CM.pdf", "Milne — Complex Multiplication"),
+    ("/math/CourseNotes/FT.pdf", "Milne — Fields and Galois Theory"),
+    ("/math/CourseNotes/GT.pdf", "Milne — Group Theory"),
+    ("/math/CourseNotes/LAG.pdf", "Milne — Lie Algebras & Algebraic Groups"),
+    ("/math/CourseNotes/LEC.pdf", "Milne — Lectures on Étale Cohomology"),
+    ("/math/CourseNotes/MF.pdf", "Milne — Modular Functions & Forms"),
+    ("/math/CourseNotes/RG.pdf", "Milne — Reductive Groups"),
+    ("/math/xnotes/MOT.pdf", "Milne — Motives (Grothendieck's Dream)"),
+    ("/math/xnotes/CA.pdf", "Milne — Primer of Commutative Algebra"),
+    ("/math/xnotes/Tate.pdf", "Milne — The Tate Conjecture"),
+)
+
+ALL_SYNC_SOURCES: tuple[str, ...] = (
+    "stacks",
+    "nlab",
+    "pibase",
+    "adjectives",
+    "rmzoo",
+    "czoo",
+    "isgci",
+    "knotinfo",
+    "etc",
+    "gabber_ramero",
+    "leinster",
+    "hott",
+    "napkin",
+    "openlogic",
+    "1lab",
+    "friedl",
+    "hatcher",
+    "vakil",
+    "riehl",
+    "milne",
+)
+
+_PDFTOTEXT_CACHE: str | None = None
+
+
+async def _resolve_pdftotext() -> str | None:
+    """Resolve `pdftotext` from PATH or Nix devShell (works under systemd)."""
+    global _PDFTOTEXT_CACHE
+    if _PDFTOTEXT_CACHE is not None:
+        return _PDFTOTEXT_CACHE
+    found = shutil.which("pdftotext")
+    if found:
+        _PDFTOTEXT_CACHE = found
+        return found
+    nix_bin = shutil.which("nix")
+    repo_root = Path(__file__).resolve().parent.parent
+    if nix_bin and (repo_root / "flake.nix").is_file():
+        for extra in (("--offline",), ()):
+            proc = await asyncio.create_subprocess_exec(
+                nix_bin,
+                "develop",
+                str(repo_root),
+                *extra,
+                "-c",
+                "sh",
+                "-c",
+                "command -v pdftotext",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout=20.0)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                continue
+            if proc.returncode == 0:
+                lines = [
+                    ln.strip()
+                    for ln in out.decode("utf-8", "replace").splitlines()
+                    if ln.strip()
+                ]
+                if lines and Path(lines[-1]).is_file():
+                    _PDFTOTEXT_CACHE = lines[-1]
+                    return _PDFTOTEXT_CACHE
+    return None
 
 
 class SearchError(Exception):
@@ -939,6 +1036,102 @@ class UniversalSearchEngine:
             )
         ]
 
+    async def _search_stacks_live(self, query: str) -> list[SearchHit]:
+        t0 = time.monotonic()
+        cleaned = query.strip()
+        if re.fullmatch(r"[0-9A-Za-z]{4}", cleaned):
+            tag = cleaned.upper()
+            url = self.http.url_for(
+                "stacks", "https://stacks.math.columbia.edu", f"/tag/{tag}"
+            )
+            raw, cached = await self.http.fetch_text(
+                "stacks", url, ttl_secs=TTL_LONG_S, timeout_s=4.0
+            )
+            parsed = parse_stacks_tag_html(tag, raw)
+            if parsed is None:
+                return []
+            title, snippet, canon_url = parsed
+            ms = int((time.monotonic() - t0) * 1000)
+            return [
+                SearchHit(
+                    source_id="stacks",
+                    source_label=SOURCE_LABELS["stacks"],
+                    title=title,
+                    url=canon_url,
+                    snippet=snippet,
+                    match_tier=0,
+                    raw_score=1.0,
+                    attribution="GFDL · Stacks Project",
+                    latency_ms=ms,
+                    cached=cached,
+                )
+            ]
+
+        q = urllib.parse.quote_plus(cleaned)
+        url = self.http.url_for(
+            "stacks", "https://stacks.math.columbia.edu", f"/search?query={q}"
+        )
+        raw, cached = await self.http.fetch_text(
+            "stacks", url, ttl_secs=TTL_SHORT_S, timeout_s=4.5
+        )
+        pairs = parse_stacks_search_html(raw, limit=6)
+        if not pairs:
+            return []
+        top_tag, top_lbl = pairs[0]
+        try:
+            tag_url = self.http.url_for(
+                "stacks", "https://stacks.math.columbia.edu", f"/tag/{top_tag}"
+            )
+            tag_raw, tag_cached = await self.http.fetch_text(
+                "stacks", tag_url, ttl_secs=TTL_LONG_S, timeout_s=3.0
+            )
+            parsed_top = parse_stacks_tag_html(top_tag, tag_raw)
+            if parsed_top is not None:
+                t_title, t_snip, t_url = parsed_top
+                also = [
+                    f"[Tag {t}](https://stacks.math.columbia.edu/tag/{t})"
+                    for t, _ in pairs[1:4]
+                ]
+                if also:
+                    t_snip = f"{t_snip}\n\n**More Stacks tags:** " + " · ".join(also)
+                ms = int((time.monotonic() - t0) * 1000)
+                return [
+                    SearchHit(
+                        source_id="stacks",
+                        source_label=SOURCE_LABELS["stacks"],
+                        title=t_title,
+                        url=t_url,
+                        snippet=t_snip,
+                        match_tier=1,
+                        raw_score=0.92,
+                        attribution="GFDL · Stacks Project",
+                        latency_ms=ms,
+                        cached=cached and tag_cached,
+                    )
+                ]
+        except SearchError:
+            pass
+
+        ms = int((time.monotonic() - t0) * 1000)
+        lines = [
+            f"• **[Tag {t}](https://stacks.math.columbia.edu/tag/{t})** — {lbl}"
+            for t, lbl in pairs
+        ]
+        return [
+            SearchHit(
+                source_id="stacks",
+                source_label=SOURCE_LABELS["stacks"],
+                title=f"Stacks Project: {top_lbl} (Tag {top_tag})",
+                url=f"https://stacks.math.columbia.edu/tag/{top_tag}",
+                snippet="\n".join(lines),
+                match_tier=1,
+                raw_score=0.88,
+                attribution="GFDL · Stacks Project",
+                latency_ms=ms,
+                cached=cached,
+            )
+        ]
+
     async def _search_nlab_live(
         self,
         query: str,
@@ -1568,6 +1761,198 @@ class UniversalSearchEngine:
                 )
                 return count, "nlab/all_pages"
 
+            if sid == "pibase":
+                url = self.http.url_for(
+                    "pibase_dump",
+                    "https://codeload.github.com",
+                    "/pi-base/data/tar.gz/refs/heads/main",
+                )
+                raw_tar = await self.http.fetch_bytes(
+                    "pibase_dump", url, timeout_s=45.0
+                )
+                props, spaces = parse_pibase_tarball(raw_tar)
+                count = self.store.replace_pibase_data(props, spaces)
+                return count, f"{len(spaces)} spaces, {len(props)} props"
+
+            if sid == "adjectives":
+                url = self.http.url_for(
+                    "adjectives_dump",
+                    "https://codeload.github.com",
+                    "/jessetvogel/adjectives-project-data/tar.gz/refs/heads/main",
+                )
+                raw_tar = await self.http.fetch_bytes("adjectives_dump", url)
+                parsed_adj = parse_adjectives_tarball(raw_tar)
+                docs = [
+                    IndexedDoc(
+                        doc_id=f"adjectives:{ext_id}",
+                        source_id="adjectives",
+                        external_id=ext_id,
+                        title=title,
+                        summary=summary,
+                        url=link,
+                        tags_text=tags,
+                        license="MIT · Adjectives Project",
+                    )
+                    for ext_id, title, summary, link, tags in parsed_adj
+                ]
+                count = self.store.replace_source_docs(
+                    "adjectives", docs, detail="adjectives-project-data"
+                )
+                return count, "adjectives-project-data"
+
+            if sid == "czoo":
+                url = self.http.url_for(
+                    "czoo_dump",
+                    "https://raw.githubusercontent.com",
+                    "/Timeroot/ZooClasses/main/generated/classes.json",
+                )
+                raw_json = (await self.http.fetch_bytes("czoo_dump", url)).decode(
+                    "utf-8", "replace"
+                )
+                parsed_cz = parse_czoo_json(raw_json)
+                docs = [
+                    IndexedDoc(
+                        doc_id=f"czoo:{ext_id}",
+                        source_id="czoo",
+                        external_id=ext_id,
+                        title=title,
+                        summary=summary,
+                        url=link,
+                        tags_text=tags,
+                        license="Complexity Zoo",
+                    )
+                    for ext_id, title, summary, link, tags in parsed_cz
+                ]
+                count = self.store.replace_source_docs(
+                    "czoo", docs, detail="ZooClasses classes.json"
+                )
+                return count, "ZooClasses/classes.json"
+
+            gh_tex_books: dict[str, tuple[str, str, str, str]] = {
+                "hott": (
+                    "/HoTT/book/tar.gz/refs/heads/main",
+                    "HoTT Book",
+                    "https://homotopytypetheory.org/book/",
+                    "CC-BY-SA · HoTT Book",
+                ),
+                "napkin": (
+                    "/vEnhance/napkin/tar.gz/refs/heads/main",
+                    "Evan Chen (Napkin)",
+                    "https://web.evanchen.cc/napkin.html",
+                    "CC-BY-SA · Evan Chen",
+                ),
+                "openlogic": (
+                    "/OpenLogicProject/OpenLogic/tar.gz/refs/heads/main",
+                    "Open Logic Project",
+                    "https://openlogicproject.org/",
+                    "CC-BY-4.0 · Open Logic Project",
+                ),
+            }
+            if sid in gh_tex_books:
+                gh_path, btitle, canon_url, lic = gh_tex_books[sid]
+                url = self.http.url_for(
+                    f"{sid}_dump", "https://codeload.github.com", gh_path
+                )
+                raw_tar = await self.http.fetch_bytes(
+                    f"{sid}_dump", url, timeout_s=45.0
+                )
+                units = parse_tex_tarball(
+                    raw_tar,
+                    book_id=sid,
+                    book_title=btitle,
+                    base_url=canon_url,
+                    license_str=lic,
+                )
+                count = self.store.replace_ref_units(
+                    sid, units, detail=f"github {sid} .tex"
+                )
+                return count, f"github {sid} (.tex)"
+
+            if sid == "1lab":
+                url = self.http.url_for(
+                    "1lab_dump",
+                    "https://codeload.github.com",
+                    "/the1lab/1lab/tar.gz/refs/heads/main",
+                )
+                raw_tar = await self.http.fetch_bytes("1lab_dump", url, timeout_s=45.0)
+                units = parse_1lab_tarball(raw_tar)
+                count = self.store.replace_ref_units(
+                    "1lab", units, detail="the1lab/1lab .lagda.md"
+                )
+                return count, "the1lab/1lab (.lagda.md)"
+
+            if sid == "milne":
+                pdftotext = await _resolve_pdftotext()
+                if not pdftotext:
+                    raise SearchError(
+                        "`pdftotext` is unavailable; using curated Milne index."
+                    )
+                all_milne: list[RefUnit] = []
+                synced_books = 0
+                for rel_path, btitle in MILNE_BOOKS:
+                    url = self.http.url_for(
+                        "milne_dump", "https://www.jmilne.org", rel_path
+                    )
+                    canon_pdf = f"https://www.jmilne.org{rel_path}"
+                    try:
+                        pdf_bytes = await self.http.fetch_bytes(
+                            "milne_dump", url, timeout_s=30.0
+                        )
+                        proc = await asyncio.create_subprocess_exec(
+                            pdftotext,
+                            "-",
+                            "-",
+                            stdin=asyncio.subprocess.PIPE,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE,
+                        )
+                        out, _ = await asyncio.wait_for(
+                            proc.communicate(pdf_bytes), timeout=30.0
+                        )
+                        if proc.returncode != 0:
+                            continue
+                        pages = out.decode("utf-8", "replace").split("\x0c")
+                        book_units = parse_pdf_pages(
+                            pages,
+                            book_id="milne",
+                            book_title=btitle,
+                            pdf_url=canon_pdf,
+                            license_str=f"{btitle} (public PDF)",
+                            max_units=250,
+                        )
+                        # Make unit_ids unique per Milne book file
+                        slug = rel_path.rsplit("/", 1)[-1].removesuffix(".pdf")
+                        short_book = btitle.split("—")[-1].strip()
+                        for u in book_units:
+                            unit_title = f"{u.title} ({short_book})"[:140]
+                            all_milne.append(
+                                RefUnit(
+                                    unit_id=f"milne:{slug}:{u.unit_id}",
+                                    book_id="milne",
+                                    book_title=btitle,
+                                    unit_kind=u.unit_kind,
+                                    unit_number=u.unit_number,
+                                    title=unit_title,
+                                    defined_terms=(
+                                        f"{u.defined_terms} {btitle}"
+                                    ).strip()[:240],
+                                    statement=u.statement,
+                                    citation=u.citation,
+                                    url=u.url,
+                                    page_num=u.page_num,
+                                    license=u.license,
+                                )
+                            )
+                        synced_books += 1
+                    except (SearchError, ExtractionQualityError, TimeoutError):
+                        continue
+                if not all_milne:
+                    raise SearchError("No Milne books could be parsed cleanly.")
+                count = self.store.replace_ref_units(
+                    "milne", all_milne, detail=f"{synced_books} Milne PDFs"
+                )
+                return count, f"{synced_books} Milne books"
+
             pdf_catalog: dict[str, tuple[str, str, str, str]] = {
                 "friedl": (
                     "https://friedl.app.uni-regensburg.de",
@@ -1595,15 +1980,17 @@ class UniversalSearchEngine:
                 ),
             }
             if sid in pdf_catalog:
-                pdftotext = shutil.which("pdftotext")
+                pdftotext = await _resolve_pdftotext()
                 if not pdftotext:
                     raise SearchError(
-                        "`pdftotext` is not installed on host; using curated "
+                        "`pdftotext` is unavailable; using curated "
                         f"`{sid}` index instead."
                     )
                 base_host, path_part, btitle, canon_pdf = pdf_catalog[sid]
                 url = self.http.url_for(f"{sid}_dump", base_host, path_part)
-                pdf_bytes = await self.http.fetch_bytes(f"{sid}_dump", url)
+                pdf_bytes = await self.http.fetch_bytes(
+                    f"{sid}_dump", url, timeout_s=45.0
+                )
                 proc = await asyncio.create_subprocess_exec(
                     pdftotext,
                     "-",
@@ -1631,9 +2018,8 @@ class UniversalSearchEngine:
                 return count, f"{sid} PDF ({len(pages)} pages)"
 
             raise SearchError(
-                f"Sync not supported for `{source_id}`. Try: `nlab`, `stacks`, "
-                "`rmzoo`, `isgci`, `oeis`, `gabber_ramero`, `leinster`, "
-                "`knotinfo`, `etc`, `friedl`, `hatcher`, `vakil`, `riehl`."
+                f"Sync not supported for `{source_id}`. Try `?s sync all` or one of: "
+                + ", ".join(f"`{s}`" for s in (*ALL_SYNC_SOURCES, "oeis"))
             )
 
     # ── Main Federated Search Entrypoint ─────────────────────────────
@@ -1756,7 +2142,10 @@ class UniversalSearchEngine:
             live_tasks["lmfdb"] = self._search_lmfdb(q)
         elif mod == "stacks":
             preferred.add("stacks")
-            local_hits.extend(self._search_tier_a_local(q, source_id="stacks", limit=4))
+            local_stacks = self._search_tier_a_local(q, source_id="stacks", limit=4)
+            local_hits.extend(local_stacks)
+            if not local_stacks or parsed.explicit_source == "stacks":
+                live_tasks["stacks"] = self._search_stacks_live(q)
         elif mod == "kerodon":
             preferred.add("kerodon")
             local_hits.extend(self._search_ref_local(q, book_id="kerodon", limit=5))
@@ -1869,7 +2258,7 @@ class UniversalSearchEngine:
 
         run_timeout = (
             6.5
-            if parsed.explicit_source in {"nlab", "kerodon"}
+            if parsed.explicit_source in {"nlab", "kerodon", "stacks"}
             else self.federated_timeout_s
         )
         live_hits, timed_out, failed = await self._run_bounded_tasks(

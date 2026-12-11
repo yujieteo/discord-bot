@@ -397,6 +397,97 @@ STARTER_REF_UNITS: tuple[RefUnit, ...] = (
         "https://www.jmilne.org/math/CourseNotes/CFT.pdf",
         license="J. S. Milne (public notes)",
     ),
+    RefUnit(
+        "milne:shimura",
+        "milne",
+        "J. S. Milne (Introduction to Shimura Varieties)",
+        "definition",
+        "Shimura Datum",
+        "Shimura Varieties & Shimura Data (Milne)",
+        "shimura variety shimura datum reductive group hermitian symmetric domain "
+        "canonical model reflex field",
+        "A Shimura datum (G, X) consists of a reductive group G over ℚ and a "
+        "G(ℝ)-conjugacy class X of homomorphisms h: 𝕊 → G_ℝ satisfying Deligne's "
+        "axioms (SV1-SV3). For compact open K ⊆ G(𝔸_f), Sh_K(G, X) = "
+        "G(ℚ) \\ X × G(𝔸_f) / K admits a canonical model over its "
+        "reflex field E(G, X).",
+        "Milne, Introduction to Shimura Varieties (svi.pdf)",
+        "https://www.jmilne.org/math/xnotes/svi.pdf",
+        license="J. S. Milne (public notes)",
+    ),
+    RefUnit(
+        "milne:abelian-varieties",
+        "milne",
+        "J. S. Milne (Abelian Varieties)",
+        "definition",
+        "Abelian Variety",
+        "Abelian Varieties, Duals & Polarizations (Milne)",
+        "abelian variety polarization dual abelian variety isogeny tate module",
+        "A complete connected group variety A over a field k (automatically "
+        "commutative and projective). Covers dual abelian varieties, Weil "
+        "pairings, Tate modules, endomorphism algebras, and complex tori.",
+        "Milne, Abelian Varieties (AV.pdf)",
+        "https://www.jmilne.org/math/CourseNotes/AV.pdf",
+        license="J. S. Milne (public notes)",
+    ),
+    RefUnit(
+        "milne:etale-cohomology",
+        "milne",
+        "J. S. Milne (Lectures on Étale Cohomology)",
+        "theorem",
+        "Étale Cohomology",
+        "Lectures on Étale Cohomology & Weil Conjectures (Milne)",
+        "etale cohomology weil conjectures smooth base change proper base change",
+        "Comprehensive introduction to the étale site, étale cohomology of "
+        "curves and varieties, proper and smooth base change, Poincaré duality, "
+        "and Grothendieck's approach to the Weil conjectures.",
+        "Milne, Lectures on Étale Cohomology (LEC.pdf)",
+        "https://www.jmilne.org/math/CourseNotes/LEC.pdf",
+        license="J. S. Milne (public notes)",
+    ),
+    RefUnit(
+        "milne:modular-forms",
+        "milne",
+        "J. S. Milne (Modular Functions and Modular Forms)",
+        "definition",
+        "Modular Forms",
+        "Modular Functions, Modular Forms & Hecke Operators (Milne)",
+        "modular form hecke operator cusp form eisenstein series modular curve",
+        "Classical theory of modular curves Y(Γ), modular forms of weight k, "
+        "Hecke operators, Petersson inner product, and L-functions.",
+        "Milne, Modular Functions and Modular Forms (MF.pdf)",
+        "https://www.jmilne.org/math/CourseNotes/MF.pdf",
+        license="J. S. Milne (public notes)",
+    ),
+    RefUnit(
+        "milne:reductive-groups",
+        "milne",
+        "J. S. Milne (Reductive Groups & Algebraic Groups)",
+        "definition",
+        "Reductive Group",
+        "Reductive Groups, Root Data & Algebraic Groups (Milne)",
+        "reductive group root datum borel subgroup parabolic algebraic group",
+        "Split reductive groups over arbitrary fields classified by root data "
+        "(X*, Φ, X_*, Φ∨), Borel/parabolic subgroups, and representation theory.",
+        "Milne, Reductive Groups (RG.pdf)",
+        "https://www.jmilne.org/math/CourseNotes/RG.pdf",
+        license="J. S. Milne (public notes)",
+    ),
+    RefUnit(
+        "milne:motives",
+        "milne",
+        "J. S. Milne (Motives)",
+        "definition",
+        "Motives",
+        "Pure Motives, Tannakian Categories & Standard Conjectures (Milne)",
+        "motive pure motive tannakian category standard conjectures hodge tate",
+        "Construction of categories of pure motives via algebraic cycles, "
+        "motivic Galois groups, and connections to Shimura varieties & "
+        "Hodge/Tate conjectures.",
+        "Milne, Motives - Grothendieck's Dream (MOT.pdf)",
+        "https://www.jmilne.org/math/xnotes/MOT.pdf",
+        license="J. S. Milne (public notes)",
+    ),
     # ── HoTT Book & 1Lab ─────────────────────────────────────────────
     RefUnit(
         "hott:univalence",

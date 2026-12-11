@@ -12,6 +12,7 @@ from discord.ext import commands
 from friendbot import ui
 from friendbot.clips import is_channel_nsfw
 from friendbot.search_sources import (
+    ALL_SYNC_SOURCES,
     NSFWRequiredError,
     SearchError,
     SearchHit,
@@ -261,7 +262,20 @@ class Search(commands.Cog):
                 )
                 return
             parts = cleaned.split()
-            targets = parts[1:] if len(parts) > 1 else ["stacks", "rmzoo", "isgci"]
+            if len(parts) == 2 and parts[1].casefold() == "all":
+                targets = list(ALL_SYNC_SOURCES)
+            elif len(parts) > 1:
+                targets = parts[1:]
+            else:
+                targets = [
+                    "stacks",
+                    "nlab",
+                    "pibase",
+                    "adjectives",
+                    "rmzoo",
+                    "czoo",
+                    "isgci",
+                ]
             lines = ["🔄 **Tier A Dump Sync Results**"]
             for src in targets:
                 try:

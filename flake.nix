@@ -62,6 +62,7 @@
             packages = [
               python
               pkgs.ffmpeg-headless
+              pkgs.poppler-utils
               pkgs.yt-dlp
             ];
           };

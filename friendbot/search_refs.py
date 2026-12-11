@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 import tarfile
 from dataclasses import dataclass
@@ -30,6 +31,10 @@ _PDF_UNIT_RE = re.compile(
 )
 _KERODON_TAG_LINK_RE = re.compile(
     r'href="(?:https://kerodon\.net)?/tag/([0-9A-Z]{4})"[^>]*>(.*?)</a>',
+    re.I | re.S,
+)
+_STACKS_TAG_LINK_RE = re.compile(
+    r'href="(?:https://stacks\.math\.columbia\.edu)?/tag/([0-9A-Z]{4})"[^>]*>(.*?)</a>',
     re.I | re.S,
 )
 _ETC_CENTER_RE = re.compile(
@@ -446,3 +451,266 @@ def parse_nlab_all_pages_html(html_text: str) -> list[tuple[str, str]]:
         seen.add(slug)
         pages.append((slug, title))
     return pages
+
+
+def parse_stacks_tag_html(tag: str, html_text: str) -> tuple[str, str, str] | None:
+    """Parse `stacks.math.columbia.edu/tag/{TAG}` -> ``(title, snippet, url)``."""
+    t_m = re.search(r"<title>(.*?)</title>", html_text, re.I | re.S)
+    title = (
+        clean_snippet(strip_html(t_m.group(1)), max_len=140)
+        if t_m
+        else f"Stacks Project Tag {tag}"
+    )
+    art_m = re.search(r"<article[^>]*>(.*?)</article>", html_text, re.I | re.S)
+    body_html = art_m.group(1) if art_m else html_text[:4000]
+    snippet = clean_snippet(strip_html(body_html), max_len=700)
+    if not snippet:
+        return None
+    return title, snippet, f"https://stacks.math.columbia.edu/tag/{tag}"
+
+
+def parse_stacks_search_html(
+    html_text: str, *, limit: int = 6
+) -> list[tuple[str, str]]:
+    """Extract ``(tag, label)`` matches from `stacks.math.columbia.edu/search`."""
+    seen: set[str] = set()
+    hits: list[tuple[str, str]] = []
+    for m in _STACKS_TAG_LINK_RE.finditer(html_text):
+        tag = m.group(1).upper()
+        lbl = clean_snippet(strip_html(m.group(2)), max_len=140)
+        if not lbl or lbl.isdigit() or re.fullmatch(r"\d+(?:\.\d+)*", lbl):
+            # Prefer descriptive anchor labels when present
+            if tag in seen:
+                continue
+            lbl = f"Tag {tag}"
+        if tag in seen:
+            # Upgrade bare tag label with richer description
+            hits = [
+                (t, lbl if t == tag and prev.startswith("Tag ") else prev)
+                for t, prev in hits
+            ]
+            continue
+        seen.add(tag)
+        hits.append((tag, lbl))
+        if len(hits) >= limit:
+            break
+    return hits
+
+
+def _parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
+    """Minimal zero-dep YAML frontmatter parser for pi-Base / Adjectives files."""
+    stripped = text.lstrip()
+    if stripped.startswith("---"):
+        parts = stripped.split("---", 2)
+        if len(parts) >= 3:
+            fm_text, body = parts[1], parts[2].strip()
+        else:
+            fm_text, body = stripped, ""
+    else:
+        fm_text, body = stripped, ""
+
+    meta: dict[str, object] = {}
+    cur_list_key: str | None = None
+    for line in fm_text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line.startswith(("  - ", "- ")) and cur_list_key is not None:
+            item = line.split("-", 1)[1].strip().strip("\"'")
+            lst = meta.get(cur_list_key)
+            if isinstance(lst, list):
+                lst.append(item)
+            continue
+        if ":" in line and not line.startswith(" "):
+            key, val = line.split(":", 1)
+            k = key.strip()
+            v = val.strip()
+            if not v:
+                meta[k] = []
+                cur_list_key = k
+            else:
+                cur_list_key = None
+                if v.startswith('"') and v.endswith('"'):
+                    try:
+                        v = json.loads(v)
+                    except ValueError:
+                        v = v.strip('"')
+                elif v.startswith("'") and v.endswith("'"):
+                    v = v.strip("'")
+                meta[k] = v
+    return meta, body
+
+
+def parse_pibase_tarball(
+    tar_gz_bytes: bytes,
+) -> tuple[
+    list[tuple[str, str, tuple[str, ...], str]],
+    list[tuple[str, str, str, dict[str, int]]],
+]:
+    """Parse `pi-base/data` tarball into ``(properties, spaces_with_traits)``."""
+    props: list[tuple[str, str, tuple[str, ...], str]] = []
+    spaces_meta: dict[str, tuple[str, str]] = {}
+    space_traits: dict[str, dict[str, int]] = {}
+
+    with tarfile.open(fileobj=io.BytesIO(tar_gz_bytes), mode="r:*") as tf:
+        for member in tf.getmembers():
+            if not member.isfile() or not member.name.endswith(".md"):
+                continue
+            parts = member.name.split("/")
+            # Strip top-level archive folder (e.g. data-main/...)
+            rel = parts[1:] if len(parts) > 1 else parts
+            fobj = tf.extractfile(member)
+            if fobj is None:
+                continue
+            raw = fobj.read().decode("utf-8", "replace")
+            meta, body = _parse_frontmatter(raw)
+            body_main = body.split("----", 1)[0].strip()
+
+            if len(rel) == 2 and rel[0] == "properties" and rel[1].startswith("P"):
+                uid = str(meta.get("uid") or rel[1].removesuffix(".md")).strip()
+                name = clean_latex(str(meta.get("name") or uid))
+                raw_aliases = meta.get("aliases")
+                aliases: list[str] = []
+                if isinstance(raw_aliases, list):
+                    aliases = [
+                        clean_latex(str(a)) for a in raw_aliases if str(a).strip()
+                    ]
+                desc = clean_snippet(body_main or name, max_len=360)
+                props.append((uid, name, tuple(aliases), desc))
+            elif len(rel) == 3 and rel[0] == "spaces" and rel[2] == "README.md":
+                uid = str(meta.get("uid") or rel[1]).strip()
+                name = clean_latex(str(meta.get("name") or uid))
+                desc = clean_snippet(body_main or name, max_len=360)
+                spaces_meta[uid] = (name, desc)
+            elif (
+                len(rel) == 4
+                and rel[0] == "spaces"
+                and rel[2] == "properties"
+                and rel[3].startswith("P")
+            ):
+                sid = str(meta.get("space") or rel[1]).strip()
+                pid = str(meta.get("property") or rel[3].removesuffix(".md")).strip()
+                val_s = str(meta.get("value", "")).strip().lower()
+                if val_s in {"true", "false"}:
+                    space_traits.setdefault(sid, {})[pid] = 1 if val_s == "true" else 0
+
+    spaces: list[tuple[str, str, str, dict[str, int]]] = [
+        (sid, sname, sdesc, space_traits.get(sid, {}))
+        for sid, (sname, sdesc) in sorted(spaces_meta.items())
+    ]
+    return props, spaces
+
+
+def parse_adjectives_tarball(
+    tar_gz_bytes: bytes,
+) -> list[tuple[str, str, str, str, str]]:
+    """Parse `adjectives-project-data` -> ``(ext_id, title, summary, url, tags)``."""
+    items: list[tuple[str, str, str, str, str]] = []
+    with tarfile.open(fileobj=io.BytesIO(tar_gz_bytes), mode="r:*") as tf:
+        for member in tf.getmembers():
+            if not member.isfile() or not member.name.endswith((".yaml", ".yml")):
+                continue
+            parts = member.name.split("/")
+            rel = parts[1:] if len(parts) > 1 else parts
+            if not rel or rel[0] not in {"adjectives", "examples", "theorems"}:
+                continue
+            fobj = tf.extractfile(member)
+            if fobj is None:
+                continue
+            raw = fobj.read().decode("utf-8", "replace")
+            meta, _ = _parse_frontmatter(raw)
+            name = clean_latex(str(meta.get("name") or "").strip())
+            desc = clean_snippet(str(meta.get("description") or ""), max_len=600)
+            kind = str(meta.get("type") or rel[0]).strip()
+            if not name and not desc:
+                continue
+            slug = "/".join(rel).removesuffix(".yaml").removesuffix(".yml")
+            title = f"{name or slug} ({kind})"
+            items.append(
+                (
+                    slug,
+                    title[:140],
+                    desc or title,
+                    "https://adjectivesproject.org/",
+                    f"{name} {kind} algebraic geometry scheme morphism",
+                )
+            )
+    return items
+
+
+def parse_czoo_json(json_text: str) -> list[tuple[str, str, str, str, str]]:
+    """Parse `Timeroot/ZooClasses/generated/classes.json` (all ~552 classes)."""
+    data = json.loads(json_text)
+    entries = data if isinstance(data, list) else []
+    items: list[tuple[str, str, str, str, str]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name", "")).strip()
+        if not name:
+            continue
+        ctype = str(entry.get("type", "")).strip()
+        desc = clean_snippet(str(entry.get("desc", "")), max_len=650)
+        letter = name[0].upper() if name[0].isalpha() else "0"
+        anchor = re.sub(r"[^a-z0-9]+", "", name.lower())
+        url = f"https://complexityzoo.net/Complexity_Zoo:{letter}#{anchor}"
+        title = (
+            f"{name} — {ctype} (Complexity Zoo)"
+            if ctype
+            else f"{name} (Complexity Zoo)"
+        )
+        items.append(
+            (
+                name,
+                title[:140],
+                desc or title,
+                url,
+                f"{name} {ctype} complexity class",
+            )
+        )
+    return items
+
+
+def parse_1lab_tarball(tar_gz_bytes: bytes, *, max_units: int = 1200) -> list[RefUnit]:
+    """Parse `the1lab/1lab` `.lagda.md` modules into structured 1Lab RefUnits."""
+    units: list[RefUnit] = []
+    with tarfile.open(fileobj=io.BytesIO(tar_gz_bytes), mode="r:*") as tf:
+        for member in sorted(tf.getmembers(), key=lambda m: m.name):
+            if not member.isfile() or not member.name.endswith(".lagda.md"):
+                continue
+            parts = member.name.split("/")
+            rel = parts[1:] if len(parts) > 1 else parts
+            if rel and rel[0] == "src":
+                rel = rel[1:]
+            if not rel:
+                continue
+            mod_name = ".".join(rel).removesuffix(".lagda.md")
+            fobj = tf.extractfile(member)
+            if fobj is None:
+                continue
+            raw = fobj.read(12_000).decode("utf-8", "replace")
+            # Strip fenced agda code blocks to get human prose summary
+            prose = re.sub(r"```.*?```", "", raw, flags=re.S)
+            h1 = re.search(r"(?m)^#\s+(.+)$", prose)
+            title = clean_snippet(h1.group(1), max_len=120) if h1 else mod_name
+            prose_no_h1 = re.sub(r"(?m)^#.*$", "", prose).strip()
+            stmt = (
+                clean_snippet(prose_no_h1, max_len=500) or f"1Lab module `{mod_name}`."
+            )
+            units.append(
+                RefUnit(
+                    unit_id=f"1lab:{mod_name}",
+                    book_id="1lab",
+                    book_title="1Lab",
+                    unit_kind="module",
+                    unit_number=mod_name[:40],
+                    title=f"{title} ({mod_name})"[:140],
+                    defined_terms=f"{title} {mod_name.replace('.', ' ')}",
+                    statement=stmt,
+                    citation=f"1Lab `{mod_name}`",
+                    url=f"https://1lab.dev/{mod_name}.html",
+                    license="MIT · 1Lab",
+                )
+            )
+            if len(units) >= max_units:
+                break
+    return units

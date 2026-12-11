@@ -21,6 +21,9 @@ from friendbot.search import Search, build_search_card
 from friendbot.search_cas import CasError, evaluate_cas, validate_cas_input
 from friendbot.search_refs import (
     ExtractionQualityError,
+    parse_1lab_tarball,
+    parse_adjectives_tarball,
+    parse_czoo_json,
     parse_etc_html,
     parse_kerodon_search_html,
     parse_kerodon_tag_html,
@@ -29,6 +32,9 @@ from friendbot.search_refs import (
     parse_nlab_page_html,
     parse_nlab_search_html,
     parse_pdf_pages,
+    parse_pibase_tarball,
+    parse_stacks_search_html,
+    parse_stacks_tag_html,
     parse_tex_tarball,
 )
 from friendbot.search_sources import (
@@ -596,6 +602,70 @@ class SearchTextAndCasTests(unittest.IsolatedAsyncioTestCase):
             '<a href="/nlab/show/Kan+extension">Kan extension</a>'
         ) == [("Kan+extension", "Kan extension")]
 
+        # 6. Stacks HTML, ZooClasses JSON, pi-Base/Adjectives/1Lab tarballs
+        st_parsed = parse_stacks_tag_html(
+            "0051",
+            "<title>Tag 0051 — Stacks</title><article>Definition 5.9.1: "
+            "Noetherian ring.</article>",
+        )
+        assert st_parsed is not None and "Noetherian" in st_parsed[1]
+        assert parse_stacks_search_html('<a href="/tag/0051">Definition 5.9.1</a>') == [
+            ("0051", "Definition 5.9.1")
+        ]
+
+        cz = parse_czoo_json(
+            '[{"name":"BQP","type":"Decision","desc":"Quantum poly time."}]'
+        )
+        assert len(cz) == 1 and cz[0][0] == "BQP"
+
+        pb_buf = io.BytesIO()
+        with tarfile.open(fileobj=pb_buf, mode="w:gz") as tf:
+            for name, raw in (
+                (
+                    "data-main/properties/P000016.md",
+                    b"---\nuid: P000016\nname: Compact\naliases:\n"
+                    b"  - compact\n---\nEvery open cover has a finite subcover.",
+                ),
+                (
+                    "data-main/spaces/S000001/README.md",
+                    b"---\nuid: S000001\nname: Two-point discrete\n---\n"
+                    b"Finite discrete space.",
+                ),
+                (
+                    "data-main/spaces/S000001/properties/P000016.md",
+                    b"---\nspace: S000001\nproperty: P000016\nvalue: true\n"
+                    b"---\nFinite.",
+                ),
+            ):
+                ti = tarfile.TarInfo(name)
+                ti.size = len(raw)
+                tf.addfile(ti, io.BytesIO(raw))
+        pb_props, pb_spaces = parse_pibase_tarball(pb_buf.getvalue())
+        assert len(pb_props) == 1 and len(pb_spaces) == 1
+        assert pb_spaces[0][3] == {"P000016": 1}
+
+        adj_buf = io.BytesIO()
+        with tarfile.open(fileobj=adj_buf, mode="w:gz") as tf:
+            raw = (
+                b"type: morphism adjective\nname: affine\n"
+                b'description: "Preimage of affine is affine."\n'
+            )
+            ti = tarfile.TarInfo("adj-main/adjectives/morphism/affine.yaml")
+            ti.size = len(raw)
+            tf.addfile(ti, io.BytesIO(raw))
+        adj_items = parse_adjectives_tarball(adj_buf.getvalue())
+        assert len(adj_items) == 1 and "affine" in adj_items[0][1]
+
+        lab_buf = io.BytesIO()
+        with tarfile.open(fileobj=lab_buf, mode="w:gz") as tf:
+            raw = b"# Univalence\n\nEquivalent types are equal.\n```agda\nua : _\n```\n"
+            ti = tarfile.TarInfo("1lab-main/src/Cat/Univalence.lagda.md")
+            ti.size = len(raw)
+            tf.addfile(ti, io.BytesIO(raw))
+        lab_units = parse_1lab_tarball(lab_buf.getvalue())
+        assert len(lab_units) == 1
+        assert lab_units[0].url == "https://1lab.dev/Cat.Univalence.html"
+
 
 class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCase):
     def _make_engine(
@@ -875,6 +945,14 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
             )
             assert nl_enriched.hits
             assert "natural hom-set bijections" in nl_enriched.hits[0].snippet
+
+            # Milne Shimura Varieties lookup works directly & in federated search
+            milne_sh = await engine.search("!milne Shimura", is_nsfw_channel=False)
+            assert milne_sh.hits and "svi.pdf" in milne_sh.hits[0].url
+            fed_sh = await engine.search("Shimura variety", is_nsfw_channel=False)
+            assert any(
+                h.source_id == "milne" and "svi.pdf" in h.url for h in fed_sh.hits
+            )
         finally:
             await engine.close()
             store.close()
