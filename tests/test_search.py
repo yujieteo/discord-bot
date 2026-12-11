@@ -25,6 +25,9 @@ from friendbot.search_refs import (
     parse_kerodon_search_html,
     parse_kerodon_tag_html,
     parse_knotinfo_csv,
+    parse_nlab_all_pages_html,
+    parse_nlab_page_html,
+    parse_nlab_search_html,
     parse_pdf_pages,
     parse_tex_tarball,
 )
@@ -392,6 +395,45 @@ def _build_mock_upstream_app(
         )
         return web.Response(text=html_body, content_type="text/html")
 
+    async def nlab_show(req: web.Request) -> web.Response:
+        slug = req.match_info["slug"]
+        if slug.lower() in {"yoneda+lemma", "yoneda%20lemma"}:
+            body = (
+                "<html><head><title>Yoneda lemma in nLab</title></head><body>"
+                '<div id="revision"><div class="rightHandSide">sidebar junk</div>'
+                '<h2 id="idea">Idea</h2>'
+                "<p>The <strong>Yoneda lemma</strong> says that morphisms from "
+                "<math><semantics><mrow><mi>y</mi><mo>(</mo><mi>c</mi><mo>)</mo>"
+                '</mrow><annotation encoding="application/x-tex">y(c)'
+                "</annotation></semantics></math> into a presheaf equal its value "
+                "at c.</p></div></body></html>"
+            )
+            return web.Response(text=body, content_type="text/html")
+        if slug.lower() == "adjoint+functor":
+            body = (
+                "<html><head><title>adjoint functor in nLab</title></head><body>"
+                '<div id="revision"><h2 id="idea">Idea</h2>'
+                "<p>An adjoint functor pair consists of functors L and R with "
+                "natural hom-set bijections.</p></div></body></html>"
+            )
+            return web.Response(text=body, content_type="text/html")
+        return web.Response(status=404, text="Not Found")
+
+    async def nlab_search(_req: web.Request) -> web.Response:
+        body = (
+            '<html><a href="/nlab/show/HomePage">Home Page</a>'
+            '<a href="/nlab/show/adjoint+functor">adjoint functor</a></html>'
+        )
+        return web.Response(text=body, content_type="text/html")
+
+    async def nlab_all_pages(_req: web.Request) -> web.Response:
+        body = (
+            '<html><a href="/nlab/show/HomePage">Home Page</a>'
+            '<a href="/nlab/show/Yoneda+lemma">Yoneda lemma</a>'
+            '<a href="/nlab/show/adjoint+functor">adjoint functor</a></html>'
+        )
+        return web.Response(text=body, content_type="text/html")
+
     app = web.Application()
     app.router.add_get("/w/api.php", wiki_api)
     app.router.add_get("/api/rest_v1/page/summary/{slug}", wiki_summary)
@@ -420,6 +462,9 @@ def _build_mock_upstream_app(
         dump_knotinfo_csv,
     )
     app.router.add_get("/ck6/encyclopedia/ETC.html", dump_etc_html)
+    app.router.add_get("/nlab/show/{slug}", nlab_show)
+    app.router.add_get("/nlab/search", nlab_search)
+    app.router.add_get("/nlab/all_pages", nlab_all_pages)
     return app
 
 
@@ -531,6 +576,26 @@ class SearchTextAndCasTests(unittest.IsolatedAsyncioTestCase):
         )
         assert k_hits == [("002N", "Infinity Categories")]
 
+        # 5. nLab HTML parsers (MathML dedup, search, all_pages)
+        n_parsed = parse_nlab_page_html(
+            "Yoneda+lemma",
+            '<title>Yoneda lemma in nLab</title><div id="revision">'
+            '<h2 id="idea">Idea</h2><p>Morphisms from <math><semantics>'
+            "<mrow><mi>y</mi></mrow>"
+            '<annotation encoding="application/x-tex">y(c)</annotation>'
+            "</semantics></math> represent evaluation.</p></div>",
+        )
+        assert n_parsed is not None
+        assert n_parsed[0] == "Yoneda lemma"
+        assert "y(c)" in n_parsed[1] and "yy(c)" not in n_parsed[1]
+        assert parse_nlab_search_html(
+            '<a href="/nlab/show/HomePage">Home Page</a>'
+            '<a href="/nlab/show/topos">topos</a>'
+        ) == [("topos", "topos")]
+        assert parse_nlab_all_pages_html(
+            '<a href="/nlab/show/Kan+extension">Kan extension</a>'
+        ) == [("Kan+extension", "Kan extension")]
+
 
 class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCase):
     def _make_engine(
@@ -567,6 +632,7 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
                 "gabber_ramero_dump": base,
                 "knotinfo_dump": base,
                 "etc_dump": base,
+                "nlab": base,
             },
         )
         return store, UniversalSearchEngine(
@@ -788,6 +854,27 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
             assert n_kn == 1
             n_etc, _ = await engine.sync_source("etc")
             assert n_etc == 1
+
+            # nLab live show (not in starter seed), MathML dedup, search fallback & sync
+            nl_direct = await engine.search("!nlab Yoneda lemma", is_nsfw_channel=False)
+            assert nl_direct.hits and nl_direct.hits[0].source_id == "nlab"
+            assert "y(c)" in nl_direct.hits[0].snippet
+            assert "y(c)y(c)" not in nl_direct.hits[0].snippet
+            assert "sidebar junk" not in nl_direct.hits[0].snippet
+
+            nl_fallback = await engine.search(
+                "!nlab adjointness", is_nsfw_channel=False
+            )
+            assert nl_fallback.hits and "adjoint functor" in nl_fallback.hits[0].title
+
+            n_nlab, _ = await engine.sync_source("nlab")
+            assert n_nlab == 2
+            # Local stub from all_pages gets enriched with live Idea paragraph
+            nl_enriched = await engine.search(
+                "!nlab adjoint functor", is_nsfw_channel=False
+            )
+            assert nl_enriched.hits
+            assert "natural hom-set bijections" in nl_enriched.hits[0].snippet
         finally:
             await engine.close()
             store.close()

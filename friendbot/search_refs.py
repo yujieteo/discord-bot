@@ -37,6 +37,13 @@ _ETC_CENTER_RE = re.compile(
     r"(?=<h3|\Z)",
     re.I | re.S,
 )
+_MATHML_TEX_RE = re.compile(
+    r"<math\b[^>]*>.*?<annotation[^>]*encoding=[\"']application/x-tex[\"'][^>]*>"
+    r"(.*?)</annotation>.*?</math>",
+    re.I | re.S,
+)
+_NLAB_LINK_RE = re.compile(r'<a[^>]+href="/nlab/show/([^"]+)"[^>]*>([^<]+)</a>', re.I)
+_NLAB_PARA_RE = re.compile(r"<p\b[^>]*>(.*?)</p>", re.I | re.S)
 
 
 class ExtractionQualityError(Exception):
@@ -354,3 +361,88 @@ def parse_kerodon_search_html(
         if len(hits) >= limit:
             break
     return hits
+
+
+def _strip_nlab_mathml(html_fragment: str) -> str:
+    """Replace MathML+TeX <math> blocks with just the TeX annotation (no dupes)."""
+    return _MATHML_TEX_RE.sub(lambda m: m.group(1), html_fragment)
+
+
+def parse_nlab_page_html(slug: str, html_text: str) -> tuple[str, str, str] | None:
+    """Parse an nLab `/nlab/show/{slug}` page -> ``(title, snippet, canonical_url)``."""
+    t_m = re.search(r"<title>(.*?)</title>", html_text, re.I | re.S)
+    raw_title = strip_html(t_m.group(1)) if t_m else slug.replace("+", " ")
+    title = re.sub(r"\s+in\s+nLab\s*$", "", raw_title, flags=re.I).strip()
+    if not title or title.lower() in {"page not found", "home page"}:
+        return None
+
+    body = html_text
+    rev_idx = body.find('id="revision"')
+    if rev_idx != -1:
+        body = body[rev_idx:]
+
+    section_html = ""
+    for sec_id in ('id="idea"', 'id="statement"', 'id="definition"', 'id="overview"'):
+        pos = body.find(sec_id)
+        if pos != -1:
+            section_html = body[pos : pos + 6000]
+            break
+    if not section_html:
+        h2_m = re.search(
+            r'<h2\b(?![^>]*id="sidebar_)[^>]*>.*?</h2>(.*)', body, re.I | re.S
+        )
+        section_html = h2_m.group(1)[:6000] if h2_m else body[:6000]
+
+    next_h2 = re.search(r"<h2\b", section_html[20:], re.I)
+    if next_h2 is not None:
+        section_html = section_html[: 20 + next_h2.start()]
+
+    paragraphs: list[str] = []
+    for pm in _NLAB_PARA_RE.finditer(section_html):
+        text = clean_snippet(_strip_nlab_mathml(pm.group(1)), max_len=450)
+        if len(text) >= 20:
+            paragraphs.append(text)
+        if len(paragraphs) >= 2 or sum(len(p) for p in paragraphs) >= 650:
+            break
+
+    snippet = "\n\n".join(paragraphs)
+    if not snippet:
+        snippet = clean_snippet(_strip_nlab_mathml(section_html), max_len=650)
+    if not snippet:
+        return None
+    canonical_url = f"https://ncatlab.org/nlab/show/{slug}"
+    return title, snippet, canonical_url
+
+
+def parse_nlab_search_html(html_text: str, *, limit: int = 8) -> list[tuple[str, str]]:
+    """Extract ``(slug, title)`` matches from `ncatlab.org/nlab/search?query=...`."""
+    seen: set[str] = set()
+    results: list[tuple[str, str]] = []
+    for m in _NLAB_LINK_RE.finditer(html_text):
+        slug = m.group(1).strip()
+        if not slug or slug in seen or slug.lower() in {"homepage", "sandbox"}:
+            continue
+        title = clean_snippet(strip_html(m.group(2)), max_len=120)
+        if not title or title.lower() == "home page":
+            continue
+        seen.add(slug)
+        results.append((slug, title))
+        if len(results) >= limit:
+            break
+    return results
+
+
+def parse_nlab_all_pages_html(html_text: str) -> list[tuple[str, str]]:
+    """Extract all ``(slug, title)`` pairs from `ncatlab.org/nlab/all_pages`."""
+    seen: set[str] = set()
+    pages: list[tuple[str, str]] = []
+    for m in _NLAB_LINK_RE.finditer(html_text):
+        slug = m.group(1).strip()
+        if not slug or slug in seen or slug.lower() in {"homepage", "sandbox"}:
+            continue
+        title = clean_snippet(strip_html(m.group(2)), max_len=140)
+        if not title or title.lower() == "home page":
+            continue
+        seen.add(slug)
+        pages.append((slug, title))
+    return pages

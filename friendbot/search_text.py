@@ -285,6 +285,7 @@ _LATEX_SYMBOLS: tuple[tuple[str, str], ...] = (
     (r"\lor", "∨"),
     (r"\vdash", "⊢"),
     (r"\models", "⊨"),
+    (r"\colon", ":"),
     (r"\,", " "),
     (r"\;", " "),
     (r"\!", ""),

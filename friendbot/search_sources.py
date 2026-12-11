@@ -36,6 +36,9 @@ from friendbot.search_refs import (
     parse_kerodon_search_html,
     parse_kerodon_tag_html,
     parse_knotinfo_csv,
+    parse_nlab_all_pages_html,
+    parse_nlab_page_html,
+    parse_nlab_search_html,
     parse_pdf_pages,
     parse_tex_tarball,
 )
@@ -936,6 +939,115 @@ class UniversalSearchEngine:
             )
         ]
 
+    async def _search_nlab_live(
+        self,
+        query: str,
+        *,
+        candidate_slug: str | None = None,
+        allow_site_search: bool = True,
+    ) -> list[SearchHit]:
+        t0 = time.monotonic()
+        cleaned = query.strip()
+        slug = candidate_slug or urllib.parse.quote_plus(cleaned)
+        show_url = self.http.url_for(
+            "nlab", "https://ncatlab.org", f"/nlab/show/{slug}"
+        )
+        try:
+            raw, cached = await self.http.fetch_text(
+                "nlab",
+                show_url,
+                ttl_secs=TTL_LONG_S,
+                timeout_s=4.5 if allow_site_search else 1.7,
+            )
+            parsed = parse_nlab_page_html(slug, raw)
+            if parsed is not None:
+                title, snippet, canon_url = parsed
+                ms = int((time.monotonic() - t0) * 1000)
+                return [
+                    SearchHit(
+                        source_id="nlab",
+                        source_label=SOURCE_LABELS["nlab"],
+                        title=f"{title} (nLab)",
+                        url=canon_url,
+                        snippet=snippet,
+                        match_tier=0 if title.casefold() == cleaned.casefold() else 1,
+                        raw_score=0.96,
+                        attribution="nLab",
+                        latency_ms=ms,
+                        cached=cached,
+                    )
+                ]
+        except SearchError:
+            pass
+
+        if not allow_site_search:
+            return []
+
+        q = urllib.parse.quote_plus(cleaned)
+        search_url = self.http.url_for(
+            "nlab", "https://ncatlab.org", f"/nlab/search?query={q}"
+        )
+        raw_sr, cached_sr = await self.http.fetch_text(
+            "nlab", search_url, ttl_secs=TTL_SHORT_S, timeout_s=6.5
+        )
+        matches = parse_nlab_search_html(raw_sr, limit=6)
+        if not matches:
+            return []
+
+        top_slug, top_title = matches[0]
+        try:
+            top_url = self.http.url_for(
+                "nlab", "https://ncatlab.org", f"/nlab/show/{top_slug}"
+            )
+            raw_top, top_cached = await self.http.fetch_text(
+                "nlab", top_url, ttl_secs=TTL_LONG_S, timeout_s=3.0
+            )
+            parsed_top = parse_nlab_page_html(top_slug, raw_top)
+            if parsed_top is not None:
+                t_title, t_snip, t_url = parsed_top
+                also = [
+                    f"[{lbl}](https://ncatlab.org/nlab/show/{sl})"
+                    for sl, lbl in matches[1:4]
+                ]
+                if also:
+                    t_snip = f"{t_snip}\n\n**Related nLab pages:** " + " · ".join(also)
+                ms = int((time.monotonic() - t0) * 1000)
+                return [
+                    SearchHit(
+                        source_id="nlab",
+                        source_label=SOURCE_LABELS["nlab"],
+                        title=f"{t_title} (nLab)",
+                        url=t_url,
+                        snippet=t_snip,
+                        match_tier=1,
+                        raw_score=0.90,
+                        attribution="nLab",
+                        latency_ms=ms,
+                        cached=cached_sr and top_cached,
+                    )
+                ]
+        except SearchError:
+            pass
+
+        ms = int((time.monotonic() - t0) * 1000)
+        lines = [
+            f"• **[{lbl}](https://ncatlab.org/nlab/show/{sl})**" for sl, lbl in matches
+        ]
+        return [
+            SearchHit(
+                source_id="nlab",
+                source_label=SOURCE_LABELS["nlab"],
+                title=f"nLab: {top_title} ({len(matches)} matches)",
+                url=f"https://ncatlab.org/nlab/show/{top_slug}",
+                snippet="\n".join(lines),
+                match_tier=2,
+                raw_score=0.84,
+                attribution="nLab",
+                latency_ms=ms,
+                cached=cached_sr,
+            )
+        ]
+
     async def _search_kerodon_live(self, query: str) -> list[SearchHit]:
         t0 = time.monotonic()
         cleaned = query.strip()
@@ -1430,6 +1542,32 @@ class UniversalSearchEngine:
                 count = self.store.replace_ref_units("etc", units, detail="ETC.html")
                 return count, "ETC.html"
 
+            if sid == "nlab":
+                url = self.http.url_for(
+                    "nlab", "https://ncatlab.org", "/nlab/all_pages"
+                )
+                html_text = (
+                    await self.http.fetch_bytes("nlab", url, timeout_s=30.0)
+                ).decode("utf-8", "replace")
+                pages = parse_nlab_all_pages_html(html_text)
+                docs = [
+                    IndexedDoc(
+                        doc_id=f"nlab:{slug}",
+                        source_id="nlab",
+                        external_id=slug,
+                        title=f"{title} (nLab)",
+                        summary=f"nLab page: {title}.",
+                        url=f"https://ncatlab.org/nlab/show/{slug}",
+                        tags_text=f"{title} nlab",
+                        license="nLab",
+                    )
+                    for slug, title in pages
+                ]
+                count = self.store.replace_source_docs(
+                    "nlab", docs, detail="ncatlab.org/nlab/all_pages"
+                )
+                return count, "nlab/all_pages"
+
             pdf_catalog: dict[str, tuple[str, str, str, str]] = {
                 "friedl": (
                     "https://friedl.app.uni-regensburg.de",
@@ -1493,9 +1631,9 @@ class UniversalSearchEngine:
                 return count, f"{sid} PDF ({len(pages)} pages)"
 
             raise SearchError(
-                f"Sync not supported for `{source_id}`. Try: `stacks`, `rmzoo`, "
-                "`isgci`, `oeis`, `gabber_ramero`, `leinster`, `knotinfo`, "
-                "`etc`, `friedl`, `hatcher`, `vakil`, `riehl`."
+                f"Sync not supported for `{source_id}`. Try: `nlab`, `stacks`, "
+                "`rmzoo`, `isgci`, `oeis`, `gabber_ramero`, `leinster`, "
+                "`knotinfo`, `etc`, `friedl`, `hatcher`, `vakil`, `riehl`."
             )
 
     # ── Main Federated Search Entrypoint ─────────────────────────────
@@ -1639,7 +1777,42 @@ class UniversalSearchEngine:
             live_tasks["mathse"] = self._search_stackexchange(
                 q, site="math", source_id="mathse"
             )
-        elif mod in ("pibase", "adjectives", "rmzoo", "czoo", "isgci", "nlab"):
+        elif mod == "nlab":
+            preferred.add("nlab")
+            local_nlab = self._search_tier_a_local(q, source_id="nlab", limit=6)
+            best_slug: str | None = None
+            has_rich_local = False
+            if local_nlab:
+                top_local = local_nlab[0]
+                if top_local.snippet.startswith("nLab page:"):
+                    best_slug = top_local.url.rsplit("/nlab/show/", 1)[-1]
+                elif top_local.match_tier == 0 or top_local.title.casefold().startswith(
+                    f"{q.casefold()} ("
+                ):
+                    has_rich_local = True
+                for hit in local_nlab:
+                    if hit.snippet.startswith("nLab page:"):
+                        local_hits.append(
+                            SearchHit(
+                                source_id=hit.source_id,
+                                source_label=hit.source_label,
+                                title=hit.title,
+                                url=hit.url,
+                                snippet=hit.snippet,
+                                match_tier=3,
+                                raw_score=0.2,
+                                attribution=hit.attribution,
+                                latency_ms=hit.latency_ms,
+                                cached=hit.cached,
+                            )
+                        )
+                    else:
+                        local_hits.append(hit)
+            if not has_rich_local:
+                live_tasks["nlab"] = self._search_nlab_live(
+                    q, candidate_slug=best_slug, allow_site_search=True
+                )
+        elif mod in ("pibase", "adjectives", "rmzoo", "czoo", "isgci"):
             preferred.add(mod)
             local_hits.extend(self._search_tier_a_local(q, source_id=mod, limit=6))
             if not local_hits and parsed.explicit_source is None:
@@ -1681,9 +1854,26 @@ class UniversalSearchEngine:
             if " " not in q and len(q) <= 32:
                 live_tasks["wiktionary"] = self._search_wiktionary(q)
             live_tasks["wikidata"] = self._search_wikidata(q)
+            if not any(
+                h.source_id == "nlab" and not h.snippet.startswith("nLab page:")
+                for h in local_hits
+            ):
+                stub_slug: str | None = None
+                for h in local_hits:
+                    if h.source_id == "nlab" and "/nlab/show/" in h.url:
+                        stub_slug = h.url.rsplit("/nlab/show/", 1)[-1]
+                        break
+                live_tasks["nlab"] = self._search_nlab_live(
+                    q, candidate_slug=stub_slug, allow_site_search=False
+                )
 
+        run_timeout = (
+            6.5
+            if parsed.explicit_source in {"nlab", "kerodon"}
+            else self.federated_timeout_s
+        )
         live_hits, timed_out, failed = await self._run_bounded_tasks(
-            live_tasks, timeout_s=self.federated_timeout_s
+            live_tasks, timeout_s=run_timeout
         )
         fused = fuse_hits(
             [*local_hits, *live_hits],
