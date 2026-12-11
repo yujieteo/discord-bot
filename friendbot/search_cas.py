@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.util
 import json
+import os
 import re
+import shutil
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 MAX_CAS_INPUT_LEN = 256
 CAS_TIMEOUT_SECS = 1.5
@@ -282,11 +286,62 @@ def validate_cas_input(raw: str) -> str:
     return cleaned
 
 
+_CAS_PYTHON_CACHE: str | None = None
+
+
+async def _resolve_cas_python() -> str:
+    """Resolve a Python interpreter with SymPy (handles NixOS systemd vs devShell)."""
+    global _CAS_PYTHON_CACHE
+    env_py = os.environ.get("CAS_PYTHON", "").strip()
+    if env_py:
+        return env_py
+    if _CAS_PYTHON_CACHE is not None:
+        return _CAS_PYTHON_CACHE
+    if importlib.util.find_spec("sympy") is not None:
+        _CAS_PYTHON_CACHE = sys.executable
+        return _CAS_PYTHON_CACHE
+
+    nix_bin = shutil.which("nix")
+    repo_root = Path(__file__).resolve().parent.parent
+    if nix_bin and (repo_root / "flake.nix").is_file():
+        for extra_flags in (("--offline",), ()):
+            proc = await asyncio.create_subprocess_exec(
+                nix_bin,
+                "develop",
+                str(repo_root),
+                *extra_flags,
+                "-c",
+                "python",
+                "-c",
+                "import sympy, sys; print(sys.executable)",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout=20.0)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                continue
+            if proc.returncode == 0:
+                lines = [
+                    ln.strip()
+                    for ln in out.decode("utf-8", "replace").splitlines()
+                    if ln.strip()
+                ]
+                if lines and Path(lines[-1]).is_file():
+                    _CAS_PYTHON_CACHE = lines[-1]
+                    return _CAS_PYTHON_CACHE
+
+    return sys.executable
+
+
 async def evaluate_cas(raw: str, *, timeout_s: float = CAS_TIMEOUT_SECS) -> CasResult:
     """Evaluate a math expression in a resource-limited isolated SymPy subprocess."""
     expr = validate_cas_input(raw)
+    py_exe = await _resolve_cas_python()
     proc = await asyncio.create_subprocess_exec(
-        sys.executable,
+        py_exe,
         "-I",
         "-c",
         _WORKER_SCRIPT,
