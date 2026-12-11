@@ -1,6 +1,6 @@
 """Wordle scoring, Bellman tree tracing, Bayesian adversary tracking, and live solver.
 
-Ported from yujieteo/wordle-solver (src/engine.ts).
+Ported from wordle-solver (src/engine.ts).
 """
 
 import json

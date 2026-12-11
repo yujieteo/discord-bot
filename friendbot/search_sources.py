@@ -64,7 +64,7 @@ from friendbot.search_text import (
 
 log = logging.getLogger(__name__)
 
-USER_AGENT = "Capyslop/1.0 (+https://github.com/yujieteo/discord-bot)"
+USER_AGENT = "Capyslop/1.0 (Discord math & reference search bot)"
 FEDERATED_TIMEOUT_S = 1.8
 PER_SOURCE_TIMEOUT_S = 2.5
 MAX_API_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB

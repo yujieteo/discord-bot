@@ -85,7 +85,7 @@ TEXT_FONTS: dict[str, FontChoice] = {
         "inter",
         "Inter",
         "Inter",
-        "Clean modern UI & editorial sans (teoyujie.org)",
+        "Clean modern UI & editorial sans",
     ),
     "stix": FontChoice(
         "stix",
@@ -319,7 +319,7 @@ MATH_THEMES: dict[str, MathTheme] = {
     ),
     "paper": MathTheme(
         key="paper",
-        name="Warm Paper (teoyujie.org)",
+        name="Warm Paper",
         group="Editorial",
         is_dark=False,
         bg="#fdfdfc",
@@ -401,7 +401,6 @@ THEME_ALIASES: dict[str, str] = {
     "chalk": "chalkboard",
     "light": "paper",
     "ivory": "paper",
-    "teoyujie": "paper",
     "notion": "paper",
 }
 
