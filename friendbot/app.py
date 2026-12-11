@@ -37,6 +37,7 @@ from friendbot.profiles import Profiles
 from friendbot.purge import Purge
 from friendbot.quips import Quips
 from friendbot.review import Review
+from friendbot.search import Search
 from friendbot.slash import Slash
 from friendbot.speech import Speech
 from friendbot.storage import Store
@@ -107,6 +108,7 @@ class FriendBot(commands.Bot):
         self.music: Music | None = None
         self.karaoke: Karaoke | None = None
         self.clips: Clips | None = None
+        self.search: Search | None = None
 
     @override
     async def setup_hook(self) -> None:
@@ -198,6 +200,9 @@ class FriendBot(commands.Bot):
         clips = Clips(self, self.store)
         self.clips = clips
         await self.add_cog(clips)
+        search = Search(self, self.store)
+        self.search = search
+        await self.add_cog(search)
         await self.add_cog(
             Slash(
                 self,
@@ -211,6 +216,7 @@ class FriendBot(commands.Bot):
                 wordle=wordle,
                 adventure=adventure,
                 clips=clips,
+                search=search,
             )
         )
         await self.add_cog(About(self, capy.summary_for))
@@ -226,6 +232,11 @@ class FriendBot(commands.Bot):
                 await self.clips.sweep_expired_blobs()
             except Exception:
                 log.warning("Failed to sweep expired clip blobs", exc_info=True)
+        if self.search is not None:
+            try:
+                self.search.prune_cache()
+            except Exception:
+                log.warning("Failed to prune expired search cache", exc_info=True)
 
     @maintenance_loop.before_loop
     async def before_maintenance_loop(self) -> None:
@@ -244,6 +255,8 @@ class FriendBot(commands.Bot):
             await self.karaoke.shutdown()
         if self.clips is not None:
             await self.clips.shutdown()
+        if self.search is not None:
+            await self.search.shutdown()
         self.vc_stage.close()
         try:
             await super().close()

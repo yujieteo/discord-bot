@@ -35,6 +35,7 @@ COLOURS = {
     "Awards": FRIENDS,
     "Profiles": FRIENDS,
     "Clips": FRIENDS,
+    "Search": ART,
     "Art": ART,
     "Arcade": FRIENDS,
     "Tabletop": FRIENDS,

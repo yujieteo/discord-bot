@@ -24,6 +24,7 @@ from friendbot.imagegen import Draw
 from friendbot.karaoke import Karaoke
 from friendbot.limits import can_post
 from friendbot.music import Music
+from friendbot.search import SEARCH_SOURCE_CHOICES, Search
 from friendbot.storage_clips import ClipStorageError
 from friendbot.tts import PRESETS, TTS
 from friendbot.voice_filters import VOICE_FILTERS
@@ -161,6 +162,7 @@ class Slash(commands.Cog):
         wordle: Wordle,
         adventure: Adventure | None = None,
         clips: Clips | None = None,
+        search: Search | None = None,
     ) -> None:
         super().__init__()
         self.bot = bot
@@ -174,6 +176,7 @@ class Slash(commands.Cog):
         self.wordle = wordle
         self.adventure = adventure
         self.clips = clips
+        self.search = search
         self._save_clip_ctx_menu: app_commands.ContextMenu | None = None
         if clips is not None:
             self._save_clip_ctx_menu = app_commands.ContextMenu(
@@ -221,6 +224,16 @@ class Slash(commands.Cog):
                 app_commands.Choice(name=label[:100], value=hit.canonical_name[:100])
             )
         return choices
+
+    async def _search_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        del interaction
+        search = self.search
+        if search is None:
+            return []
+        hits = search.autocomplete_queries(current, limit=25)
+        return [app_commands.Choice(name=h[:100], value=h[:100]) for h in hits[:25]]
 
     async def _run(
         self,
@@ -1072,6 +1085,54 @@ class Slash(commands.Cog):
             interaction,
             lambda ctx: call_cmd(clips.clip_delete, clips, ctx, name, reason=reason),
         )
+
+    @app_commands.command(
+        name="s",
+        description=(
+            "Free universal search: OEIS, LMFDB, pi-Base, Stacks, nLab, "
+            "SymPy CAS, Wiki, and more."
+        ),
+    )
+    @app_commands.describe(
+        query="Query, ID, sequence, trait formula, math expr, or !bang",
+        source="Optional specific source (auto-routed by default)",
+    )
+    @app_commands.choices(
+        source=[
+            app_commands.Choice(name=label[:100], value=val)
+            for label, val in SEARCH_SOURCE_CHOICES
+        ]
+    )
+    @app_commands.autocomplete(query=_search_autocomplete)
+    async def slash_search(
+        self,
+        interaction: discord.Interaction,
+        query: str,
+        source: app_commands.Choice[str] | None = None,
+    ) -> None:
+        search = self.search
+        if search is None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Search is not enabled on this bot.", ephemeral=True
+                )
+            return
+        if not can_post(interaction.channel):
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Capyslop isn't enabled in this channel.", ephemeral=True
+                )
+            return
+        try:
+            await interaction.response.defer()
+        except discord.HTTPException:
+            return
+        forced = source.value if source is not None and source.value else None
+        card = await search.run_search_card(
+            query, channel=interaction.channel, forced_source=forced
+        )
+        with contextlib.suppress(discord.HTTPException):
+            await interaction.followup.send(view=card, allowed_mentions=ui.NONE)
 
     @commands.command(hidden=True, help="Sync Discord slash commands (owner only).")
     @commands.is_owner()

@@ -50,7 +50,7 @@
                 };
                 dependencies = (old.dependencies or [ ]) ++ [ davey ];
               });
-            in [ discordpy ps.psutil ]
+            in [ discordpy ps.psutil ps.sympy ]
           );
         in {
           speech = pkgs.mkShell {

@@ -27,6 +27,7 @@ COMMANDS = {
     "play",
     "queue",
     "review",
+    "s",
     "sing",
     "skip",
     "skit",

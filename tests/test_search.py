@@ -1,0 +1,627 @@
+"""Automated IR benchmark, CAS sandbox, fault-injection, and NSFW tests for search."""
+
+from __future__ import annotations
+
+import asyncio
+import gzip
+import io
+import json
+import tempfile
+import time
+import unittest
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+from aiohttp import web
+
+from friendbot.app import FriendBot
+from friendbot.search import Search, build_search_card
+from friendbot.search_cas import CasError, evaluate_cas, validate_cas_input
+from friendbot.search_sources import (
+    CircuitBreakerRegistry,
+    NSFWRequiredError,
+    SearchHttpClient,
+    UniversalSearchEngine,
+)
+from friendbot.search_store import SearchStore
+from friendbot.search_text import classify_query, clean_latex, clean_snippet
+from friendbot.storage import Store
+
+FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "search_eval.jsonl"
+
+
+def _build_mock_upstream_app(
+    *,
+    hang_sources: frozenset[str] = frozenset(),
+    fail_sources: frozenset[str] = frozenset(),
+    hit_counts: dict[str, int] | None = None,
+) -> web.Application:
+    counts = hit_counts if hit_counts is not None else {}
+
+    async def _maybe_fault(src: str) -> web.Response | None:
+        counts[src] = counts.get(src, 0) + 1
+        if src in hang_sources:
+            await asyncio.sleep(10.0)
+        if src in fail_sources:
+            return web.Response(status=503, text="Service Unavailable")
+        return None
+
+    async def wiki_api(req: web.Request) -> web.Response:
+        if (err := await _maybe_fault("wikipedia")) is not None:
+            return err
+        q = req.query.get("search", "Capybara")
+        return web.json_response([q, [q], [""], [f"https://en.wikipedia.org/wiki/{q}"]])
+
+    async def wiki_summary(req: web.Request) -> web.Response:
+        if (err := await _maybe_fault("wikipedia")) is not None:
+            return err
+        slug = req.match_info["slug"]
+        low = slug.lower()
+        extracts = {
+            "capybara": (
+                "The capybara is a giant cavy rodent native to South America."
+            ),
+            "ring": (
+                "In mathematics, a ring is an algebraic structure with "
+                "addition and multiplication."
+            ),
+            "compact": (
+                "A compact space generalizes closed and bounded subsets "
+                "of Euclidean space."
+            ),
+            "kernel": (
+                "The kernel of a homomorphism measures the failure of injectivity."
+            ),
+            "topos": "A topos is a category behaving like sheaves of sets.",
+            "sheaf": "A sheaf tracks locally defined data attached to open sets.",
+        }
+        return web.json_response(
+            {
+                "title": slug.replace("_", " "),
+                "extract": extracts.get(low, f"Wikipedia article for {slug}."),
+                "content_urls": {
+                    "desktop": {"page": f"https://en.wikipedia.org/wiki/{slug}"}
+                },
+            }
+        )
+
+    async def wiktionary_def(req: web.Request) -> web.Response:
+        if (err := await _maybe_fault("wiktionary")) is not None:
+            return err
+        word = req.match_info["word"].lower()
+        return web.json_response(
+            {
+                "en": [
+                    {
+                        "partOfSpeech": "Adjective",
+                        "definitions": [
+                            {
+                                "definition": (
+                                    "Lasting for a <b>very short</b> time."
+                                    if word == "ephemeral"
+                                    else f"Definition of {word}."
+                                )
+                            }
+                        ],
+                    }
+                ]
+            }
+        )
+
+    async def oeis_search(req: web.Request) -> web.Response:
+        if (err := await _maybe_fault("oeis")) is not None:
+            return err
+        return web.json_response(
+            [
+                {
+                    "number": 108,
+                    "name": "Catalan numbers: C(n) = binomial(2n,n)/(n+1)",
+                    "data": "1,1,2,5,14,42,132,429",
+                    "formula": ["C(n) = (2n)! / ((n+1)! n!)"],
+                }
+            ]
+        )
+
+    async def lmfdb_api(req: web.Request) -> web.Response:
+        if (err := await _maybe_fault("lmfdb")) is not None:
+            return err
+        table = req.match_info["table"]
+        if table == "ec_curvedata":
+            lbl = req.query.get("lmfdb_label", "11.a1")
+            return web.json_response(
+                {
+                    "table": table,
+                    "data": [
+                        {
+                            "lmfdb_label": lbl,
+                            "ainvs": [0, -1, 1, -10, -20],
+                            "conductor": int(lbl.split(".")[0]),
+                            "rank": 0,
+                            "torsion": 5,
+                        }
+                    ],
+                }
+            )
+        lbl = req.query.get("label", "2.0.4.1")
+        return web.json_response(
+            {
+                "table": table,
+                "data": [
+                    {
+                        "label": lbl,
+                        "degree": 2,
+                        "disc_abs": 4,
+                        "class_number": 1,
+                        "coeffs": [1, 0, 1],
+                    }
+                ],
+            }
+        )
+
+    async def loogle_json(req: web.Request) -> web.Response:
+        if (err := await _maybe_fault("loogle")) is not None:
+            return err
+        q = req.query.get("q", "Nat.add_comm")
+        return web.json_response(
+            {
+                "count": 1,
+                "hits": [
+                    {
+                        "name": q,
+                        "type": "∀ (n m : \u2115), n + m = m + n",
+                        "module": "Init.Data.Nat.Basic",
+                    }
+                ],
+            }
+        )
+
+    async def arxiv_query(req: web.Request) -> web.Response:
+        if (err := await _maybe_fault("arxiv")) is not None:
+            return err
+        aid = req.query.get("id_list") or "2301.00001"
+        q = req.query.get("search_query", "")
+        title = (
+            f"Noetherian Rings and Schemes ({aid})"
+            if "noetherian" in q.lower()
+            else f"Paper {aid}"
+        )
+        xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <id>http://arxiv.org/abs/{aid}</id>
+            <title>{title}</title>
+            <summary>We prove \\mathbb{{Z}}-graded properties
+            for \\mathcal{{O}}_X.</summary>
+            <author><name>E. Noether</name></author>
+          </entry>
+        </feed>"""
+        return web.Response(text=xml, content_type="application/atom+xml")
+
+    async def zbmath_search(req: web.Request) -> web.Response:
+        if (err := await _maybe_fault("zbmath")) is not None:
+            return err
+        return web.json_response(
+            {
+                "result": [
+                    {
+                        "identifier": "Zbl 0123.45678",
+                        "year": 1921,
+                        "title": {"title": "Idealtheorie in Noetherian Ringbereichen"},
+                        "zbmath_url": "https://zbmath.org/0123.45678",
+                        "contributors": {"authors": [{"name": "Noether, Emmy"}]},
+                        "editorial_contributions": [
+                            {"text": "Foundational work on Noetherian rings."}
+                        ],
+                    }
+                ]
+            }
+        )
+
+    async def wikidata_api(req: web.Request) -> web.Response:
+        if (err := await _maybe_fault("wikidata")) is not None:
+            return err
+        q = req.query.get("search", "")
+        return web.json_response(
+            {
+                "search": [
+                    {
+                        "id": "Q582271",
+                        "label": q or "Noetherian ring",
+                        "description": (
+                            "ring satisfying the ascending chain condition on ideals"
+                        ),
+                        "concepturi": "https://www.wikidata.org/wiki/Q582271",
+                    }
+                ]
+            }
+        )
+
+    async def dlmf_sec(req: web.Request) -> web.Response:
+        if (err := await _maybe_fault("dlmf")) is not None:
+            return err
+        sec = req.match_info["sec"]
+        return web.Response(
+            text=f"<html><title>DLMF: §{sec} Gamma Function</title></html>",
+            content_type="text/html",
+        )
+
+    async def groupnames_page(req: web.Request) -> web.Response:
+        if (err := await _maybe_fault("groupnames")) is not None:
+            return err
+        g = req.match_info["g"]
+        return web.Response(
+            text=(
+                f"<html><title>{g} - GroupNames</title>"
+                f"<body>Symmetric group {g} of order 6.</body></html>"
+            ),
+            content_type="text/html",
+        )
+
+    async def urbandict_api(req: web.Request) -> web.Response:
+        if (err := await _maybe_fault("urbandict")) is not None:
+            return err
+        term = req.query.get("term", "cap")
+        return web.json_response(
+            {
+                "list": [
+                    {
+                        "word": term,
+                        "definition": "Low quality spam entry.",
+                        "example": "nope",
+                        "thumbs_up": 2,
+                        "thumbs_down": 90,
+                        "permalink": "https://urbandictionary.com/1",
+                    },
+                    {
+                        "word": term,
+                        "definition": "Another word for [lie] or exaggeration.",
+                        "example": "No [cap], that proof worked.",
+                        "thumbs_up": 4500,
+                        "thumbs_down": 120,
+                        "permalink": "https://urbandictionary.com/2",
+                    },
+                ]
+            }
+        )
+
+    # Mock Tier A bulk dumps
+    async def dump_stacks(_req: web.Request) -> web.Response:
+        return web.Response(
+            text="# comment\n001A,categories-section\n0042,algebra-noetherian\n"
+        )
+
+    async def dump_rmzoo(_req: web.Request) -> web.Response:
+        return web.Response(text="# RM Zoo\nRT22 -> ADS\nRT22 -> COH\n")
+
+    async def dump_isgci(_req: web.Request) -> web.Response:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(
+                "isgci.xml",
+                "<ISGCI><GraphClass id='gc_99'>"
+                "<name>interval</name></GraphClass></ISGCI>",
+            )
+        return web.Response(body=buf.getvalue(), content_type="application/zip")
+
+    async def dump_oeis_names(_req: web.Request) -> web.Response:
+        return web.Response(
+            body=gzip.compress(b"A000290 The squares: a(n) = n^2.\n"),
+            content_type="application/gzip",
+        )
+
+    async def dump_oeis_stripped(_req: web.Request) -> web.Response:
+        return web.Response(
+            body=gzip.compress(b"A000290 ,0,1,4,9,16,25,36,49,64,\n"),
+            content_type="application/gzip",
+        )
+
+    app = web.Application()
+    app.router.add_get("/w/api.php", wiki_api)
+    app.router.add_get("/api/rest_v1/page/summary/{slug}", wiki_summary)
+    app.router.add_get("/api/rest_v1/page/definition/{word}", wiktionary_def)
+    app.router.add_get("/search", oeis_search)
+    app.router.add_get("/api/{table}/", lmfdb_api)
+    app.router.add_get("/json", loogle_json)
+    app.router.add_get("/api/query", arxiv_query)
+    app.router.add_get("/v1/document/_search", zbmath_search)
+    app.router.add_get("/wd/w/api.php", wikidata_api)
+    app.router.add_get("/dlmf/{sec}", dlmf_sec)
+    app.router.add_get("/~matyd/GroupNames/1/{g}.html", groupnames_page)
+    app.router.add_get("/v0/define", urbandict_api)
+    app.router.add_get("/stacks/stacks-project/master/tags/tags", dump_stacks)
+    app.router.add_get("/ericastor/rmzoo/master/results.txt", dump_rmzoo)
+    app.router.add_get("/data.zip", dump_isgci)
+    app.router.add_get("/names.gz", dump_oeis_names)
+    app.router.add_get("/stripped.gz", dump_oeis_stripped)
+    return app
+
+
+class SearchTextAndCasTests(unittest.IsolatedAsyncioTestCase):
+    def test_latex_and_html_normalization(self) -> None:
+        raw = (
+            r"Let $\mathcal{O}_X$ be a sheaf of $\mathbb{Z}$-modules with "
+            r"$\mathfrak{p} \subseteq R$ and <b>$x^2 \to \infty$</b>."
+        )
+        cleaned = clean_snippet(raw)
+        assert "\U0001d4aa\u2093" in cleaned
+        assert "\u2124" in cleaned
+        assert "\U0001d52d ⊆ R" in cleaned
+        assert "x² → ∞" in cleaned
+        assert "<b>" not in cleaned
+        assert r"\mathbb" not in cleaned
+        assert clean_latex(r"\frac{a}{b}") == "(a)/(b)"
+
+    async def test_sympy_cas_sandbox_evaluations_and_adversarial_blocks(self) -> None:
+        r1 = await evaluate_cas("factor x^4 - 1")
+        assert "(x - 1)*(x + 1)*(x**2 + 1)" in r1.exact
+
+        r2 = await evaluate_cas("2^100 mod 97")
+        assert r2.exact == "16"
+
+        r3 = await evaluate_cas("diff sin(x^2) x")
+        assert "2*x*cos(x**2)" in r3.exact
+
+        for hostile in (
+            "10**(10**10)",
+            "2^999999",
+            "__import__('os').system('id')",
+            "eval('1+1')",
+            "open('/etc/passwd')",
+            "x" * 300,
+        ):
+            with self.assertRaises(CasError):
+                validate_cas_input(hostile)
+
+
+class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCase):
+    def _make_engine(
+        self,
+        port: int,
+        *,
+        federated_timeout_s: float = 1.8,
+    ) -> tuple[SearchStore, UniversalSearchEngine]:
+        base = f"http://127.0.0.1:{port}"
+        store = SearchStore(":memory:")
+        http = SearchHttpClient(
+            store,
+            allowed_hosts=frozenset({"127.0.0.1"}),
+            allow_private_ips_for_tests=True,
+            base_urls={
+                "wikipedia": base,
+                "wiktionary": base,
+                "freedict": base,
+                "oeis": base,
+                "lmfdb": base,
+                "loogle": base,
+                "arxiv": base,
+                "zbmath": base,
+                "wikidata": f"{base}/wd",
+                "dlmf": f"{base}/dlmf",
+                "groupnames": base,
+                "urbandict": base,
+                "stacks_dump": base,
+                "rmzoo_dump": base,
+                "isgci_dump": base,
+            },
+        )
+        return store, UniversalSearchEngine(
+            store, http, federated_timeout_s=federated_timeout_s
+        )
+
+    async def test_60_query_golden_ir_benchmark_and_card_invariants(self) -> None:
+        app = _build_mock_upstream_app()
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+
+        store, engine = self._make_engine(port)
+        try:
+            cases = [
+                json.loads(line)
+                for line in FIXTURE_PATH.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            assert len(cases) == 60
+
+            route_ok = 0
+            rr_sum = 0.0
+            recall3_ok = 0
+            tier_a_latencies_ms: list[float] = []
+
+            for case in cases:
+                q = str(case["query"])
+                expected_route = str(case["expected_route"])
+                allowed_sources = set(str(case["expected_source"]).split("|"))
+                needle = str(case["must_contain"]).casefold()
+                is_nsfw = bool(case.get("nsfw", False))
+
+                parsed = classify_query(q)
+                if parsed.modality == expected_route:
+                    route_ok += 1
+
+                t0 = time.monotonic()
+                resp = await engine.search(q, is_nsfw_channel=is_nsfw)
+                elapsed_ms = (time.monotonic() - t0) * 1000
+                if expected_route in {
+                    "pibase",
+                    "stacks",
+                    "adjectives",
+                    "rmzoo",
+                    "czoo",
+                    "isgci",
+                    "nlab",
+                }:
+                    tier_a_latencies_ms.append(elapsed_ms)
+
+                # Verify MRR and Recall@3
+                found_rank: int | None = None
+                for idx, h in enumerate(resp.hits[:3], start=1):
+                    blob = f"{h.title} {h.snippet}".casefold()
+                    if h.source_id in allowed_sources and needle in blob:
+                        found_rank = idx
+                        break
+                if found_rank is not None:
+                    rr_sum += 1.0 / found_rank
+                    recall3_ok += 1
+
+                # Verify Discord card & formatting invariants
+                card = build_search_card(resp)
+                for page in card.pages:
+                    assert 1 <= len(page) <= 3800
+                    assert "<b>" not in page
+                    assert r"\mathbb" not in page
+
+            routing_acc = route_ok / len(cases)
+            mrr = rr_sum / len(cases)
+            recall3 = recall3_ok / len(cases)
+            tier_a_latencies_ms.sort()
+            tier_a_p95 = tier_a_latencies_ms[int(0.95 * (len(tier_a_latencies_ms) - 1))]
+
+            assert routing_acc >= 0.95, f"Routing accuracy {routing_acc:.3f} < 0.95"
+            assert mrr >= 0.85, f"MRR@1 {mrr:.3f} < 0.85"
+            assert recall3 >= 0.95, f"Recall@3 {recall3:.3f} < 0.95"
+            assert tier_a_p95 < 50.0, f"Tier A p95 {tier_a_p95:.1f}ms >= 50ms"
+        finally:
+            await engine.close()
+            store.close()
+            await runner.cleanup()
+
+    async def test_nsfw_gate_on_urbandict_strictly_blocks_sfw(self) -> None:
+        counts: dict[str, int] = {}
+        app = _build_mock_upstream_app(hit_counts=counts)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+
+        store, engine = self._make_engine(port)
+        try:
+            # Explicit !ud blocked in SFW channel with ZERO outbound UD HTTP requests
+            with self.assertRaises(NSFWRequiredError):
+                await engine.search("!ud cap", is_nsfw_channel=False)
+            assert counts.get("urbandict", 0) == 0
+
+            # Federated SFW query never queries or returns UD
+            sfw_resp = await engine.search("cap", is_nsfw_channel=False)
+            assert all(
+                not h.is_nsfw and h.source_id != "urbandict" for h in sfw_resp.hits
+            )
+            assert counts.get("urbandict", 0) == 0
+
+            # Explicit !ud allowed inside NSFW channel & picks high-ratio definition
+            nsfw_resp = await engine.search("!ud cap", is_nsfw_channel=True)
+            assert len(nsfw_resp.hits) == 1
+            assert nsfw_resp.hits[0].is_nsfw is True
+            assert "lie" in nsfw_resp.hits[0].snippet.lower()
+            assert "Low quality" not in nsfw_resp.hits[0].snippet
+        finally:
+            await engine.close()
+            store.close()
+            await runner.cleanup()
+
+    async def test_fault_injection_straggler_cutoff_circuit_breaker_and_cache(
+        self,
+    ) -> None:
+        counts: dict[str, int] = {}
+        app = _build_mock_upstream_app(
+            hang_sources=frozenset({"wikidata", "wiktionary"}),
+            fail_sources=frozenset({"zbmath"}),
+            hit_counts=counts,
+        )
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+
+        store, engine = self._make_engine(port, federated_timeout_s=0.4)
+        try:
+            # 1. Two upstreams hang 10s -> federated search still completes fast (<1.0s)
+            t0 = time.monotonic()
+            resp = await engine.search("ring", is_nsfw_channel=False)
+            elapsed = time.monotonic() - t0
+            assert elapsed < 1.2, f"Federated search hung ({elapsed:.2f}s)"
+            assert resp.hits
+            assert "wikidata" in resp.timed_out_sources
+
+            # 2. HTTP cache hit: second Wikipedia lookup issues 0 new network calls
+            wiki_before = counts.get("wikipedia", 0)
+            resp2 = await engine.search("!w capybara", is_nsfw_channel=False)
+            assert resp2.hits and not resp2.hits[0].cached
+            wiki_after_first = counts["wikipedia"]
+            assert wiki_after_first > wiki_before
+            resp3 = await engine.search("!w capybara", is_nsfw_channel=False)
+            assert resp3.hits and resp3.hits[0].cached is True
+            assert counts["wikipedia"] == wiki_after_first
+
+            # 3. Circuit breaker opens after 3 consecutive HTTP 503 failures
+            for _ in range(3):
+                await engine.search("!zb noetherian", is_nsfw_channel=False)
+            assert engine.http.breakers.is_open("zbmath") is True
+            zb_calls_before = counts["zbmath"]
+            await engine.search("!zb another", is_nsfw_channel=False)
+            assert counts["zbmath"] == zb_calls_before  # skipped while open!
+        finally:
+            await engine.close()
+            store.close()
+            await runner.cleanup()
+
+    async def test_tier_a_bulk_dump_syncers_and_bot_wiring(self) -> None:
+        app = _build_mock_upstream_app()
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+
+        store, engine = self._make_engine(port)
+        try:
+            n_stacks, _ = await engine.sync_source("stacks")
+            assert n_stacks == 2
+            assert store.lookup_exact_external_id("stacks", "0042") is not None
+
+            n_rm, _ = await engine.sync_source("rmzoo")
+            assert n_rm >= 2
+
+            n_isgci, _ = await engine.sync_source("isgci")
+            assert n_isgci == 1
+
+            n_oeis, _ = await engine.sync_source("oeis")
+            assert n_oeis == 1
+            assert store.lookup_oeis_sequence("0,1,4,9,16")[0][0] == "A000290"
+        finally:
+            await engine.close()
+            store.close()
+            await runner.cleanup()
+
+        # Verify FriendBot registers ?s and /s cleanly
+        with tempfile.TemporaryDirectory() as tmp:
+            bot_store = Store(Path(tmp) / "bot.db")
+            bot = FriendBot(bot_store)
+            await bot.setup_hook()
+            try:
+                assert "s" in {c.name for c in bot.commands}
+                assert "s" in {c.name for c in bot.tree.get_commands()}
+                assert isinstance(bot.search, Search)
+                ch = SimpleNamespace(is_nsfw=lambda: False)
+                blocked_card = await bot.search.run_search_card("!ud test", channel=ch)
+                assert "NSFW" in blocked_card.pages[0]
+            finally:
+                await bot.close()
+
+    def test_circuit_breaker_recovery_window(self) -> None:
+        now = [100.0]
+        cb = CircuitBreakerRegistry(clock=lambda: now[0])
+        for _ in range(3):
+            cb.record_failure("test", "503")
+        assert cb.is_open("test") is True
+        now[0] += 121.0
+        assert cb.is_open("test") is False
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,1355 @@
+"""Free zero-key search adapters, circuit breakers, Tier A syncers, and RRF fusion."""
+
+from __future__ import annotations
+
+import asyncio
+import gzip
+import hashlib
+import io
+import json
+import logging
+import re
+import time
+import urllib.parse
+import xml.etree.ElementTree as ET
+import zipfile
+from collections.abc import Callable, Coroutine
+from dataclasses import dataclass, field
+from typing import Any
+
+import aiohttp
+
+from friendbot.clips_media import SSRFValidatingResolver
+from friendbot.search_cas import CasError, evaluate_cas
+from friendbot.search_store import IndexedDoc, SearchStore
+from friendbot.search_text import (
+    SOURCE_LABELS,
+    ParsedQuery,
+    classify_query,
+    clean_latex,
+    clean_snippet,
+    strip_html,
+)
+
+log = logging.getLogger(__name__)
+
+USER_AGENT = "Capyslop/1.0 (+https://github.com/yujieteo/discord-bot)"
+FEDERATED_TIMEOUT_S = 1.8
+PER_SOURCE_TIMEOUT_S = 2.5
+MAX_API_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB
+MAX_DUMP_RESPONSE_BYTES = 50 * 1024 * 1024  # 50 MiB
+
+CB_FAILURE_THRESHOLD = 3
+CB_OPEN_SECS = 120.0
+
+TTL_SHORT_S = 86_400  # 24h (Wikipedia, Wiktionary, UD, Loogle)
+TTL_MEDIUM_S = 7 * 86_400  # 7d (OEIS, LMFDB, arXiv, zbMATH, Wikidata)
+TTL_LONG_S = 30 * 86_400  # 30d (Stacks, DLMF, GroupNames)
+
+ALLOWED_SEARCH_HOSTS: frozenset[str] = frozenset(
+    {
+        "en.wikipedia.org",
+        "en.wiktionary.org",
+        "api.dictionaryapi.dev",
+        "www.wikidata.org",
+        "oeis.org",
+        "www.lmfdb.org",
+        "loogle.lean-lang.org",
+        "export.arxiv.org",
+        "api.zbmath.org",
+        "api.urbandictionary.com",
+        "dlmf.nist.gov",
+        "people.maths.bris.ac.uk",
+        "stacks.math.columbia.edu",
+        "ncatlab.org",
+        "raw.githubusercontent.com",
+        "api.github.com",
+        "www.graphclasses.org",
+    }
+)
+
+# Source authority priors for tie-breaking ambiguous natural-language queries
+SOURCE_PRIORS: dict[str, float] = {
+    "cas": 1.25,
+    "oeis": 1.15,
+    "stacks": 1.12,
+    "lmfdb": 1.15,
+    "pibase": 1.12,
+    "adjectives": 1.08,
+    "rmzoo": 1.08,
+    "czoo": 1.08,
+    "isgci": 1.06,
+    "nlab": 1.08,
+    "wikipedia": 1.10,
+    "wiktionary": 1.04,
+    "loogle": 1.05,
+    "dlmf": 1.02,
+    "groupnames": 1.02,
+    "arxiv": 0.96,
+    "zbmath": 0.96,
+    "wikidata": 0.90,
+    "urbandict": 0.85,
+}
+
+TIER_A_SOURCES: frozenset[str] = frozenset(
+    {"pibase", "stacks", "adjectives", "rmzoo", "czoo", "isgci", "nlab", "oeis"}
+)
+
+
+class SearchError(Exception):
+    """Base error for universal search operations."""
+
+
+class NSFWRequiredError(SearchError):
+    """Raised when an NSFW-only source (like !ud) is invoked in an SFW channel."""
+
+
+@dataclass(frozen=True)
+class SearchHit:
+    source_id: str
+    source_label: str
+    title: str
+    url: str
+    snippet: str
+    match_tier: int  # 0=exact_id/bang/CAS, 1=exact_title, 2=property_query, 3=fts
+    raw_score: float
+    attribution: str
+    is_nsfw: bool = False
+    latency_ms: int = 0
+    cached: bool = False
+
+
+@dataclass(frozen=True)
+class SearchResponse:
+    parsed: ParsedQuery
+    hits: tuple[SearchHit, ...]
+    timed_out_sources: tuple[str, ...] = ()
+    failed_sources: tuple[str, ...] = ()
+    total_ms: int = 0
+    notice: str | None = None
+
+
+@dataclass
+class CircuitBreakerState:
+    failures: int = 0
+    open_until: float = 0.0
+    last_error: str = ""
+    total_calls: int = 0
+    total_cache_hits: int = 0
+
+
+class CircuitBreakerRegistry:
+    """Per-source circuit breaker tripping after 3 consecutive failures/timeouts."""
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._states: dict[str, CircuitBreakerState] = {}
+
+    def state(self, source_id: str) -> CircuitBreakerState:
+        st = self._states.get(source_id)
+        if st is None:
+            st = CircuitBreakerState()
+            self._states[source_id] = st
+        return st
+
+    def is_open(self, source_id: str) -> bool:
+        st = self.state(source_id)
+        return self._clock() < st.open_until
+
+    def record_success(self, source_id: str, *, cached: bool = False) -> None:
+        st = self.state(source_id)
+        st.failures = 0
+        st.open_until = 0.0
+        st.last_error = ""
+        st.total_calls += 1
+        if cached:
+            st.total_cache_hits += 1
+
+    def record_failure(self, source_id: str, reason: str) -> None:
+        st = self.state(source_id)
+        st.failures += 1
+        st.last_error = reason[:120]
+        st.total_calls += 1
+        if st.failures >= CB_FAILURE_THRESHOLD:
+            st.open_until = self._clock() + CB_OPEN_SECS
+
+    def snapshot(self) -> dict[str, tuple[bool, int, int, str]]:
+        now = self._clock()
+        return {
+            sid: (now < st.open_until, st.failures, st.total_cache_hits, st.last_error)
+            for sid, st in sorted(self._states.items())
+        }
+
+
+class SearchHttpClient:
+    """SSRF-safe, cached, circuit-broken aiohttp client for free search APIs."""
+
+    def __init__(
+        self,
+        store: SearchStore,
+        *,
+        breakers: CircuitBreakerRegistry | None = None,
+        allowed_hosts: frozenset[str] = ALLOWED_SEARCH_HOSTS,
+        allow_private_ips_for_tests: bool = False,
+        base_urls: dict[str, str] | None = None,
+    ) -> None:
+        self.store = store
+        self.breakers = breakers or CircuitBreakerRegistry()
+        self.allowed_hosts = allowed_hosts
+        self._allow_private = allow_private_ips_for_tests
+        self.base_urls: dict[str, str] = dict(base_urls or {})
+        self._session: aiohttp.ClientSession | None = None
+        self._last_host_req: dict[str, float] = {}
+
+    def _get_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            connector = aiohttp.TCPConnector(
+                resolver=SSRFValidatingResolver(allow_private_ips=self._allow_private),
+                limit=24,
+            )
+            self._session = aiohttp.ClientSession(
+                connector=connector,
+                headers={"User-Agent": USER_AGENT},
+            )
+        return self._session
+
+    async def close(self) -> None:
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+            self._session = None
+
+    def url_for(self, source_id: str, default_base: str, path: str) -> str:
+        base = self.base_urls.get(source_id, default_base).rstrip("/")
+        return f"{base}{path}"
+
+    async def fetch_text(
+        self,
+        source_id: str,
+        url: str,
+        *,
+        ttl_secs: int = TTL_SHORT_S,
+        timeout_s: float = PER_SOURCE_TIMEOUT_S,
+        max_bytes: int = MAX_API_RESPONSE_BYTES,
+        use_cache: bool = True,
+    ) -> tuple[str, bool]:
+        """Return ``(body_text, from_cache)`` with SSRF check, cache, and breaker."""
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if not self._allow_private and parsed.scheme.lower() != "https":
+            raise SearchError("Only HTTPS search endpoints are allowed.")
+        if host not in self.allowed_hosts:
+            raise SearchError(f"Host `{host}` is not in search allowlist.")
+
+        cache_key = hashlib.sha256(f"{source_id}:{url}".encode()).hexdigest()
+        if use_cache:
+            cached = self.store.get_http_cache(cache_key)
+            if cached is not None:
+                self.breakers.record_success(source_id, cached=True)
+                return cached.body, True
+
+        if self.breakers.is_open(source_id):
+            raise SearchError(f"{source_id} circuit breaker is open.")
+
+        try:
+            session = self._get_session()
+            timeout = aiohttp.ClientTimeout(connect=1.5, total=timeout_s)
+            async with session.get(url, timeout=timeout, allow_redirects=True) as resp:
+                if resp.status == 429 or resp.status >= 500:
+                    self.breakers.record_failure(source_id, f"HTTP {resp.status}")
+                    raise SearchError(f"{source_id} returned HTTP {resp.status}.")
+                if resp.status != 200:
+                    raise SearchError(f"{source_id} returned HTTP {resp.status}.")
+
+                buf = bytearray()
+                async for chunk in resp.content.iter_chunked(32_768):
+                    buf.extend(chunk)
+                    if len(buf) > max_bytes:
+                        raise SearchError(f"{source_id} response exceeded byte cap.")
+                text = buf.decode("utf-8", "replace")
+                if use_cache:
+                    self.store.put_http_cache(
+                        cache_key=cache_key,
+                        source_id=source_id,
+                        url=url,
+                        status=resp.status,
+                        body=text,
+                        ttl_secs=ttl_secs,
+                        etag=resp.headers.get("ETag"),
+                        last_modified=resp.headers.get("Last-Modified"),
+                    )
+                self.breakers.record_success(source_id, cached=False)
+                return text, False
+        except (TimeoutError, aiohttp.ClientError) as exc:
+            self.breakers.record_failure(source_id, type(exc).__name__)
+            raise SearchError(f"{source_id} failed: {exc}") from exc
+
+    async def fetch_bytes(
+        self,
+        source_id: str,
+        url: str,
+        *,
+        timeout_s: float = 30.0,
+        max_bytes: int = MAX_DUMP_RESPONSE_BYTES,
+    ) -> bytes:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if not self._allow_private and parsed.scheme.lower() != "https":
+            raise SearchError("Only HTTPS dump URLs are allowed.")
+        if host not in self.allowed_hosts:
+            raise SearchError(f"Dump host `{host}` is not allowlisted.")
+        session = self._get_session()
+        timeout = aiohttp.ClientTimeout(connect=5.0, total=timeout_s)
+        async with session.get(url, timeout=timeout, allow_redirects=True) as resp:
+            if resp.status != 200:
+                raise SearchError(
+                    f"Dump fetch {source_id} returned HTTP {resp.status}."
+                )
+            buf = bytearray()
+            async for chunk in resp.content.iter_chunked(65_536):
+                buf.extend(chunk)
+                if len(buf) > max_bytes:
+                    raise SearchError(f"Dump {source_id} exceeded {max_bytes} bytes.")
+            return bytes(buf)
+
+
+def _doc_to_hit(
+    doc: IndexedDoc, *, match_tier: int, score: float, latency_ms: int
+) -> SearchHit:
+    return SearchHit(
+        source_id=doc.source_id,
+        source_label=SOURCE_LABELS.get(doc.source_id, doc.source_id),
+        title=doc.title,
+        url=doc.url,
+        snippet=clean_snippet(doc.summary, max_len=900),
+        match_tier=match_tier,
+        raw_score=score,
+        attribution=doc.license or SOURCE_LABELS.get(doc.source_id, doc.source_id),
+        latency_ms=latency_ms,
+        cached=True,
+    )
+
+
+def fuse_hits(
+    hits: list[SearchHit],
+    *,
+    preferred_sources: frozenset[str] = frozenset(),
+) -> list[SearchHit]:
+    """Rank heterogeneous hits using Match-Tier priority + calibrated source priors."""
+    # Deduplicate by (source_id, title.casefold()) keeping best tier/score
+    best: dict[tuple[str, str], SearchHit] = {}
+    for h in hits:
+        key = (h.source_id, h.title.casefold())
+        prev = best.get(key)
+        if prev is None or (h.match_tier, -h.raw_score) < (
+            prev.match_tier,
+            -prev.raw_score,
+        ):
+            best[key] = h
+
+    def _rank_key(h: SearchHit) -> tuple[int, float, int]:
+        prior = SOURCE_PRIORS.get(h.source_id, 1.0)
+        boost = 1.25 if h.source_id in preferred_sources else 1.0
+        weighted = h.raw_score * prior * boost
+        return (h.match_tier, -weighted, h.latency_ms)
+
+    ordered = sorted(best.values(), key=_rank_key)
+    # Cap per-source repetition in top results so tabs show diverse sources
+    per_source: dict[str, int] = {}
+    diverse: list[SearchHit] = []
+    overflow: list[SearchHit] = []
+    for h in ordered:
+        cnt = per_source.get(h.source_id, 0)
+        cap = 3 if h.source_id in preferred_sources else 2
+        if cnt < cap:
+            diverse.append(h)
+            per_source[h.source_id] = cnt + 1
+        else:
+            overflow.append(h)
+    return (diverse + overflow)[:12]
+
+
+@dataclass
+class UniversalSearchEngine:
+    """Federated free universal search engine (Tier A local FTS5 + Tier B APIs)."""
+
+    store: SearchStore
+    http: SearchHttpClient
+    federated_timeout_s: float = FEDERATED_TIMEOUT_S
+    _sync_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def close(self) -> None:
+        await self.http.close()
+
+    # ── Tier B Free Live Adapters ────────────────────────────────────
+
+    async def _search_wikipedia(self, query: str) -> list[SearchHit]:
+        t0 = time.monotonic()
+        q = urllib.parse.quote(query)
+        open_url = self.http.url_for(
+            "wikipedia",
+            "https://en.wikipedia.org",
+            f"/w/api.php?action=opensearch&search={q}&limit=3&format=json",
+        )
+        raw, cached = await self.http.fetch_text(
+            "wikipedia", open_url, ttl_secs=TTL_SHORT_S
+        )
+        data = json.loads(raw)
+        titles: list[str] = (
+            list(data[1]) if isinstance(data, list) and len(data) > 1 else []
+        )
+        if not titles:
+            return []
+        top_title = titles[0]
+        slug = urllib.parse.quote(top_title.replace(" ", "_"))
+        sum_url = self.http.url_for(
+            "wikipedia",
+            "https://en.wikipedia.org",
+            f"/api/rest_v1/page/summary/{slug}",
+        )
+        sum_raw, sum_cached = await self.http.fetch_text(
+            "wikipedia", sum_url, ttl_secs=TTL_SHORT_S
+        )
+        sdata = json.loads(sum_raw)
+        extract = clean_snippet(str(sdata.get("extract", "")), max_len=900)
+        page_url = str(
+            (sdata.get("content_urls") or {})
+            .get("desktop", {})
+            .get("page", f"https://en.wikipedia.org/wiki/{slug}")
+        )
+        title = str(sdata.get("title", top_title))
+        ms = int((time.monotonic() - t0) * 1000)
+        exact = title.casefold() == query.strip().casefold()
+        return [
+            SearchHit(
+                source_id="wikipedia",
+                source_label=SOURCE_LABELS["wikipedia"],
+                title=title,
+                url=page_url,
+                snippet=extract or "No summary extract available.",
+                match_tier=1 if exact else 3,
+                raw_score=0.95 if exact else 0.78,
+                attribution="CC-BY-SA · Wikipedia",
+                latency_ms=ms,
+                cached=cached and sum_cached,
+            )
+        ]
+
+    async def _search_wiktionary(self, query: str) -> list[SearchHit]:
+        t0 = time.monotonic()
+        word = query.strip().split()[0] if query.strip() else ""
+        if not word:
+            return []
+        slug = urllib.parse.quote(word.lower())
+        url = self.http.url_for(
+            "wiktionary",
+            "https://en.wiktionary.org",
+            f"/api/rest_v1/page/definition/{slug}",
+        )
+        lines: list[str] = []
+        cached = False
+        try:
+            raw, cached = await self.http.fetch_text(
+                "wiktionary", url, ttl_secs=TTL_SHORT_S
+            )
+            data = json.loads(raw)
+            entries = data.get("en", []) if isinstance(data, dict) else []
+            for entry in entries[:3]:
+                pos = str(entry.get("partOfSpeech", ""))
+                defs = entry.get("definitions", [])[:2]
+                for d in defs:
+                    defn = clean_snippet(str(d.get("definition", "")), max_len=240)
+                    if defn:
+                        prefix = f"**({pos})** " if pos else ""
+                        lines.append(f"• {prefix}{defn}")
+        except SearchError:
+            pass
+
+        if not lines:
+            # Free Dictionary API fallback (also provides IPA phonetics)
+            fd_url = self.http.url_for(
+                "freedict",
+                "https://api.dictionaryapi.dev",
+                f"/api/v2/entries/en/{slug}",
+            )
+            raw2, cached = await self.http.fetch_text(
+                "freedict", fd_url, ttl_secs=TTL_SHORT_S
+            )
+            arr = json.loads(raw2)
+            if isinstance(arr, list) and arr:
+                first = arr[0]
+                phon = str(first.get("phonetic", "")).strip()
+                if phon:
+                    lines.append(f"Pronunciation: `{phon}`")
+                for meaning in first.get("meanings", [])[:3]:
+                    pos = str(meaning.get("partOfSpeech", ""))
+                    for d in meaning.get("definitions", [])[:2]:
+                        defn = clean_snippet(str(d.get("definition", "")), max_len=220)
+                        if defn:
+                            lines.append(f"• **({pos})** {defn}")
+        if not lines:
+            return []
+        ms = int((time.monotonic() - t0) * 1000)
+        return [
+            SearchHit(
+                source_id="wiktionary",
+                source_label=SOURCE_LABELS["wiktionary"],
+                title=f"{word} (Dictionary)",
+                url=f"https://en.wiktionary.org/wiki/{slug}",
+                snippet="\n".join(lines[:6]),
+                match_tier=1,
+                raw_score=0.90,
+                attribution="CC-BY-SA · Wiktionary / Free Dictionary",
+                latency_ms=ms,
+                cached=cached,
+            )
+        ]
+
+    async def _search_oeis_live(self, query: str) -> list[SearchHit]:
+        t0 = time.monotonic()
+        q = urllib.parse.quote(query)
+        url = self.http.url_for("oeis", "https://oeis.org", f"/search?q={q}&fmt=json")
+        raw, cached = await self.http.fetch_text("oeis", url, ttl_secs=TTL_MEDIUM_S)
+        data = json.loads(raw)
+        items = data if isinstance(data, list) else (data.get("results") or [])
+        hits: list[SearchHit] = []
+        ms = int((time.monotonic() - t0) * 1000)
+        for idx, item in enumerate(items[:3]):
+            num = int(item.get("number", 0))
+            aid = f"A{num:06d}"
+            name = clean_snippet(str(item.get("name", "")), max_len=160)
+            seq_data = str(item.get("data", ""))[:160]
+            formulas = item.get("formula") or []
+            parts = [name, f"**Terms:** `{seq_data}`"]
+            if formulas:
+                parts.append(
+                    f"**Formula:** {clean_snippet(str(formulas[0]), max_len=200)}"
+                )
+            exact = query.strip().upper() == aid or idx == 0
+            hits.append(
+                SearchHit(
+                    source_id="oeis",
+                    source_label=SOURCE_LABELS["oeis"],
+                    title=f"{aid} — {name[:72]}",
+                    url=f"https://oeis.org/{aid}",
+                    snippet="\n".join(parts),
+                    match_tier=0
+                    if query.strip().upper() == aid
+                    else (1 if exact else 3),
+                    raw_score=1.0 - idx * 0.12,
+                    attribution="OEIS End-User License",
+                    latency_ms=ms,
+                    cached=cached,
+                )
+            )
+        return hits
+
+    async def _search_lmfdb(self, query: str) -> list[SearchHit]:
+        t0 = time.monotonic()
+        label = query.strip()
+        if re.fullmatch(r"\d+\.[a-z]+\d+", label):
+            table, param = "ec_curvedata", "lmfdb_label"
+            web_path = f"https://www.lmfdb.org/EllipticCurve/Q/{label}"
+            kind = "Elliptic Curve over \u211a"
+        elif re.fullmatch(r"\d+\.\d+\.\d+\.\d+", label):
+            table, param = "nf_fields", "label"
+            web_path = f"https://www.lmfdb.org/NumberField/{label}"
+            kind = "Number Field"
+        elif re.fullmatch(r"\d+\.\d+\.[a-z]+\.[a-z]+", label):
+            table, param = "mf_newforms", "label"
+            web_path = f"https://www.lmfdb.org/ModularForm/GL2/Q/holomorphic/{label}"
+            kind = "Classical Modular Form"
+        else:
+            return []
+
+        q = urllib.parse.quote(label)
+        url = self.http.url_for(
+            "lmfdb",
+            "https://www.lmfdb.org",
+            f"/api/{table}/?{param}={q}&_format=json",
+        )
+        raw, cached = await self.http.fetch_text("lmfdb", url, ttl_secs=TTL_MEDIUM_S)
+        payload = json.loads(raw)
+        rows = payload.get("data", []) if isinstance(payload, dict) else []
+        if not rows:
+            return []
+        rec = rows[0]
+        fields: list[str] = []
+        if table == "ec_curvedata":
+            for k, lbl in (
+                ("ainvs", "Weierstrass a-invariants"),
+                ("conductor", "Conductor"),
+                ("rank", "Rank"),
+                ("torsion", "Torsion order"),
+                ("jinv", "j-invariant"),
+                ("cm", "CM discriminant"),
+            ):
+                if k in rec and rec[k] is not None:
+                    fields.append(f"• **{lbl}:** `{rec[k]}`")
+        elif table == "nf_fields":
+            for k, lbl in (
+                ("coeffs", "Defining polynomial coeffs"),
+                ("degree", "Degree"),
+                ("r2", "Complex places r₂"),
+                ("disc_abs", "|Discriminant|"),
+                ("class_number", "Class number"),
+                ("galois_label", "Galois group"),
+            ):
+                if k in rec and rec[k] is not None:
+                    fields.append(f"• **{lbl}:** `{rec[k]}`")
+        else:
+            for k in ("level", "weight", "dim", "analytic_rank", "qexp_display"):
+                if k in rec and rec[k] is not None:
+                    fields.append(f"• **{k}:** `{str(rec[k])[:120]}`")
+
+        ms = int((time.monotonic() - t0) * 1000)
+        return [
+            SearchHit(
+                source_id="lmfdb",
+                source_label=SOURCE_LABELS["lmfdb"],
+                title=f"LMFDB {kind} {label}",
+                url=web_path,
+                snippet="\n".join(fields) or f"LMFDB record `{label}`.",
+                match_tier=0,
+                raw_score=1.0,
+                attribution="CC-BY · LMFDB",
+                latency_ms=ms,
+                cached=cached,
+            )
+        ]
+
+    async def _search_loogle(self, query: str) -> list[SearchHit]:
+        t0 = time.monotonic()
+        q = urllib.parse.quote(query)
+        url = self.http.url_for(
+            "loogle", "https://loogle.lean-lang.org", f"/json?q={q}"
+        )
+        raw, cached = await self.http.fetch_text("loogle", url, ttl_secs=TTL_SHORT_S)
+        data = json.loads(raw)
+        hits_raw = data.get("hits", []) if isinstance(data, dict) else []
+        if not hits_raw:
+            return []
+        lines: list[str] = []
+        first_name = str(hits_raw[0].get("name", query))
+        for item in hits_raw[:4]:
+            name = str(item.get("name", ""))
+            typ = clean_snippet(str(item.get("type", "")), max_len=140)
+            mod = str(item.get("module", ""))
+            lines.append(f"• `{name}` : `{typ}` *({mod})*")
+        ms = int((time.monotonic() - t0) * 1000)
+        total_cnt = data.get("count", len(hits_raw))
+        return [
+            SearchHit(
+                source_id="loogle",
+                source_label=SOURCE_LABELS["loogle"],
+                title=f"Mathlib4: {first_name} ({total_cnt} hits)",
+                url=f"https://loogle.lean-lang.org/?q={q}",
+                snippet="\n".join(lines),
+                match_tier=0 if first_name == query.strip() else 1,
+                raw_score=0.92,
+                attribution="Apache-2.0 · Lean 4 / Mathlib4 (Loogle)",
+                latency_ms=ms,
+                cached=cached,
+            )
+        ]
+
+    async def _search_arxiv(
+        self, query: str, *, exact_id: str | None = None
+    ) -> list[SearchHit]:
+        t0 = time.monotonic()
+        if exact_id:
+            path = f"/api/query?id_list={urllib.parse.quote(exact_id)}&max_results=1"
+        else:
+            q = urllib.parse.quote(f"all:{query}")
+            path = f"/api/query?search_query={q}&max_results=3"
+        url = self.http.url_for("arxiv", "https://export.arxiv.org", path)
+        raw, cached = await self.http.fetch_text("arxiv", url, ttl_secs=TTL_MEDIUM_S)
+        root = ET.fromstring(raw)
+        ns = {"a": "http://www.w3.org/2005/Atom"}
+        entries = root.findall("a:entry", ns)
+        ms = int((time.monotonic() - t0) * 1000)
+        hits: list[SearchHit] = []
+        for idx, entry in enumerate(entries[:3]):
+            title = clean_snippet(entry.findtext("a:title", "", ns), max_len=160)
+            summary = clean_snippet(entry.findtext("a:summary", "", ns), max_len=550)
+            entry_url = (entry.findtext("a:id", "", ns) or "").strip()
+            authors = [
+                a.findtext("a:name", "", ns).strip()
+                for a in entry.findall("a:author", ns)[:4]
+            ]
+            auth_str = ", ".join(a for a in authors if a)
+            body = f"**Authors:** {auth_str}\n{summary}" if auth_str else summary
+            hits.append(
+                SearchHit(
+                    source_id="arxiv",
+                    source_label=SOURCE_LABELS["arxiv"],
+                    title=title or f"arXiv:{exact_id or query}",
+                    url=entry_url or "https://arxiv.org",
+                    snippet=body,
+                    match_tier=0 if exact_id else 3,
+                    raw_score=1.0 if exact_id else max(0.45, 0.78 - idx * 0.1),
+                    attribution="arXiv API",
+                    latency_ms=ms,
+                    cached=cached,
+                )
+            )
+        return hits
+
+    async def _search_zbmath(self, query: str) -> list[SearchHit]:
+        t0 = time.monotonic()
+        q = urllib.parse.quote(query)
+        url = self.http.url_for(
+            "zbmath",
+            "https://api.zbmath.org",
+            f"/v1/document/_search?search_string={q}&results_per_page=3",
+        )
+        raw, cached = await self.http.fetch_text("zbmath", url, ttl_secs=TTL_MEDIUM_S)
+        data = json.loads(raw)
+        items = data.get("result", []) if isinstance(data, dict) else []
+        ms = int((time.monotonic() - t0) * 1000)
+        hits: list[SearchHit] = []
+        for idx, item in enumerate(items[:3]):
+            title = clean_snippet(
+                str((item.get("title") or {}).get("title", "")), max_len=160
+            )
+            year = item.get("year", "")
+            zbl_id = item.get("identifier", "")
+            link = str(item.get("zbmath_url", f"https://zbmath.org/{zbl_id}"))
+            authors = [
+                str(a.get("name", ""))
+                for a in ((item.get("contributors") or {}).get("authors") or [])[:4]
+            ]
+            editorial = ""
+            ed_list = item.get("editorial_contributions") or []
+            if ed_list and isinstance(ed_list[0], dict):
+                editorial = clean_snippet(str(ed_list[0].get("text", "")), max_len=450)
+            parts = []
+            if authors:
+                parts.append(f"**Authors:** {', '.join(authors)} ({year})")
+            if editorial:
+                parts.append(editorial)
+            hits.append(
+                SearchHit(
+                    source_id="zbmath",
+                    source_label=SOURCE_LABELS["zbmath"],
+                    title=title or f"zbMATH {zbl_id}",
+                    url=link,
+                    snippet="\n".join(parts) or f"zbMATH record {zbl_id}.",
+                    match_tier=3,
+                    raw_score=max(0.45, 0.76 - idx * 0.1),
+                    attribution="CC-BY-SA · zbMATH Open",
+                    latency_ms=ms,
+                    cached=cached,
+                )
+            )
+        return hits
+
+    async def _search_wikidata(self, query: str) -> list[SearchHit]:
+        t0 = time.monotonic()
+        q = urllib.parse.quote(query)
+        url = self.http.url_for(
+            "wikidata",
+            "https://www.wikidata.org",
+            "/w/api.php?action=wbsearchentities"
+            f"&search={q}&language=en&limit=3&format=json",
+        )
+        raw, cached = await self.http.fetch_text("wikidata", url, ttl_secs=TTL_MEDIUM_S)
+        data = json.loads(raw)
+        items = data.get("search", []) if isinstance(data, dict) else []
+        ms = int((time.monotonic() - t0) * 1000)
+        hits: list[SearchHit] = []
+        for idx, item in enumerate(items[:2]):
+            qid = str(item.get("id", ""))
+            label = str(item.get("label", qid))
+            desc = clean_snippet(str(item.get("description", "")), max_len=280)
+            uri = str(item.get("concepturi", f"https://www.wikidata.org/wiki/{qid}"))
+            hits.append(
+                SearchHit(
+                    source_id="wikidata",
+                    source_label=SOURCE_LABELS["wikidata"],
+                    title=f"{label} ({qid})",
+                    url=uri,
+                    snippet=desc or "Wikidata entity.",
+                    match_tier=1 if label.casefold() == query.strip().casefold() else 3,
+                    raw_score=max(0.4, 0.72 - idx * 0.12),
+                    attribution="CC0 · Wikidata",
+                    latency_ms=ms,
+                    cached=cached,
+                )
+            )
+        return hits
+
+    async def _search_dlmf(self, query: str) -> list[SearchHit]:
+        t0 = time.monotonic()
+        cleaned = query.strip()
+        if re.fullmatch(r"\d{1,2}\.\d{1,2}(?:\.\d{1,2})?", cleaned):
+            url = self.http.url_for("dlmf", "https://dlmf.nist.gov", f"/{cleaned}")
+            raw, cached = await self.http.fetch_text("dlmf", url, ttl_secs=TTL_LONG_S)
+            m_title = re.search(r"<title>(.*?)</title>", raw, re.I | re.S)
+            title = (
+                clean_snippet(m_title.group(1), max_len=140)
+                if m_title
+                else f"DLMF §{cleaned}"
+            )
+            ms = int((time.monotonic() - t0) * 1000)
+            return [
+                SearchHit(
+                    source_id="dlmf",
+                    source_label=SOURCE_LABELS["dlmf"],
+                    title=title,
+                    url=f"https://dlmf.nist.gov/{cleaned}",
+                    snippet=(
+                        "NIST Digital Library of Mathematical Functions "
+                        f"section **§{cleaned}**."
+                    ),
+                    match_tier=0,
+                    raw_score=0.98,
+                    attribution="Public Domain · NIST DLMF",
+                    latency_ms=ms,
+                    cached=cached,
+                )
+            ]
+        q = urllib.parse.quote(cleaned)
+        url = self.http.url_for(
+            "dlmf", "https://dlmf.nist.gov", f"/search/search?q={q}"
+        )
+        raw, cached = await self.http.fetch_text("dlmf", url, ttl_secs=TTL_LONG_S)
+        # Extract first result link + title from DLMF search HTML
+        m = re.search(
+            r'href="(?:https://dlmf\.nist\.gov)?/(\d+(?:\.\d+)*)"[^>]*>(.*?)</a>',
+            raw,
+            re.I | re.S,
+        )
+        if m is None:
+            return []
+        sec = m.group(1)
+        label = clean_snippet(m.group(2), max_len=160) or f"DLMF §{sec}"
+        ms = int((time.monotonic() - t0) * 1000)
+        return [
+            SearchHit(
+                source_id="dlmf",
+                source_label=SOURCE_LABELS["dlmf"],
+                title=f"DLMF §{sec} — {label}",
+                url=f"https://dlmf.nist.gov/{sec}",
+                snippet=f"Special-function reference section **§{sec}**: {label}.",
+                match_tier=2,
+                raw_score=0.78,
+                attribution="Public Domain · NIST DLMF",
+                latency_ms=ms,
+                cached=cached,
+            )
+        ]
+
+    async def _search_groupnames(self, query: str) -> list[SearchHit]:
+        t0 = time.monotonic()
+        gname = query.strip()
+        slug = urllib.parse.quote(gname)
+        url = self.http.url_for(
+            "groupnames",
+            "https://people.maths.bris.ac.uk",
+            f"/~matyd/GroupNames/1/{slug}.html",
+        )
+        raw, cached = await self.http.fetch_text("groupnames", url, ttl_secs=TTL_LONG_S)
+        m_title = re.search(r"<title>(.*?)</title>", raw, re.I | re.S)
+        title = (
+            clean_snippet(m_title.group(1), max_len=120)
+            if m_title
+            else f"{gname} — GroupNames"
+        )
+        plain = clean_snippet(strip_html(raw), max_len=420)
+        ms = int((time.monotonic() - t0) * 1000)
+        return [
+            SearchHit(
+                source_id="groupnames",
+                source_label=SOURCE_LABELS["groupnames"],
+                title=title,
+                url=f"https://people.maths.bris.ac.uk/~matyd/GroupNames/1/{slug}.html",
+                snippet=plain or f"Finite group `{gname}` on GroupNames.",
+                match_tier=0,
+                raw_score=0.95,
+                attribution="GroupNames (Tim Dokchitser)",
+                latency_ms=ms,
+                cached=cached,
+            )
+        ]
+
+    async def _search_urbandict(self, query: str) -> list[SearchHit]:
+        t0 = time.monotonic()
+        q = urllib.parse.quote(query)
+        url = self.http.url_for(
+            "urbandict",
+            "https://api.urbandictionary.com",
+            f"/v0/define?term={q}",
+        )
+        raw, cached = await self.http.fetch_text("urbandict", url, ttl_secs=TTL_SHORT_S)
+        data = json.loads(raw)
+        entries = data.get("list", []) if isinstance(data, dict) else []
+        if not entries:
+            return []
+
+        def _quality(e: dict[str, Any]) -> float:
+            up = max(0, int(e.get("thumbs_up", 0)))
+            down = max(0, int(e.get("thumbs_down", 0)))
+            ratio = (up + 1) / (up + down + 2)
+            return ratio * (up**0.35)
+
+        ranked = sorted(entries, key=_quality, reverse=True)
+        top = ranked[0]
+        word = str(top.get("word", query))
+        defn = clean_snippet(
+            str(top.get("definition", "")).replace("[", "").replace("]", ""),
+            max_len=500,
+        )
+        example = clean_snippet(
+            str(top.get("example", "")).replace("[", "").replace("]", ""),
+            max_len=240,
+        )
+        up = int(top.get("thumbs_up", 0))
+        down = int(top.get("thumbs_down", 0))
+        body = defn
+        if example:
+            body += f"\n> *{example}*"
+        body += f"\n-# 👍 {up} · 👎 {down}"
+        ms = int((time.monotonic() - t0) * 1000)
+        return [
+            SearchHit(
+                source_id="urbandict",
+                source_label=SOURCE_LABELS["urbandict"],
+                title=f"🔞 {word} (Urban Dictionary)",
+                url=str(
+                    top.get(
+                        "permalink",
+                        f"https://www.urbandictionary.com/define.php?term={q}",
+                    )
+                ),
+                snippet=body,
+                match_tier=1,
+                raw_score=0.88,
+                attribution="NSFW · Urban Dictionary",
+                is_nsfw=True,
+                latency_ms=ms,
+                cached=cached,
+            )
+        ]
+
+    # ── Tier A Local Execution ───────────────────────────────────────
+
+    async def _search_cas(self, query: str) -> list[SearchHit]:
+        t0 = time.monotonic()
+        res = await evaluate_cas(query)
+        ms = int((time.monotonic() - t0) * 1000)
+        lines = [f"**Input:** `{res.input_expr}`", f"**Result:** `{res.exact}`"]
+        if res.approx is not None:
+            lines.append(f"**Decimal:** `≈ {res.approx}`")
+        return [
+            SearchHit(
+                source_id="cas",
+                source_label=SOURCE_LABELS["cas"],
+                title=f"SymPy CAS ({res.op})",
+                url="",
+                snippet="\n".join(lines),
+                match_tier=0,
+                raw_score=1.0,
+                attribution="BSD · Local SymPy CAS (free offline)",
+                latency_ms=ms,
+                cached=True,
+            )
+        ]
+
+    def _search_tier_a_local(
+        self, query: str, *, source_id: str | None = None, limit: int = 8
+    ) -> list[SearchHit]:
+        t0 = time.monotonic()
+        hits: list[SearchHit] = []
+
+        # Special handling: π-Base boolean trait formula
+        if source_id in (None, "pibase") and any(
+            tok in query.lower() for tok in ("~", "¬", "+", " not ", " and ")
+        ):
+            matches = self.store.evaluate_pibase_formula(query, limit=5)
+            ms = int((time.monotonic() - t0) * 1000)
+            if matches:
+                lines = [
+                    f"• **[{m.name}]({m.url})** (`{m.space_id}`) — "
+                    f"{clean_snippet(m.description, max_len=160)}"
+                    for m in matches
+                ]
+                hits.append(
+                    SearchHit(
+                        source_id="pibase",
+                        source_label=SOURCE_LABELS["pibase"],
+                        title=f"π-Base: {query} ({len(matches)} space(s))",
+                        url="https://topology.pi-base.org/spaces?q="
+                        + urllib.parse.quote(query),
+                        snippet="\n".join(lines),
+                        match_tier=0 if source_id == "pibase" else 2,
+                        raw_score=0.98,
+                        attribution="CC-BY-4.0 · π-Base (local trait engine)",
+                        latency_ms=ms,
+                        cached=True,
+                    )
+                )
+
+        # Special handling: OEIS integer sequence lookup in local stripped table
+        if source_id in (None, "oeis") and re.fullmatch(
+            r"-?\d+(?:[,\s]+-?\d+){3,}", query.strip()
+        ):
+            seq_csv = ",".join(re.findall(r"-?\d+", query))
+            seq_matches = self.store.lookup_oeis_sequence(seq_csv, limit=3)
+            ms = int((time.monotonic() - t0) * 1000)
+            for idx, (aid, name, stripped) in enumerate(seq_matches):
+                hits.append(
+                    SearchHit(
+                        source_id="oeis",
+                        source_label=SOURCE_LABELS["oeis"],
+                        title=f"{aid} — {name[:72]}",
+                        url=f"https://oeis.org/{aid}",
+                        snippet=f"{name}\n**Terms:** `{stripped.strip(',')[:140]}`",
+                        match_tier=0,
+                        raw_score=1.0 - idx * 0.1,
+                        attribution="OEIS (local index)",
+                        latency_ms=ms,
+                        cached=True,
+                    )
+                )
+
+        for doc, tier, score in self.store.search_local(
+            query, source_id=source_id, limit=limit
+        ):
+            ms = int((time.monotonic() - t0) * 1000)
+            hits.append(_doc_to_hit(doc, match_tier=tier, score=score, latency_ms=ms))
+        return hits
+
+    # ── Tier A Bulk Dump Syncers ─────────────────────────────────────
+
+    async def sync_source(self, source_id: str) -> tuple[int, str]:
+        """Download and atomically index a free Tier A bulk dump into search.db."""
+        async with self._sync_lock:
+            sid = source_id.casefold()
+            if sid == "stacks":
+                url = self.http.url_for(
+                    "stacks_dump",
+                    "https://raw.githubusercontent.com",
+                    "/stacks/stacks-project/master/tags/tags",
+                )
+                raw = (await self.http.fetch_bytes("stacks_dump", url)).decode(
+                    "utf-8", "replace"
+                )
+                docs: list[IndexedDoc] = []
+                for line in raw.splitlines():
+                    if not line or line.startswith("#") or "," not in line:
+                        continue
+                    tag, label = line.split(",", 1)
+                    tag = tag.strip().upper()
+                    label = label.strip()
+                    if len(tag) != 4:
+                        continue
+                    docs.append(
+                        IndexedDoc(
+                            doc_id=f"stacks:{tag}",
+                            source_id="stacks",
+                            external_id=tag,
+                            title=f"Tag {tag} — {label}",
+                            summary=f"Stacks Project Tag {tag} (`{label}`).",
+                            url=f"https://stacks.math.columbia.edu/tag/{tag}",
+                            tags_text=f"{tag} {label.replace('-', ' ')}",
+                            license="GFDL · Stacks Project",
+                        )
+                    )
+                count = self.store.replace_source_docs(
+                    "stacks", docs, detail="github tags/tags"
+                )
+                return count, "stacks/tags"
+
+            if sid == "rmzoo":
+                url = self.http.url_for(
+                    "rmzoo_dump",
+                    "https://raw.githubusercontent.com",
+                    "/ericastor/rmzoo/master/results.txt",
+                )
+                raw = (await self.http.fetch_bytes("rmzoo_dump", url)).decode(
+                    "utf-8", "replace"
+                )
+                principles: dict[str, list[str]] = {}
+                for line in raw.splitlines():
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith("#"):
+                        continue
+                    tokens = stripped.split()
+                    if len(tokens) >= 3 and tokens[1] in {
+                        "->",
+                        "-/>",
+                        "=>",
+                        "=/=>",
+                        "=>*",
+                        "<-",
+                    }:
+                        lhs, op, rhs = tokens[0], tokens[1], tokens[2]
+                        principles.setdefault(lhs, []).append(f"{lhs} {op} {rhs}")
+                        principles.setdefault(rhs, []).append(f"{lhs} {op} {rhs}")
+                docs = [
+                    IndexedDoc(
+                        doc_id=f"rmzoo:{p}",
+                        source_id="rmzoo",
+                        external_id=p,
+                        title=f"{p} (Computability / RM Zoo)",
+                        summary="Known relations: " + "; ".join(rels[:6]),
+                        url="https://rmzoo.math.uconn.edu/",
+                        tags_text=f"{p} reverse mathematics computability zoo",
+                        license="MIT · RM Zoo",
+                    )
+                    for p, rels in sorted(principles.items())
+                ]
+                count = self.store.replace_source_docs(
+                    "rmzoo", docs, detail="github results.txt"
+                )
+                return count, "rmzoo/results.txt"
+
+            if sid == "isgci":
+                url = self.http.url_for(
+                    "isgci_dump",
+                    "https://www.graphclasses.org",
+                    "/data.zip",
+                )
+                raw_zip = await self.http.fetch_bytes("isgci_dump", url)
+                docs = []
+                with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+                    xml_names = [n for n in zf.namelist() if n.endswith(".xml")]
+                    if xml_names:
+                        root = ET.fromstring(zf.read(xml_names[0]))
+                        for gc in root.iter("GraphClass"):
+                            gid = gc.attrib.get("id", "")
+                            name = (gc.findtext("name") or "").strip()
+                            if not gid or not name:
+                                continue
+                            clean_name = clean_latex(name)
+                            docs.append(
+                                IndexedDoc(
+                                    doc_id=f"isgci:{gid}",
+                                    source_id="isgci",
+                                    external_id=gid,
+                                    title=f"{clean_name} (ISGCI {gid})",
+                                    summary=(
+                                        f"Graph class **{clean_name}** (`{gid}`) "
+                                        "in ISGCI."
+                                    ),
+                                    url=f"https://www.graphclasses.org/classes/{gid}.html",
+                                    tags_text=f"{gid} {clean_name} graph class",
+                                    license="ISGCI",
+                                )
+                            )
+                count = self.store.replace_source_docs(
+                    "isgci", docs, detail="graphclasses data.zip"
+                )
+                return count, "isgci/data.zip"
+
+            if sid == "oeis":
+                names_url = self.http.url_for("oeis", "https://oeis.org", "/names.gz")
+                stripped_url = self.http.url_for(
+                    "oeis", "https://oeis.org", "/stripped.gz"
+                )
+                names_gz = await self.http.fetch_bytes("oeis", names_url)
+                stripped_gz = await self.http.fetch_bytes("oeis", stripped_url)
+                name_map: dict[str, str] = {}
+                for line in (
+                    gzip.decompress(names_gz).decode("utf-8", "replace").splitlines()
+                ):
+                    if line.startswith("A") and " " in line:
+                        aid, title = line.split(" ", 1)
+                        name_map[aid.strip()] = title.strip()
+                seq_rows: list[tuple[str, str, str]] = []
+                for line in (
+                    gzip.decompress(stripped_gz).decode("utf-8", "replace").splitlines()
+                ):
+                    if line.startswith("A") and " " in line:
+                        aid, seq = line.split(" ", 1)
+                        aid = aid.strip()
+                        seq_rows.append((aid, name_map.get(aid, aid), seq.strip()))
+                count = self.store.replace_oeis_sequences(seq_rows)
+                return count, "oeis names.gz+stripped.gz"
+
+            raise SearchError(
+                f"Sync not supported for `{source_id}`. "
+                "Try: `stacks`, `rmzoo`, `isgci`, `oeis`."
+            )
+
+    # ── Main Federated Search Entrypoint ─────────────────────────────
+
+    async def _run_bounded_tasks(
+        self,
+        tasks_map: dict[str, Coroutine[Any, Any, list[SearchHit]]],
+        *,
+        timeout_s: float,
+    ) -> tuple[list[SearchHit], list[str], list[str]]:
+        if not tasks_map:
+            return [], [], []
+        task_objs: dict[asyncio.Task[list[SearchHit]], str] = {
+            asyncio.create_task(coro): sid for sid, coro in tasks_map.items()
+        }
+        done, pending = await asyncio.wait(task_objs.keys(), timeout=timeout_s)
+        timed_out: list[str] = []
+        for pt in pending:
+            sid = task_objs[pt]
+            timed_out.append(sid)
+            self.http.breakers.record_failure(sid, "timeout")
+            pt.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+        hits: list[SearchHit] = []
+        failed: list[str] = []
+        for dt in done:
+            sid = task_objs[dt]
+            try:
+                res = dt.result()
+                hits.extend(res)
+            except Exception as exc:
+                failed.append(sid)
+                log.debug("Search adapter %s failed: %s", sid, exc)
+        return hits, timed_out, failed
+
+    async def search(
+        self,
+        raw_query: str,
+        *,
+        is_nsfw_channel: bool,
+        forced_source: str | None = None,
+    ) -> SearchResponse:
+        t0 = time.monotonic()
+        parsed = classify_query(raw_query)
+        if forced_source:
+            parsed = ParsedQuery(
+                raw=raw_query,
+                query=parsed.query or raw_query.strip(),
+                modality=forced_source,
+                explicit_source=forced_source,
+                normalized_id=parsed.normalized_id,
+            )
+
+        if not parsed.query:
+            return SearchResponse(
+                parsed=parsed,
+                hits=(),
+                total_ms=int((time.monotonic() - t0) * 1000),
+                notice=(
+                    "Provide a query (e.g. `?s A000108`, "
+                    "`?s compact + ~metrizable`, `?s integrate x^2*exp(x) dx`)."
+                ),
+            )
+
+        # Strict NSFW gate on Urban Dictionary (!ud)
+        if parsed.modality == "urbandict":
+            if not is_nsfw_channel:
+                raise NSFWRequiredError(
+                    "`!ud` (Urban Dictionary) is restricted to "
+                    "age-restricted (NSFW) channels."
+                )
+            hits, timed_out, failed = await self._run_bounded_tasks(
+                {"urbandict": self._search_urbandict(parsed.query)},
+                timeout_s=PER_SOURCE_TIMEOUT_S,
+            )
+            return SearchResponse(
+                parsed=parsed,
+                hits=tuple(hits),
+                timed_out_sources=tuple(timed_out),
+                failed_sources=tuple(failed),
+                total_ms=int((time.monotonic() - t0) * 1000),
+            )
+
+        # Direct CAS calculation (SymPy replacement for Wolfram|Alpha)
+        if parsed.modality == "cas":
+            try:
+                cas_hits = await self._search_cas(parsed.query)
+                return SearchResponse(
+                    parsed=parsed,
+                    hits=tuple(cas_hits),
+                    total_ms=int((time.monotonic() - t0) * 1000),
+                )
+            except CasError as exc:
+                if parsed.explicit_source == "cas":
+                    return SearchResponse(
+                        parsed=parsed,
+                        hits=(),
+                        total_ms=int((time.monotonic() - t0) * 1000),
+                        notice=str(exc),
+                    )
+                # Non-explicit math-ish text fell through -> federated search
+
+        # Direct explicit-source or structured-modality routing
+        local_hits: list[SearchHit] = []
+        live_tasks: dict[str, Coroutine[Any, Any, list[SearchHit]]] = {}
+        preferred: set[str] = set()
+
+        mod = parsed.modality
+        q = parsed.query
+
+        if mod == "oeis":
+            preferred.add("oeis")
+            local_hits.extend(self._search_tier_a_local(q, source_id="oeis", limit=4))
+            if not local_hits or parsed.explicit_source == "oeis":
+                live_tasks["oeis"] = self._search_oeis_live(q)
+        elif mod == "lmfdb":
+            preferred.add("lmfdb")
+            live_tasks["lmfdb"] = self._search_lmfdb(q)
+        elif mod == "stacks":
+            preferred.add("stacks")
+            local_hits.extend(self._search_tier_a_local(q, source_id="stacks", limit=4))
+        elif mod in ("pibase", "adjectives", "rmzoo", "czoo", "isgci", "nlab"):
+            preferred.add(mod)
+            local_hits.extend(self._search_tier_a_local(q, source_id=mod, limit=6))
+            if not local_hits and parsed.explicit_source is None:
+                live_tasks["wikipedia"] = self._search_wikipedia(q)
+        elif mod == "loogle":
+            preferred.add("loogle")
+            live_tasks["loogle"] = self._search_loogle(q)
+        elif mod == "arxiv":
+            preferred.add("arxiv")
+            live_tasks["arxiv"] = self._search_arxiv(q, exact_id=parsed.normalized_id)
+        elif mod == "zbmath":
+            preferred.add("zbmath")
+            live_tasks["zbmath"] = self._search_zbmath(q)
+        elif mod == "dlmf":
+            preferred.add("dlmf")
+            live_tasks["dlmf"] = self._search_dlmf(q)
+        elif mod == "groupnames":
+            preferred.add("groupnames")
+            live_tasks["groupnames"] = self._search_groupnames(q)
+            if parsed.explicit_source is None:
+                live_tasks["wikipedia"] = self._search_wikipedia(q)
+        elif mod == "wikipedia":
+            preferred.add("wikipedia")
+            live_tasks["wikipedia"] = self._search_wikipedia(q)
+        elif mod == "wiktionary":
+            preferred.add("wiktionary")
+            live_tasks["wiktionary"] = self._search_wiktionary(q)
+            if parsed.explicit_source is None:
+                live_tasks["wikipedia"] = self._search_wikipedia(q)
+        elif mod == "wikidata":
+            preferred.add("wikidata")
+            live_tasks["wikidata"] = self._search_wikidata(q)
+        else:
+            # Federated natural-language / ambiguous query:
+            # Tier A local FTS5 sweep (<20ms) + bounded Tier B fan-out (no UD)
+            local_hits.extend(self._search_tier_a_local(q, limit=6))
+            live_tasks["wikipedia"] = self._search_wikipedia(q)
+            if " " not in q and len(q) <= 32:
+                live_tasks["wiktionary"] = self._search_wiktionary(q)
+            live_tasks["wikidata"] = self._search_wikidata(q)
+
+        live_hits, timed_out, failed = await self._run_bounded_tasks(
+            live_tasks, timeout_s=self.federated_timeout_s
+        )
+        fused = fuse_hits(
+            [*local_hits, *live_hits],
+            preferred_sources=frozenset(preferred),
+        )
+        # Belt-and-suspenders safety invariant: strip any NSFW hit in SFW channels
+        if not is_nsfw_channel:
+            fused = [h for h in fused if not h.is_nsfw]
+
+        return SearchResponse(
+            parsed=parsed,
+            hits=tuple(fused),
+            timed_out_sources=tuple(timed_out),
+            failed_sources=tuple(failed),
+            total_ms=int((time.monotonic() - t0) * 1000),
+        )

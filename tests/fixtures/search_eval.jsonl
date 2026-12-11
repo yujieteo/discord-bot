@@ -1,0 +1,60 @@
+{"query": "A000108", "expected_route": "oeis", "expected_source": "oeis", "must_contain": "Catalan", "stratum": "oeis"}
+{"query": "A000040", "expected_route": "oeis", "expected_source": "oeis", "must_contain": "prime", "stratum": "oeis"}
+{"query": "A000045", "expected_route": "oeis", "expected_source": "oeis", "must_contain": "Fibonacci", "stratum": "oeis"}
+{"query": "1, 1, 2, 5, 14, 42", "expected_route": "oeis", "expected_source": "oeis", "must_contain": "A000108", "stratum": "oeis"}
+{"query": "2, 3, 5, 7, 11, 13", "expected_route": "oeis", "expected_source": "oeis", "must_contain": "A000040", "stratum": "oeis"}
+{"query": "0, 1, 1, 2, 3, 5, 8", "expected_route": "oeis", "expected_source": "oeis", "must_contain": "A000045", "stratum": "oeis"}
+{"query": "1, 2, 4, 8, 16, 32", "expected_route": "oeis", "expected_source": "oeis", "must_contain": "A000079", "stratum": "oeis"}
+{"query": "!oeis catalan", "expected_route": "oeis", "expected_source": "oeis", "must_contain": "Catalan", "stratum": "oeis"}
+{"query": "Tag 001A", "expected_route": "stacks", "expected_source": "stacks", "must_contain": "001A", "stratum": "stacks_lmfdb"}
+{"query": "02LX", "expected_route": "stacks", "expected_source": "stacks", "must_contain": "02LX", "stratum": "stacks_lmfdb"}
+{"query": "000B", "expected_route": "stacks", "expected_source": "stacks", "must_contain": "000B", "stratum": "stacks_lmfdb"}
+{"query": "!stacks noetherian", "expected_route": "stacks", "expected_source": "stacks", "must_contain": "000B", "stratum": "stacks_lmfdb"}
+{"query": "11.a1", "expected_route": "lmfdb", "expected_source": "lmfdb", "must_contain": "11.a1", "stratum": "stacks_lmfdb"}
+{"query": "37.a1", "expected_route": "lmfdb", "expected_source": "lmfdb", "must_contain": "37.a1", "stratum": "stacks_lmfdb"}
+{"query": "2.0.4.1", "expected_route": "lmfdb", "expected_source": "lmfdb", "must_contain": "2.0.4.1", "stratum": "stacks_lmfdb"}
+{"query": "!lmfdb 11.a1", "expected_route": "lmfdb", "expected_source": "lmfdb", "must_contain": "Elliptic Curve", "stratum": "stacks_lmfdb"}
+{"query": "compact + ~metrizable", "expected_route": "pibase", "expected_source": "pibase", "must_contain": "ordinal", "stratum": "tier_a_math"}
+{"query": "connected + ~path connected", "expected_route": "pibase", "expected_source": "pibase", "must_contain": "sine curve", "stratum": "tier_a_math"}
+{"query": "!pi compact + ~T2", "expected_route": "pibase", "expected_source": "pibase", "must_contain": "Cofinite", "stratum": "tier_a_math"}
+{"query": "!adj separated", "expected_route": "adjectives", "expected_source": "adjectives", "must_contain": "diagonal", "stratum": "tier_a_math"}
+{"query": "!adj proper", "expected_route": "adjectives", "expected_source": "adjectives", "must_contain": "universally closed", "stratum": "tier_a_math"}
+{"query": "!adj etale", "expected_route": "adjectives", "expected_source": "adjectives", "must_contain": "unramified", "stratum": "tier_a_math"}
+{"query": "!rmzoo RT^2_2", "expected_route": "rmzoo", "expected_source": "rmzoo", "must_contain": "Ramsey", "stratum": "tier_a_math"}
+{"query": "!rmzoo WKL_0", "expected_route": "rmzoo", "expected_source": "rmzoo", "must_contain": "König", "stratum": "tier_a_math"}
+{"query": "!czoo BQP", "expected_route": "czoo", "expected_source": "czoo", "must_contain": "Quantum", "stratum": "tier_a_math"}
+{"query": "!isgci chordal", "expected_route": "isgci", "expected_source": "isgci", "must_contain": "Chordal", "stratum": "tier_a_math"}
+{"query": "integrate x^2 * exp(x) dx", "expected_route": "cas", "expected_source": "cas", "must_contain": "exp(x)", "stratum": "cas"}
+{"query": "factor x^4 - 1", "expected_route": "cas", "expected_source": "cas", "must_contain": "(x - 1)*(x + 1)*(x**2 + 1)", "stratum": "cas"}
+{"query": "diff sin(x^2) x", "expected_route": "cas", "expected_source": "cas", "must_contain": "2*x*cos(x**2)", "stratum": "cas"}
+{"query": "2^100 mod 97", "expected_route": "cas", "expected_source": "cas", "must_contain": "16", "stratum": "cas"}
+{"query": "solve x^2 - 5*x + 6 = 0", "expected_route": "cas", "expected_source": "cas", "must_contain": "[2, 3]", "stratum": "cas"}
+{"query": "limit sin(x)/x as x -> 0", "expected_route": "cas", "expected_source": "cas", "must_contain": "1", "stratum": "cas"}
+{"query": "isprime 104729", "expected_route": "cas", "expected_source": "cas", "must_contain": "True", "stratum": "cas"}
+{"query": "det([[1,2],[3,4]])", "expected_route": "cas", "expected_source": "cas", "must_contain": "-2", "stratum": "cas"}
+{"query": "Nat.add_comm", "expected_route": "loogle", "expected_source": "loogle", "must_contain": "Nat.add_comm", "stratum": "lean_lit"}
+{"query": "!loogle List.reverse", "expected_route": "loogle", "expected_source": "loogle", "must_contain": "List.reverse", "stratum": "lean_lit"}
+{"query": "2301.00001", "expected_route": "arxiv", "expected_source": "arxiv", "must_contain": "2301.00001", "stratum": "lean_lit"}
+{"query": "!arxiv noetherian", "expected_route": "arxiv", "expected_source": "arxiv", "must_contain": "Noetherian", "stratum": "lean_lit"}
+{"query": "!zb noetherian ring", "expected_route": "zbmath", "expected_source": "zbmath", "must_contain": "Noetherian", "stratum": "lean_lit"}
+{"query": "!dlmf 5.2.1", "expected_route": "dlmf", "expected_source": "dlmf", "must_contain": "5.2.1", "stratum": "lean_lit"}
+{"query": "!dict ephemeral", "expected_route": "wiktionary", "expected_source": "wiktionary", "must_contain": "short", "stratum": "dict_slang"}
+{"query": "define ephemeral", "expected_route": "wiktionary", "expected_source": "wiktionary", "must_contain": "short", "stratum": "dict_slang"}
+{"query": "!oed ephemeral", "expected_route": "wiktionary", "expected_source": "wiktionary", "must_contain": "short", "stratum": "dict_slang"}
+{"query": "!w capybara", "expected_route": "wikipedia", "expected_source": "wikipedia", "must_contain": "rodent", "stratum": "dict_slang"}
+{"query": "!wd Noetherian ring", "expected_route": "wikidata", "expected_source": "wikidata", "must_contain": "Q582271", "stratum": "dict_slang"}
+{"query": "!ud cap", "expected_route": "urbandict", "expected_source": "urbandict", "must_contain": "lie", "stratum": "dict_slang", "nsfw": true}
+{"query": "ring", "expected_route": "federated", "expected_source": "nlab|wikipedia|stacks", "must_contain": "ring", "stratum": "ambiguous"}
+{"query": "compact", "expected_route": "federated", "expected_source": "pibase|wikipedia", "must_contain": "compact", "stratum": "ambiguous"}
+{"query": "kernel", "expected_route": "federated", "expected_source": "nlab|wikipedia", "must_contain": "kernel", "stratum": "ambiguous"}
+{"query": "topos", "expected_route": "federated", "expected_source": "nlab|wikipedia", "must_contain": "topos", "stratum": "ambiguous"}
+{"query": "sheaf", "expected_route": "federated", "expected_source": "nlab|wikipedia", "must_contain": "sheaf", "stratum": "ambiguous"}
+{"query": "BQP", "expected_route": "federated", "expected_source": "czoo|wikipedia", "must_contain": "BQP", "stratum": "ambiguous"}
+{"query": "chordal", "expected_route": "federated", "expected_source": "isgci|wikipedia", "must_contain": "Chordal", "stratum": "ambiguous"}
+{"query": "S3", "expected_route": "groupnames", "expected_source": "groupnames|wikipedia", "must_contain": "S3", "stratum": "ambiguous"}
+{"query": "!nlab topos", "expected_route": "nlab", "expected_source": "nlab", "must_contain": "sheaves", "stratum": "typo_adv"}
+{"query": "cograph", "expected_route": "federated", "expected_source": "isgci|wikipedia", "must_contain": "Cograph", "stratum": "typo_adv"}
+{"query": "PSPACE", "expected_route": "federated", "expected_source": "czoo|wikipedia", "must_contain": "PSPACE", "stratum": "typo_adv"}
+{"query": "QMA", "expected_route": "federated", "expected_source": "czoo|wikipedia", "must_contain": "QMA", "stratum": "typo_adv"}
+{"query": "ADS", "expected_route": "federated", "expected_source": "rmzoo|wikipedia", "must_contain": "ADS", "stratum": "typo_adv"}
+{"query": "capybara", "expected_route": "federated", "expected_source": "wikipedia|wiktionary", "must_contain": "rodent", "stratum": "typo_adv"}
