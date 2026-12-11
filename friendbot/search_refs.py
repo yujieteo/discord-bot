@@ -490,7 +490,13 @@ def parse_stacks_tag_html(tag: str, html_text: str) -> tuple[str, str, str] | No
         else f"Stacks Project Tag {tag}"
     )
     art_m = re.search(r"<article[^>]*>(.*?)</article>", html_text, re.I | re.S)
-    body_html = art_m.group(1) if art_m else html_text[:4000]
+    if art_m is not None:
+        body_html = art_m.group(1)
+    else:
+        main_m = re.search(
+            r'<section[^>]+id="main"[^>]*>(.*?)</section>', html_text, re.I | re.S
+        )
+        body_html = main_m.group(1)[:6000] if main_m else html_text[:4000]
     snippet = clean_snippet(strip_html(body_html), max_len=700)
     if not snippet:
         return None
