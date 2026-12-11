@@ -102,6 +102,13 @@ CREATE TABLE IF NOT EXISTS user_math_macros (
     updated_at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, name)
 );
+CREATE TABLE IF NOT EXISTS user_math_preamble (
+    user_id INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    preamble TEXT NOT NULL,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, mode)
+);
 CREATE TABLE IF NOT EXISTS ref_units (
     unit_id TEXT PRIMARY KEY,
     book_id TEXT NOT NULL,
@@ -1436,5 +1443,38 @@ class SearchStore:
                 (int(user_id),),
             )
             deleted = cur.rowcount
+            cur.close()
+        return deleted
+
+    def get_user_preamble(self, user_id: int, mode: str) -> str:
+        cur = self.db.execute(
+            "SELECT preamble FROM user_math_preamble WHERE user_id = ? AND mode = ?",
+            (int(user_id), mode),
+        )
+        row = cur.fetchone()
+        cur.close()
+        return str(row[0]) if row is not None else ""
+
+    def set_user_preamble(self, user_id: int, mode: str, preamble: str) -> None:
+        ts = int(time.time())
+        with self.db:
+            self.db.execute(
+                """
+                INSERT INTO user_math_preamble (user_id, mode, preamble, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, mode) DO UPDATE SET
+                    preamble = excluded.preamble,
+                    updated_at = excluded.updated_at
+                """,
+                (int(user_id), mode, preamble, ts),
+            ).close()
+
+    def clear_user_preamble(self, user_id: int, mode: str) -> bool:
+        with self.db:
+            cur = self.db.execute(
+                "DELETE FROM user_math_preamble WHERE user_id = ? AND mode = ?",
+                (int(user_id), mode),
+            )
+            deleted = cur.rowcount > 0
             cur.close()
         return deleted

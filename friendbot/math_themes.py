@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-STYLE_VERSION = "v2"
-MAX_RENDER_INPUT_LEN = 2000
+STYLE_VERSION = "v3"
+MAX_RENDER_INPUT_LEN = 65_536
 
 
 @dataclass(frozen=True)

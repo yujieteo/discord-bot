@@ -1149,6 +1149,7 @@ class Slash(commands.Cog):
         *,
         mode: str,
         formula: str,
+        file: discord.Attachment | None,
         theme: app_commands.Choice[str] | None,
         math_font: app_commands.Choice[str] | None,
         text_font: app_commands.Choice[str] | None,
@@ -1170,31 +1171,58 @@ class Slash(commands.Cog):
             await interaction.response.defer()
         except discord.HTTPException:
             return
-        card = await search.run_math_render_card(
+        attached_text = ""
+        if file is not None:
+            if file.size > 65_536:
+                with contextlib.suppress(discord.HTTPException):
+                    await interaction.followup.send(
+                        f"File `{file.filename}` is too large (max 64 KB).",
+                        allowed_mentions=ui.NONE,
+                    )
+                return
+            try:
+                attached_text = (await file.read()).decode("utf-8", "replace")
+            except discord.HTTPException:
+                attached_text = ""
+        out = await search.run_math_render(
             formula,
             mode=mode,
             user_id=interaction.user.id,
             theme=theme.value if theme is not None else None,
             math_font=math_font.value if math_font is not None else None,
             text_font=text_font.value if text_font is not None else None,
+            attached_text=attached_text,
         )
-        make_file = getattr(card, "make_initial_file", None)
-        initial_file = make_file() if callable(make_file) else None
-        send_kwargs: dict[str, Any] = {"view": card, "allowed_mentions": ui.NONE}
-        if isinstance(initial_file, discord.File):
-            send_kwargs["file"] = initial_file
         with contextlib.suppress(discord.HTTPException):
-            await interaction.followup.send(**send_kwargs)
+            if out.png_pages:
+                await interaction.followup.send(
+                    files=out.make_files(), allowed_mentions=ui.NONE
+                )
+            elif out.error is not None:
+                await interaction.followup.send(
+                    out.error[:1900], allowed_mentions=ui.NONE
+                )
+            elif out.card is not None:
+                make_file = getattr(out.card, "make_initial_file", None)
+                initial_file = make_file() if callable(make_file) else None
+                send_kwargs: dict[str, Any] = {
+                    "view": out.card,
+                    "allowed_mentions": ui.NONE,
+                }
+                if isinstance(initial_file, discord.File):
+                    send_kwargs["file"] = initial_file
+                await interaction.followup.send(**send_kwargs)
 
     @app_commands.command(
         name="tex",
-        description="Render LaTeX math (leave blank to open the Theme & Font Studio)",
+        description="Render LaTeX (text mode by default) directly as clean PNG(s)",
     )
     @app_commands.describe(
-        formula="LaTeX math or prose + $...$ (omit to open Theme & Font Studio)",
-        theme="Optional colour theme override (Nord, Catppuccin, Everforest, Paper...)",
-        math_font="Optional OpenType math font (STIX, NewCM, Libertinus, Fira, Plex)",
-        text_font="Optional prose font (Inter, STIX, Garamond, Libertinus, Plex...)",
+        formula="LaTeX text + $...$ / environments (omit to open Style Studio)",
+        file="Optional .tex file upload (up to 64 KB for long documents)",
+        theme="Optional colour theme override",
+        math_font="Optional OpenType math font",
+        text_font="Optional prose font",
     )
     @app_commands.choices(
         theme=[
@@ -1214,6 +1242,7 @@ class Slash(commands.Cog):
         self,
         interaction: discord.Interaction,
         formula: str = "",
+        file: discord.Attachment | None = None,
         theme: app_commands.Choice[str] | None = None,
         math_font: app_commands.Choice[str] | None = None,
         text_font: app_commands.Choice[str] | None = None,
@@ -1222,6 +1251,7 @@ class Slash(commands.Cog):
             interaction,
             mode="latex",
             formula=formula,
+            file=file,
             theme=theme,
             math_font=math_font,
             text_font=text_font,
@@ -1229,13 +1259,14 @@ class Slash(commands.Cog):
 
     @app_commands.command(
         name="typst",
-        description="Render native Typst math/markup (leave blank for Theme Studio)",
+        description="Render Typst (text mode by default) directly as clean PNG(s)",
     )
     @app_commands.describe(
-        formula="Typst math or markup (omit to open Theme & Font Studio)",
-        theme="Optional colour theme override (Nord, Catppuccin, Everforest, Paper...)",
-        math_font="Optional OpenType math font (STIX, NewCM, Libertinus, Fira, Plex)",
-        text_font="Optional prose font (Inter, STIX, Garamond, Libertinus, Plex...)",
+        formula="Typst text + $...$ / markup (omit to open Style Studio)",
+        file="Optional .typ file upload (up to 64 KB for long documents)",
+        theme="Optional colour theme override",
+        math_font="Optional OpenType math font",
+        text_font="Optional prose font",
     )
     @app_commands.choices(
         theme=[
@@ -1255,6 +1286,7 @@ class Slash(commands.Cog):
         self,
         interaction: discord.Interaction,
         formula: str = "",
+        file: discord.Attachment | None = None,
         theme: app_commands.Choice[str] | None = None,
         math_font: app_commands.Choice[str] | None = None,
         text_font: app_commands.Choice[str] | None = None,
@@ -1263,6 +1295,7 @@ class Slash(commands.Cog):
             interaction,
             mode="typst",
             formula=formula,
+            file=file,
             theme=theme,
             math_font=math_font,
             text_font=text_font,

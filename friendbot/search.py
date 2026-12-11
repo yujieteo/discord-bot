@@ -8,6 +8,7 @@ import logging
 import os
 from collections import OrderedDict
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, override
 
@@ -20,11 +21,13 @@ from friendbot.limits import can_post
 from friendbot.math_engine import (
     RenderResult,
     render_math_pipeline,
+    validate_and_dryrun_preamble,
     validate_macro,
 )
 from friendbot.math_themes import (
     MATH_FONTS,
     MATH_THEMES,
+    MAX_RENDER_INPUT_LEN,
     TEXT_FONTS,
     MathRenderError,
     MathStyle,
@@ -126,6 +129,67 @@ STUDIO_SAMPLE_LATEX = (
     r"\qquad \int_0^\infty \frac{x^3}{e^x - 1}\,dx = \frac{\pi^4}{15}$$"
     r"Sheaf $\mathcal{O}_X \to \mathbb{Q}$ on $\operatorname{Spec}(A)$."
 )
+
+
+@dataclass(frozen=True)
+class MathRenderOutput:
+    """Zero-chrome render output: bare PNG pages, OR config card, OR error text."""
+
+    png_pages: tuple[bytes, ...] = ()
+    card: ui.Card | None = None
+    error: str | None = None
+    engine: str = ""
+
+    def make_files(self) -> list[discord.File]:
+        if len(self.png_pages) == 1:
+            return [discord.File(io.BytesIO(self.png_pages[0]), filename="render.png")]
+        return [
+            discord.File(io.BytesIO(p), filename=f"render-p{i}.png")
+            for i, p in enumerate(self.png_pages, start=1)
+        ]
+
+
+async def _read_text_attachment(att: discord.Attachment) -> str | None:
+    name = (att.filename or "").casefold()
+    ctype = (att.content_type or "").casefold()
+    is_text = name.endswith((".tex", ".typ", ".txt", ".md")) or ctype.startswith(
+        "text/"
+    )
+    if not is_text:
+        return None
+    if att.size > MAX_RENDER_INPUT_LEN:
+        raise MathRenderError(
+            f"Attachment `{att.filename}` is too large "
+            f"({att.size:,} > {MAX_RENDER_INPUT_LEN:,} bytes)."
+        )
+    data = await att.read()
+    return data.decode("utf-8", "replace")
+
+
+async def _extract_message_source(
+    message: discord.Message, inline_text: str
+) -> tuple[str, str]:
+    """Return `(inline_text, attachment_or_reply_text)` cleanly."""
+    extra = ""
+    for att in message.attachments:
+        txt = await _read_text_attachment(att)
+        if txt is not None:
+            extra = txt
+            break
+    if not inline_text.strip() and not extra and message.reference is not None:
+        ref = message.reference.resolved
+        if ref is None and message.reference.message_id is not None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                ref = await message.channel.fetch_message(message.reference.message_id)
+        if isinstance(ref, discord.Message):
+            for att in ref.attachments:
+                txt = await _read_text_attachment(att)
+                if txt is not None:
+                    extra = txt
+                    break
+            if not extra and ref.content.strip():
+                extra = ref.content.strip()
+    return inline_text, extra
 
 
 class _ThemeSelect(discord.ui.Select["ui.Card"]):
@@ -759,6 +823,143 @@ class Search(commands.Cog):
             ui.ART,
         )
 
+    async def _handle_preamble_subcommand(
+        self,
+        user_id: int,
+        mode: str,
+        rest: str,
+        *,
+        attached_text: str = "",
+    ) -> ui.Card:
+        label = "Typst" if mode == "typst" else "LaTeX"
+        cmd = "?typst" if mode == "typst" else "?tex"
+        tokens = rest.strip().split(None, 1)
+        action = tokens[0].casefold() if tokens else "show"
+        arg = tokens[1].strip() if len(tokens) > 1 else ""
+
+        if action in {"show", "list", "view", "get"} and not attached_text:
+            saved = self.search_store.get_user_preamble(user_id, mode)
+            if not saved:
+                return ui.card(
+                    f"📜 **Your {label} Preamble** *(using built-in defaults)*\n"
+                    f"Set your own instantly (no approval needed) with:\n"
+                    f"`{cmd} preamble set <declarations>` or attach a `.tex`/`.typ` "
+                    f"file with `{cmd} preamble set`.\n"
+                    "-# Built-in LaTeX includes `amsmath`, `amssymb`, `amsthm`, "
+                    "`mathtools`, `stmaryrd`, `mathrsfs`, `dsfont`, `bm`, `cancel`, "
+                    "`tikz-cd`, `ebproof`, `bussproofs`, `xypic`, `booktabs`, "
+                    "`enumitem`, and standard theorem/shorthand macros.",
+                    ui.ART,
+                )
+            preview = saved if len(saved) <= 1500 else saved[:1499] + "…"
+            return ui.card(
+                f"📜 **Your {label} Preamble** ({len(saved):,} chars)\n"
+                f"```tex\n{preview}\n```\n"
+                f"-# Update with `{cmd} preamble set ...` or reset with "
+                f"`{cmd} preamble clear`.",
+                ui.ART,
+            )
+
+        if action in {"clear", "reset", "del", "delete"}:
+            cleared = self.search_store.clear_user_preamble(user_id, mode)
+            msg = (
+                f"📜 Cleared your custom {label} preamble."
+                if cleared
+                else f"📜 You don't have a custom {label} preamble saved."
+            )
+            return ui.card(msg, ui.ART)
+
+        if action in {"set", "add", "update"} or attached_text:
+            candidate = attached_text or arg
+            if not candidate.strip():
+                return ui.card(
+                    f"Provide preamble declarations after `{cmd} preamble set` "
+                    "or attach a `.tex`/`.typ` preamble file.",
+                    ui.ART,
+                )
+            style = self.user_math_style(user_id)
+            try:
+                sanitized = await validate_and_dryrun_preamble(
+                    candidate, mode=mode, style=style
+                )
+            except MathRenderError as exc:
+                return ui.card(f"📜 Preamble rejected:\n{exc}", ui.ART)
+            self.search_store.set_user_preamble(user_id, mode, sanitized)
+            return ui.card(
+                f"📜 Saved & verified your {label} preamble "
+                f"({len(sanitized):,} chars — dry-run compile passed).",
+                ui.ART,
+            )
+
+        return ui.card(
+            f"Preamble commands: `{cmd} preamble`, `{cmd} preamble set <code>` "
+            f"(or attach a file), `{cmd} preamble clear`.",
+            ui.ART,
+        )
+
+    async def run_math_render(
+        self,
+        raw_input: str,
+        *,
+        mode: str,
+        user_id: int | None = None,
+        theme: str | None = None,
+        math_font: str | None = None,
+        text_font: str | None = None,
+        attached_text: str = "",
+    ) -> MathRenderOutput:
+        """Render LaTeX/Typst into bare PNG pages (or config card / error text)."""
+        flag_t, flag_m, flag_f, expr = parse_style_flags(raw_input)
+        low = expr.strip().casefold()
+
+        if low in {"style", "styles", "theme", "themes", "font", "fonts"}:
+            return MathRenderOutput(card=await self.build_style_studio(user_id or 0))
+        if low == "macro" or low == "macros" or low.startswith(("macro ", "macros ")):
+            rest = expr.strip().split(None, 1)[1] if " " in expr.strip() else "list"
+            return MathRenderOutput(
+                card=self._handle_macro_subcommand(user_id or 0, rest)
+            )
+        if low == "preamble" or low.startswith("preamble "):
+            rest = expr.strip().split(None, 1)[1] if " " in expr.strip() else "show"
+            return MathRenderOutput(
+                card=await self._handle_preamble_subcommand(
+                    user_id or 0, mode, rest, attached_text=attached_text
+                )
+            )
+
+        source_text = attached_text if attached_text and not expr.strip() else expr
+        if attached_text and expr.strip():
+            source_text = f"{expr}\n{attached_text}"
+        if not source_text.strip():
+            return MathRenderOutput(card=await self.build_style_studio(user_id or 0))
+
+        style = self.user_math_style(
+            user_id,
+            theme=theme or flag_t,
+            math_font=math_font or flag_m,
+            text_font=text_font or flag_f,
+        )
+        macros = (
+            self.search_store.list_user_macros(user_id) if user_id is not None else {}
+        )
+        user_preamble = (
+            self.search_store.get_user_preamble(user_id, mode)
+            if user_id is not None
+            else ""
+        )
+        try:
+            res = await render_math_pipeline(
+                source_text,
+                mode=mode,
+                style=style,
+                macros=macros,
+                user_preamble=user_preamble,
+                cache_dir=self.math_cache_dir,
+            )
+        except MathRenderError as exc:
+            return MathRenderOutput(error=str(exc))
+        return MathRenderOutput(png_pages=res.pages, engine=res.engine)
+
     async def run_math_render_card(
         self,
         raw_input: str,
@@ -769,39 +970,33 @@ class Search(commands.Cog):
         math_font: str | None = None,
         text_font: str | None = None,
     ) -> ui.Card:
+        """Backward-compatible wrapper returning a card (used for config/tests)."""
+        out = await self.run_math_render(
+            raw_input,
+            mode=mode,
+            user_id=user_id,
+            theme=theme,
+            math_font=math_font,
+            text_font=text_font,
+        )
+        if out.card is not None:
+            return out.card
+        if out.error is not None:
+            return ui.card(f"📐 {out.error}", ui.ART)
         flag_t, flag_m, flag_f, expr = parse_style_flags(raw_input)
-        low = expr.strip().casefold()
-        if not low or low in {"style", "styles", "theme", "themes", "font", "fonts"}:
-            return await self.build_style_studio(user_id or 0)
-        if low == "macro" or low == "macros" or low.startswith(("macro ", "macros ")):
-            rest = expr.strip().split(None, 1)[1] if " " in expr.strip() else "list"
-            return self._handle_macro_subcommand(user_id or 0, rest)
         style = self.user_math_style(
             user_id,
             theme=theme or flag_t,
             math_font=math_font or flag_m,
             text_font=text_font or flag_f,
         )
-        macros = (
-            self.search_store.list_user_macros(user_id) if user_id is not None else {}
-        )
-        try:
-            res = await render_math_pipeline(
-                expr,
-                mode=mode,
-                style=style,
-                macros=macros,
-                cache_dir=self.math_cache_dir,
-            )
-        except MathRenderError as exc:
-            return ui.card(f"📐 {exc}", ui.ART)
         return MathRenderCard(
             raw_input=expr,
             mode=mode,
             style=style,
-            macros=macros,
+            macros={},
             cache_dir=self.math_cache_dir,
-            result=res,
+            result=RenderResult(pages=out.png_pages, engine=out.engine, compile_ms=0),
         )
 
     def _track_render_reply(
@@ -813,6 +1008,33 @@ class Search(commands.Cog):
         self._recent_renders.move_to_end(trigger_id)
         while len(self._recent_renders) > 200:
             self._recent_renders.popitem(last=False)
+
+    async def _send_math_output(
+        self,
+        ctx: commands.Context[commands.Bot],
+        out: MathRenderOutput,
+    ) -> discord.Message | None:
+        if out.card is not None:
+            make_file = getattr(out.card, "make_initial_file", None)
+            initial_file = make_file() if callable(make_file) else None
+            await ui.show(
+                ctx,
+                out.card,
+                file=initial_file if isinstance(initial_file, discord.File) else None,
+            )
+            return out.card.message
+        if out.error is not None:
+            try:
+                return await ctx.reply(out.error[:1900], allowed_mentions=ui.NONE)
+            except discord.HTTPException:
+                return await ctx.send(out.error[:1900], allowed_mentions=ui.NONE)
+        files = out.make_files()
+        if not files:
+            return None
+        try:
+            return await ctx.reply(files=files, allowed_mentions=ui.NONE)
+        except discord.HTTPException:
+            return await ctx.send(files=files, allowed_mentions=ui.NONE)
 
     @commands.Cog.listener("on_message_edit")
     async def on_math_message_edit(
@@ -838,14 +1060,53 @@ class Search(commands.Cog):
                 break
         if mode is None:
             return
-        card = await self.run_math_render_card(
-            payload, mode=mode, user_id=after.author.id
+        try:
+            inline, extra = await _extract_message_source(after, payload)
+        except MathRenderError as exc:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await reply_msg.edit(
+                    content=str(exc)[:1900],
+                    attachments=[],
+                    view=None,
+                    allowed_mentions=ui.NONE,
+                )
+            return
+        out = await self.run_math_render(
+            inline, mode=mode, user_id=after.author.id, attached_text=extra
         )
-        make_file = getattr(card, "make_initial_file", None)
-        initial_file = make_file() if callable(make_file) else None
-        files = [initial_file] if isinstance(initial_file, discord.File) else []
         with contextlib.suppress(discord.NotFound, discord.HTTPException):
-            await reply_msg.edit(view=card, attachments=files, allowed_mentions=ui.NONE)
+            if out.png_pages:
+                await reply_msg.edit(
+                    content="",
+                    attachments=out.make_files(),
+                    view=None,
+                    allowed_mentions=ui.NONE,
+                )
+            elif out.error is not None:
+                await reply_msg.edit(
+                    content=out.error[:1900],
+                    attachments=[],
+                    view=None,
+                    allowed_mentions=ui.NONE,
+                )
+            elif out.card is not None:
+                make_file = getattr(out.card, "make_initial_file", None)
+                initial_file = make_file() if callable(make_file) else None
+                files = [initial_file] if isinstance(initial_file, discord.File) else []
+                await reply_msg.edit(
+                    content=None,
+                    view=out.card,
+                    attachments=files,
+                    allowed_mentions=ui.NONE,
+                )
+
+    @commands.Cog.listener("on_message_delete")
+    async def on_math_message_delete(self, message: discord.Message) -> None:
+        reply_msg = self._recent_renders.pop(message.id, None)
+        if reply_msg is None:
+            return
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            await reply_msg.delete()
 
     async def run_search_card(
         self,
@@ -948,53 +1209,53 @@ class Search(commands.Cog):
     @commands.command(
         name="tex",
         aliases=["latex"],
-        brief="Render LaTeX math with curated themes and OpenType math/text fonts.",
+        brief="Render LaTeX (text mode by default) directly as clean PNG image(s).",
         help=(
-            "Render LaTeX math (or mixed prose + `$...$`) as a crisp HiDPI PNG.\n"
-            "Run `?tex style` to open the live Theme & Font Studio (Nord, Catppuccin, "
-            "Everforest, Gruvbox, Tokyo Night, Rosé Pine, Warm Paper, STIX/NewCM/"
-            "Libertinus/Fira/Plex fonts).\n"
-            "Inline flags: `?tex -t nord -m fira \\int_0^\\infty e^{-x^2}\\,dx`."
+            "Render LaTeX in text mode (`$...$` for inline math, `$$...$$`/`\\[...\\]` "
+            "or environments for display math/diagrams) directly as plain PNGs.\n"
+            "Supports long documents (attach `.tex` up to 64 KB, fenced code blocks, "
+            "full `\\documentclass` pastes, reply-to-message, edit-in-place).\n"
+            "Config: `?tex style` (themes/fonts), `?tex preamble set ...` (no approval "
+            "needed), `?tex macro add \\R \\mathbb{R}`."
         ),
     )
     async def render_latex_cmd(
         self, ctx: commands.Context[commands.Bot], *, formula: str = ""
     ) -> None:
-        card = await self.run_math_render_card(
-            formula, mode="latex", user_id=ctx.author.id
+        try:
+            inline, extra = await _extract_message_source(ctx.message, formula)
+        except MathRenderError as exc:
+            msg = await self._send_math_output(ctx, MathRenderOutput(error=str(exc)))
+            self._track_render_reply(ctx.message.id, msg)
+            return
+        out = await self.run_math_render(
+            inline, mode="latex", user_id=ctx.author.id, attached_text=extra
         )
-        make_file = getattr(card, "make_initial_file", None)
-        initial_file = make_file() if callable(make_file) else None
-        await ui.show(
-            ctx,
-            card,
-            file=initial_file if isinstance(initial_file, discord.File) else None,
-        )
-        self._track_render_reply(ctx.message.id, card.message)
+        msg = await self._send_math_output(ctx, out)
+        self._track_render_reply(ctx.message.id, msg)
 
     @commands.command(
         name="typst",
         aliases=["typ"],
-        brief="Render native Typst math or markup with curated themes and fonts.",
+        brief="Render Typst (text mode by default) directly as clean PNG image(s).",
         help=(
-            "Render native Typst math or markup as a crisp HiDPI PNG.\n"
-            "Supports offline `fletcher` diagrams & `curryst` proof trees, "
-            "edit-in-place, and `?typst style` / `?typst macro`.\n"
-            "Inline flags: `?typst -t everforest -m libertinus "
-            "sum_(n=1)^oo 1/n^2 = pi^2/6`."
+            "Render native Typst in text mode (`$...$` for math, `= Heading`, "
+            "`#diagram(...)`, `#prooftree(...)`) directly as plain PNG image(s).\n"
+            "Supports long `.typ` file uploads (up to 64 KB), edit-in-place, "
+            "`?typst style`, and `?typst preamble set ...`."
         ),
     )
     async def render_typst_cmd(
         self, ctx: commands.Context[commands.Bot], *, formula: str = ""
     ) -> None:
-        card = await self.run_math_render_card(
-            formula, mode="typst", user_id=ctx.author.id
+        try:
+            inline, extra = await _extract_message_source(ctx.message, formula)
+        except MathRenderError as exc:
+            msg = await self._send_math_output(ctx, MathRenderOutput(error=str(exc)))
+            self._track_render_reply(ctx.message.id, msg)
+            return
+        out = await self.run_math_render(
+            inline, mode="typst", user_id=ctx.author.id, attached_text=extra
         )
-        make_file = getattr(card, "make_initial_file", None)
-        initial_file = make_file() if callable(make_file) else None
-        await ui.show(
-            ctx,
-            card,
-            file=initial_file if isinstance(initial_file, discord.File) else None,
-        )
-        self._track_render_reply(ctx.message.id, card.message)
+        msg = await self._send_math_output(ctx, out)
+        self._track_render_reply(ctx.message.id, msg)

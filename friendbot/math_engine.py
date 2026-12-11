@@ -1,4 +1,4 @@
-"""Kernel-sandboxed dual-engine LaTeX (MiTeX + XeLaTeX) & Typst math compiler."""
+"""Kernel-sandboxed dual-engine LaTeX (MiTeX + XeLaTeX) & Typst document compiler."""
 # ruff: noqa: RUF001
 
 from __future__ import annotations
@@ -27,11 +27,15 @@ from friendbot.math_themes import (
     resolve_math_style,
 )
 
-ENGINE_CACHE_VERSION = "v3"
-MAX_PAGES = 4
+ENGINE_CACHE_VERSION = "v4"
+MAX_PAGES = 10  # Discord's max attachments per message
 MAX_PIXEL_SIDE = 4200
 MAX_MACROS_PER_USER = 40
 MAX_MACRO_EXPANSION_LEN = 160
+MAX_PREAMBLE_LEN = 16_384
+
+# Bounded compile concurrency semaphore so heavy multi-page docs never starve the host
+_COMPILE_SEMAPHORE = asyncio.Semaphore(2)
 
 # Offline-vendored Typst packages pinned in flake.nix
 ALLOWED_TYPST_PACKAGES: frozenset[str] = frozenset(
@@ -40,6 +44,156 @@ ALLOWED_TYPST_PACKAGES: frozenset[str] = frozenset(
         "@preview/fletcher:0.5.8",
         "@preview/curryst:0.6.0",
         "@preview/cetz:0.5.2",
+    }
+)
+
+# Safe declarative LaTeX packages & preamble commands (zero-approval allowlist)
+SAFE_LATEX_PACKAGES: frozenset[str] = frozenset(
+    {
+        "amsmath",
+        "amssymb",
+        "amsfonts",
+        "amsthm",
+        "mathtools",
+        "stmaryrd",
+        "mathrsfs",
+        "dsfont",
+        "bm",
+        "cancel",
+        "tikz",
+        "tikz-cd",
+        "ebproof",
+        "bussproofs",
+        "xy",
+        "booktabs",
+        "enumitem",
+        "array",
+        "xcolor",
+        "varwidth",
+        "geometry",
+        "fontspec",
+        "unicode-math",
+        "inputenc",
+        "fontenc",
+        "lmodern",
+        "hyperref",
+        "cleveref",
+        "microtype",
+        "graphicx",
+        "setspace",
+        "parskip",
+    }
+)
+# Already loaded or ignored safely in our sandboxed XeLaTeX wrapper
+_PRELOADED_OR_IGNORED_PKGS: frozenset[str] = frozenset(
+    {
+        "amsmath",
+        "amssymb",
+        "amsfonts",
+        "amsthm",
+        "mathtools",
+        "stmaryrd",
+        "mathrsfs",
+        "dsfont",
+        "bm",
+        "cancel",
+        "tikz",
+        "tikz-cd",
+        "ebproof",
+        "bussproofs",
+        "xy",
+        "booktabs",
+        "enumitem",
+        "array",
+        "xcolor",
+        "varwidth",
+        "geometry",
+        "fontspec",
+        "unicode-math",
+        "inputenc",
+        "fontenc",
+        "lmodern",
+        "hyperref",
+        "cleveref",
+        "microtype",
+        "graphicx",
+        "setspace",
+        "parskip",
+    }
+)
+SAFE_LATEX_PREAMBLE_CMDS: frozenset[str] = frozenset(
+    {
+        "newcommand",
+        "renewcommand",
+        "providecommand",
+        "DeclareMathOperator",
+        "DeclarePairedDelimiter",
+        "DeclareMathAlphabet",
+        "SetMathAlphabet",
+        "newtheorem",
+        "theoremstyle",
+        "numberwithin",
+        "tikzset",
+        "tikzcdset",
+        "usetikzlibrary",
+        "usepackage",
+        "colorlet",
+        "definecolor",
+        "setlength",
+        "setcounter",
+        "allowdisplaybreaks",
+        "title",
+        "author",
+        "date",
+        "pagestyle",
+        "thispagestyle",
+        "hypersetup",
+        "geometry",
+        "linespread",
+        "onehalfspacing",
+        "doublespacing",
+        "singlespacing",
+    }
+)
+_SAFE_TIKZ_LIBS: frozenset[str] = frozenset(
+    {
+        "arrows",
+        "arrows.meta",
+        "babel",
+        "calc",
+        "cd",
+        "decorations",
+        "decorations.markings",
+        "decorations.pathmorphing",
+        "decorations.pathreplacing",
+        "fit",
+        "matrix",
+        "patterns",
+        "positioning",
+        "shapes",
+        "shapes.geometric",
+        "shapes.misc",
+    }
+)
+_BENIGN_DROP_PREAMBLE_CMDS: frozenset[str] = frozenset(
+    {
+        "documentclass",
+        "title",
+        "author",
+        "date",
+        "pagestyle",
+        "thispagestyle",
+        "hypersetup",
+        "geometry",
+        "setmainfont",
+        "setmathfont",
+        "setsansfont",
+        "setmonofont",
+        "bibliographystyle",
+        "linespread",
+        "onehalfspacing",
+        "doublespacing",
+        "singlespacing",
     }
 )
 
@@ -55,26 +209,35 @@ _FORBIDDEN_TYPST_RE = re.compile(
 _FORBIDDEN_LATEX_RE = re.compile(
     r"\\(?:write18|immediate|openin|openout|read|readline|input|include|"
     r"verbatiminput|catcode|directlua|luaexec|luadirect|csname|expandafter|"
-    r"newwrite|newread|closein|closeout|special|pdffile|shellescape)\b"
+    r"newwrite|newread|closein|closeout|special|pdffile|shellescape|"
+    r"def|edef|gdef|xdef|let|loop|repeat|everypar|output)\b"
     r"|\^\^",
     re.I,
 )
-# LaTeX constructs that require real XeLaTeX (diagrams, proof trees, multi-line align)
+# LaTeX constructs needing real XeLaTeX (text commands, environments, diagrams)
 _NEEDS_XELATEX_RE = re.compile(
-    r"\\begin\{(?:tikzcd|tikzpicture|prooftree|ebproof|CD|align\*?|flalign\*?|"
-    r"gather\*?|multline\*?|eqnarray\*?|enumerate|itemize|tabular)\}"
-    r"|\\(?:xymatrix|newcommand|renewcommand|DeclareMathOperator|cancel|bcancel|"
-    r"xcancel|cancelto|xRightarrow|xLeftarrow|xleftrightarrow|xrightarrow\[|"
-    r"xleftarrow\[|infer|hypo|AxiomC|UnaryInfC|BinaryInfC|TrinaryInfC|"
-    r"DisplayProof|documentclass)\b",
+    r"\\begin\{[A-Za-z*]+\}"
+    r"|\\(?:section|subsection|subsubsection|paragraph|chapter|textbf|textit|emph|"
+    r"texttt|textsc|textrm|underline|item|footnote|quote|center|newpage|pagebreak|"
+    r"clearpage|maketitle|xymatrix|newcommand|renewcommand|providecommand|"
+    r"DeclareMathOperator|cancel|bcancel|xcancel|cancelto|xRightarrow|xLeftarrow|"
+    r"xleftrightarrow|xrightarrow\[|xleftarrow\[|infer|hypo|AxiomC|UnaryInfC|"
+    r"BinaryInfC|TrinaryInfC|DisplayProof|documentclass|toprule|midrule|bottomrule|"
+    r"qedhere|tag|label|ref|eqref|cite|hspace|vspace|noindent|par)\b",
     re.S,
 )
+_PAGINATE_LATEX_RE = re.compile(
+    r"\\(?:newpage|pagebreak|clearpage|section|chapter)\b"
+    r"|\\begin\{(?:proof|theorem|lemma|proposition|corollary|definition|enumerate)\}"
+)
+_PAGINATE_TYPST_RE = re.compile(r"#pagebreak\s*\(|^==?\s+\S", re.M)
 _MATH_SPAN_RE = re.compile(
     r"\$\$(.+?)\$\$|\\\[(.+?)\\\]|\\\((.+?)\\\)|(?<!\\)\$(?!\s)(.+?)(?<!\s)(?<!\\)\$",
     re.S,
 )
 _ESCAPED_DELIM_RE = re.compile(r"\\\\([()\[\]])")
 _MACRO_NAME_RE = re.compile(r"^\\?[A-Za-z]{1,24}$")
+_CODE_FENCE_RE = re.compile(r"^\s*```(?:[A-Za-z0-9_-]+)?\s*\n(.*?)\n?\s*```\s*$", re.S)
 
 
 @dataclass(frozen=True)
@@ -159,6 +322,196 @@ async def resolve_render_toolchain() -> RenderToolchain:
     return _TOOLCHAIN_CACHE
 
 
+# ── Input Cleaning, Code-Fence Unwrapping & Full-Document Splitting ──────
+
+
+def strip_code_fence(raw: str) -> str:
+    """Unwrap ```tex / ```typst / ``` code fences cleanly if present."""
+    m = _CODE_FENCE_RE.match(raw.strip())
+    return m.group(1).strip() if m is not None else raw.strip()
+
+
+def split_full_latex_document(raw: str) -> tuple[str, str]:
+    """If input is a full LaTeX doc with \\begin{document}, split (preamble, body)."""
+    m_begin = re.search(r"\\begin\{document\}", raw)
+    if m_begin is None:
+        return "", raw
+    preamble_raw = raw[: m_begin.start()]
+    rest = raw[m_begin.end() :]
+    m_end = re.search(r"\\end\{document\}", rest)
+    body = rest[: m_end.start()] if m_end is not None else rest
+    # Drop \maketitle inside body since we don't emit title blocks
+    body = re.sub(r"\\maketitle\b", "", body).strip()
+    return preamble_raw.strip(), body
+
+
+# ── Zero-Approval Declarative Preamble Validator ─────────────────────────
+
+
+def _strip_tex_comments(src: str) -> str:
+    return re.sub(r"(?m)(?<!\\)%[^\n]*", "", src)
+
+
+def _skip_balanced(src: str, pos: int, open_ch: str, close_ch: str) -> int:
+    if pos >= len(src) or src[pos] != open_ch:
+        return pos
+    depth = 1
+    i = pos + 1
+    while i < len(src) and depth > 0:
+        if src[i] == "\\" and i + 1 < len(src):
+            i += 2
+            continue
+        if src[i] == open_ch:
+            depth += 1
+        elif src[i] == close_ch:
+            depth -= 1
+        i += 1
+    if depth != 0:
+        raise MathRenderError(f"Unbalanced `{open_ch}...{close_ch}` in preamble.")
+    return i
+
+
+def validate_user_preamble(preamble: str, *, mode: str) -> str:
+    """Declaratively validate a self-service user preamble (zero manual approval)."""
+    cleaned = strip_code_fence(preamble)
+    if not cleaned:
+        return ""
+    if len(cleaned) > MAX_PREAMBLE_LEN:
+        raise MathRenderError(
+            f"Preamble too long ({len(cleaned)} > {MAX_PREAMBLE_LEN} chars)."
+        )
+
+    if mode == "typst":
+        if _FORBIDDEN_TYPST_RE.search(cleaned):
+            raise MathRenderError(
+                "Blocked unsafe directive in Typst preamble "
+                "(read/eval/image/include/while/unlisted packages are disabled)."
+            )
+        return cleaned
+
+    # LaTeX declarative AST scan
+    no_comments = _strip_tex_comments(cleaned)
+    if _FORBIDDEN_LATEX_RE.search(no_comments):
+        raise MathRenderError(
+            "Blocked unsafe LaTeX primitive in preamble "
+            "(file I/O, shell-escape, catcode, csname, or raw \\def are disabled; "
+            "use \\newcommand / \\DeclareMathOperator)."
+        )
+
+    out_chunks: list[str] = []
+    i = 0
+    n = len(no_comments)
+    while i < n:
+        while i < n and no_comments[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        if no_comments[i] != "\\":
+            raise MathRenderError(
+                "LaTeX preamble may only contain declarative commands "
+                "(\\newcommand, \\DeclareMathOperator, \\newtheorem, \\usepackage...)."
+            )
+        m_cmd = re.match(r"\\([A-Za-z]+)\*?", no_comments[i:])
+        if m_cmd is None:
+            raise MathRenderError("Invalid command token in LaTeX preamble.")
+        start = i
+        cmd_name = m_cmd.group(1)
+        if (
+            cmd_name not in SAFE_LATEX_PREAMBLE_CMDS
+            and cmd_name not in _BENIGN_DROP_PREAMBLE_CMDS
+        ):
+            raise MathRenderError(
+                f"Command `\\{cmd_name}` is not allowed in user preambles. "
+                "Allowed: \\newcommand, \\providecommand, \\renewcommand, "
+                "\\DeclareMathOperator, \\DeclarePairedDelimiter, \\newtheorem, "
+                "\\theoremstyle, \\tikzset, \\tikzcdset, \\usetikzlibrary, "
+                "\\usepackage."
+            )
+        i += len(m_cmd.group(0))
+        # Consume optional [...] and mandatory {...} arguments of this directive
+        args_text: list[str] = []
+        while i < n:
+            j = i
+            while j < n and no_comments[j] in " \t":
+                j += 1
+            if j < n and no_comments[j] == "[":
+                end_b = _skip_balanced(no_comments, j, "[", "]")
+                i = end_b
+                continue
+            if j < n and no_comments[j] == "{":
+                end_g = _skip_balanced(no_comments, j, "{", "}")
+                args_text.append(no_comments[j + 1 : end_g - 1])
+                i = end_g
+                continue
+            # Also handle `\newcommand\R{...}` where 1st arg is unbraced `\cmd`
+            if (
+                cmd_name in {"newcommand", "renewcommand", "providecommand"}
+                and not args_text
+                and j < n
+                and no_comments[j] == "\\"
+            ):
+                m_arg = re.match(r"\\[A-Za-z]+", no_comments[j:])
+                if m_arg:
+                    args_text.append(m_arg.group(0))
+                    i = j + len(m_arg.group(0))
+                    continue
+            break
+
+        chunk = no_comments[start:i].strip()
+        if cmd_name in _BENIGN_DROP_PREAMBLE_CMDS:
+            continue
+        if cmd_name == "usepackage":
+            if not args_text:
+                continue
+            pkgs = [p.strip() for p in args_text[0].split(",") if p.strip()]
+            bad_pkgs = [p for p in pkgs if p not in SAFE_LATEX_PACKAGES]
+            if bad_pkgs:
+                raise MathRenderError(
+                    "Unsupported/disallowed package(s) in preamble: "
+                    + ", ".join(f"`{p}`" for p in bad_pkgs[:5])
+                )
+            extra = [p for p in pkgs if p not in _PRELOADED_OR_IGNORED_PKGS]
+            if extra:
+                out_chunks.append(f"\\usepackage{{{','.join(extra)}}}")
+            continue
+        if cmd_name == "usetikzlibrary":
+            if not args_text:
+                continue
+            libs = [lb.strip() for lb in args_text[0].split(",") if lb.strip()]
+            bad_libs = [lb for lb in libs if lb not in _SAFE_TIKZ_LIBS]
+            if bad_libs:
+                raise MathRenderError(
+                    "Unsupported TikZ library: "
+                    + ", ".join(f"`{lb}`" for lb in bad_libs[:5])
+                )
+            out_chunks.append(chunk)
+            continue
+        out_chunks.append(chunk)
+
+    return "\n".join(out_chunks)
+
+
+async def validate_and_dryrun_preamble(
+    preamble: str,
+    *,
+    mode: str,
+    style: MathStyle | None = None,
+) -> str:
+    """Validate preamble declaratively AND dry-run compile a probe before saving."""
+    sanitized = validate_user_preamble(preamble, mode=mode)
+    if not sanitized:
+        return ""
+    probe = "Probe $x + 1$."
+    await render_math_pipeline(
+        probe,
+        mode=mode,
+        style=style,
+        user_preamble=sanitized,
+        cache_dir=None,
+    )
+    return sanitized
+
+
 # ── Macro Validation & Expansion ─────────────────────────────────────────
 
 
@@ -177,7 +530,6 @@ def validate_macro(name: str, expansion: str) -> tuple[str, str]:
         )
     if _FORBIDDEN_LATEX_RE.search(exp) or _FORBIDDEN_TYPST_RE.search(exp):
         raise MathRenderError("Macro expansion contains disallowed directives.")
-    # Guard against direct self-recursion
     if re.search(rf"\\{re.escape(canon[1:])}(?![A-Za-z])", exp):
         raise MathRenderError("Self-referential macros are not allowed.")
     return canon, exp
@@ -207,12 +559,14 @@ def expand_user_latex_macros(text: str, macros: Mapping[str, str]) -> str:
 
 
 def validate_engine_input(raw: str, *, mode: str) -> str:
-    cleaned = raw.strip()
+    cleaned = strip_code_fence(raw)
     if not cleaned:
-        raise MathRenderError("Provide a LaTeX or Typst formula to render.")
+        raise MathRenderError(
+            "Provide LaTeX or Typst text (or attach a `.tex`/`.typ` file)."
+        )
     if len(cleaned) > MAX_RENDER_INPUT_LEN:
         raise MathRenderError(
-            f"Input too long ({len(cleaned)} > {MAX_RENDER_INPUT_LEN} chars)."
+            f"Input too long ({len(cleaned):,} > {MAX_RENDER_INPUT_LEN:,} chars)."
         )
     if mode == "typst":
         if _FORBIDDEN_TYPST_RE.search(cleaned):
@@ -220,7 +574,7 @@ def validate_engine_input(raw: str, *, mode: str) -> str:
                 "Blocked unsafe Typst directive (file/network/eval/while disabled)."
             )
     else:
-        if _FORBIDDEN_LATEX_RE.search(cleaned):
+        if _FORBIDDEN_LATEX_RE.search(_strip_tex_comments(cleaned)):
             raise MathRenderError(
                 "Blocked unsafe LaTeX primitive (file I/O, shell-escape, catcode)."
             )
@@ -233,7 +587,7 @@ def _make_rlimit_preexec(cpu_secs: int, mem_mb: int) -> object:
         with contextlib.suppress(OSError, ValueError):
             resource.setrlimit(resource.RLIMIT_CPU, (cpu_secs, cpu_secs))
         with contextlib.suppress(OSError, ValueError):
-            fsize = 25 * 1024 * 1024
+            fsize = 40 * 1024 * 1024
             resource.setrlimit(resource.RLIMIT_FSIZE, (fsize, fsize))
         if sys.platform.startswith("linux"):
             with contextlib.suppress(OSError, ValueError):
@@ -332,7 +686,7 @@ def format_latex_error(stdout: str, user_text: str, user_start_line: int) -> str
     return f"LaTeX error: {msg[:200]}"
 
 
-# ── Typst Template Builders (Native Typst & MiTeX LaTeX) ─────────────────
+# ── Typst Template Builders (Text Mode Default + Paginated Long Docs) ────
 
 
 def _esc_typ(s: str) -> str:
@@ -340,19 +694,15 @@ def _esc_typ(s: str) -> str:
 
 
 def _mitex_raw_literal(tex: str) -> str:
-    """Safely fence arbitrary TeX inside a Typst raw string literal."""
     ticks = "`"
     while ticks in tex:
         ticks += "`"
     return f"{ticks}{tex}{ticks}"
 
 
-def _build_mitex_body(raw_latex: str) -> str:
-    """Build Typst markup using `@preview/mitex:0.2.7` for faithful LaTeX math."""
+def _build_mitex_text_body(raw_latex: str) -> str:
+    """Render LaTeX text mode (prose + `$...$` / `$$...$$` / `\\[...\\]`) via MiTeX."""
     s = _ESCAPED_DELIM_RE.sub(r"\\\1", raw_latex.strip())
-    if not _MATH_SPAN_RE.search(s):
-        return f"#mitex({_mitex_raw_literal(s)})"
-
     parts: list[str] = []
     last = 0
     for m in _MATH_SPAN_RE.finditer(s):
@@ -387,19 +737,56 @@ def _build_mitex_body(raw_latex: str) -> str:
     return "".join(parts).strip()
 
 
+def _should_paginate_typst(body: str) -> bool:
+    return (
+        len(body) >= 900
+        or body.count("\n") >= 18
+        or bool(_PAGINATE_TYPST_RE.search(body))
+    )
+
+
+def _should_paginate_latex(body: str) -> bool:
+    return (
+        len(body) >= 900
+        or body.count("\n") >= 18
+        or bool(_PAGINATE_LATEX_RE.search(body))
+    )
+
+
 def _build_typst_wrapper(
     body: str,
     *,
     style: MathStyle,
     imports: tuple[str, ...] = (),
+    user_preamble: str = "",
     header_tag: str = "",
-    center_body: bool = True,
+    paginated: bool = False,
 ) -> tuple[str, int]:
-    """Return `(typst_source, user_body_start_line_1based)`."""
+    """Return `(typst_source, user_body_start_line_1based)` in text mode by default."""
     th = style.theme
     math_fam = _esc_typ(style.math_font.typst_family)
     text_fam = _esc_typ(style.text_font.typst_family)
-    lines: list[str] = [
+    preamble_lines = user_preamble.splitlines() if user_preamble else []
+
+    if paginated:
+        lines: list[str] = [
+            f"// engine:{ENGINE_CACHE_VERSION}:{STYLE_VERSION}:paged:{th.key}",
+            *imports,
+            f"#set page(width: 450pt, height: 610pt, margin: 24pt, "
+            f'fill: rgb("{th.bg}"), '
+            f'footer: context align(right, text(size: 8.5pt, fill: rgb("{th.muted}"))'
+            '[#counter(page).display("1 / 1", both: true)]))',
+            f'#set text(font: "{text_fam}", fill: rgb("{th.ink}"), size: 11.5pt)',
+            "#set par(leading: 0.68em, justify: false)",
+            f'#show math.equation: set text(font: "{math_fam}", size: 12pt)',
+            f'#show heading: set text(fill: rgb("{th.accent}"))',
+            *preamble_lines,
+        ]
+        user_start_line = len(lines) + 1
+        lines.append(body)
+        return "\n".join(lines) + "\n", user_start_line
+
+    lines = [
         f"// engine:{ENGINE_CACHE_VERSION}:{STYLE_VERSION}:{th.key}:"
         f"{style.math_font.key}:{style.text_font.key}",
         *imports,
@@ -408,6 +795,7 @@ def _build_typst_wrapper(
         "#set par(leading: 0.72em)",
         f'#show math.equation: set text(font: "{math_fam}", size: 13.5pt)',
         f'#show heading: set text(fill: rgb("{th.accent}"))',
+        *preamble_lines,
         f'#block(fill: rgb("{th.bg}"), stroke: 0.75pt + rgb("{th.border}"), '
         "radius: 9pt, inset: (x: 18pt, y: 14pt))[",
     ]
@@ -417,77 +805,126 @@ def _build_typst_wrapper(
             f'["{_esc_typ(header_tag)}"]'
         )
         lines.append("#v(4pt)")
-    align_expr = "align(center, c)" if center_body else "c"
     lines.append("#context {")
     lines.append("  let c = [")
     user_start_line = len(lines) + 1
     lines.append(body)
     lines.append("  ]")
     lines.append("  let m = measure(c)")
-    lines.append("  let w = calc.max(96pt, calc.min(m.width + 2pt, 360pt))")
-    lines.append(f"  block(width: w, {align_expr})")
+    lines.append("  let w = calc.max(96pt, calc.min(m.width + 2pt, 410pt))")
+    lines.append("  block(width: w, c)")
     lines.append("}")
     lines.append("]")
     return "\n".join(lines) + "\n", user_start_line
 
 
-# ── Hardened XeLaTeX Builder & Compiler ──────────────────────────────────
+# ── Hardened XeLaTeX Builder (True Text Mode + Single/Paginated) ─────────
+
+_DEFAULT_LATEX_SHORTHANDS: tuple[str, ...] = (
+    r"\providecommand{\R}{\mathbb{R}}",
+    r"\providecommand{\Z}{\mathbb{Z}}",
+    r"\providecommand{\Q}{\mathbb{Q}}",
+    r"\providecommand{\C}{\mathbb{C}}",
+    r"\providecommand{\N}{\mathbb{N}}",
+    r"\providecommand{\F}{\mathbb{F}}",
+    r"\providecommand{\Spec}{\operatorname{Spec}}",
+    r"\providecommand{\Hom}{\operatorname{Hom}}",
+    r"\providecommand{\Ext}{\operatorname{Ext}}",
+    r"\providecommand{\Tor}{\operatorname{Tor}}",
+    r"\providecommand{\Gal}{\operatorname{Gal}}",
+    r"\providecommand{\Aut}{\operatorname{Aut}}",
+    r"\providecommand{\End}{\operatorname{End}}",
+    r"\providecommand{\Ker}{\operatorname{Ker}}",
+    r"\providecommand{\coker}{\operatorname{coker}}",
+    r"\providecommand{\im}{\operatorname{im}}",
+    r"\providecommand{\colim}{\operatorname{colim}}",
+)
+
+_DEFAULT_LATEX_THEOREMS: tuple[tuple[str, str, str], ...] = (
+    ("theorem", "Theorem", "plain"),
+    ("lemma", "Lemma", "plain"),
+    ("proposition", "Proposition", "plain"),
+    ("corollary", "Corollary", "plain"),
+    ("conjecture", "Conjecture", "plain"),
+    ("definition", "Definition", "definition"),
+    ("remark", "Remark", "remark"),
+    ("example", "Example", "definition"),
+)
 
 
 def _build_xelatex_doc(
-    raw_latex: str,
+    body: str,
     *,
     style: MathStyle,
-    macros: Mapping[str, str] = (),  # type: ignore[assignment]
+    macros: Mapping[str, str],
+    user_preamble: str = "",
+    doc_preamble: str = "",
     header_tag: str = "",
+    paginated: bool = False,
 ) -> tuple[str, int]:
-    """Build a themed XeLaTeX `standalone` document with exact user start line."""
+    """Build a themed XeLaTeX text-mode document (tight standalone or paginated)."""
     th = style.theme
     bg_hex = th.bg.lstrip("#").upper()
     ink_hex = th.ink.lstrip("#").upper()
     mut_hex = th.muted.lstrip("#").upper()
     acc_hex = th.accent.lstrip("#").upper()
-    s = raw_latex.strip()
 
-    # Auto-wrap bare math (no $ / \[ / \begin{...}) in display math \[ ... \]
-    has_env_or_delim = bool(
-        _MATH_SPAN_RE.search(s)
-        or re.search(
-            r"\\begin\{(?:align|flalign|gather|multline|eqnarray|equation|"
-            r"tikzcd|tikzpicture|prooftree|ebproof|tabular|enumerate|itemize)",
-            s,
+    combined_src = f"{user_preamble}\n{doc_preamble}\n{body}"
+    use_buss = bool(
+        re.search(
+            r"\\(?:AxiomC|UnaryInfC|BinaryInfC|TrinaryInfC|DisplayProof)\b",
+            combined_src,
         )
     )
-    if re.search(r"\\begin\{(?:tikzcd|prooftree|ebproof)", s) and not re.search(
-        r"\\\[|\$\$", s
-    ):
-        # tikzcd renders cleanly inside \[ ... \] unless already wrapped
-        body = f"\\[\n{s}\n\\]" if r"\begin{tikzcd}" in s else s
-    elif has_env_or_delim:
-        body = s
-    else:
-        body = f"\\[\n{s}\n\\]"
+    use_xy = r"\xymatrix" in combined_src
 
-    macro_lines: list[str] = []
-    for m_name, m_exp in (macros or {}).items():
-        cmd = m_name if m_name.startswith("\\") else f"\\{m_name}"
-        macro_lines.append(f"\\providecommand{{{cmd}}}{{{m_exp}}}")
-
-    use_buss = bool(
-        re.search(r"\\(?:AxiomC|UnaryInfC|BinaryInfC|TrinaryInfC|DisplayProof)\b", s)
+    doc_class = (
+        "\\documentclass[11pt]{article}"
+        if paginated
+        else "\\documentclass[border=14pt,varwidth=430pt]{standalone}"
     )
-    use_xy = r"\xymatrix" in s
     pkg_lines = [
-        "\\usepackage{amsmath,amssymb,mathtools,stmaryrd,cancel,xcolor}",
+        "\\usepackage{amsmath,amssymb,amsthm,mathtools,stmaryrd,mathrsfs,"
+        "dsfont,bm,cancel,booktabs,enumitem,array,xcolor}",
         "\\usepackage{tikz-cd}",
         "\\usepackage{bussproofs}" if use_buss else "\\usepackage{ebproof}",
     ]
+    if paginated:
+        pkg_lines.append(
+            "\\usepackage[paperwidth=470pt,paperheight=640pt,margin=26pt]{geometry}"
+        )
     if use_xy:
         pkg_lines.append("\\usepackage[all]{xy}")
     pkg_lines.append("\\usepackage{fontspec,unicode-math}")
 
+    # Only declare default theorem envs not already defined in user/doc preamble
+    declared_envs = set(
+        re.findall(
+            r"\\newtheorem\*?\{([A-Za-z0-9_]+)\}", f"{user_preamble}\n{doc_preamble}"
+        )
+    )
+    thm_lines: list[str] = []
+    cur_style = ""
+    for env_key, env_label, env_style in _DEFAULT_LATEX_THEOREMS:
+        if env_key in declared_envs:
+            continue
+        if env_style != cur_style:
+            thm_lines.append(f"\\theoremstyle{{{env_style}}}")
+            cur_style = env_style
+        thm_lines.append(f"\\newtheorem{{{env_key}}}{{{env_label}}}")
+
+    macro_lines = [
+        f"\\providecommand{{{m if m.startswith('\\\\') else '\\\\' + m}}}{{{e}}}"
+        for m, e in (macros or {}).items()
+    ]
+    extra_preamble_lines: list[str] = []
+    if user_preamble:
+        extra_preamble_lines.extend(user_preamble.splitlines())
+    if doc_preamble:
+        extra_preamble_lines.extend(doc_preamble.splitlines())
+
     lines: list[str] = [
-        "\\documentclass[border=14pt,varwidth=380pt]{standalone}",
+        doc_class,
         *pkg_lines,
         f"\\setmainfont{{{style.text_font.typst_family}}}",
         f"\\setmathfont{{{style.math_font.typst_family}}}",
@@ -499,14 +936,19 @@ def _build_xelatex_doc(
         "\\tikzcdset{every arrow/.append style={draw=capyink},"
         "every label/.append style={text=capyink}}",
         *([] if use_buss else ["\\ebproofset{rule style=simple,rule thickness=0.6pt}"]),
+        *thm_lines,
+        *extra_preamble_lines,
         *macro_lines,
+        *_DEFAULT_LATEX_SHORTHANDS,
         "\\begin{document}",
     ]
+    if paginated:
+        lines.append("\\pagestyle{empty}")
     if header_tag:
         safe_hdr = header_tag.replace("\\", "").replace("{", "").replace("}", "")
         lines.append(f"{{\\footnotesize\\color{{capymuted}} {safe_hdr}}}\\\\[4pt]")
     user_start_line = len(lines) + 1
-    lines.append(body)
+    lines.append(body.strip())
     lines.append("\\end{document}")
     return "\n".join(lines) + "\n", user_start_line
 
@@ -520,7 +962,8 @@ async def _compile_typst_multi(
     user_text: str,
     user_start_line: int,
     toolchain: RenderToolchain,
-    timeout_s: float = 3.5,
+    ppi: int = 288,
+    timeout_s: float = 5.0,
 ) -> tuple[bytes, ...]:
     if not toolchain.typst_bin:
         raise MathRenderError("Typst compiler is unavailable on this host.")
@@ -534,7 +977,7 @@ async def _compile_typst_multi(
             "--format",
             "png",
             "--ppi",
-            "288",
+            str(ppi),
             "--root",
             tmp,
         ]
@@ -543,14 +986,15 @@ async def _compile_typst_multi(
         cmd.extend([str(src), str(out_tpl)])
         env = dict(os.environ)
         env["HOME"] = tmp
-        rc, _, stderr = await _run_sandboxed(
-            cmd,
-            cwd=tmp,
-            env=env,
-            timeout_s=timeout_s,
-            cpu_secs=3,
-            mem_mb=768,
-        )
+        async with _COMPILE_SEMAPHORE:
+            rc, _, stderr = await _run_sandboxed(
+                cmd,
+                cwd=tmp,
+                env=env,
+                timeout_s=timeout_s,
+                cpu_secs=4,
+                mem_mb=768,
+            )
         if rc != 0:
             raise MathRenderError(
                 format_typst_error(stderr, user_text, user_start_line)
@@ -562,21 +1006,31 @@ async def _compile_typst_multi(
 
 
 async def _compile_xelatex_multi(
-    raw_latex: str,
+    body: str,
     *,
     style: MathStyle,
     macros: Mapping[str, str],
+    user_preamble: str,
+    doc_preamble: str,
     header_tag: str,
+    paginated: bool,
     toolchain: RenderToolchain,
-    timeout_s: float = 8.0,
+    timeout_s: float = 12.0,
 ) -> tuple[bytes, ...]:
     if not toolchain.xelatex_bin or not toolchain.pdftoppm_bin:
         raise MathRenderError(
             "XeLaTeX / pdftoppm toolchain is unavailable on this host."
         )
     tex_doc, user_start = _build_xelatex_doc(
-        raw_latex, style=style, macros=macros, header_tag=header_tag
+        body,
+        style=style,
+        macros=macros,
+        user_preamble=user_preamble,
+        doc_preamble=doc_preamble,
+        header_tag=header_tag,
+        paginated=paginated,
     )
+    dpi = 220 if paginated else 288
     with tempfile.TemporaryDirectory(prefix="capy-tex-") as tmp:
         tdir = Path(tmp)
         tex_path = tdir / "doc.tex"
@@ -594,44 +1048,45 @@ async def _compile_xelatex_multi(
                 encoding="utf-8",
             )
             env["FONTCONFIG_FILE"] = str(fc)
-        rc, stdout, _ = await _run_sandboxed(
-            [
-                toolchain.xelatex_bin,
-                "-no-shell-escape",
-                "-interaction=nonstopmode",
-                "-halt-on-error",
-                f"-output-directory={tmp}",
-                str(tex_path),
-            ],
-            cwd=tmp,
-            env=env,
-            timeout_s=timeout_s,
-            cpu_secs=6,
-            mem_mb=1200,
-        )
-        pdf_path = tdir / "doc.pdf"
-        if rc != 0 or not pdf_path.is_file():
-            raise MathRenderError(format_latex_error(stdout, raw_latex, user_start))
+        async with _COMPILE_SEMAPHORE:
+            rc, stdout, _ = await _run_sandboxed(
+                [
+                    toolchain.xelatex_bin,
+                    "-no-shell-escape",
+                    "-interaction=nonstopmode",
+                    "-halt-on-error",
+                    f"-output-directory={tmp}",
+                    str(tex_path),
+                ],
+                cwd=tmp,
+                env=env,
+                timeout_s=timeout_s,
+                cpu_secs=9,
+                mem_mb=1280,
+            )
+            pdf_path = tdir / "doc.pdf"
+            if rc != 0 or not pdf_path.is_file():
+                raise MathRenderError(format_latex_error(stdout, body, user_start))
 
-        rc_ppm, _, err_ppm = await _run_sandboxed(
-            [
-                toolchain.pdftoppm_bin,
-                "-png",
-                "-r",
-                "288",
-                "-f",
-                "1",
-                "-l",
-                str(MAX_PAGES),
-                str(pdf_path),
-                str(tdir / "page"),
-            ],
-            cwd=tmp,
-            env=env,
-            timeout_s=4.0,
-            cpu_secs=3,
-            mem_mb=768,
-        )
+            rc_ppm, _, err_ppm = await _run_sandboxed(
+                [
+                    toolchain.pdftoppm_bin,
+                    "-png",
+                    "-r",
+                    str(dpi),
+                    "-f",
+                    "1",
+                    "-l",
+                    str(MAX_PAGES),
+                    str(pdf_path),
+                    str(tdir / "page"),
+                ],
+                cwd=tmp,
+                env=env,
+                timeout_s=6.0,
+                cpu_secs=5,
+                mem_mb=768,
+            )
         if rc_ppm != 0:
             raise MathRenderError(f"PDF rasterization failed: {err_ppm[:160]}")
         png_files = sorted(tdir.glob("page-*.png"))[:MAX_PAGES]
@@ -692,19 +1147,24 @@ async def render_math_pipeline(
     mode: str = "latex",
     style: MathStyle | None = None,
     macros: Mapping[str, str] | None = None,
+    user_preamble: str = "",
     header_tag: str = "",
     cache_dir: Path | None = None,
 ) -> RenderResult:
-    """Faithful dual-engine OS-sandboxed LaTeX & Typst renderer with disk caching."""
+    """Faithful text-mode-default dual-engine OS-sandboxed LaTeX & Typst compiler."""
     t0 = time.monotonic()
     validated = validate_engine_input(raw_input, mode=mode)
     st = style or resolve_math_style()
     macro_map = dict(macros or {})
+    clean_user_preamble = (
+        validate_user_preamble(user_preamble, mode=mode) if user_preamble else ""
+    )
 
     macro_sig = ";".join(f"{k}={v}" for k, v in sorted(macro_map.items()))
     cache_key = (
         f"{ENGINE_CACHE_VERSION}:{STYLE_VERSION}:{mode}:{st.theme.key}:"
-        f"{st.math_font.key}:{st.text_font.key}:{header_tag}:{macro_sig}:{validated}"
+        f"{st.math_font.key}:{st.text_font.key}:{header_tag}:{macro_sig}:"
+        f"{clean_user_preamble}:{validated}"
     )
     digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()
     cached_pages = _cache_load(cache_dir, digest)
@@ -718,20 +1178,20 @@ async def render_math_pipeline(
 
     toolchain = await resolve_render_toolchain()
 
-    # ── Native Typst Path (with offline fletcher / curryst / cetz helpers) ──
+    # ── Native Typst Path (TEXT MODE BY DEFAULT + offline fletcher/curryst/cetz) ──
     if mode == "typst":
+        combined_typ = f"{clean_user_preamble}\n{validated}"
         imports: list[str] = []
-        if re.search(r"\b(?:diagram|fletcher|node|edge)\b", validated):
+        if re.search(r"\b(?:diagram|fletcher|node|edge)\b", combined_typ):
             imports.append(
                 '#import "@preview/fletcher:0.5.8" as fletcher: diagram, node, edge'
             )
-        if re.search(r"\b(?:prooftree|curryst|rule)\b", validated):
+        if re.search(r"\b(?:prooftree|curryst|rule)\b", combined_typ):
             imports.append(
                 '#import "@preview/curryst:0.6.0" as curryst: prooftree, rule'
             )
-        if re.search(r"\bcetz\b", validated):
+        if re.search(r"\bcetz\b", combined_typ):
             imports.append('#import "@preview/cetz:0.5.2" as cetz')
-        # Expose user macros as Typst `#let` bindings when identifier-safe
         for m_name, m_exp in sorted(macro_map.items()):
             ident = m_name.lstrip("\\")
             if (
@@ -739,27 +1199,27 @@ async def render_math_pipeline(
                 and "\\" not in m_exp
             ):
                 imports.append(f"#let {ident} = ${m_exp}$")
-        has_markup = (
-            "$" in validated
-            or bool(re.search(r"(?:^|\s)#[a-zA-Z]", validated))
-            or validated.startswith(("=", "-", "+ "))
-            or bool(re.search(r"\b(?:diagram|prooftree|cetz\.canvas)\s*\(", validated))
-        )
-        body = validated if has_markup else f"$ {validated} $"
+
+        body = validated
         if re.search(
             r"^\s*(?:diagram|prooftree)\s*\(", validated
         ) and not validated.startswith("#"):
             body = f"#{validated}"
-        center = body.startswith("$") and body.endswith("$") and body.count("$") == 2
+        paginated = _should_paginate_typst(body)
         doc, u_line = _build_typst_wrapper(
             body,
             style=st,
             imports=tuple(imports),
+            user_preamble=clean_user_preamble,
             header_tag=header_tag,
-            center_body=center,
+            paginated=paginated,
         )
         pages = await _compile_typst_multi(
-            doc, user_text=validated, user_start_line=u_line, toolchain=toolchain
+            doc,
+            user_text=validated,
+            user_start_line=u_line,
+            toolchain=toolchain,
+            ppi=220 if paginated else 288,
         )
         _cache_save(cache_dir, digest, pages, "Typst")
         return RenderResult(
@@ -769,23 +1229,39 @@ async def render_math_pipeline(
             cached=False,
         )
 
-    # ── LaTeX Path: Full XeLaTeX when needed, fast MiTeX WASM otherwise ──
-    needs_xelatex = bool(_NEEDS_XELATEX_RE.search(validated))
+    # ── LaTeX Path (TEXT MODE BY DEFAULT) ──
+    raw_doc_preamble, body = split_full_latex_document(validated)
+    doc_preamble = (
+        validate_user_preamble(raw_doc_preamble, mode="latex")
+        if raw_doc_preamble
+        else ""
+    )
+    if not body.strip():
+        raise MathRenderError("Document body is empty.")
+
+    paginated = _should_paginate_latex(body)
+    needs_xelatex = bool(
+        paginated
+        or clean_user_preamble
+        or doc_preamble
+        or _NEEDS_XELATEX_RE.search(body)
+    )
+
     if not needs_xelatex and toolchain.typst_bin:
-        expanded = expand_user_latex_macros(validated, macro_map)
-        mitex_body = _build_mitex_body(expanded)
-        center = mitex_body.startswith("#mitex(") and mitex_body.endswith(")")
+        expanded = expand_user_latex_macros(body, macro_map)
+        # In pure text mode, only route to fast MiTeX when text has no stray TeX macros
+        mitex_body = _build_mitex_text_body(expanded)
         doc, u_line = _build_typst_wrapper(
             mitex_body,
             style=st,
             imports=('#import "@preview/mitex:0.2.7": *',),
             header_tag=header_tag,
-            center_body=center,
+            paginated=False,
         )
         try:
             pages = await _compile_typst_multi(
                 doc,
-                user_text=validated,
+                user_text=body,
                 user_start_line=u_line,
                 toolchain=toolchain,
             )
@@ -797,15 +1273,17 @@ async def render_math_pipeline(
                 cached=False,
             )
         except MathRenderError:
-            # Fall through to full XeLaTeX if MiTeX hits an unsupported macro
             if not (toolchain.xelatex_bin and toolchain.pdftoppm_bin):
                 raise
 
     pages = await _compile_xelatex_multi(
-        validated,
+        body,
         style=st,
         macros=macro_map,
+        user_preamble=clean_user_preamble,
+        doc_preamble=doc_preamble,
         header_tag=header_tag,
+        paginated=paginated,
         toolchain=toolchain,
     )
     _cache_save(cache_dir, digest, pages, "XeLaTeX")

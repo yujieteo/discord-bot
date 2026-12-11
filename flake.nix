@@ -64,11 +64,19 @@
               xetex
               amsmath
               amsfonts
+              amscls
               mathtools
               stmaryrd
               tikz-cd
               pgf
               standalone
+              geometry
+              booktabs
+              enumitem
+              jknapltx
+              rsfs
+              doublestroke
+              tools
               xcolor
               ebproof
               bussproofs

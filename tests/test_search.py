@@ -21,7 +21,9 @@ from aiohttp import web
 from friendbot.app import FriendBot
 from friendbot.math_engine import (
     render_math_pipeline,
+    validate_and_dryrun_preamble,
     validate_macro,
+    validate_user_preamble,
 )
 from friendbot.math_themes import (
     MATH_FONTS,
@@ -1182,7 +1184,7 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
             '#import "@preview/cetz:0.2.0": *',
             '#image("secret.png")',
             "#while true { [a] }",
-            "x" * 2500,
+            "x" * 70_000,
         ):
             with self.assertRaises(MathRenderError):
                 validate_render_input(bad)
@@ -1278,7 +1280,7 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
                     assert isinstance(studio, MathStyleStudio)
                     assert studio.make_initial_file() is not None
                     rendered = await bot.search.run_math_render_card(
-                        r"-t nord \pi^2 / 6", mode="latex", user_id=99
+                        r"-t nord $\pi^2 / 6$", mode="latex", user_id=99
                     )
                     assert isinstance(rendered, MathRenderCard)
                     assert rendered.style.theme.key == "nord"
@@ -1294,14 +1296,11 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
                 cache = Path(tmp) / "math_cache"
                 nord = resolve_math_style(theme="nord", math_font="stix")
 
-                # 1. Fast MiTeX WASM path (aligned + substack + underbrace)
+                # 1. Fast MiTeX WASM path (text mode prose + display math)
                 r_mi = await render_math_pipeline(
-                    r"\begin{aligned}"
-                    r"\operatorname{Hom}_A(M \otimes_B N, P) &\xrightarrow{\sim} "
-                    r"\operatorname{Hom}_B(M, \operatorname{Hom}_A(N, P)) \\"
-                    r"\sum_{\substack{1 \le i \le n \\ i \text{ odd}}} "
-                    r"\underbrace{a_i + \cdots + a_i}_{k} &= k \sum_i a_i"
-                    r"\end{aligned}",
+                    r"Adjointness holds: "
+                    r"$$\operatorname{Hom}_A(M \otimes_B N, P) \xrightarrow{\sim} "
+                    r"\operatorname{Hom}_B(M, \operatorname{Hom}_A(N, P))$$",
                     mode="latex",
                     style=nord,
                     cache_dir=cache,
@@ -1312,7 +1311,7 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
 
                 # 2. Full XeLaTeX path: real tikz-cd commutative diagram
                 r_cd = await render_math_pipeline(
-                    r"\begin{tikzcd}"
+                    r"\[\begin{tikzcd}"
                     "\n"
                     r'A \arrow[r, "f"] \arrow[d, "g"'
                     "'"
@@ -1322,7 +1321,7 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
                     "'"
                     r"] & D"
                     "\n"
-                    r"\end{tikzcd}",
+                    r"\end{tikzcd}\]",
                     mode="latex",
                     style=nord,
                     cache_dir=cache,
@@ -1404,7 +1403,7 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
                     macros = st.list_user_macros(7)
                     assert macros == {r"\R": r"\mathbb{R}"}
                     r_mac = await render_math_pipeline(
-                        r"f : \R \to \R",
+                        r"Let $f : \R \to \R$ be continuous.",
                         mode="latex",
                         style=nord,
                         macros=macros,
@@ -1413,6 +1412,91 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
                     assert r_mac.pages[0].startswith(b"\x89PNG\r\n\x1a\n")
                 finally:
                     st.close()
+
+        asyncio.run(_run())
+
+    def test_text_mode_long_docs_zero_approval_preambles_and_bare_png(self) -> None:
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                cache = Path(tmp) / "math_cache"
+                nord = resolve_math_style(theme="nord", math_font="stix")
+
+                # 1. Text mode by default (prose + $...$)
+                r_txt = await render_math_pipeline(
+                    r"Let $f : X \to Y$ be a smooth morphism of schemes.",
+                    mode="latex",
+                    style=nord,
+                    cache_dir=cache,
+                )
+                assert r_txt.pages[0].startswith(b"\x89PNG\r\n\x1a\n")
+
+                # 2. Zero-approval preamble validator + dry-run verification
+                good_pre = (
+                    "\\usepackage{amsmath,amssymb}\n"
+                    "\\newcommand{\\cO}{\\mathcal{O}}\n"
+                    "\\DeclareMathOperator{\\Pic}{Pic}\n"
+                )
+                clean_pre = await validate_and_dryrun_preamble(
+                    good_pre, mode="latex", style=nord
+                )
+                assert "\\newcommand{\\cO}" in clean_pre
+                assert "\\DeclareMathOperator{\\Pic}{Pic}" in clean_pre
+
+                # Hostile & broken preambles rejected cleanly before saving
+                for bad_pre in (
+                    r"\input{/etc/passwd}",
+                    r"\usepackage{shellesc}",
+                    r"\def\a{\a\a}",
+                    r"\newcommand{\broken}{\unclosed",
+                ):
+                    with self.assertRaises(MathRenderError):
+                        validate_user_preamble(bad_pre, mode="latex")
+
+                # 3. Full \documentclass + multi-page long LaTeX proof -> >= 2 PNGs
+                para = (
+                    "\\begin{theorem}\n"
+                    "Let $X$ be a smooth projective curve over $\\Q$ with structure "
+                    "sheaf $\\cO_X$. Then $\\Pic^0(X)$ is an abelian variety.\n"
+                    "\\end{theorem}\n"
+                    "\\begin{proof}\n"
+                    "Consider the exact sequence of sheaves on $X$ and apply "
+                    "cohomology to obtain $H^1(X, \\cO_X)$ as the tangent space.\n"
+                    "\\end{proof}\n\n"
+                )
+                long_doc = (
+                    "\\documentclass{article}\n"
+                    "\\usepackage{amsmath,amsthm}\n"
+                    "\\newcommand{\\cO}{\\mathcal{O}}\n"
+                    "\\DeclareMathOperator{\\Pic}{Pic}\n"
+                    "\\begin{document}\n"
+                    "\\section{Jacobians}\n" + (para * 9) + "\\end{document}\n"
+                )
+                r_long = await render_math_pipeline(
+                    long_doc, mode="latex", style=nord, cache_dir=cache
+                )
+                assert r_long.engine == "XeLaTeX"
+                assert len(r_long.pages) >= 2
+                for pg in r_long.pages:
+                    w, h = struct.unpack(">II", pg[16:24])
+                    assert 600 <= w <= 2200 and 600 <= h <= 2600
+
+                # 4. Bare PNG output (zero card, zero buttons, zero text)
+                bot_store = Store(Path(tmp) / "bot.db")
+                bot = FriendBot(bot_store)
+                await bot.setup_hook()
+                try:
+                    assert isinstance(bot.search, Search)
+                    out = await bot.search.run_math_render(
+                        r"By Euler's identity, $e^{i\pi} + 1 = 0$.",
+                        mode="latex",
+                        user_id=123,
+                    )
+                    assert out.card is None
+                    assert out.error is None
+                    assert len(out.png_pages) == 1
+                    assert len(out.make_files()) == 1
+                finally:
+                    await bot.close()
 
         asyncio.run(_run())
 
