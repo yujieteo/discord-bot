@@ -541,22 +541,26 @@ class SearchTextAndCasTests(unittest.IsolatedAsyncioTestCase):
         assert tex_units[0].title == "Main Theorem"
         assert "almost ring" in tex_units[0].defined_terms
 
-        # 2. Clean PDF page segmentation with #page=N deep-links
+        # 2. Clean PDF page segmentation with #page=N deep-links (incl. small-caps)
         pdf_units = parse_pdf_pages(
             [
                 "Chapter 1\n\nTheorem 1.2 (Excision). For Z inside A, "
                 "H_n(X-Z, A-Z) = H_n(X, A).",
                 "Definition 2.1 (CW complex). A space built by attaching "
                 "cells inductively.",
+                "D EFINITION 4.22. A connected Shimura datum is a pair (G, X+).\n\n"
+                "T HEOREM 5.2. Every Shimura variety admits a canonical model.",
             ],
             book_id="friedl",
             book_title="Friedl",
             pdf_url="https://example.org/friedl.pdf",
             license_str="public PDF",
         )
-        assert len(pdf_units) == 2
+        assert len(pdf_units) == 4
         assert pdf_units[0].url == "https://example.org/friedl.pdf#page=1"
         assert pdf_units[1].url == "https://example.org/friedl.pdf#page=2"
+        assert pdf_units[2].title == "Definition 4.22"
+        assert pdf_units[3].title == "Theorem 5.2"
 
         # 3. Corrupt-glyph PDF rejected (>1% replacement/PUA chars)
         with self.assertRaises(ExtractionQualityError):

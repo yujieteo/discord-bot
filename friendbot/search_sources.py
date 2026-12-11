@@ -1713,9 +1713,14 @@ class UniversalSearchEngine:
                     "/soehms/database_knotinfo/main/database_knotinfo/"
                     "csv_data/knotinfo_data_complete.csv",
                 )
-                csv_text = (await self.http.fetch_bytes("knotinfo_dump", url)).decode(
-                    "utf-8", "replace"
-                )
+                csv_text = (
+                    await self.http.fetch_bytes(
+                        "knotinfo_dump",
+                        url,
+                        timeout_s=60.0,
+                        max_bytes=120_000_000,
+                    )
+                ).decode("utf-8", "replace")
                 units = parse_knotinfo_csv(csv_text)
                 count = self.store.replace_ref_units(
                     "knotinfo", units, detail="soehms/database_knotinfo CSV"
@@ -1830,7 +1835,7 @@ class UniversalSearchEngine:
 
             gh_tex_books: dict[str, tuple[str, str, str, str]] = {
                 "hott": (
-                    "/HoTT/book/tar.gz/refs/heads/main",
+                    "/HoTT/book/tar.gz/refs/heads/master",
                     "HoTT Book",
                     "https://homotopytypetheory.org/book/",
                     "CC-BY-SA · HoTT Book",
@@ -1842,7 +1847,7 @@ class UniversalSearchEngine:
                     "CC-BY-SA · Evan Chen",
                 ),
                 "openlogic": (
-                    "/OpenLogicProject/OpenLogic/tar.gz/refs/heads/main",
+                    "/OpenLogicProject/OpenLogic/tar.gz/refs/heads/master",
                     "Open Logic Project",
                     "https://openlogicproject.org/",
                     "CC-BY-4.0 · Open Logic Project",

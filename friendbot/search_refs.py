@@ -24,10 +24,14 @@ _TEX_LABEL_RE = re.compile(r"\\label\{([^{}]+)\}")
 _TEX_INDEX_RE = re.compile(r"\\index\{([^{}]+)\}")
 _TEX_EMPH_RE = re.compile(r"\\(?:emph|textbf|defn)\{([^{}]+)\}")
 _TEX_SECTION_RE = re.compile(r"\\(?:chapter|section|subsection)\*?\{([^{}]+)\}", re.I)
+_PDF_SMALLCAPS_RE = re.compile(
+    r"(?m)^([TPLCDER])\s+"
+    r"(HEOREM|ROPOSITION|EMMA|OROLLARY|EFINITION|XAMPLE|EMARK|ONJECTURE)\b"
+)
 _PDF_UNIT_RE = re.compile(
-    r"(?m)^(Theorem|Proposition|Lemma|Corollary|Definition|Remark|Example)"
+    r"(?m)^(Theorem|Proposition|Lemma|Corollary|Definition|Remark|Example|Conjecture)"
     r"\s+(\d+(?:\.\d+)*)(?:\s*\(([^)\n]{1,80})\))?[.:]?\s*(.+?)(?=\n\n|\Z)",
-    re.S,
+    re.I | re.S,
 )
 _KERODON_TAG_LINK_RE = re.compile(
     r'href="(?:https://kerodon\.net)?/tag/([0-9A-Z]{4})"[^>]*>(.*?)</a>',
@@ -211,7 +215,8 @@ def parse_pdf_pages(
 
     units: list[RefUnit] = []
     for page_idx, page_text in enumerate(pages, start=1):
-        for m in _PDF_UNIT_RE.finditer(page_text):
+        norm_page = _PDF_SMALLCAPS_RE.sub(r"\1\2", page_text)
+        for m in _PDF_UNIT_RE.finditer(norm_page):
             kind = m.group(1).lower()
             num = m.group(2).strip()
             opt_title = (m.group(3) or "").strip()
