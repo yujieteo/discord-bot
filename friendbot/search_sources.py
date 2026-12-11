@@ -1859,7 +1859,10 @@ class UniversalSearchEngine:
                     f"{sid}_dump", "https://codeload.github.com", gh_path
                 )
                 raw_tar = await self.http.fetch_bytes(
-                    f"{sid}_dump", url, timeout_s=45.0
+                    f"{sid}_dump",
+                    url,
+                    timeout_s=60.0,
+                    max_bytes=100_000_000,
                 )
                 units = parse_tex_tarball(
                     raw_tar,

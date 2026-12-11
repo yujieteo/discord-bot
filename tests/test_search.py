@@ -572,9 +572,14 @@ class SearchTextAndCasTests(unittest.IsolatedAsyncioTestCase):
                 license_str="none",
             )
 
-        # 4. KnotInfo CSV, ETC HTML, Kerodon HTML
+        # 4. KnotInfo CSV (comma and pipe-delimited), ETC HTML, Kerodon HTML
         knots = parse_knotinfo_csv("name,crossing_number,three_genus\n3_1,3,1\n")
         assert len(knots) == 1 and knots[0].unit_number == "3_1"
+        pipe_knots = parse_knotinfo_csv(
+            "name|crossing_number|three_genus\nName|Crossing Number|Three Genus\n"
+            "4_1|4|1\n"
+        )
+        assert len(pipe_knots) == 1 and pipe_knots[0].unit_number == "4_1"
         centers = parse_etc_html("<h3>X(13) = Fermat Point</h3><p>Isogonic center.</p>")
         assert len(centers) == 1 and centers[0].unit_number == "X(13)"
         k_unit = parse_kerodon_tag_html(

@@ -13,8 +13,19 @@ from friendbot.search_text import clean_latex, clean_snippet, strip_html
 
 MAX_GLYPH_CORRUPTION_RATIO = 0.01  # Reject PDFs with >1% corrupted/PUA glyphs
 
+_TEX_KIND_ALIAS: dict[str, str] = {
+    "thm": "theorem",
+    "lem": "lemma",
+    "prop": "proposition",
+    "cor": "corollary",
+    "defn": "definition",
+    "rmk": "remark",
+    "eg": "example",
+    "conj": "conjecture",
+}
 _TEX_ENV_RE = re.compile(
-    r"\\begin\{(theorem|lemma|proposition|corollary|definition|example|remark)\}"
+    r"\\begin\{(theorem|thm|lemma|lem|proposition|prop|corollary|cor|"
+    r"definition|defn|example|eg|remark|rmk|conjecture|conj)\}"
     r"(?:\[([^\]]*)\])?"
     r"(.*?)"
     r"\\end\{\1\}",
@@ -118,7 +129,8 @@ def parse_tex_source(
 
     counter = 0
     for m in _TEX_ENV_RE.finditer(tex_text):
-        kind = m.group(1).lower()
+        raw_kind = m.group(1).lower()
+        kind = _TEX_KIND_ALIAS.get(raw_kind, raw_kind)
         opt_title = clean_latex((m.group(2) or "").strip())
         body = m.group(3)
         lbl_m = _TEX_LABEL_RE.search(body)
@@ -249,7 +261,9 @@ def parse_pdf_pages(
 
 def parse_knotinfo_csv(csv_text: str, *, max_knots: int = 3500) -> list[RefUnit]:
     """Parse KnotInfo CSV (`soehms/database_knotinfo`) into structured knot units."""
-    reader = csv.DictReader(io.StringIO(csv_text))
+    first_line = csv_text.split("\n", 1)[0]
+    delim = "|" if "|" in first_line and "," not in first_line else ","
+    reader = csv.DictReader(io.StringIO(csv_text), delimiter=delim)
     units: list[RefUnit] = []
     for row in reader:
         name = (row.get("name") or row.get("Name") or "").strip()
