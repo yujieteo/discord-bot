@@ -177,6 +177,130 @@ CREATE INDEX IF NOT EXISTS capy_memory_gifts
     ON capy_log (guild_id, user_id, kind, id);
 CREATE INDEX IF NOT EXISTS capy_memory_aura
     ON aura_titles (guild_id, user_id, id);
+CREATE TABLE IF NOT EXISTS guild_clip_settings (
+    guild_id INTEGER PRIMARY KEY,
+    storage_quota_bytes INTEGER NOT NULL DEFAULT 1073741824
+        CHECK (storage_quota_bytes > 0),
+    max_clips INTEGER NOT NULL DEFAULT 1000 CHECK (max_clips > 0),
+    max_file_bytes INTEGER NOT NULL DEFAULT 20971520 CHECK (max_file_bytes > 0),
+    max_clip_bytes INTEGER NOT NULL DEFAULT 52428800 CHECK (max_clip_bytes > 0),
+    allow_private_source INTEGER NOT NULL DEFAULT 0
+        CHECK (allow_private_source IN (0, 1)),
+    allow_nsfw_clips INTEGER NOT NULL DEFAULT 1 CHECK (allow_nsfw_clips IN (0, 1)),
+    creator_can_delete INTEGER NOT NULL DEFAULT 1 CHECK (creator_can_delete IN (0, 1)),
+    mod_role_ids_json TEXT NOT NULL DEFAULT '[]',
+    user_cooldown_secs INTEGER NOT NULL DEFAULT 3 CHECK (user_cooldown_secs >= 0),
+    channel_burst_limit INTEGER NOT NULL DEFAULT 3 CHECK (channel_burst_limit > 0),
+    mod_log_channel_id INTEGER,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS media_blobs (
+    sha256 TEXT PRIMARY KEY CHECK (length(sha256) = 64),
+    storage_key TEXT NOT NULL UNIQUE,
+    mime_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL CHECK (byte_size > 0),
+    width INTEGER CHECK (width IS NULL OR width > 0),
+    height INTEGER CHECK (height IS NULL OR height > 0),
+    duration_ms INTEGER CHECK (duration_ms IS NULL OR duration_ms >= 0),
+    ref_count INTEGER NOT NULL DEFAULT 0 CHECK (ref_count >= 0),
+    is_banned INTEGER NOT NULL DEFAULT 0 CHECK (is_banned IN (0, 1)),
+    ban_reason TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_media_blobs_gc
+    ON media_blobs (updated_at)
+    WHERE ref_count = 0 AND is_banned = 0;
+CREATE TABLE IF NOT EXISTS clips (
+    id TEXT PRIMARY KEY,
+    guild_id INTEGER NOT NULL,
+    canonical_name TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    content_text TEXT,
+    source_guild_id INTEGER NOT NULL,
+    source_channel_id INTEGER NOT NULL,
+    source_message_id INTEGER NOT NULL,
+    source_author_id INTEGER NOT NULL,
+    source_created_at INTEGER,
+    source_is_nsfw INTEGER NOT NULL DEFAULT 0 CHECK (source_is_nsfw IN (0, 1)),
+    source_is_private INTEGER NOT NULL DEFAULT 0 CHECK (source_is_private IN (0, 1)),
+    source_was_forwarded INTEGER NOT NULL DEFAULT 0
+        CHECK (source_was_forwarded IN (0, 1)),
+    created_by_user_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_by_user_id INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    use_count INTEGER NOT NULL DEFAULT 0 CHECK (use_count >= 0),
+    last_used_at INTEGER,
+    deleted_at INTEGER,
+    deleted_by_user_id INTEGER,
+    delete_reason TEXT,
+    CHECK (guild_id = source_guild_id)
+);
+CREATE INDEX IF NOT EXISTS idx_clips_guild_popular
+    ON clips (guild_id, use_count DESC, last_used_at DESC)
+    WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_clips_source_msg
+    ON clips (guild_id, source_channel_id, source_message_id)
+    WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_clips_soft_deleted
+    ON clips (deleted_at)
+    WHERE deleted_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS clip_names (
+    id TEXT PRIMARY KEY,
+    guild_id INTEGER NOT NULL,
+    clip_id TEXT NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+    normalized_name TEXT NOT NULL CHECK (length(normalized_name) BETWEEN 1 AND 32),
+    display_name TEXT NOT NULL CHECK (length(display_name) BETWEEN 1 AND 32),
+    is_canonical INTEGER NOT NULL DEFAULT 0 CHECK (is_canonical IN (0, 1)),
+    created_by_user_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    deleted_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_clip_names_active
+    ON clip_names (guild_id, normalized_name)
+    WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_clip_names_one_canonical
+    ON clip_names (clip_id)
+    WHERE is_canonical = 1 AND deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_clip_names_guild_clip
+    ON clip_names (guild_id, clip_id)
+    WHERE deleted_at IS NULL;
+CREATE TABLE IF NOT EXISTS clip_attachments (
+    id TEXT PRIMARY KEY,
+    clip_id TEXT NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 9),
+    blob_sha256 TEXT NOT NULL REFERENCES media_blobs(sha256),
+    original_filename TEXT NOT NULL CHECK (length(original_filename) BETWEEN 1 AND 255),
+    description TEXT CHECK (description IS NULL OR length(description) <= 1024),
+    is_spoiler INTEGER NOT NULL DEFAULT 0 CHECK (is_spoiler IN (0, 1)),
+    source_kind TEXT NOT NULL
+        CHECK (source_kind IN ('attachment', 'sticker', 'gif_embed')),
+    UNIQUE (clip_id, position)
+);
+CREATE INDEX IF NOT EXISTS idx_clip_attachments_blob
+    ON clip_attachments (blob_sha256);
+CREATE TABLE IF NOT EXISTS clip_audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    clip_id TEXT,
+    actor_user_id INTEGER NOT NULL,
+    action TEXT NOT NULL CHECK (action IN (
+        'save', 'overwrite', 'rename', 'alias_add', 'alias_remove',
+        'edit', 'soft_delete', 'restore', 'hard_purge', 'blob_ban', 'settings_update'
+    )),
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_clip_audit_guild_time
+    ON clip_audit_logs (guild_id, created_at DESC);
+CREATE VIRTUAL TABLE IF NOT EXISTS clips_fts USING fts5(
+    clip_id UNINDEXED,
+    guild_id UNINDEXED,
+    names_text,
+    content_text,
+    tokenize = 'trigram'
+);
 """
 NEW_COLUMNS = {
     "capy": {

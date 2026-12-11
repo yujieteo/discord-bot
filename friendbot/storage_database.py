@@ -16,6 +16,7 @@ class Database:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.path = None if path == ":memory:" else Path(path).resolve()
         self.db = sqlite3.connect(path)
+        self.db.execute("PRAGMA foreign_keys=ON").close()
         if path != ":memory:":
             self.db.execute("PRAGMA journal_mode=WAL").close()
             self.db.execute("PRAGMA busy_timeout=15000").close()

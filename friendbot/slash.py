@@ -10,12 +10,21 @@ from discord.ext import commands
 from friendbot import ui
 from friendbot.adventure import Adventure
 from friendbot.ask import Ask
+from friendbot.clips import (
+    ClipPermissionError,
+    ClipRateLimitError,
+    Clips,
+    is_channel_nsfw,
+    parse_message_target,
+)
+from friendbot.clips_media import MediaError
 from friendbot.gameshow import GameShow
 from friendbot.hub import Hub
 from friendbot.imagegen import Draw
 from friendbot.karaoke import Karaoke
 from friendbot.limits import can_post
 from friendbot.music import Music
+from friendbot.storage_clips import ClipStorageError
 from friendbot.tts import PRESETS, TTS
 from friendbot.voice_filters import VOICE_FILTERS
 from friendbot.wordle import PRESET_OPTIONS, Wordle
@@ -151,6 +160,7 @@ class Slash(commands.Cog):
         gameshow: GameShow,
         wordle: Wordle,
         adventure: Adventure | None = None,
+        clips: Clips | None = None,
     ) -> None:
         super().__init__()
         self.bot = bot
@@ -163,6 +173,54 @@ class Slash(commands.Cog):
         self.gameshow = gameshow
         self.wordle = wordle
         self.adventure = adventure
+        self.clips = clips
+        self._save_clip_ctx_menu: app_commands.ContextMenu | None = None
+        if clips is not None:
+            self._save_clip_ctx_menu = app_commands.ContextMenu(
+                name="Save as Clip",
+                callback=self._ctx_save_clip,
+            )
+            self.bot.tree.add_command(self._save_clip_ctx_menu)
+
+    async def cog_unload(self) -> None:
+        if self._save_clip_ctx_menu is not None:
+            self.bot.tree.remove_command(
+                self._save_clip_ctx_menu.name,
+                type=self._save_clip_ctx_menu.type,
+            )
+
+    async def _ctx_save_clip(
+        self, interaction: discord.Interaction, message: discord.Message
+    ) -> None:
+        clips = self.clips
+        if clips is None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Clips are not enabled on this bot.", ephemeral=True
+                )
+            return
+        await clips.open_save_modal_from_context_menu(interaction, message)
+
+    async def _clip_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        clips = self.clips
+        if clips is None or interaction.guild is None:
+            return []
+        hits = clips.store.autocomplete_clips(
+            interaction.guild.id,
+            current,
+            include_nsfw=is_channel_nsfw(interaction.channel),
+            limit=25,
+        )
+        choices: list[app_commands.Choice[str]] = []
+        for hit in hits[:25]:
+            tag = " [NSFW]" if hit.source_is_nsfw else ""
+            label = f"{hit.display_name}{tag} ({hit.use_count} uses)"
+            choices.append(
+                app_commands.Choice(name=label[:100], value=hit.canonical_name[:100])
+            )
+        return choices
 
     async def _run(
         self,
@@ -750,6 +808,270 @@ class Slash(commands.Cog):
                 )
             return
         await adventure.open_launcher_from_slash(interaction)
+
+    @app_commands.command(
+        name="c",
+        description="Replay a saved server clip by name or alias.",
+    )
+    @app_commands.describe(name="Clip name or alias")
+    @app_commands.autocomplete(name=_clip_autocomplete)
+    async def slash_clip_quick(
+        self, interaction: discord.Interaction, name: str
+    ) -> None:
+        await self._run_clip_replay(interaction, name)
+
+    async def _run_clip_replay(
+        self, interaction: discord.Interaction, name: str
+    ) -> None:
+        clips = self.clips
+        if clips is None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Clips are not enabled on this bot.", ephemeral=True
+                )
+            return
+        if interaction.guild is None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Use clips inside a server channel.", ephemeral=True
+                )
+            return
+        if not can_post(interaction.channel):
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Capyslop isn't enabled in this channel.", ephemeral=True
+                )
+            return
+        try:
+            await interaction.response.defer()
+        except discord.HTTPException:
+            return
+        try:
+            await clips.replay_clip_to_channel(
+                guild=interaction.guild,
+                channel=interaction.channel,
+                member=interaction.user,
+                raw_name=name,
+                sender=interaction.followup.send,
+                interaction=interaction,
+            )
+        except (
+            ClipPermissionError,
+            ClipRateLimitError,
+            ClipStorageError,
+            MediaError,
+        ) as exc:
+            with contextlib.suppress(discord.HTTPException):
+                await interaction.followup.send(
+                    str(exc), ephemeral=True, allowed_mentions=ui.NONE
+                )
+        except Exception:
+            log.exception("Failed to replay clip %s via slash", name)
+            with contextlib.suppress(discord.HTTPException):
+                await interaction.followup.send(
+                    "Failed to replay that clip — try again.",
+                    ephemeral=True,
+                    allowed_mentions=ui.NONE,
+                )
+
+    clip_slash = app_commands.Group(
+        name="clip",
+        description="Save, search, and manage shared server clips.",
+    )
+
+    @clip_slash.command(name="play", description="Replay a saved server clip.")
+    @app_commands.describe(name="Clip name or alias")
+    @app_commands.autocomplete(name=_clip_autocomplete)
+    async def slash_clip_play(
+        self, interaction: discord.Interaction, name: str
+    ) -> None:
+        await self._run_clip_replay(interaction, name)
+
+    @clip_slash.command(
+        name="save",
+        description="Save a past message as a durable clip using a message link or ID.",
+    )
+    @app_commands.describe(
+        name="Short clip name (1-32 chars)",
+        message="Discord message link or message ID in this channel",
+        overwrite="Overwrite an existing clip you own (or as a moderator)",
+    )
+    async def slash_clip_save(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        message: str,
+        overwrite: bool = False,
+    ) -> None:
+        clips = self.clips
+        if clips is None or interaction.guild is None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Use clips inside a server channel.", ephemeral=True
+                )
+            return
+        if not can_post(interaction.channel):
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Capyslop isn't enabled in this channel.", ephemeral=True
+                )
+            return
+        target = parse_message_target(
+            message,
+            current_guild_id=interaction.guild.id,
+            current_channel_id=getattr(interaction.channel, "id", 0),
+        )
+        if target is None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Pass a valid Discord message link or message ID (or right-click "
+                    "any message → **Apps → Save as Clip**).",
+                    ephemeral=True,
+                )
+            return
+        try:
+            await interaction.response.defer(ephemeral=True)
+        except discord.HTTPException:
+            return
+        try:
+            src_msg = await clips._fetch_target_message(
+                guild=interaction.guild, member=interaction.user, target=target
+            )
+            clip, dedup = await clips.ingest_and_save_message(
+                guild=interaction.guild,
+                member=interaction.user,
+                source_message=src_msg,
+                raw_name=name,
+                overwrite=overwrite,
+                interaction=interaction,
+            )
+        except (
+            ClipPermissionError,
+            ClipRateLimitError,
+            ClipStorageError,
+            MediaError,
+        ) as exc:
+            with contextlib.suppress(discord.HTTPException):
+                await interaction.followup.send(
+                    str(exc), ephemeral=True, allowed_mentions=ui.NONE
+                )
+            return
+        with contextlib.suppress(discord.HTTPException):
+            await interaction.followup.send(
+                clips.format_saved_summary(clip, dedup_count=dedup),
+                ephemeral=True,
+                allowed_mentions=ui.NONE,
+            )
+
+    @clip_slash.command(name="list", description="List or search saved server clips.")
+    @app_commands.describe(
+        query="Optional search query (matches names, aliases, and text)",
+        sort="Sort order when query is empty",
+    )
+    async def slash_clip_list(
+        self,
+        interaction: discord.Interaction,
+        query: str = "",
+        sort: Literal["popular", "recent", "alpha"] = "popular",
+    ) -> None:
+        clips = self.clips
+        if clips is None or interaction.guild is None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Use clips inside a server channel.", ephemeral=True
+                )
+            return
+        if not can_post(interaction.channel):
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Capyslop isn't enabled in this channel.", ephemeral=True
+                )
+            return
+        card = clips.build_list_card(
+            guild_id=interaction.guild.id,
+            channel=interaction.channel,
+            query=query,
+            sort=sort,
+        )
+        with contextlib.suppress(discord.HTTPException):
+            await interaction.response.send_message(
+                view=card, ephemeral=True, allowed_mentions=ui.NONE
+            )
+
+    @clip_slash.command(
+        name="info",
+        description="Show provenance, attachments, aliases, and usage for a clip.",
+    )
+    @app_commands.describe(name="Clip name or alias")
+    @app_commands.autocomplete(name=_clip_autocomplete)
+    async def slash_clip_info(
+        self, interaction: discord.Interaction, name: str
+    ) -> None:
+        clips = self.clips
+        if clips is None or interaction.guild is None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Use clips inside a server channel.", ephemeral=True
+                )
+            return
+        clip = clips.store.get_clip(interaction.guild.id, name)
+        if clip is None:
+            with contextlib.suppress(discord.HTTPException):
+                await interaction.response.send_message(
+                    f"No clip named `{name}` exists.", ephemeral=True
+                )
+            return
+        if clip.source_is_nsfw and not is_channel_nsfw(interaction.channel):
+            with contextlib.suppress(discord.HTTPException):
+                await interaction.response.send_message(
+                    "That clip is NSFW — view its info in an age-restricted channel.",
+                    ephemeral=True,
+                )
+            return
+        with contextlib.suppress(discord.HTTPException):
+            await interaction.response.send_message(
+                view=clips.build_info_card(clip),
+                ephemeral=True,
+                allowed_mentions=ui.NONE,
+            )
+
+    @clip_slash.command(name="stats", description="Show server clip storage and quota.")
+    async def slash_clip_stats(self, interaction: discord.Interaction) -> None:
+        clips = self.clips
+        if clips is None or interaction.guild is None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Use clips inside a server channel.", ephemeral=True
+                )
+            return
+        with contextlib.suppress(discord.HTTPException):
+            await interaction.response.send_message(
+                view=clips.build_stats_card(interaction.guild.id),
+                ephemeral=True,
+                allowed_mentions=ui.NONE,
+            )
+
+    @clip_slash.command(
+        name="delete", description="Soft-delete a clip (creator or moderator)."
+    )
+    @app_commands.describe(
+        name="Clip name or alias",
+        reason="Optional deletion reason for audit logs",
+    )
+    @app_commands.autocomplete(name=_clip_autocomplete)
+    async def slash_clip_delete(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        reason: str = "",
+    ) -> None:
+        clips = self.clips
+        if clips is None or interaction.guild is None:
+            return
+        await self._run(
+            interaction,
+            lambda ctx: call_cmd(clips.clip_delete, clips, ctx, name, reason=reason),
+        )
 
     @commands.command(hidden=True, help="Sync Discord slash commands (owner only).")
     @commands.is_owner()

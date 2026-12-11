@@ -536,8 +536,21 @@ class StructuralParityTests(unittest.IsolatedAsyncioTestCase):
                         assert 1 <= len(page) <= 4000
 
                     top_slash = bot.tree.get_commands()
-                    assert len(top_slash) <= 100
-                    for sc in top_slash:
+                    chat_cmds = [
+                        sc
+                        for sc in top_slash
+                        if not isinstance(sc, discord.app_commands.ContextMenu)
+                    ]
+                    ctx_menus = [
+                        sc
+                        for sc in top_slash
+                        if isinstance(sc, discord.app_commands.ContextMenu)
+                    ]
+                    assert len(chat_cmds) <= 100
+                    assert len(ctx_menus) <= 15
+                    for cm in ctx_menus:
+                        assert 1 <= len(cm.name) <= 32
+                    for sc in chat_cmds:
                         assert re.match(r"^[-_\w]{1,32}$", sc.name)
                         assert sc.name == sc.name.lower()
                         desc = getattr(sc, "description", "") or ""
@@ -637,7 +650,7 @@ class StructuralParityTests(unittest.IsolatedAsyncioTestCase):
         schema_txt = (root / "storage_schema.py").read_text(encoding="utf-8")
         schema_tables = set(
             re.findall(
-                r"CREATE TABLE IF NOT EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)",
+                r"CREATE (?:VIRTUAL )?TABLE IF NOT EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)",
                 schema_txt,
                 re.I,
             )

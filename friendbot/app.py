@@ -17,6 +17,7 @@ from friendbot.ask import Ask
 from friendbot.aura import Aura
 from friendbot.awards import Awards
 from friendbot.capy import Capy
+from friendbot.clips import Clips
 from friendbot.court import Court
 from friendbot.execute import Execute
 from friendbot.fortune import Fortune
@@ -105,6 +106,7 @@ class FriendBot(commands.Bot):
         self.vc_stage = VCStageHub()
         self.music: Music | None = None
         self.karaoke: Karaoke | None = None
+        self.clips: Clips | None = None
 
     @override
     async def setup_hook(self) -> None:
@@ -193,6 +195,9 @@ class FriendBot(commands.Bot):
         tts.super_remix = capy.super_remix
         hub_cog = Hub(tts)
         await self.add_cog(hub_cog)
+        clips = Clips(self, self.store)
+        self.clips = clips
+        await self.add_cog(clips)
         await self.add_cog(
             Slash(
                 self,
@@ -205,6 +210,7 @@ class FriendBot(commands.Bot):
                 gameshow=gameshow,
                 wordle=wordle,
                 adventure=adventure,
+                clips=clips,
             )
         )
         await self.add_cog(About(self, capy.summary_for))
@@ -215,6 +221,11 @@ class FriendBot(commands.Bot):
     @tasks.loop(hours=24)
     async def maintenance_loop(self) -> None:
         self.store.maintenance()
+        if self.clips is not None:
+            try:
+                await self.clips.sweep_expired_blobs()
+            except Exception:
+                log.warning("Failed to sweep expired clip blobs", exc_info=True)
 
     @maintenance_loop.before_loop
     async def before_maintenance_loop(self) -> None:
@@ -231,6 +242,8 @@ class FriendBot(commands.Bot):
                 log.warning("Failed to checkpoint VC sessions on close", exc_info=True)
         if self.karaoke is not None:
             await self.karaoke.shutdown()
+        if self.clips is not None:
+            await self.clips.shutdown()
         self.vc_stage.close()
         try:
             await super().close()
