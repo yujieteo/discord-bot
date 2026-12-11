@@ -34,19 +34,24 @@ SEARCH_SOURCE_CHOICES: tuple[tuple[str, str], ...] = (
     ("LMFDB (elliptic curves / number fields)", "lmfdb"),
     ("π-Base (topological spaces)", "pibase"),
     ("Stacks Project (algebraic geometry)", "stacks"),
+    ("Kerodon (Lurie, ∞-categories)", "kerodon"),
     ("Adjectives Project (scheme morphisms)", "adjectives"),
     ("Computability / RM Zoo", "rmzoo"),
     ("Complexity Zoo", "czoo"),
     ("ISGCI (graph classes)", "isgci"),
     ("nLab (category theory)", "nlab"),
+    ("KnotInfo (knots & invariants)", "knotinfo"),
+    ("Triangle Centers (ETC X(n))", "etc"),
+    ("Math Reference Books (Friedl, GR, Hatcher, Vakil...)", "refs"),
     ("Loogle (Lean 4 / Mathlib4)", "loogle"),
     ("arXiv (preprints)", "arxiv"),
     ("zbMATH Open (math reviews)", "zbmath"),
+    ("MathOverflow", "mathoverflow"),
+    ("Math StackExchange", "mathse"),
     ("NIST DLMF (special functions)", "dlmf"),
     ("GroupNames (finite groups)", "groupnames"),
     ("Wikipedia", "wikipedia"),
     ("Wiktionary (free dictionary)", "wiktionary"),
-    ("Wikidata", "wikidata"),
     ("Urban Dictionary (NSFW channels only)", "urbandict"),
 )
 
@@ -137,11 +142,19 @@ def build_sources_card(engine: UniversalSearchEngine) -> ui.Card:
         tier_a_lines.append(f"• `{bang}` — **{SOURCE_LABELS[sid]}** ({cnt})")
 
     tier_b_lines = [
+        "**Tier A2 — Open Math References & Databases (`!ref` / `!book`)**",
+        "• `!kerodon` Kerodon · `!friedl` Friedl · `!gr` Gabber-Ramero "
+        "· `!kennington` Kennington",
+        "• `!hatcher` Hatcher · `!vakil` Vakil · `!riehl` Riehl "
+        "· `!leinster` Leinster · `!milne` Milne",
+        "• `!hott` HoTT · `!1lab` 1Lab · `!napkin` Napkin · `!olp` Open Logic "
+        "· `!knot` KnotInfo · `!etc` Triangle Centers",
+        "",
         "**Tier B — Free Zero-Key APIs (SQLite TTL/ETag cached, 1.8 s cutoff)**",
         "• `!w` Wikipedia · `!dict` Wiktionary/FreeDict *(replaces OED)* "
         "· `!wd` Wikidata",
         "• `!lmfdb` LMFDB · `!loogle` Lean 4/Mathlib · `!arxiv` arXiv "
-        "· `!zb` zbMATH Open",
+        "· `!zb` zbMATH Open · `!mo` MathOverflow · `!mse` MathSE",
         "• `!dlmf` NIST DLMF · `!group` GroupNames "
         "· `!ud` Urban Dictionary *(NSFW only)*",
     ]

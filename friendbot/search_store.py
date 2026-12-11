@@ -10,6 +10,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from friendbot.search_ref_seed import STARTER_REF_UNITS
+from friendbot.search_refs import RefUnit
+
 SEARCH_SCHEMA = """
 CREATE TABLE IF NOT EXISTS search_docs (
     id TEXT PRIMARY KEY,
@@ -84,6 +87,39 @@ CREATE TABLE IF NOT EXISTS sync_meta (
     doc_count INTEGER NOT NULL DEFAULT 0,
     synced_at INTEGER NOT NULL DEFAULT 0,
     detail TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS ref_units (
+    unit_id TEXT PRIMARY KEY,
+    book_id TEXT NOT NULL,
+    book_title TEXT NOT NULL,
+    unit_kind TEXT NOT NULL,
+    unit_number TEXT NOT NULL,
+    title TEXT NOT NULL,
+    norm_title TEXT NOT NULL,
+    defined_terms TEXT NOT NULL DEFAULT '',
+    statement TEXT NOT NULL DEFAULT '',
+    citation TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    page_num INTEGER,
+    license TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_ref_units_book_num
+    ON ref_units (book_id, unit_number);
+CREATE VIRTUAL TABLE IF NOT EXISTS ref_units_fts USING fts5(
+    unit_id UNINDEXED,
+    book_id UNINDEXED,
+    defined_terms,
+    title,
+    statement,
+    tokenize = 'unicode61'
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS ref_units_trgm USING fts5(
+    unit_id UNINDEXED,
+    book_id UNINDEXED,
+    defined_terms,
+    title,
+    tokenize = 'trigram'
 );
 """
 
@@ -516,16 +552,218 @@ class SearchStore:
 
     def _seed_if_empty(self) -> None:
         row = self.db.execute("SELECT COUNT(*) FROM search_docs").fetchone()
-        if row and int(row[0]) > 0:
-            return
         now = int(time.time())
-        by_src: dict[str, list[IndexedDoc]] = {}
-        for doc in _STARTER_DOCS:
-            by_src.setdefault(doc.source_id, []).append(doc)
-        for src, docs in by_src.items():
-            self.replace_source_docs(src, docs, detail="starter-seed", now=now)
-        self.replace_oeis_sequences(_STARTER_OEIS, now=now)
-        self.replace_pibase_data(_STARTER_PIBASE_PROPS, _STARTER_PIBASE_SPACES, now=now)
+        if not (row and int(row[0]) > 0):
+            by_src: dict[str, list[IndexedDoc]] = {}
+            for doc in _STARTER_DOCS:
+                by_src.setdefault(doc.source_id, []).append(doc)
+            for src, docs in by_src.items():
+                self.replace_source_docs(src, docs, detail="starter-seed", now=now)
+            self.replace_oeis_sequences(_STARTER_OEIS, now=now)
+            self.replace_pibase_data(
+                _STARTER_PIBASE_PROPS, _STARTER_PIBASE_SPACES, now=now
+            )
+        ref_row = self.db.execute("SELECT COUNT(*) FROM ref_units").fetchone()
+        if not (ref_row and int(ref_row[0]) > 0):
+            by_book: dict[str, list[RefUnit]] = {}
+            for unit in STARTER_REF_UNITS:
+                by_book.setdefault(unit.book_id, []).append(unit)
+            for bid, units in by_book.items():
+                self.replace_ref_units(bid, units, detail="starter-seed", now=now)
+
+    def replace_ref_units(
+        self,
+        book_id: str,
+        units: list[RefUnit],
+        *,
+        detail: str = "",
+        now: int | None = None,
+    ) -> int:
+        ts = int(time.time()) if now is None else now
+        with self.db:
+            self.db.execute(
+                "DELETE FROM ref_units WHERE book_id = ?", (book_id,)
+            ).close()
+            self.db.execute(
+                "DELETE FROM ref_units_fts WHERE book_id = ?", (book_id,)
+            ).close()
+            self.db.execute(
+                "DELETE FROM ref_units_trgm WHERE book_id = ?", (book_id,)
+            ).close()
+            self.db.executemany(
+                """
+                INSERT OR REPLACE INTO ref_units (
+                    unit_id, book_id, book_title, unit_kind, unit_number,
+                    title, norm_title, defined_terms, statement, citation,
+                    url, page_num, license, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        u.unit_id,
+                        book_id,
+                        u.book_title,
+                        u.unit_kind,
+                        u.unit_number,
+                        u.title,
+                        u.title.casefold(),
+                        u.defined_terms,
+                        u.statement,
+                        u.citation,
+                        u.url,
+                        u.page_num,
+                        u.license,
+                        ts,
+                    )
+                    for u in units
+                ],
+            ).close()
+            self.db.executemany(
+                """
+                INSERT INTO ref_units_fts (
+                    unit_id, book_id, defined_terms, title, statement
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                [
+                    (u.unit_id, book_id, u.defined_terms, u.title, u.statement)
+                    for u in units
+                ],
+            ).close()
+            self.db.executemany(
+                """
+                INSERT INTO ref_units_trgm (
+                    unit_id, book_id, defined_terms, title
+                ) VALUES (?, ?, ?, ?)
+                """,
+                [(u.unit_id, book_id, u.defined_terms, u.title) for u in units],
+            ).close()
+            self.db.execute(
+                """
+                INSERT INTO sync_meta (source_id, doc_count, synced_at, detail)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(source_id) DO UPDATE SET
+                    doc_count = excluded.doc_count,
+                    synced_at = excluded.synced_at,
+                    detail = excluded.detail
+                """,
+                (book_id, len(units), ts, detail),
+            ).close()
+        return len(units)
+
+    def search_ref_units(
+        self,
+        query: str,
+        *,
+        book_id: str | None = None,
+        strict_federated: bool = False,
+        limit: int = 6,
+    ) -> list[tuple[RefUnit, int, float]]:
+        """Search theorem/def units; ``strict_federated`` blocks body-prose noise."""
+        cleaned = query.strip()
+        if not cleaned:
+            return []
+        low = cleaned.casefold()
+        b_clause = "AND u.book_id = ?" if book_id else ""
+        b_params: list[object] = [book_id] if book_id else []
+
+        results: list[tuple[RefUnit, int, float]] = []
+        seen: set[str] = set()
+
+        def _row_to_unit(r: tuple[object, ...]) -> RefUnit:
+            return RefUnit(
+                unit_id=str(r[0]),
+                book_id=str(r[1]),
+                book_title=str(r[2]),
+                unit_kind=str(r[3]),
+                unit_number=str(r[4]),
+                title=str(r[5]),
+                defined_terms=str(r[6]),
+                statement=str(r[7]),
+                citation=str(r[8]),
+                url=str(r[9]),
+                page_num=None if r[10] is None else int(r[10]),  # type: ignore[arg-type]
+                license=str(r[11]),
+            )
+
+        exact_rows = self.db.execute(
+            f"""
+            SELECT u.unit_id, u.book_id, u.book_title, u.unit_kind, u.unit_number,
+                   u.title, u.defined_terms, u.statement, u.citation, u.url,
+                   u.page_num, u.license
+            FROM ref_units u
+            WHERE (lower(u.unit_number) = ? OR u.norm_title = ?
+                   OR lower(u.defined_terms) LIKE ?) {b_clause}
+            ORDER BY CASE
+                WHEN lower(u.unit_number) = ? THEN 0
+                WHEN u.norm_title = ? THEN 1
+                ELSE 2
+            END, length(u.title) ASC
+            LIMIT ?
+            """,
+            [low, low, f"%{low}%", *b_params, low, low, limit],
+        ).fetchall()
+        for r in exact_rows:
+            u = _row_to_unit(r)
+            if u.unit_id in seen:
+                continue
+            seen.add(u.unit_id)
+            is_exact_id = u.unit_number.casefold() == low
+            tier = 0 if is_exact_id else (1 if u.title.casefold() == low else 2)
+            results.append((u, tier, 1.0 if is_exact_id else 0.90))
+
+        tokens = _FTS_TOKEN_RE.findall(cleaned)
+        if tokens and len(results) < limit:
+            if strict_federated:
+                col_expr = " AND ".join(
+                    f'{{defined_terms title}} : "{t}"*' for t in tokens[:5]
+                )
+            else:
+                col_expr = " AND ".join(f'"{t}"*' for t in tokens[:6])
+            fts_rows = self.db.execute(
+                f"""
+                SELECT u.unit_id, u.book_id, u.book_title, u.unit_kind, u.unit_number,
+                       u.title, u.defined_terms, u.statement, u.citation, u.url,
+                       u.page_num, u.license,
+                       bm25(ref_units_fts, 10.0, 5.0, 1.0) AS rank
+                FROM ref_units_fts f
+                JOIN ref_units u ON u.unit_id = f.unit_id
+                WHERE ref_units_fts MATCH ? {b_clause}
+                ORDER BY rank
+                LIMIT ?
+                """,
+                [col_expr, *b_params, limit],
+            ).fetchall()
+            for idx, r in enumerate(fts_rows):
+                u = _row_to_unit(r[:12])
+                if u.unit_id in seen:
+                    continue
+                seen.add(u.unit_id)
+                tier = 2 if strict_federated else 3
+                results.append((u, tier, max(0.35, 0.84 - idx * 0.08)))
+
+        if not strict_federated and len(low) >= 3 and len(results) < limit:
+            esc = low.replace('"', '""')
+            trgm_rows = self.db.execute(
+                f"""
+                SELECT u.unit_id, u.book_id, u.book_title, u.unit_kind, u.unit_number,
+                       u.title, u.defined_terms, u.statement, u.citation, u.url,
+                       u.page_num, u.license
+                FROM ref_units_trgm f
+                JOIN ref_units u ON u.unit_id = f.unit_id
+                WHERE ref_units_trgm MATCH ? {b_clause}
+                ORDER BY bm25(ref_units_trgm)
+                LIMIT ?
+                """,
+                [f'"{esc}"', *b_params, limit],
+            ).fetchall()
+            for idx, r in enumerate(trgm_rows):
+                u = _row_to_unit(r)
+                if u.unit_id in seen:
+                    continue
+                seen.add(u.unit_id)
+                results.append((u, 3, max(0.25, 0.65 - idx * 0.08)))
+
+        return results[:limit]
 
     def replace_source_docs(
         self,

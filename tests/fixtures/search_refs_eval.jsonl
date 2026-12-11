@@ -1,0 +1,40 @@
+{"query": "kerodon tag 000E", "expected_source": "kerodon", "must_contain": "Kan complex"}
+{"query": "!kerodon 002N", "expected_source": "kerodon", "must_contain": "inner horn"}
+{"query": "!kerodon 001W", "expected_source": "kerodon", "must_contain": "nerve"}
+{"query": "!kerodon Cartesian fibration", "expected_source": "kerodon", "must_contain": "00Z7"}
+{"query": "!kerodon Kan extension", "expected_source": "kerodon", "must_contain": "02Z0"}
+{"query": "Kan complex", "expected_source": "kerodon", "must_contain": "000E"}
+{"query": "!friedl Seifert van Kampen", "expected_source": "friedl", "must_contain": "#page=130"}
+{"query": "!friedl excision", "expected_source": "friedl", "must_contain": "#page=345"}
+{"query": "!friedl Mayer Vietoris", "expected_source": "friedl", "must_contain": "#page=380"}
+{"query": "!friedl Poincare duality", "expected_source": "friedl", "must_contain": "#page=790"}
+{"query": "excision theorem", "expected_source": "friedl", "must_contain": "Excision"}
+{"query": "!gr almost module", "expected_source": "gabber_ramero", "must_contain": "basic setup"}
+{"query": "!gr almost etale", "expected_source": "gabber_ramero", "must_contain": "Almost Purity"}
+{"query": "!gr almost finitely generated", "expected_source": "gabber_ramero", "must_contain": "finitely generated"}
+{"query": "almost etale", "expected_source": "gabber_ramero", "must_contain": "Gabber"}
+{"query": "!kennington manifold", "expected_source": "kennington", "must_contain": "Kennington"}
+{"query": "!kennington Levi-Civita", "expected_source": "kennington", "must_contain": "Curvature"}
+{"query": "!kennington Stokes", "expected_source": "kennington", "must_contain": "Stokes"}
+{"query": "!hatcher covering space", "expected_source": "hatcher", "must_contain": "#page=76"}
+{"query": "!hatcher cellular approximation", "expected_source": "hatcher", "must_contain": "#page=358"}
+{"query": "Serre spectral sequence", "expected_source": "hatcher", "must_contain": "Serre"}
+{"query": "!vakil valuative criterion", "expected_source": "vakil", "must_contain": "#page=346"}
+{"query": "!vakil Riemann Roch", "expected_source": "vakil", "must_contain": "#page=480"}
+{"query": "!riehl Yoneda", "expected_source": "riehl", "must_contain": "#page=75"}
+{"query": "!riehl Beck monadicity", "expected_source": "riehl", "must_contain": "#page=191"}
+{"query": "Yoneda lemma", "expected_source": "riehl", "must_contain": "Yoneda"}
+{"query": "!leinster adjoint functor", "expected_source": "leinster", "must_contain": "solution set"}
+{"query": "!milne Galois theory", "expected_source": "milne", "must_contain": "Gal(E/F)"}
+{"query": "!milne Artin reciprocity", "expected_source": "milne", "must_contain": "idele"}
+{"query": "!hott univalence", "expected_source": "hott", "must_contain": "Univalence"}
+{"query": "!1lab cubical", "expected_source": "1lab", "must_contain": "Cubical"}
+{"query": "!napkin Artin Wedderburn", "expected_source": "napkin", "must_contain": "semisimple"}
+{"query": "!olp incompleteness", "expected_source": "openlogic", "must_contain": "Incompleteness"}
+{"query": "3_1", "expected_source": "knotinfo", "must_contain": "Trefoil"}
+{"query": "4_1", "expected_source": "knotinfo", "must_contain": "2.02988"}
+{"query": "knot 8_19", "expected_source": "knotinfo", "must_contain": "Non-Alternating"}
+{"query": "X(1)", "expected_source": "etc", "must_contain": "Incenter"}
+{"query": "X(4)", "expected_source": "etc", "must_contain": "Orthocenter"}
+{"query": "!mo Kan complex", "expected_source": "mathoverflow", "must_contain": "MathOverflow"}
+{"query": "!mse Artin-Rees", "expected_source": "mathse", "must_contain": "Artin-Rees"}

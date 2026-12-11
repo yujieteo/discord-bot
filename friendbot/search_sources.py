@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import re
+import shutil
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -21,6 +22,23 @@ import aiohttp
 
 from friendbot.clips_media import SSRFValidatingResolver
 from friendbot.search_cas import CasError, evaluate_cas
+from friendbot.search_ref_seed import (
+    FRIEDL_PDF,
+    GR_ARXIV,
+    HATCHER_PDF,
+    LEINSTER_ARXIV,
+    RIEHL_PDF,
+    VAKIL_PDF,
+)
+from friendbot.search_refs import (
+    RefUnit,
+    parse_etc_html,
+    parse_kerodon_search_html,
+    parse_kerodon_tag_html,
+    parse_knotinfo_csv,
+    parse_pdf_pages,
+    parse_tex_tarball,
+)
 from friendbot.search_store import IndexedDoc, SearchStore
 from friendbot.search_text import (
     SOURCE_LABELS,
@@ -65,6 +83,15 @@ ALLOWED_SEARCH_HOSTS: frozenset[str] = frozenset(
         "raw.githubusercontent.com",
         "api.github.com",
         "www.graphclasses.org",
+        "kerodon.net",
+        "api.stackexchange.com",
+        "faculty.evansville.edu",
+        "arxiv.org",
+        "friedl.app.uni-regensburg.de",
+        "pi.math.cornell.edu",
+        "math.stanford.edu",
+        "emilyriehl.github.io",
+        "www.jmilne.org",
     }
 )
 
@@ -73,6 +100,7 @@ SOURCE_PRIORS: dict[str, float] = {
     "cas": 1.25,
     "oeis": 1.15,
     "stacks": 1.12,
+    "kerodon": 1.10,
     "lmfdb": 1.15,
     "pibase": 1.12,
     "adjectives": 1.08,
@@ -80,16 +108,52 @@ SOURCE_PRIORS: dict[str, float] = {
     "czoo": 1.08,
     "isgci": 1.06,
     "nlab": 1.08,
+    "knotinfo": 1.10,
+    "etc": 1.10,
     "wikipedia": 1.10,
     "wiktionary": 1.04,
     "loogle": 1.05,
     "dlmf": 1.02,
     "groupnames": 1.02,
+    "mathoverflow": 0.98,
+    "mathse": 0.94,
+    "friedl": 0.96,
+    "gabber_ramero": 0.96,
+    "kennington": 0.95,
+    "hatcher": 0.96,
+    "vakil": 0.96,
+    "riehl": 0.96,
+    "leinster": 0.96,
+    "milne": 0.96,
+    "hott": 0.96,
+    "napkin": 0.94,
+    "openlogic": 0.95,
+    "1lab": 0.96,
     "arxiv": 0.96,
     "zbmath": 0.96,
     "wikidata": 0.90,
     "urbandict": 0.85,
 }
+
+REF_BOOK_IDS: frozenset[str] = frozenset(
+    {
+        "kerodon",
+        "friedl",
+        "gabber_ramero",
+        "kennington",
+        "hatcher",
+        "vakil",
+        "riehl",
+        "leinster",
+        "milne",
+        "hott",
+        "napkin",
+        "openlogic",
+        "1lab",
+        "knotinfo",
+        "etc",
+    }
+)
 
 TIER_A_SOURCES: frozenset[str] = frozenset(
     {"pibase", "stacks", "adjectives", "rmzoo", "czoo", "isgci", "nlab", "oeis"}
@@ -872,6 +936,138 @@ class UniversalSearchEngine:
             )
         ]
 
+    async def _search_kerodon_live(self, query: str) -> list[SearchHit]:
+        t0 = time.monotonic()
+        cleaned = query.strip()
+        if re.fullmatch(r"[0-9A-Za-z]{4}", cleaned):
+            tag = cleaned.upper()
+            url = self.http.url_for("kerodon", "https://kerodon.net", f"/tag/{tag}")
+            raw, cached = await self.http.fetch_text(
+                "kerodon", url, ttl_secs=TTL_LONG_S, timeout_s=3.5
+            )
+            unit = parse_kerodon_tag_html(tag, raw)
+            if unit is None:
+                return []
+            ms = int((time.monotonic() - t0) * 1000)
+            return [
+                self._ref_unit_to_hit(
+                    unit, match_tier=0, score=1.0, latency_ms=ms, cached=cached
+                )
+            ]
+
+        q = urllib.parse.quote(cleaned)
+        url = self.http.url_for("kerodon", "https://kerodon.net", f"/search?query={q}")
+        raw, cached = await self.http.fetch_text(
+            "kerodon", url, ttl_secs=TTL_LONG_S, timeout_s=4.5
+        )
+        pairs = parse_kerodon_search_html(raw, limit=5)
+        if not pairs:
+            return []
+        ms = int((time.monotonic() - t0) * 1000)
+        lines = [
+            f"• **[Tag {tag}](https://kerodon.net/tag/{tag})** — {lbl}"
+            for tag, lbl in pairs
+        ]
+        first_tag, first_lbl = pairs[0]
+        return [
+            SearchHit(
+                source_id="kerodon",
+                source_label=SOURCE_LABELS["kerodon"],
+                title=f"Kerodon: {first_lbl} (Tag {first_tag})",
+                url=f"https://kerodon.net/tag/{first_tag}",
+                snippet="\n".join(lines),
+                match_tier=1,
+                raw_score=0.92,
+                attribution="Kerodon · Jacob Lurie",
+                latency_ms=ms,
+                cached=cached,
+            )
+        ]
+
+    async def _search_stackexchange(
+        self, query: str, *, site: str, source_id: str
+    ) -> list[SearchHit]:
+        t0 = time.monotonic()
+        q = urllib.parse.quote(query)
+        url = self.http.url_for(
+            source_id,
+            "https://api.stackexchange.com",
+            f"/2.3/search/advanced?order=desc&sort=votes&q={q}&pagesize=3&site={site}",
+        )
+        raw, cached = await self.http.fetch_text(source_id, url, ttl_secs=TTL_SHORT_S)
+        data = json.loads(raw)
+        items = data.get("items", []) if isinstance(data, dict) else []
+        ms = int((time.monotonic() - t0) * 1000)
+        hits: list[SearchHit] = []
+        for idx, item in enumerate(items[:3]):
+            title = clean_snippet(str(item.get("title", "")), max_len=160)
+            link = str(item.get("link", ""))
+            score = int(item.get("score", 0))
+            ans = int(item.get("answer_count", 0))
+            tags = ", ".join(f"`{t}`" for t in (item.get("tags") or [])[:4])
+            body = f"**Score:** {score} · **Answers:** {ans}"
+            if tags:
+                body += f"\n**Tags:** {tags}"
+            hits.append(
+                SearchHit(
+                    source_id=source_id,
+                    source_label=SOURCE_LABELS[source_id],
+                    title=title or f"{SOURCE_LABELS[source_id]} Q&A",
+                    url=link,
+                    snippet=body,
+                    match_tier=2 if idx == 0 else 3,
+                    raw_score=max(0.45, 0.82 - idx * 0.12),
+                    attribution=f"CC-BY-SA · {SOURCE_LABELS[source_id]}",
+                    latency_ms=ms,
+                    cached=cached,
+                )
+            )
+        return hits
+
+    def _ref_unit_to_hit(
+        self,
+        unit: RefUnit,
+        *,
+        match_tier: int,
+        score: float,
+        latency_ms: int,
+        cached: bool = True,
+    ) -> SearchHit:
+        snippet = f"*{unit.citation}*\n{clean_snippet(unit.statement, max_len=780)}"
+        return SearchHit(
+            source_id=unit.book_id,
+            source_label=SOURCE_LABELS.get(unit.book_id, unit.book_title),
+            title=unit.title,
+            url=unit.url,
+            snippet=snippet,
+            match_tier=match_tier,
+            raw_score=score,
+            attribution=unit.license or unit.book_title,
+            latency_ms=latency_ms,
+            cached=cached,
+        )
+
+    def _search_ref_local(
+        self,
+        query: str,
+        *,
+        book_id: str | None = None,
+        strict_federated: bool = False,
+        limit: int = 6,
+    ) -> list[SearchHit]:
+        t0 = time.monotonic()
+        rows = self.store.search_ref_units(
+            query,
+            book_id=book_id,
+            strict_federated=strict_federated,
+            limit=limit,
+        )
+        ms = int((time.monotonic() - t0) * 1000)
+        return [
+            self._ref_unit_to_hit(u, match_tier=tier, score=score, latency_ms=ms)
+            for u, tier, score in rows
+        ]
+
     async def _search_urbandict(self, query: str) -> list[SearchHit]:
         t0 = time.monotonic()
         q = urllib.parse.quote(query)
@@ -1167,9 +1363,139 @@ class UniversalSearchEngine:
                 count = self.store.replace_oeis_sequences(seq_rows)
                 return count, "oeis names.gz+stripped.gz"
 
+            if sid == "gabber_ramero":
+                url = self.http.url_for(
+                    "gabber_ramero_dump",
+                    "https://arxiv.org",
+                    "/e-print/math/0409584",
+                )
+                raw_tar = await self.http.fetch_bytes("gabber_ramero_dump", url)
+                units = parse_tex_tarball(
+                    raw_tar,
+                    book_id="gabber_ramero",
+                    book_title="Gabber-Ramero (Almost Ring Theory)",
+                    base_url=GR_ARXIV,
+                    license_str="arXiv:math/0409584 · Gabber-Ramero",
+                )
+                count = self.store.replace_ref_units(
+                    "gabber_ramero", units, detail="arXiv math/0409584 .tex"
+                )
+                return count, "arXiv math/0409584 (.tex)"
+
+            if sid == "leinster":
+                url = self.http.url_for(
+                    "leinster_dump",
+                    "https://arxiv.org",
+                    "/e-print/1612.09375",
+                )
+                raw_tar = await self.http.fetch_bytes("leinster_dump", url)
+                units = parse_tex_tarball(
+                    raw_tar,
+                    book_id="leinster",
+                    book_title="Leinster (Basic Category Theory)",
+                    base_url=LEINSTER_ARXIV,
+                    license_str="arXiv:1612.09375 · Tom Leinster",
+                )
+                count = self.store.replace_ref_units(
+                    "leinster", units, detail="arXiv 1612.09375 .tex"
+                )
+                return count, "arXiv 1612.09375 (.tex)"
+
+            if sid == "knotinfo":
+                url = self.http.url_for(
+                    "knotinfo_dump",
+                    "https://raw.githubusercontent.com",
+                    "/soehms/database_knotinfo/main/database_knotinfo/"
+                    "csv_data/knotinfo_data_complete.csv",
+                )
+                csv_text = (await self.http.fetch_bytes("knotinfo_dump", url)).decode(
+                    "utf-8", "replace"
+                )
+                units = parse_knotinfo_csv(csv_text)
+                count = self.store.replace_ref_units(
+                    "knotinfo", units, detail="soehms/database_knotinfo CSV"
+                )
+                return count, "knotinfo_data_complete.csv"
+
+            if sid == "etc":
+                url = self.http.url_for(
+                    "etc_dump",
+                    "https://faculty.evansville.edu",
+                    "/ck6/encyclopedia/ETC.html",
+                )
+                html_text = (await self.http.fetch_bytes("etc_dump", url)).decode(
+                    "utf-8", "replace"
+                )
+                units = parse_etc_html(html_text)
+                count = self.store.replace_ref_units("etc", units, detail="ETC.html")
+                return count, "ETC.html"
+
+            pdf_catalog: dict[str, tuple[str, str, str, str]] = {
+                "friedl": (
+                    "https://friedl.app.uni-regensburg.de",
+                    "/papers/1t-total--algebraic-topology-3.5.-final-v2.pdf",
+                    "Friedl (Algebraic Topology)",
+                    FRIEDL_PDF,
+                ),
+                "hatcher": (
+                    "https://pi.math.cornell.edu",
+                    "/~hatcher/AT/AT.pdf",
+                    "Hatcher (Algebraic Topology)",
+                    HATCHER_PDF,
+                ),
+                "vakil": (
+                    "https://math.stanford.edu",
+                    "/~vakil/216blog/FOAGnov1817public.pdf",
+                    "Vakil (The Rising Sea)",
+                    VAKIL_PDF,
+                ),
+                "riehl": (
+                    "https://emilyriehl.github.io",
+                    "/files/context.pdf",
+                    "Riehl (Category Theory in Context)",
+                    RIEHL_PDF,
+                ),
+            }
+            if sid in pdf_catalog:
+                pdftotext = shutil.which("pdftotext")
+                if not pdftotext:
+                    raise SearchError(
+                        "`pdftotext` is not installed on host; using curated "
+                        f"`{sid}` index instead."
+                    )
+                base_host, path_part, btitle, canon_pdf = pdf_catalog[sid]
+                url = self.http.url_for(f"{sid}_dump", base_host, path_part)
+                pdf_bytes = await self.http.fetch_bytes(f"{sid}_dump", url)
+                proc = await asyncio.create_subprocess_exec(
+                    pdftotext,
+                    "-",
+                    "-",
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                out, _ = await asyncio.wait_for(
+                    proc.communicate(pdf_bytes), timeout=45.0
+                )
+                if proc.returncode != 0:
+                    raise SearchError(f"`pdftotext` failed for `{sid}`.")
+                pages = out.decode("utf-8", "replace").split("\x0c")
+                units = parse_pdf_pages(
+                    pages,
+                    book_id=sid,
+                    book_title=btitle,
+                    pdf_url=canon_pdf,
+                    license_str=f"{btitle} (public PDF)",
+                )
+                count = self.store.replace_ref_units(
+                    sid, units, detail=f"PDF ({len(pages)} pages)"
+                )
+                return count, f"{sid} PDF ({len(pages)} pages)"
+
             raise SearchError(
-                f"Sync not supported for `{source_id}`. "
-                "Try: `stacks`, `rmzoo`, `isgci`, `oeis`."
+                f"Sync not supported for `{source_id}`. Try: `stacks`, `rmzoo`, "
+                "`isgci`, `oeis`, `gabber_ramero`, `leinster`, `knotinfo`, "
+                "`etc`, `friedl`, `hatcher`, `vakil`, `riehl`."
             )
 
     # ── Main Federated Search Entrypoint ─────────────────────────────
@@ -1293,6 +1619,26 @@ class UniversalSearchEngine:
         elif mod == "stacks":
             preferred.add("stacks")
             local_hits.extend(self._search_tier_a_local(q, source_id="stacks", limit=4))
+        elif mod == "kerodon":
+            preferred.add("kerodon")
+            local_hits.extend(self._search_ref_local(q, book_id="kerodon", limit=5))
+            if not local_hits or parsed.explicit_source == "kerodon":
+                live_tasks["kerodon"] = self._search_kerodon_live(q)
+        elif mod == "refs":
+            local_hits.extend(self._search_ref_local(q, limit=8))
+        elif mod in REF_BOOK_IDS:
+            preferred.add(mod)
+            local_hits.extend(self._search_ref_local(q, book_id=mod, limit=6))
+        elif mod == "mathoverflow":
+            preferred.add("mathoverflow")
+            live_tasks["mathoverflow"] = self._search_stackexchange(
+                q, site="mathoverflow", source_id="mathoverflow"
+            )
+        elif mod == "mathse":
+            preferred.add("mathse")
+            live_tasks["mathse"] = self._search_stackexchange(
+                q, site="math", source_id="mathse"
+            )
         elif mod in ("pibase", "adjectives", "rmzoo", "czoo", "isgci", "nlab"):
             preferred.add(mod)
             local_hits.extend(self._search_tier_a_local(q, source_id=mod, limit=6))
@@ -1328,8 +1674,9 @@ class UniversalSearchEngine:
             live_tasks["wikidata"] = self._search_wikidata(q)
         else:
             # Federated natural-language / ambiguous query:
-            # Tier A local FTS5 sweep (<20ms) + bounded Tier B fan-out (no UD)
+            # Tier A local FTS5 sweep (<20ms) + anti-dilution ref_units + Tier B (no UD)
             local_hits.extend(self._search_tier_a_local(q, limit=6))
+            local_hits.extend(self._search_ref_local(q, strict_federated=True, limit=4))
             live_tasks["wikipedia"] = self._search_wikipedia(q)
             if " " not in q and len(q) <= 32:
                 live_tasks["wiktionary"] = self._search_wiktionary(q)

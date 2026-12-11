@@ -58,6 +58,39 @@ BANG_ALIASES: dict[str, str] = {
     "wikidata": "wikidata",
     "ud": "urbandict",
     "urban": "urbandict",
+    "kerodon": "kerodon",
+    "ker": "kerodon",
+    "friedl": "friedl",
+    "gr": "gabber_ramero",
+    "gabber": "gabber_ramero",
+    "ramero": "gabber_ramero",
+    "kennington": "kennington",
+    "ken": "kennington",
+    "hatcher": "hatcher",
+    "vakil": "vakil",
+    "foag": "vakil",
+    "riehl": "riehl",
+    "leinster": "leinster",
+    "milne": "milne",
+    "hott": "hott",
+    "napkin": "napkin",
+    "olp": "openlogic",
+    "openlogic": "openlogic",
+    "1lab": "1lab",
+    "onelab": "1lab",
+    "knot": "knotinfo",
+    "knots": "knotinfo",
+    "knotinfo": "knotinfo",
+    "etc": "etc",
+    "triangle": "etc",
+    "mo": "mathoverflow",
+    "mathoverflow": "mathoverflow",
+    "mse": "mathse",
+    "mathse": "mathse",
+    "ref": "refs",
+    "refs": "refs",
+    "book": "refs",
+    "books": "refs",
 }
 
 SOURCE_LABELS: dict[str, str] = {
@@ -66,6 +99,7 @@ SOURCE_LABELS: dict[str, str] = {
     "lmfdb": "LMFDB",
     "pibase": "π-Base",
     "stacks": "Stacks Project",
+    "kerodon": "Kerodon (Lurie)",
     "adjectives": "Adjectives Project",
     "rmzoo": "Computability / RM Zoo",
     "czoo": "Complexity Zoo",
@@ -76,6 +110,23 @@ SOURCE_LABELS: dict[str, str] = {
     "zbmath": "zbMATH Open",
     "dlmf": "NIST DLMF",
     "groupnames": "GroupNames",
+    "knotinfo": "KnotInfo",
+    "etc": "Encyclopedia of Triangle Centers",
+    "mathoverflow": "MathOverflow",
+    "mathse": "Math StackExchange",
+    "friedl": "Friedl (Algebraic Topology)",
+    "gabber_ramero": "Gabber–Ramero (Almost Ring Theory)",
+    "kennington": "Kennington (Diff. Geom. Reconstructed)",
+    "hatcher": "Hatcher (Algebraic Topology)",
+    "vakil": "Vakil (The Rising Sea)",
+    "riehl": "Riehl (Category Theory in Context)",
+    "leinster": "Leinster (Basic Category Theory)",
+    "milne": "J. S. Milne (Course Notes)",
+    "hott": "HoTT Book",
+    "napkin": "Evan Chen (Napkin)",
+    "openlogic": "Open Logic Project",
+    "1lab": "1Lab",
+    "refs": "Math Reference Library",
     "wikipedia": "Wikipedia",
     "wiktionary": "Wiktionary",
     "wikidata": "Wikidata",
@@ -86,6 +137,10 @@ _BANG_RE = re.compile(r"^!([a-zA-Z0-9_-]+)(?:\s+(.*))?$", re.DOTALL)
 _OEIS_ID_RE = re.compile(r"^[Aa](\d{6})$")
 _INT_SEQ_RE = re.compile(r"^-?\d+(?:\s*,\s*-?\d+){3,}$|^-?\d+(?:\s+-?\d+){4,}$")
 _STACKS_TAG_PREFIX_RE = re.compile(r"^(?:stacks\s+)?tag\s+([0-9A-Za-z]{4})$", re.I)
+_KERODON_TAG_PREFIX_RE = re.compile(r"^kerodon\s+(?:tag\s+)?([0-9A-Za-z]{4})$", re.I)
+_ETC_CENTER_ID_RE = re.compile(r"^[Xx]\((\d{1,5})\)$")
+_KNOT_LABEL_RE = re.compile(r"^(?:knot\s+)?(\d{1,2}[an]?_\d{1,4})$", re.I)
+_KNOT_NAME_RE = re.compile(r"^knot\s+(.+)$", re.I)
 _STACKS_RAW_TAG_RE = re.compile(r"^(?=.*\d)[0-9A-Z]{4}$")
 _LMFDB_EC_RE = re.compile(r"^\d+\.[a-z]+\d+$")
 _LMFDB_NF_RE = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
@@ -311,7 +366,11 @@ def classify_query(raw: str) -> ParsedQuery:
         seq = ",".join(nums)
         return ParsedQuery(raw=raw, query=seq, modality="oeis", normalized_id=seq)
 
-    # 3. Stacks Project tag ("Tag 001A" or bare 4-char tag like "02LX")
+    # 3. Kerodon & Stacks Project tags
+    m_ker = _KERODON_TAG_PREFIX_RE.fullmatch(cleaned)
+    if m_ker is not None:
+        tag = m_ker.group(1).upper()
+        return ParsedQuery(raw=raw, query=tag, modality="kerodon", normalized_id=tag)
     m_stacks = _STACKS_TAG_PREFIX_RE.fullmatch(cleaned)
     if m_stacks is not None:
         tag = m_stacks.group(1).upper()
@@ -320,6 +379,21 @@ def classify_query(raw: str) -> ParsedQuery:
         return ParsedQuery(
             raw=raw, query=cleaned, modality="stacks", normalized_id=cleaned
         )
+
+    # 3b. Encyclopedia of Triangle Centers X(n) & KnotInfo labels (3_1, 4_1, 8_19)
+    m_etc = _ETC_CENTER_ID_RE.fullmatch(cleaned)
+    if m_etc is not None:
+        code = f"X({m_etc.group(1)})"
+        return ParsedQuery(raw=raw, query=code, modality="etc", normalized_id=code)
+    m_knot = _KNOT_LABEL_RE.fullmatch(cleaned)
+    if m_knot is not None:
+        kcode = m_knot.group(1)
+        return ParsedQuery(
+            raw=raw, query=kcode, modality="knotinfo", normalized_id=kcode
+        )
+    m_kname = _KNOT_NAME_RE.fullmatch(cleaned)
+    if m_kname is not None:
+        return ParsedQuery(raw=raw, query=m_kname.group(1).strip(), modality="knotinfo")
 
     # 4. arXiv ID (e.g. 2301.00001 or arXiv:2301.00001v2)
     m_arxiv = _ARXIV_ID_RE.fullmatch(cleaned)

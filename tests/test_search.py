@@ -6,6 +6,7 @@ import asyncio
 import gzip
 import io
 import json
+import tarfile
 import tempfile
 import time
 import unittest
@@ -18,6 +19,15 @@ from aiohttp import web
 from friendbot.app import FriendBot
 from friendbot.search import Search, build_search_card
 from friendbot.search_cas import CasError, evaluate_cas, validate_cas_input
+from friendbot.search_refs import (
+    ExtractionQualityError,
+    parse_etc_html,
+    parse_kerodon_search_html,
+    parse_kerodon_tag_html,
+    parse_knotinfo_csv,
+    parse_pdf_pages,
+    parse_tex_tarball,
+)
 from friendbot.search_sources import (
     CircuitBreakerRegistry,
     NSFWRequiredError,
@@ -29,6 +39,9 @@ from friendbot.search_text import classify_query, clean_latex, clean_snippet
 from friendbot.storage import Store
 
 FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "search_eval.jsonl"
+REFS_FIXTURE_PATH = (
+    Path(__file__).resolve().parent / "fixtures" / "search_refs_eval.jsonl"
+)
 
 
 def _build_mock_upstream_app(
@@ -316,6 +329,69 @@ def _build_mock_upstream_app(
             content_type="application/gzip",
         )
 
+    async def kerodon_tag(req: web.Request) -> web.Response:
+        tag = req.match_info["tag"]
+        return web.Response(
+            text=(
+                f"<html><title>Tag {tag} — Kerodon</title>"
+                f"<article>Tag {tag}: Kan complex horn lifting.</article></html>"
+            ),
+            content_type="text/html",
+        )
+
+    async def kerodon_search(_req: web.Request) -> web.Response:
+        return web.Response(
+            text='<html><a href="/tag/000E">Kan Complexes</a></html>',
+            content_type="text/html",
+        )
+
+    async def stackexchange_api(req: web.Request) -> web.Response:
+        site = req.query.get("site", "mathoverflow")
+        q = req.query.get("q", "math")
+        label = "MathOverflow" if site == "mathoverflow" else "MathSE"
+        return web.json_response(
+            {
+                "items": [
+                    {
+                        "title": f"{label} discussion on {q}",
+                        "link": f"https://{site}.stackexchange.com/q/123",
+                        "score": 42,
+                        "answer_count": 3,
+                        "tags": ["algebra", "topology"],
+                    }
+                ]
+            }
+        )
+
+    async def dump_gr_tar(_req: web.Request) -> web.Response:
+        tex = (
+            b"\\chapter{Almost Rings}\n"
+            b"\\begin{theorem}[Almost Purity]\\label{thm:purity}"
+            b"\\index{almost purity}Every finite etale extension is almost etale."
+            b"\\end{theorem}\n"
+        )
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            info = tarfile.TarInfo("almost.tex")
+            info.size = len(tex)
+            tf.addfile(info, io.BytesIO(tex))
+        return web.Response(body=buf.getvalue(), content_type="application/gzip")
+
+    async def dump_knotinfo_csv(_req: web.Request) -> web.Response:
+        csv_body = (
+            "name,crossing_number,three_genus,unknotting_number,volume,"
+            "alexander_polynomial,jones_polynomial\n"
+            "6_1,6,1,1,3.16396,2*t-5+2*t^-1,t^-2-t^-1+2-2*t+t^2-t^3+t^4\n"
+        )
+        return web.Response(text=csv_body, content_type="text/csv")
+
+    async def dump_etc_html(_req: web.Request) -> web.Response:
+        html_body = (
+            "<html><h3>X(13) = Fermat Point</h3>"
+            "<p>Minimizes sum of distances to vertices.</p></html>"
+        )
+        return web.Response(text=html_body, content_type="text/html")
+
     app = web.Application()
     app.router.add_get("/w/api.php", wiki_api)
     app.router.add_get("/api/rest_v1/page/summary/{slug}", wiki_summary)
@@ -334,6 +410,16 @@ def _build_mock_upstream_app(
     app.router.add_get("/data.zip", dump_isgci)
     app.router.add_get("/names.gz", dump_oeis_names)
     app.router.add_get("/stripped.gz", dump_oeis_stripped)
+    app.router.add_get("/tag/{tag}", kerodon_tag)
+    app.router.add_get("/kerodon/search", kerodon_search)
+    app.router.add_get("/2.3/search/advanced", stackexchange_api)
+    app.router.add_get("/e-print/math/0409584", dump_gr_tar)
+    app.router.add_get(
+        "/soehms/database_knotinfo/main/database_knotinfo/csv_data/"
+        "knotinfo_data_complete.csv",
+        dump_knotinfo_csv,
+    )
+    app.router.add_get("/ck6/encyclopedia/ETC.html", dump_etc_html)
     return app
 
 
@@ -362,8 +448,15 @@ class SearchTextAndCasTests(unittest.IsolatedAsyncioTestCase):
         r3 = await evaluate_cas("diff sin(x^2) x")
         assert "2*x*cos(x**2)" in r3.exact
 
+        # Definite integral & multiple separate powers (no false-positive tower block)
+        r4 = await evaluate_cas("integrate sin(x)^2/x^2 from 0 to oo")
+        assert r4.exact == "pi/2"
+        r5 = await evaluate_cas("integrate x^3 * exp(-x^2) dx")
+        assert "exp(-x**2)" in r5.exact
+
         for hostile in (
             "10**(10**10)",
+            "2^3^4",
             "2^999999",
             "__import__('os').system('id')",
             "eval('1+1')",
@@ -372,6 +465,71 @@ class SearchTextAndCasTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaises(CasError):
                 validate_cas_input(hostile)
+
+    def test_ref_parsers_tex_pdf_glyph_gate_knotinfo_etc_kerodon(self) -> None:
+        # 1. arXiv .tar.gz TeX theorem extraction
+        tex = (
+            b"\\section{Foundations}\n"
+            b"\\begin{theorem}[Main Theorem]\\label{thm:main}"
+            b"\\index{almost ring}Let $(V, \\mathfrak{m})$ be a basic setup."
+            b"\\end{theorem}"
+        )
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            ti = tarfile.TarInfo("ch1.tex")
+            ti.size = len(tex)
+            tf.addfile(ti, io.BytesIO(tex))
+        tex_units = parse_tex_tarball(
+            buf.getvalue(),
+            book_id="gabber_ramero",
+            book_title="Gabber-Ramero",
+            base_url="https://arxiv.org/abs/math/0409584",
+            license_str="arXiv",
+        )
+        assert len(tex_units) == 1
+        assert tex_units[0].title == "Main Theorem"
+        assert "almost ring" in tex_units[0].defined_terms
+
+        # 2. Clean PDF page segmentation with #page=N deep-links
+        pdf_units = parse_pdf_pages(
+            [
+                "Chapter 1\n\nTheorem 1.2 (Excision). For Z inside A, "
+                "H_n(X-Z, A-Z) = H_n(X, A).",
+                "Definition 2.1 (CW complex). A space built by attaching "
+                "cells inductively.",
+            ],
+            book_id="friedl",
+            book_title="Friedl",
+            pdf_url="https://example.org/friedl.pdf",
+            license_str="public PDF",
+        )
+        assert len(pdf_units) == 2
+        assert pdf_units[0].url == "https://example.org/friedl.pdf#page=1"
+        assert pdf_units[1].url == "https://example.org/friedl.pdf#page=2"
+
+        # 3. Corrupt-glyph PDF rejected (>1% replacement/PUA chars)
+        with self.assertRaises(ExtractionQualityError):
+            parse_pdf_pages(
+                ["Theorem 1.1: " + ("\ufffd" * 20) + " broken math font"],
+                book_id="bad",
+                book_title="Bad PDF",
+                pdf_url="https://example.org/bad.pdf",
+                license_str="none",
+            )
+
+        # 4. KnotInfo CSV, ETC HTML, Kerodon HTML
+        knots = parse_knotinfo_csv("name,crossing_number,three_genus\n3_1,3,1\n")
+        assert len(knots) == 1 and knots[0].unit_number == "3_1"
+        centers = parse_etc_html("<h3>X(13) = Fermat Point</h3><p>Isogonic center.</p>")
+        assert len(centers) == 1 and centers[0].unit_number == "X(13)"
+        k_unit = parse_kerodon_tag_html(
+            "000E", "<title>Tag 000E</title><article>Kan complex definition.</article>"
+        )
+        assert k_unit is not None and k_unit.url == "https://kerodon.net/tag/000E"
+        k_hits = parse_kerodon_search_html(
+            '<a href="/tag/002N">Infinity Categories</a>'
+        )
+        assert k_hits == [("002N", "Infinity Categories")]
 
 
 class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCase):
@@ -403,6 +561,12 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
                 "stacks_dump": base,
                 "rmzoo_dump": base,
                 "isgci_dump": base,
+                "kerodon": base,
+                "mathoverflow": base,
+                "mathse": base,
+                "gabber_ramero_dump": base,
+                "knotinfo_dump": base,
+                "etc_dump": base,
             },
         )
         return store, UniversalSearchEngine(
@@ -484,6 +648,30 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
             assert mrr >= 0.85, f"MRR@1 {mrr:.3f} < 0.85"
             assert recall3 >= 0.95, f"Recall@3 {recall3:.3f} < 0.95"
             assert tier_a_p95 < 50.0, f"Tier A p95 {tier_a_p95:.1f}ms >= 50ms"
+
+            # Differential 40-query subfield-gap benchmark (Kerodon, Friedl, GR, etc.)
+            ref_cases = [
+                json.loads(line)
+                for line in REFS_FIXTURE_PATH.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            assert len(ref_cases) == 40
+            ref_recall3 = 0
+            for rc in ref_cases:
+                resp = await engine.search(str(rc["query"]), is_nsfw_channel=False)
+                exp_src = str(rc["expected_source"])
+                needle = str(rc["must_contain"]).casefold()
+                matched = False
+                for h in resp.hits[:3]:
+                    hay = f"{h.title} {h.snippet} {h.url} {h.source_label}".casefold()
+                    if h.source_id == exp_src and needle in hay:
+                        assert h.url.startswith(("http://", "https://"))
+                        matched = True
+                        break
+                if matched:
+                    ref_recall3 += 1
+            ref_r3_score = ref_recall3 / len(ref_cases)
+            assert ref_r3_score >= 0.90, f"Subfield Recall@3 {ref_r3_score:.3f} < 0.90"
         finally:
             await engine.close()
             store.close()
@@ -593,6 +781,13 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
             n_oeis, _ = await engine.sync_source("oeis")
             assert n_oeis == 1
             assert store.lookup_oeis_sequence("0,1,4,9,16")[0][0] == "A000290"
+
+            n_gr, _ = await engine.sync_source("gabber_ramero")
+            assert n_gr == 1
+            n_kn, _ = await engine.sync_source("knotinfo")
+            assert n_kn == 1
+            n_etc, _ = await engine.sync_source("etc")
+            assert n_etc == 1
         finally:
             await engine.close()
             store.close()

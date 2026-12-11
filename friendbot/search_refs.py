@@ -1,0 +1,356 @@
+"""Structure-aware parsers for math monographs (.tex, PDF), Kerodon, KnotInfo, ETC."""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+import tarfile
+from dataclasses import dataclass
+
+from friendbot.search_text import clean_latex, clean_snippet, strip_html
+
+MAX_GLYPH_CORRUPTION_RATIO = 0.01  # Reject PDFs with >1% corrupted/PUA glyphs
+
+_TEX_ENV_RE = re.compile(
+    r"\\begin\{(theorem|lemma|proposition|corollary|definition|example|remark)\}"
+    r"(?:\[([^\]]*)\])?"
+    r"(.*?)"
+    r"\\end\{\1\}",
+    re.I | re.S,
+)
+_TEX_LABEL_RE = re.compile(r"\\label\{([^{}]+)\}")
+_TEX_INDEX_RE = re.compile(r"\\index\{([^{}]+)\}")
+_TEX_EMPH_RE = re.compile(r"\\(?:emph|textbf|defn)\{([^{}]+)\}")
+_TEX_SECTION_RE = re.compile(r"\\(?:chapter|section|subsection)\*?\{([^{}]+)\}", re.I)
+_PDF_UNIT_RE = re.compile(
+    r"(?m)^(Theorem|Proposition|Lemma|Corollary|Definition|Remark|Example)"
+    r"\s+(\d+(?:\.\d+)*)(?:\s*\(([^)\n]{1,80})\))?[.:]?\s*(.+?)(?=\n\n|\Z)",
+    re.S,
+)
+_KERODON_TAG_LINK_RE = re.compile(
+    r'href="(?:https://kerodon\.net)?/tag/([0-9A-Z]{4})"[^>]*>(.*?)</a>',
+    re.I | re.S,
+)
+_ETC_CENTER_RE = re.compile(
+    r"<h3[^>]*>\s*(?:<a[^>]*></a>\s*)?X\((\d+)\)\s*=\s*([^<]{1,120})</h3>(.*?)"
+    r"(?=<h3|\Z)",
+    re.I | re.S,
+)
+
+
+class ExtractionQualityError(Exception):
+    """Raised when a PDF/text source fails math-glyph integrity checks."""
+
+
+@dataclass(frozen=True)
+class RefUnit:
+    unit_id: str
+    book_id: str
+    book_title: str
+    unit_kind: str
+    unit_number: str
+    title: str
+    defined_terms: str
+    statement: str
+    citation: str
+    url: str
+    page_num: int | None = None
+    license: str = ""
+
+
+def glyph_corruption_ratio(text: str) -> float:
+    """Measure fraction of replacement/PUA/control-corrupted chars in extracted text."""
+    if not text:
+        return 1.0
+    total = 0
+    bad = 0
+    for ch in text:
+        if ch.isspace():
+            continue
+        total += 1
+        cp = ord(ch)
+        if ch == "\ufffd" or (0xE000 <= cp <= 0xF8FF) or cp < 0x20:
+            bad += 1
+    return (bad / total) if total else 1.0
+
+
+def parse_tex_source(
+    tex_text: str,
+    *,
+    book_id: str,
+    book_title: str,
+    base_url: str,
+    license_str: str,
+    source_file: str = "",
+    max_units: int = 800,
+) -> list[RefUnit]:
+    """Extract numbered/labeled theorem & definition environments from raw LaTeX."""
+    units: list[RefUnit] = []
+    # Track most recent section heading by offset
+    sections: list[tuple[int, str]] = [
+        (m.start(), clean_latex(m.group(1))) for m in _TEX_SECTION_RE.finditer(tex_text)
+    ]
+
+    def _current_section(pos: int) -> str:
+        cur = ""
+        for sp, name in sections:
+            if sp > pos:
+                break
+            cur = name
+        return cur
+
+    counter = 0
+    for m in _TEX_ENV_RE.finditer(tex_text):
+        kind = m.group(1).lower()
+        opt_title = clean_latex((m.group(2) or "").strip())
+        body = m.group(3)
+        lbl_m = _TEX_LABEL_RE.search(body)
+        label = lbl_m.group(1).strip() if lbl_m else f"{source_file or 'u'}-{counter}"
+        body_clean = _TEX_LABEL_RE.sub("", body)
+        idx_terms = [clean_latex(t) for t in _TEX_INDEX_RE.findall(body_clean)]
+        emph_terms = [clean_latex(t) for t in _TEX_EMPH_RE.findall(body_clean)[:4]]
+        body_clean = _TEX_INDEX_RE.sub("", body_clean)
+        stmt = clean_snippet(body_clean, max_len=650)
+        if len(stmt) < 12:
+            continue
+        counter += 1
+        sec = _current_section(m.start())
+        title = opt_title or (
+            f"{kind.title()} ({sec})" if sec else f"{kind.title()} {label}"
+        )
+        defined = " ".join(dict.fromkeys([opt_title, *idx_terms, *emph_terms])).strip()
+        citation = f"{book_title}, {kind.title()} `{label}`"
+        if sec:
+            citation = f"{book_title} ({sec}), {kind.title()}"
+        units.append(
+            RefUnit(
+                unit_id=f"{book_id}:{label}:{counter}",
+                book_id=book_id,
+                book_title=book_title,
+                unit_kind=kind,
+                unit_number=label[:40],
+                title=title[:140],
+                defined_terms=defined[:240],
+                statement=stmt,
+                citation=citation[:160],
+                url=base_url,
+                license=license_str,
+            )
+        )
+        if len(units) >= max_units:
+            break
+    return units
+
+
+def parse_tex_tarball(
+    tar_gz_bytes: bytes,
+    *,
+    book_id: str,
+    book_title: str,
+    base_url: str,
+    license_str: str,
+    max_units: int = 1200,
+) -> list[RefUnit]:
+    """Parse an arXiv `.tar.gz` e-print tarball into structured theorem/def units."""
+    all_units: list[RefUnit] = []
+    with tarfile.open(fileobj=io.BytesIO(tar_gz_bytes), mode="r:*") as tf:
+        members = [m for m in tf.getmembers() if m.isfile() and m.name.endswith(".tex")]
+        for member in sorted(members, key=lambda m: m.name):
+            if member.size > 5 * 1024 * 1024:
+                continue
+            fobj = tf.extractfile(member)
+            if fobj is None:
+                continue
+            raw_tex = fobj.read().decode("utf-8", "replace")
+            remaining = max_units - len(all_units)
+            if remaining <= 0:
+                break
+            all_units.extend(
+                parse_tex_source(
+                    raw_tex,
+                    book_id=book_id,
+                    book_title=book_title,
+                    base_url=base_url,
+                    license_str=license_str,
+                    source_file=member.name.rsplit("/", 1)[-1],
+                    max_units=remaining,
+                )
+            )
+    return all_units
+
+
+def parse_pdf_pages(
+    pages: list[str],
+    *,
+    book_id: str,
+    book_title: str,
+    pdf_url: str,
+    license_str: str,
+    max_units: int = 1500,
+) -> list[RefUnit]:
+    """Segment extracted PDF pages by numbered theorem/def units with #page=N links."""
+    sample_text = "\n".join(pages[:25])
+    ratio = glyph_corruption_ratio(sample_text)
+    if ratio > MAX_GLYPH_CORRUPTION_RATIO:
+        raise ExtractionQualityError(
+            f"{book_title} failed math-glyph integrity gate ({ratio:.2%} > 1%)."
+        )
+
+    units: list[RefUnit] = []
+    for page_idx, page_text in enumerate(pages, start=1):
+        for m in _PDF_UNIT_RE.finditer(page_text):
+            kind = m.group(1).lower()
+            num = m.group(2).strip()
+            opt_title = (m.group(3) or "").strip()
+            stmt = clean_snippet(m.group(4), max_len=600)
+            if len(stmt) < 15:
+                continue
+            title = f"{kind.title()} {num}" + (f" ({opt_title})" if opt_title else "")
+            deep_url = f"{pdf_url}#page={page_idx}"
+            citation = f"{book_title}, {kind.title()} {num}, p. {page_idx}"
+            units.append(
+                RefUnit(
+                    unit_id=f"{book_id}:{kind}:{num}:p{page_idx}",
+                    book_id=book_id,
+                    book_title=book_title,
+                    unit_kind=kind,
+                    unit_number=num,
+                    title=title[:140],
+                    defined_terms=opt_title[:200],
+                    statement=stmt,
+                    citation=citation[:160],
+                    url=deep_url,
+                    page_num=page_idx,
+                    license=license_str,
+                )
+            )
+            if len(units) >= max_units:
+                return units
+    return units
+
+
+def parse_knotinfo_csv(csv_text: str, *, max_knots: int = 3500) -> list[RefUnit]:
+    """Parse KnotInfo CSV (`soehms/database_knotinfo`) into structured knot units."""
+    reader = csv.DictReader(io.StringIO(csv_text))
+    units: list[RefUnit] = []
+    for row in reader:
+        name = (row.get("name") or row.get("Name") or "").strip()
+        if not name or name.lower() == "name":
+            continue
+        crossings = (
+            row.get("crossing_number") or row.get("Crossing Number") or ""
+        ).strip()
+        jones = (
+            row.get("jones_polynomial") or row.get("Jones Polynomial") or ""
+        ).strip()
+        alex = (
+            row.get("alexander_polynomial") or row.get("Alexander Polynomial") or ""
+        ).strip()
+        genus = (row.get("three_genus") or row.get("Three Genus") or "").strip()
+        unknot = (
+            row.get("unknotting_number") or row.get("Unknotting Number") or ""
+        ).strip()
+        vol = (row.get("volume") or row.get("Volume") or "").strip()
+        parts: list[str] = []
+        if crossings:
+            parts.append(f"**Crossings:** `{crossings}`")
+        if genus:
+            parts.append(f"**3-genus:** `{genus}`")
+        if unknot:
+            parts.append(f"**Unknotting #:** `{unknot}`")
+        if vol and vol.lower() not in {"0", "none", "not hyperbolic"}:
+            parts.append(f"**Hyperbolic vol:** `{vol}`")
+        if alex:
+            parts.append(f"**Alexander:** `{alex[:100]}`")
+        if jones:
+            parts.append(f"**Jones:** `{jones[:100]}`")
+        stmt = " · ".join(parts) or f"Knot `{name}` in KnotInfo."
+        units.append(
+            RefUnit(
+                unit_id=f"knotinfo:{name}",
+                book_id="knotinfo",
+                book_title="KnotInfo",
+                unit_kind="knot",
+                unit_number=name,
+                title=f"Knot {name}",
+                defined_terms=f"{name} knot",
+                statement=stmt,
+                citation=f"KnotInfo `{name}`",
+                url=f"https://knotinfo.math.indiana.edu/descriptions/{name}.html",
+                license="KnotInfo / Livingston-Moore",
+            )
+        )
+        if len(units) >= max_knots:
+            break
+    return units
+
+
+def parse_etc_html(html_text: str, *, max_centers: int = 2000) -> list[RefUnit]:
+    """Parse Encyclopedia of Triangle Centers (`ETC.html`) into `X(n)` ref units."""
+    units: list[RefUnit] = []
+    for m in _ETC_CENTER_RE.finditer(html_text):
+        num = m.group(1)
+        cname = clean_snippet(m.group(2), max_len=100)
+        body = clean_snippet(strip_html(m.group(3)), max_len=450)
+        code = f"X({num})"
+        units.append(
+            RefUnit(
+                unit_id=f"etc:{code}",
+                book_id="etc",
+                book_title="Encyclopedia of Triangle Centers",
+                unit_kind="center",
+                unit_number=code,
+                title=f"{code} = {cname}",
+                defined_terms=f"{code} {cname}",
+                statement=body or f"Triangle center {code} ({cname}).",
+                citation=f"ETC {code} ({cname})",
+                url=f"https://faculty.evansville.edu/ck6/encyclopedia/ETC.html#X{num}",
+                license="Clark Kimberling · ETC",
+            )
+        )
+        if len(units) >= max_centers:
+            break
+    return units
+
+
+def parse_kerodon_tag_html(tag: str, html_text: str) -> RefUnit | None:
+    """Parse a live `kerodon.net/tag/{TAG}` Gerby HTML page into a RefUnit."""
+    t_m = re.search(r"<title>(.*?)</title>", html_text, re.I | re.S)
+    title = clean_snippet(t_m.group(1), max_len=140) if t_m else f"Kerodon Tag {tag}"
+    art_m = re.search(r"<article[^>]*>(.*?)</article>", html_text, re.I | re.S)
+    body_html = art_m.group(1) if art_m else html_text[:4000]
+    stmt = clean_snippet(strip_html(body_html), max_len=650)
+    if not stmt:
+        return None
+    return RefUnit(
+        unit_id=f"kerodon:{tag}",
+        book_id="kerodon",
+        book_title="Kerodon (Lurie)",
+        unit_kind="tag",
+        unit_number=tag,
+        title=title,
+        defined_terms=f"Tag {tag} {title}",
+        statement=stmt,
+        citation=f"Kerodon Tag {tag}",
+        url=f"https://kerodon.net/tag/{tag}",
+        license="Kerodon · Jacob Lurie",
+    )
+
+
+def parse_kerodon_search_html(
+    html_text: str, *, limit: int = 5
+) -> list[tuple[str, str]]:
+    """Extract ``(tag, label)`` hits from a `kerodon.net/search?query=...` page."""
+    seen: set[str] = set()
+    hits: list[tuple[str, str]] = []
+    for m in _KERODON_TAG_LINK_RE.finditer(html_text):
+        tag = m.group(1).upper()
+        if tag in seen:
+            continue
+        seen.add(tag)
+        lbl = clean_snippet(strip_html(m.group(2)), max_len=140) or f"Tag {tag}"
+        hits.append((tag, lbl))
+        if len(hits) >= limit:
+            break
+    return hits

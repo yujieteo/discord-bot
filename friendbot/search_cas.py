@@ -23,7 +23,9 @@ _FORBIDDEN_RE = re.compile(
     r"builtins|compile|breakpoint|input|help|dir|vars)\b)",
     re.I,
 )
-_NESTED_POW_RE = re.compile(r"\*\*\s*\(?[^)]*\*\*|\^\s*\(?[^)]*\^")
+_NESTED_POW_RE = re.compile(
+    r"(?:\*\*|\^)\s*(?:\(\s*[\w\s+\-*/]*?(?:\*\*|\^)|[\w.]+\s*(?:\*\*|\^))"
+)
 _HUGE_POW_RE = re.compile(r"(?:\*\*|\^)\s*\(?\s*(\d{5,})\s*\)?")
 
 _WORKER_SCRIPT = r"""
@@ -162,6 +164,16 @@ if m_op:
         if m_d:
             var = sp.Symbol(m_d.group(1))
             arg = arg[: m_d.start()].strip()
+        m_bounds = re.search(r"\bfrom\s+(.+?)\s+to\s+(.+)$", arg, re.I)
+        if m_bounds:
+            expr_str = arg[: m_bounds.start()].strip()
+            lo = parse_math(m_bounds.group(1).strip())
+            hi = parse_math(m_bounds.group(2).strip())
+            expr = parse_math(expr_str)
+            res = sp.integrate(expr, (var, lo, hi))
+            exact, approx = format_result(res)
+            print(json.dumps({"op": "integrate", "exact": exact, "approx": approx}))
+            sys.exit(0)
         expr = parse_math(arg)
         res = sp.integrate(expr, var)
         exact, approx = format_result(res)
