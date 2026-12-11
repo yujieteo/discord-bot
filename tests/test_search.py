@@ -1348,7 +1348,8 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
 
                 # 4. Native Typst offline fletcher diagram & curryst proof tree
                 r_fl = await render_math_pipeline(
-                    "diagram(node((0,0), $A$), node((1,0), $B$), "
+                    '#import "@preview/fletcher:0.5.8": diagram, node, edge\n'
+                    "#diagram(node((0,0), $A$), node((1,0), $B$), "
                     'edge((0,0), (1,0), "->", $f$))',
                     mode="typst",
                     style=nord,
@@ -1358,8 +1359,9 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
                 assert r_fl.pages[0].startswith(b"\x89PNG\r\n\x1a\n")
 
                 r_cu = await render_math_pipeline(
-                    "prooftree(rule($Gamma tack.r A and B$, "
-                    "$Gamma tack.r A$, $Gamma tack.r B$))",
+                    '#import "@preview/curryst:0.6.0": prooftree, rule\n'
+                    "#prooftree(rule($Gamma tack.r A$, $Gamma tack.r B$, "
+                    "$Gamma tack.r A and B$))",
                     mode="typst",
                     style=nord,
                     cache_dir=cache,

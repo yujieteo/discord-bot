@@ -651,7 +651,11 @@ def _check_png_bounds(png_bytes: bytes) -> bytes:
 def format_typst_error(stderr: str, user_text: str, user_start_line: int) -> str:
     """Map Typst stderr diagnostics back to exact user-relative line & column."""
     err_m = re.search(r"error:\s*(.+)", stderr)
-    msg = err_m.group(1).strip() if err_m else "Typst compilation failed."
+    if err_m:
+        msg = err_m.group(1).strip()
+    else:
+        first_ln = next((ln.strip() for ln in stderr.splitlines() if ln.strip()), "")
+        msg = first_ln or "Typst compilation failed."
     loc_m = re.search(r":(\d+):(\d+)", stderr)
     user_lines = user_text.splitlines() or [user_text]
     if loc_m:
@@ -963,7 +967,7 @@ async def _compile_typst_multi(
     user_start_line: int,
     toolchain: RenderToolchain,
     ppi: int = 288,
-    timeout_s: float = 5.0,
+    timeout_s: float = 8.0,
 ) -> tuple[bytes, ...]:
     if not toolchain.typst_bin:
         raise MathRenderError("Typst compiler is unavailable on this host.")
@@ -986,14 +990,15 @@ async def _compile_typst_multi(
         cmd.extend([str(src), str(out_tpl)])
         env = dict(os.environ)
         env["HOME"] = tmp
+        env["RAYON_NUM_THREADS"] = "2"
         async with _COMPILE_SEMAPHORE:
             rc, _, stderr = await _run_sandboxed(
                 cmd,
                 cwd=tmp,
                 env=env,
                 timeout_s=timeout_s,
-                cpu_secs=4,
-                mem_mb=768,
+                cpu_secs=6,
+                mem_mb=2048,
             )
         if rc != 0:
             raise MathRenderError(
@@ -1062,7 +1067,7 @@ async def _compile_xelatex_multi(
                 env=env,
                 timeout_s=timeout_s,
                 cpu_secs=9,
-                mem_mb=1280,
+                mem_mb=2048,
             )
             pdf_path = tdir / "doc.pdf"
             if rc != 0 or not pdf_path.is_file():
@@ -1085,7 +1090,7 @@ async def _compile_xelatex_multi(
                 env=env,
                 timeout_s=6.0,
                 cpu_secs=5,
-                mem_mb=768,
+                mem_mb=1536,
             )
         if rc_ppm != 0:
             raise MathRenderError(f"PDF rasterization failed: {err_ppm[:160]}")
