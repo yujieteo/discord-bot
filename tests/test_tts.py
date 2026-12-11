@@ -47,7 +47,13 @@ from friendbot.kokoro_audio import (
     pcm,
     to_voice_pcm,
 )
-from friendbot.limits import GENERAL_VOICE, GENERAL_VOICE_2, TEXACKERS, can_post
+from friendbot.limits import (
+    BOT_TESTING,
+    GENERAL_VOICE,
+    GENERAL_VOICE_2,
+    TEXACKERS,
+    can_post,
+)
 from friendbot.personas import Voice
 from friendbot.tts import (
     FRAME_BYTES,
@@ -323,6 +329,7 @@ def make_ctx(
 class LimitsVoiceTests(unittest.TestCase):
     def test_texackers_general_voices_are_allowed_and_other_voice_blocked(self) -> None:
         guild = SimpleNamespace(id=TEXACKERS)
+        assert can_post(SimpleNamespace(id=BOT_TESTING, guild=guild))
         assert can_post(SimpleNamespace(id=GENERAL_VOICE, guild=guild))
         assert can_post(SimpleNamespace(id=GENERAL_VOICE_2, guild=guild))
         assert not can_post(SimpleNamespace(id=1509954650072158502, guild=guild))
