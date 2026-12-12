@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import re
+import struct
 import sys
 import time
 import wave
@@ -43,6 +44,7 @@ MAX_THREADS = 8
 MIN_SPEED = 0.5
 MAX_SPEED = 2
 MAX_PENDING = 4
+BINARY_FRAME_MAGIC = b"\x00CAPYBIN\n"
 REQUEST_ID_PATTERN = re.compile(r'"id"\s*:\s*(?:"([^"\\]*)"|(-?\d+))')
 LANG_PATTERN = re.compile(r"^[a-zA-Z]{1,3}(?:-[a-zA-Z0-9]{2,8})?$")
 ESPEAK_LANG_TAG_PATTERN = re.compile(r"\([a-z]{2,3}(?:-[a-z0-9]{2,8})?\)")
@@ -508,7 +510,13 @@ class Worker:
         return time.perf_counter() - started
 
     def _synthesize(
-        self, text: str, voice: str, speed: float, lang: str | None = None
+        self,
+        text: str,
+        voice: str,
+        speed: float,
+        lang: str | None = None,
+        *,
+        raw_bytes: bool = False,
     ) -> dict[str, object]:
         if self._engine is None:
             msg = "worker is not ready"
@@ -570,8 +578,14 @@ class Worker:
             audio.setsampwidth(2)
             audio.setframerate(rate)
             audio.writeframes(pcm)
+        wav_raw = output.getvalue()
+        payload: dict[str, object] = (
+            {"wav_bytes": wav_raw}
+            if raw_bytes
+            else {"wav_base64": base64.b64encode(wav_raw).decode("ascii")}
+        )
         return {
-            "wav_base64": base64.b64encode(output.getvalue()).decode("ascii"),
+            **payload,
             "sample_rate": rate,
             "lang": resolved_lang,
             "duration_secs": len(samples) / rate,
@@ -585,6 +599,8 @@ class Worker:
         voice: str = "af_heart",
         speed: float = 1,
         lang: str | None = None,
+        *,
+        raw_bytes: bool = False,
     ) -> dict[str, object]:
         if self._closed or self._engine is None:
             msg = "worker is not ready"
@@ -601,7 +617,14 @@ class Worker:
         queued = time.perf_counter()
         loop = asyncio.get_running_loop()
         future = loop.run_in_executor(
-            self._executor, self._timed_synthesize, text, voice, speed, lang, queued
+            self._executor,
+            self._timed_synthesize,
+            text,
+            voice,
+            speed,
+            lang,
+            queued,
+            raw_bytes,
         )
         future.add_done_callback(self._finished)
         return await asyncio.shield(future)
@@ -618,9 +641,10 @@ class Worker:
         speed: float,
         lang: str | None,
         queued: float,
+        raw_bytes: bool = False,
     ) -> dict[str, object]:
         queue_secs = time.perf_counter() - queued
-        result = self._synthesize(text, voice, speed, lang)
+        result = self._synthesize(text, voice, speed, lang, raw_bytes=raw_bytes)
         result["queue_secs"] = queue_secs
         return result
 
@@ -631,9 +655,20 @@ class Worker:
 
 
 def emit(message: dict[str, object]) -> None:
-    line = json.dumps(message) + "\n"
-    sys.stdout.write(line)
-    sys.stdout.flush()
+    line = (json.dumps(message) + "\n").encode("utf-8")
+    sys.stdout.buffer.write(line)
+    sys.stdout.buffer.flush()
+
+
+def emit_binary(header: dict[str, object], payload: bytes) -> None:
+    """Emit zero-copy binary frame: magic + >II(hdr_len, wav_len) + json + raw wav."""
+    hdr_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    frame_meta = BINARY_FRAME_MAGIC + struct.pack(">II", len(hdr_bytes), len(payload))
+    buf = sys.stdout.buffer
+    buf.write(frame_meta)
+    buf.write(hdr_bytes)
+    buf.write(payload)
+    buf.flush()
 
 
 def parse_request(line: str) -> tuple[str | int, str, str, float, str | None]:
@@ -658,12 +693,27 @@ def parse_request(line: str) -> tuple[str | int, str, str, float, str | None]:
     return candidate, text, voice, speed, lang
 
 
+def _wants_binary(line: str) -> bool:
+    try:
+        raw: Any = json.loads(line)
+        return isinstance(raw, dict) and bool(raw.get("binary", False))
+    except Exception:
+        return False
+
+
 async def respond(worker: Worker, line: str) -> None:
     request_id: str | int | None = None
     try:
         request_id, text, voice, speed, lang = parse_request(line)
-        result = await worker.synthesize(text, voice, speed, lang)
-        emit({"id": request_id, "ok": True, **result})
+        want_binary = _wants_binary(line)
+        result = await worker.synthesize(
+            text, voice, speed, lang, raw_bytes=want_binary
+        )
+        wav_raw = result.pop("wav_bytes", None)
+        if want_binary and isinstance(wav_raw, (bytes, bytearray)):
+            emit_binary({"id": request_id, "ok": True, **result}, bytes(wav_raw))
+        else:
+            emit({"id": request_id, "ok": True, **result})
     except BusyError:
         emit({"id": request_id, "ok": False, "error": "busy"})
     except (ValueError, TypeError):

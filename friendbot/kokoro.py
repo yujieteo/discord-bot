@@ -7,6 +7,7 @@ import math
 import os
 import shlex
 import signal
+import struct
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -40,6 +41,15 @@ MAX_PITCH = 24
 DEFAULT_VOICE = "am_onyx"
 DEFAULT_PITCH = "-2"
 DEFAULT_SPEED = "0.8"
+BINARY_FRAME_MAGIC = b"\x00CAPYBIN\n"
+
+
+def _extract_wav_bytes(data: dict[str, Any]) -> bytes:
+    raw = data.get("wav_bytes")
+    if isinstance(raw, (bytes, bytearray)):
+        return bytes(raw)
+    return base64.b64decode(data["wav_base64"], validate=True)
+
 
 VOICE_LANG_BY_PREFIX: dict[str, str] = {
     "a": "en-us",
@@ -357,7 +367,18 @@ class Kokoro:
             return
         try:
             while line := await process.stdout.readline():
-                data: dict[str, Any] = json.loads(line)
+                if line == BINARY_FRAME_MAGIC:
+                    sizes = await process.stdout.readexactly(8)
+                    hdr_len, wav_len = struct.unpack(">II", sizes)
+                    if hdr_len + wav_len > MAX_RESPONSE:
+                        msg = "Kokoro binary frame exceeds MAX_RESPONSE"
+                        raise RuntimeError(msg)
+                    hdr_raw = await process.stdout.readexactly(hdr_len)
+                    wav_raw = await process.stdout.readexactly(wav_len)
+                    data: dict[str, Any] = json.loads(hdr_raw)
+                    data["wav_bytes"] = wav_raw
+                else:
+                    data = json.loads(line)
                 if data.get("ready") is True:
                     if self.ready is not None and not self.ready.done():
                         self.ready.set_result(None)
@@ -413,7 +434,7 @@ class Kokoro:
             text, resolved_voice.name, resolved_voice.speed, lang=resolved_lang
         )
         synth_ms = (time.perf_counter() - started) * 1000
-        wav = base64.b64decode(data["wav_base64"], validate=True)
+        wav = _extract_wav_bytes(data)
         if resolved_voice.pitch:
             wav = await pitch_audio(wav, resolved_voice.pitch, self.encoder)
         if filter_name:
@@ -450,7 +471,7 @@ class Kokoro:
             text, resolved_voice.name, sing_speed, lang=resolved_lang
         )
         synth_ms = (time.perf_counter() - started) * 1000
-        wav = base64.b64decode(data["wav_base64"], validate=True)
+        wav = _extract_wav_bytes(data)
         dsp_start = time.perf_counter()
         weights = autotune.estimate_note_weights(text, len(notes)) if notes else None
         tuned = await asyncio.to_thread(
@@ -485,7 +506,7 @@ class Kokoro:
         data = await self.request_wav(
             text, resolved_voice.name, resolved_voice.speed, lang=resolved_lang
         )
-        wav = base64.b64decode(data["wav_base64"], validate=True)
+        wav = _extract_wav_bytes(data)
         if resolved_voice.pitch:
             wav = await pitch_audio(wav, resolved_voice.pitch, self.encoder)
         if filter_name:
@@ -507,7 +528,7 @@ class Kokoro:
         data = await self.request_wav(
             text, resolved_voice.name, sing_speed, lang=resolved_lang
         )
-        wav = base64.b64decode(data["wav_base64"], validate=True)
+        wav = _extract_wav_bytes(data)
         weights = autotune.estimate_note_weights(text, len(notes)) if notes else None
         tuned = await asyncio.to_thread(
             autotune.autotune_wav, wav, style, notes, note_weights=weights
@@ -551,7 +572,7 @@ class Kokoro:
         data = await self.request_wav(
             part.text, resolved_voice.name, resolved_voice.speed, lang=resolved_lang
         )
-        wav = base64.b64decode(data["wav_base64"], validate=True)
+        wav = _extract_wav_bytes(data)
         log.info(
             "Speech part: narrator=%s worker_queue=%s synthesis=%s wav=%s",
             part.narrator,
@@ -610,6 +631,7 @@ class Kokoro:
                 "voice": voice,
                 "speed": speed,
                 "lang": lang or lang_for_voice(voice),
+                "binary": True,
             }
             async with self._write_lock:
                 if reader.done():

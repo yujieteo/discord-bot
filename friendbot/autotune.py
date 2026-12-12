@@ -9,6 +9,7 @@ from array import array
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from friendbot import fast
 from friendbot.kokoro_audio import PCM_BYTES, pcm
 
 MIN_F0 = 75.0
@@ -220,6 +221,9 @@ def _biquad_lowpass(
     n = len(samples)
     if n == 0 or cutoff_hz >= rate * 0.48:
         return list(samples)
+    native = fast.biquad_lowpass(samples, rate, cutoff_hz)
+    if native is not None:
+        return native
     k = math.tan(math.pi * cutoff_hz / rate)
     norm = 1.0 / (1.0 + math.sqrt(2.0) * k + k * k)
     b0 = k * k * norm
@@ -272,22 +276,36 @@ def _yin_frame_candidates(
     min_lag: int,
     max_lag: int,
     ds_rate: float,
+    *,
+    ds_f32: array[float] | None = None,
 ) -> list[tuple[float, float]]:
     """Return top ``(f0_hz, cmndf_cost)`` pitch candidates for one frame."""
-    frame = ds[start : start + win]
-    rms = math.sqrt(sum(v * v for v in frame) / win)
-    if rms < ENERGY_GATE:
-        return [(0.0, 0.0)]
+    fast_yin = (
+        fast.yin_diff_cmndf(ds_f32, start, win, max_lag) if ds_f32 is not None else None
+    )
+    if fast_yin is not None:
+        rms, cmndf_arr = fast_yin
+        if rms < ENERGY_GATE:
+            return [(0.0, 0.0)]
+        cmndf: Sequence[float] = cmndf_arr
+    else:
+        frame = ds[start : start + win]
+        rms = math.sqrt(sum(v * v for v in frame) / win)
+        if rms < ENERGY_GATE:
+            return [(0.0, 0.0)]
 
-    diff = [0.0] * (max_lag + 1)
-    for lag in range(1, max_lag + 1):
-        shifted = ds[start + lag : start + lag + win]
-        diff[lag] = sum((a - b) * (a - b) for a, b in zip(frame, shifted, strict=True))
-    cmndf = [1.0] * (max_lag + 1)
-    running = 0.0
-    for lag in range(1, max_lag + 1):
-        running += diff[lag]
-        cmndf[lag] = diff[lag] * lag / running if running > 1e-12 else 1.0
+        diff = [0.0] * (max_lag + 1)
+        for lag in range(1, max_lag + 1):
+            shifted = ds[start + lag : start + lag + win]
+            diff[lag] = sum(
+                (a - b) * (a - b) for a, b in zip(frame, shifted, strict=True)
+            )
+        cmndf_list = [1.0] * (max_lag + 1)
+        running = 0.0
+        for lag in range(1, max_lag + 1):
+            running += diff[lag]
+            cmndf_list[lag] = diff[lag] * lag / running if running > 1e-12 else 1.0
+        cmndf = cmndf_list
 
     # Collect all local minima within [min_lag, max_lag - 1]
     minima: list[tuple[float, int]] = []
@@ -395,9 +413,12 @@ def estimate_f0_track(samples: Sequence[float], rate: int) -> tuple[list[float],
 
     frame_cands: list[list[tuple[float, float]]] = []
     limit = len(ds) - win - max_lag - 1
+    ds_f32 = array("f", ds) if fast.is_available() and limit > 0 else None
     for start in range(0, max(0, limit), hop):
         frame_cands.append(
-            _yin_frame_candidates(ds, start, win, min_lag, max_lag, ds_rate)
+            _yin_frame_candidates(
+                ds, start, win, min_lag, max_lag, ds_rate, ds_f32=ds_f32
+            )
         )
 
     f0s = _viterbi_decode_f0(frame_cands)
@@ -669,6 +690,9 @@ def _add_diffuse_reverb(samples: list[float], rate: int, wet: float) -> list[flo
     """Warm Schroeder reverb: 4 parallel damped combs + 2 allpass diffusers."""
     if wet <= 0.0 or not samples:
         return samples
+    native = fast.schroeder_reverb(samples, rate, wet)
+    if native is not None:
+        return native
     n = len(samples)
     # Prime-spaced comb delays (~29, 37, 43, 53 ms) for smooth modal density
     comb_delays = (

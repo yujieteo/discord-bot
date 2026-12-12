@@ -6,3 +6,5 @@ __pycache__/
 result
 
 .venv/
+friendbot/libcapyfast.so
+friendbot/libcapyfast.dylib

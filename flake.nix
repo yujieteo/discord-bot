@@ -93,6 +93,27 @@
               l3packages
               ;
           };
+          capyfast = pkgs.stdenv.mkDerivation {
+            pname = "capyfast";
+            version = "0.1.0";
+            src = ./friendbot/_fast.c;
+            dontUnpack = true;
+            buildPhase = let
+              ext = if pkgs.stdenv.hostPlatform.isDarwin then "dylib" else "so";
+              archFlags =
+                if pkgs.stdenv.hostPlatform.isx86_64 && pkgs.stdenv.hostPlatform.isLinux
+                then "-mavx2 -mfma -mbmi -mbmi2 -mpopcnt"
+                else "";
+            in ''
+              $CC -O3 ${archFlags} -fno-math-errno -shared -fPIC -o libcapyfast.${ext} $src -lm
+            '';
+            installPhase = let
+              ext = if pkgs.stdenv.hostPlatform.isDarwin then "dylib" else "so";
+            in ''
+              mkdir -p $out/lib
+              cp libcapyfast.${ext} $out/lib/
+            '';
+          };
           typstFonts = pkgs.symlinkJoin {
             name = "capybot-typst-fonts";
             paths = [
@@ -122,6 +143,9 @@
               pkgs.yt-dlp
             ];
             CAPY_TYPST_FONTS = "${typstFonts}/share/fonts";
+            CAPY_FAST_LIB =
+              let ext = if pkgs.stdenv.hostPlatform.isDarwin then "dylib" else "so";
+              in "${capyfast}/lib/libcapyfast.${ext}";
           };
         });
     };

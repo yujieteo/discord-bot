@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from friendbot import autotune, kokoro_audio, voice_filters
+from friendbot import autotune, fast, kokoro_audio, voice_filters
 from friendbot.kokoro import process_audio, resolve_voice_and_lang
 from friendbot.personas import Voice
 from friendbot.speech import Clip
@@ -54,6 +54,7 @@ _LUT_MASK = _LUT_SIZE - 1
 _SINE_LUT: tuple[float, ...] = tuple(
     math.sin(2.0 * math.pi * i / _LUT_SIZE) for i in range(_LUT_SIZE)
 )
+_SINE_LUT_F32: array[float] = array("f", _SINE_LUT)
 
 GrooveKind = Literal["pop", "sway", "march"]
 
@@ -574,6 +575,9 @@ def _synth_epiano_note(midi: int, seconds: float, rate: int, amp: float) -> list
     """Warm electric-piano / Rhodes-like harmonic tone with smooth ADSR."""
     n = max(1, round(seconds * rate))
     freq = autotune.midi_to_hz(midi)
+    native = fast.synth_note("epiano", _SINE_LUT_F32, n, rate, freq, seconds, amp)
+    if native is not None:
+        return native
     step1 = freq * _LUT_SIZE / rate
     step2 = step1 * 2.0
     step3 = step1 * 3.0
@@ -609,6 +613,9 @@ def _synth_bass_note(midi: int, seconds: float, rate: int, amp: float) -> list[f
     """Warm punchy upright/electric bass note."""
     n = max(1, round(seconds * rate))
     freq = autotune.midi_to_hz(midi)
+    native = fast.synth_note("bass", _SINE_LUT_F32, n, rate, freq, seconds, amp)
+    if native is not None:
+        return native
     step1 = freq * _LUT_SIZE / rate
     step2 = step1 * 2.0
     att = max(1, min(n // 8, round(rate * 0.008)))
@@ -639,6 +646,9 @@ def _synth_bell_guide(midi: int, seconds: float, rate: int, amp: float) -> list[
     """Soft bell/marimba melody guide that supports the vocal on key."""
     n = max(1, round(seconds * rate))
     freq = autotune.midi_to_hz(midi)
+    native = fast.synth_note("bell", _SINE_LUT_F32, n, rate, freq, seconds, amp)
+    if native is not None:
+        return native
     step1 = freq * _LUT_SIZE / rate
     step2 = step1 * 2.0
     att = max(1, min(n // 10, round(rate * 0.006)))

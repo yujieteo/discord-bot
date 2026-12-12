@@ -5,6 +5,8 @@ import zlib
 from collections.abc import Sequence
 from itertools import pairwise
 
+from friendbot import fast
+
 Colour = tuple[int, int, int]
 Point = tuple[float, float]
 
@@ -222,6 +224,9 @@ class Canvas:
             self.span(y, 0, self.wide, bytes(mix(first, last, n / count)))
 
     def shrunk(self) -> bytes:
+        native = fast.canvas_downsample_2x(self.rows, self.width, self.height)
+        if native is not None:
+            return native
         data = bytes(self.rows)
         stride = self.wide * CHANNELS
         mask = int.from_bytes(b"\xfe" * len(data), "big")

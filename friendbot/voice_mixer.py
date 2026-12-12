@@ -23,7 +23,7 @@ try:
 except ImportError:  # pragma: no cover - audioop-lts is installed in Nix devShell
     _audioop = None  # type: ignore[assignment]
 
-from friendbot import kokoro_audio
+from friendbot import fast, kokoro_audio
 
 FRAME_BYTES = kokoro_audio.VOICE_FRAME_BYTES
 SAMPLES_PER_CHANNEL = FRAME_BYTES // 4  # 960 stereo sample pairs (20 ms @ 48 kHz)
@@ -136,6 +136,7 @@ class _MasterStereoLimiter:
         # 2-sample history per channel for 4x Catmull-Rom inter-sample peak checks
         self._hist_l = (0.0, 0.0)
         self._hist_r = (0.0, 0.0)
+        self._native_state: array[float] = array("d", [1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
         self.engaged_frames = 0
 
     @staticmethod
@@ -150,6 +151,21 @@ class _MasterStereoLimiter:
 
     def process_stereo_floats(self, buf: list[float]) -> array[int]:
         ceiling = self.ceiling
+        st = self._native_state
+        st[0] = self._gain
+        st[1], st[2] = self._hist_l
+        st[3], st[4] = self._hist_r
+        st[5] = 0.0
+        native_out = fast.limiter_process_stereo(
+            buf, ceiling, self._attack, self._release, st
+        )
+        if native_out is not None:
+            self._gain = float(st[0])
+            self._hist_l = (float(st[1]), float(st[2]))
+            self._hist_r = (float(st[3]), float(st[4]))
+            if st[5] > 0.5:
+                self.engaged_frames += 1
+            return native_out
         tp_guard = ceiling * 0.82
         g = self._gain
         att = self._attack

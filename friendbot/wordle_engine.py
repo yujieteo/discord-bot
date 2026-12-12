@@ -12,6 +12,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
+from friendbot import fast
+
 type CompactTree = str | tuple[str, dict[str, "CompactTree"]]
 type TreeGroup = Literal["avg", "adv", "luck", "hard", "adv-hard", "luck-hard"]
 type LiveStrategy = Literal[
@@ -295,6 +297,11 @@ def hard_compatible(candidate: str, prev_guess: str, pattern: str) -> bool:
 
 def filter_candidates(words: Sequence[str], guess: str, pattern: str) -> list[str]:
     target = int_from_pattern(pattern)
+    if len(words) >= 32 and len(guess) == 5 and fast.is_available():
+        packed = fast.wordle_pack_candidates(words)
+        idxs = fast.wordle_filter_indices(packed, len(words), guess, target)
+        if idxs is not None:
+            return [words[i] for i in idxs]
     return [w for w in words if compute_score_int(w, guess) == target]
 
 
@@ -589,54 +596,80 @@ def _evaluate_live_guess(
     strategy: LiveStrategy,
     rem_budget: int,
     bayes_w: Mapping[AdversaryHypothesis, float],
+    *,
+    packed_cands: bytes | None = None,
 ) -> _RankedCandidate | None:
     n = len(candidates)
-    counts = [0] * PATTERNS
-    max_bucket = 0
-    bucket_count = 0
-    for cand in candidates:
-        p = compute_score_int(cand, guess)
-        nxt = counts[p] + 1
-        counts[p] = nxt
-        if nxt == 1:
-            bucket_count += 1
-        if p != ALL_GREEN_INT and nxt > max_bucket:
-            max_bucket = nxt
-    if max_bucket == n:
-        return None
-    entropy = 0.0
-    exp_rem = 1.0
-    max_bucket_ties = 0
-    w_denom = 0.0
-    w_numer = 0.0
-    unif_sum = 0.0
-    non_win_count = 0
-    singletons = 0
-    t1 = t2 = t3 = 0
-    for p, c in enumerate(counts):
-        if c == 0:
-            continue
-        prob = c * inv_n
-        entropy -= prob * math.log2(prob)
-        if p == ALL_GREEN_INT:
-            continue
-        est = _estimate_remaining(c)
-        exp_rem += prob * est
-        w2 = float(c * c)
-        w_denom += w2
-        w_numer += w2 * est
-        unif_sum += 1.0 if c == 1 else (2.0 if c == 2 else 2.15 + 0.06 * math.log2(c))
-        non_win_count += 1
-        if c == 1:
-            singletons += 1
-        if c == max_bucket:
-            max_bucket_ties += 1
-        if c >= t1:
-            t3, t2, t1 = t2, t1, c
-        elif c >= t2:
-            t3, t2 = t2, c
-        elif c > t3:
-            t3 = c
+    native_eval = (
+        fast.wordle_eval_stats(packed_cands, n, guess)
+        if packed_cands is not None
+        else None
+    )
+    if native_eval is not None:
+        rc, counts, st = native_eval
+        if rc == 1:
+            return None
+        max_bucket = int(st[0])
+        bucket_count = int(st[1])
+        entropy = float(st[2])
+        exp_rem = float(st[3])
+        max_bucket_ties = int(st[4])
+        w_denom = float(st[5])
+        w_numer = float(st[6])
+        unif_sum = float(st[7])
+        non_win_count = int(st[8])
+        singletons = int(st[9])
+        t1, t2, t3 = int(st[10]), int(st[11]), int(st[12])
+    else:
+        counts_list = [0] * PATTERNS
+        max_bucket = 0
+        bucket_count = 0
+        for cand in candidates:
+            p = compute_score_int(cand, guess)
+            nxt = counts_list[p] + 1
+            counts_list[p] = nxt
+            if nxt == 1:
+                bucket_count += 1
+            if p != ALL_GREEN_INT and nxt > max_bucket:
+                max_bucket = nxt
+        if max_bucket == n:
+            return None
+        counts = counts_list
+        entropy = 0.0
+        exp_rem = 1.0
+        max_bucket_ties = 0
+        w_denom = 0.0
+        w_numer = 0.0
+        unif_sum = 0.0
+        non_win_count = 0
+        singletons = 0
+        t1 = t2 = t3 = 0
+        for p, c in enumerate(counts):
+            if c == 0:
+                continue
+            prob = c * inv_n
+            entropy -= prob * math.log2(prob)
+            if p == ALL_GREEN_INT:
+                continue
+            est = _estimate_remaining(c)
+            exp_rem += prob * est
+            w2 = float(c * c)
+            w_denom += w2
+            w_numer += w2 * est
+            unif_sum += (
+                1.0 if c == 1 else (2.0 if c == 2 else 2.15 + 0.06 * math.log2(c))
+            )
+            non_win_count += 1
+            if c == 1:
+                singletons += 1
+            if c == max_bucket:
+                max_bucket_ties += 1
+            if c >= t1:
+                t3, t2, t1 = t2, t1, c
+            elif c >= t2:
+                t3, t2 = t2, c
+            elif c > t3:
+                t3 = c
     weighted_exp = 1.0 + (w_numer / w_denom if w_denom > 0 else 0.0)
     uniform_exp = 1.0 + (unif_sum / non_win_count if non_win_count > 0 else 0.0)
     top_k = min(3, non_win_count)
@@ -746,10 +779,18 @@ def rank_live_guesses(
     inv_n = 1.0 / n
     pool = _prefilter_guess_pool(candidates, allowed_guesses, strategy)
     weights = bayes_weights or UNIFORM_BAYES_WEIGHTS
+    packed = fast.wordle_pack_candidates(candidates) if fast.is_available() else None
     ranked: list[_RankedCandidate] = []
     for guess in pool:
         ev = _evaluate_live_guess(
-            guess, candidates, cand_set, inv_n, strategy, remaining_guesses, weights
+            guess,
+            candidates,
+            cand_set,
+            inv_n,
+            strategy,
+            remaining_guesses,
+            weights,
+            packed_cands=packed,
         )
         if ev is not None:
             ranked.append(ev)
