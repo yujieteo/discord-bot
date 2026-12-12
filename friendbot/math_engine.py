@@ -672,10 +672,34 @@ def format_typst_error(stderr: str, user_text: str, user_start_line: int) -> str
     return f"Typst error: {msg[:200]}"
 
 
-def format_latex_error(stdout: str, user_text: str, user_start_line: int) -> str:
+def format_latex_error(
+    stdout: str, user_text: str, user_start_line: int, *, stderr: str = ""
+) -> str:
     """Map XeLaTeX `! ... l.<N>` log errors back to exact user-relative line."""
     err_m = re.search(r"(?m)^!\s*(.+)", stdout)
-    msg = err_m.group(1).strip() if err_m else "LaTeX compilation failed."
+    if err_m:
+        msg = err_m.group(1).strip()
+        if msg.endswith(":"):
+            cont: list[str] = []
+            for ln in stdout[err_m.end() :].splitlines():
+                m_cont = re.match(r"^\([^)]+\)\s+(.+)$", ln)
+                if m_cont:
+                    cont.append(m_cont.group(1).strip())
+                elif cont or ln.strip():
+                    break
+            if cont:
+                detail = " ".join(cont)
+                # Keep the first sentence/clause so Discord errors stay concise.
+                detail = detail.split("; ", 1)[0].strip()
+                msg = f"{msg} {detail[:180]}"
+    elif stderr.strip():
+        first_err = next(
+            (ln.strip() for ln in stderr.splitlines() if ln.strip()),
+            "LaTeX compilation failed.",
+        )
+        msg = first_err[:200]
+    else:
+        msg = "LaTeX compilation failed."
     loc_m = re.search(r"(?m)^l\.(\d+)\s*(.*)$", stdout)
     user_lines = user_text.splitlines() or [user_text]
     if loc_m:
@@ -930,8 +954,8 @@ def _build_xelatex_doc(
     lines: list[str] = [
         doc_class,
         *pkg_lines,
-        f"\\setmainfont{{{style.text_font.typst_family}}}",
-        f"\\setmathfont{{{style.math_font.typst_family}}}",
+        f"\\setmainfont{{{style.text_font.latex_family}}}",
+        f"\\setmathfont{{{style.math_font.latex_family}}}",
         f"\\definecolor{{capybg}}{{HTML}}{{{bg_hex}}}",
         f"\\definecolor{{capyink}}{{HTML}}{{{ink_hex}}}",
         f"\\definecolor{{capymuted}}{{HTML}}{{{mut_hex}}}",
@@ -1048,13 +1072,18 @@ async def _compile_xelatex_multi(
         if toolchain.font_dir:
             fc = tdir / "fonts.conf"
             fc.write_text(
-                f'<?xml version="1.0"?><fontconfig><dir>{toolchain.font_dir}</dir>'
+                '<?xml version="1.0"?><fontconfig>'
+                f"<dir>{toolchain.font_dir}</dir>"
+                "<selectfont><rejectfont>"
+                '<pattern><patelt name="variable"><bool>true</bool></patelt></pattern>'
+                "<glob>*[*]*</glob>"
+                "</rejectfont></selectfont>"
                 "</fontconfig>\n",
                 encoding="utf-8",
             )
             env["FONTCONFIG_FILE"] = str(fc)
         async with _COMPILE_SEMAPHORE:
-            rc, stdout, _ = await _run_sandboxed(
+            rc, stdout, stderr = await _run_sandboxed(
                 [
                     toolchain.xelatex_bin,
                     "-no-shell-escape",
@@ -1071,7 +1100,9 @@ async def _compile_xelatex_multi(
             )
             pdf_path = tdir / "doc.pdf"
             if rc != 0 or not pdf_path.is_file():
-                raise MathRenderError(format_latex_error(stdout, body, user_start))
+                raise MathRenderError(
+                    format_latex_error(stdout, body, user_start, stderr=stderr)
+                )
 
             rc_ppm, _, err_ppm = await _run_sandboxed(
                 [

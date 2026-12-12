@@ -30,6 +30,11 @@ class FontChoice:
     label: str
     typst_family: str
     note: str
+    xelatex_family: str = ""
+
+    @property
+    def latex_family(self) -> str:
+        return self.xelatex_family or self.typst_family
 
 
 @dataclass(frozen=True)
@@ -53,6 +58,7 @@ MATH_FONTS: dict[str, FontChoice] = {
         "New Computer Modern Math",
         "New Computer Modern Math",
         "Classic Knuth/LaTeX look with optical book weight",
+        xelatex_family="NewComputerModern Math",
     ),
     "libertinus": FontChoice(
         "libertinus",
@@ -77,6 +83,7 @@ MATH_FONTS: dict[str, FontChoice] = {
         "NewCM Sans Math",
         "New Computer Modern Sans Math",
         "Classic Beamer / lecture-slide sans-serif math",
+        xelatex_family="NewComputerModern Sans Math",
     ),
 }
 
@@ -98,6 +105,7 @@ TEXT_FONTS: dict[str, FontChoice] = {
         "New Computer Modern",
         "New Computer Modern",
         "Classic LaTeX Computer Modern serif",
+        xelatex_family="NewComputerModern",
     ),
     "libertinus": FontChoice(
         "libertinus",
@@ -110,6 +118,7 @@ TEXT_FONTS: dict[str, FontChoice] = {
         "EB Garamond",
         "EB Garamond 12",
         "Classical Renaissance book typography",
+        xelatex_family="EB Garamond",
     ),
     "plex": FontChoice(
         "plex",

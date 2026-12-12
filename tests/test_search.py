@@ -20,6 +20,7 @@ from aiohttp import web
 
 from friendbot.app import FriendBot
 from friendbot.math_engine import (
+    format_latex_error,
     render_math_pipeline,
     validate_and_dryrun_preamble,
     validate_macro,
@@ -28,6 +29,7 @@ from friendbot.math_engine import (
 from friendbot.math_themes import (
     MATH_FONTS,
     MATH_THEMES,
+    TEXT_FONTS,
     MathRenderError,
     apca_contrast,
     parse_style_flags,
@@ -1499,6 +1501,64 @@ class UniversalSearchBenchmarkAndResilienceTests(unittest.IsolatedAsyncioTestCas
                     assert len(out.make_files()) == 1
                 finally:
                     await bot.close()
+
+        asyncio.run(_run())
+
+    def test_xelatex_all_bundled_fonts_and_package_error_formatting(self) -> None:
+        # 1. Package error formatting keeps (fontspec) detail and stderr fallback
+        sample_log = (
+            "! Package fontspec Error: \n"
+            '(fontspec)                The font "Missing Font" cannot be found;\n'
+            "(fontspec)                this may be but usually is not a fontspec bug.\n"
+            "l.7 \\setmathfont\n"
+            "                {Missing Math}\n"
+        )
+        formatted = format_latex_error(sample_log, "Let $x = 1$.", 40)
+        assert 'The font "Missing Font" cannot be found' in formatted
+        assert "Package fontspec Error:" in formatted
+
+        stderr_fmt = format_latex_error(
+            "Error 256 (driver return code) generating output;\n",
+            "Let $x = 1$.",
+            40,
+            stderr="xdvipdfmx:fatal: Invalid font: -1 (0)\n",
+        )
+        assert "xdvipdfmx:fatal: Invalid font" in stderr_fmt
+
+        # 2. Every bundled text & math font compiles cleanly through XeLaTeX
+        async def _run() -> None:
+            math_keys = list(MATH_FONTS)
+            text_keys = list(TEXT_FONTS)
+            preamble = (
+                "\\newcommand{\\et}{\\mathrm{\\acute{e}t}}\n"
+                "\\DeclareMathOperator{\\Frob}{Frob}"
+            )
+            body = (
+                r"Let $p = 10000019$. How many integers $k \in \{1,\dots,p\}$ "
+                r"are there for which $x^3 - kx + 1$ is divisible by $p$?"
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                cache = Path(tmp) / "math_cache"
+                pairs = [
+                    (text_keys[i], math_keys[i % len(math_keys)])
+                    for i in range(len(text_keys))
+                ]
+                if ("newcm", "newcm") not in pairs:
+                    pairs.insert(0, ("newcm", "newcm"))
+                for tf_key, mf_key in pairs:
+                    st = resolve_math_style(
+                        theme="catppuccin", math_font=mf_key, text_font=tf_key
+                    )
+                    res = await render_math_pipeline(
+                        body,
+                        mode="latex",
+                        style=st,
+                        user_preamble=preamble,
+                        cache_dir=cache,
+                    )
+                    assert res.engine == "XeLaTeX", (tf_key, mf_key, res.engine)
+                    assert len(res.pages) == 1
+                    assert res.pages[0].startswith(b"\x89PNG\r\n\x1a\n")
 
         asyncio.run(_run())
 
