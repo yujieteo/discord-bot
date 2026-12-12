@@ -8,6 +8,7 @@ from array import array
 from collections import deque
 from collections.abc import Sequence
 
+from friendbot import fast
 from friendbot.speech import MAX_WAVEFORM
 
 PCM_BYTES = 2
@@ -66,6 +67,7 @@ def _build_halfband_taps(
 
 
 _HB_TAPS = _build_halfband_taps()
+_HB_TAPS_F32: array[float] = array("f", _HB_TAPS)
 
 
 def _k_weight_biquads(
@@ -138,6 +140,10 @@ def measure_lufs_mono(samples: array[int], rate: int) -> float:
     n = len(samples)
     if n == 0:
         return -70.0
+    bq1, bq2 = _k_weight_biquads(rate)
+    native = fast.measure_lufs_mono(samples, rate, bq1, bq2)
+    if native is not None:
+        return native
     kw = _apply_k_weighting(samples, rate)
     block = max(1, round(rate * 0.400))
     hop = max(1, round(rate * 0.100))
@@ -264,6 +270,15 @@ class LookaheadLimiter:
         n = len(samples)
         if n == 0:
             return []
+        native = fast.lookahead_limit_f32(
+            samples,
+            self.rate,
+            self.ceiling,
+            lookahead_ms=self.lookahead * 1000.0 / self.rate,
+            release_ms=-1000.0 / (self.rate * math.log(self._release_coeff)),
+        )
+        if native is not None:
+            return native
         out = [0.0] * n
         la = self.lookahead
         for i in range(n):
@@ -283,13 +298,17 @@ class HalfBandUpsampler2x:
 
     def __init__(self) -> None:
         self._taps = _HB_TAPS
-        self._half = len(self._taps)  # 8
+        self._half = len(self._taps)  # 16
         # History holds the last 2*half input samples so each new sample emits 2 outputs
         self._hist: list[float] = [0.0] * (2 * self._half)
+        self._hist_f32: array[float] = array("f", [0.0]) * (2 * self._half)
 
     def process(self, samples: array[int]) -> array[int]:
         if not samples:
             return array("h")
+        native = fast.halfband_upsample_2x_stream(samples, _HB_TAPS_F32, self._hist_f32)
+        if native is not None:
+            return native
         taps = self._taps
         half = self._half
         hist = self._hist
@@ -317,6 +336,9 @@ class HalfBandUpsampler2x:
         n = len(samples)
         if n == 0:
             return array("h")
+        native = fast.halfband_upsample_2x_offline(samples, _HB_TAPS_F32)
+        if native is not None:
+            return native
         taps = self._taps
         half = self._half
         # Reflect boundaries to avoid edge transients
@@ -382,6 +404,9 @@ def _resample_poly_sinc(
 
 def _mono_to_stereo_bytes(samples: array[int]) -> bytes:
     """Duplicate mono int16 samples into interleaved stereo s16le bytes."""
+    native = fast.mono_to_stereo_pcm16(samples)
+    if native is not None:
+        return native
     n = len(samples)
     stereo = array("h", (0,)) * (2 * n)
     stereo[0::2] = samples
@@ -543,6 +568,11 @@ def apply_gain_and_limiter(raw: bytes, gain: float, *, rate: int = 24000) -> byt
         samples.byteswap()
     if not samples:
         return raw
+    native = fast.lookahead_limit_pcm16(samples, rate, gain, LIMITER_CEILING)
+    if native is not None:
+        if sys.byteorder != "little":
+            native.byteswap()
+        return native.tobytes()
     scaled = [v * gain for v in samples]
     limited = LookaheadLimiter(rate, ceiling=LIMITER_CEILING).process_offline(scaled)
     out = array(
@@ -679,6 +709,26 @@ def raw_mono_to_voice_pcm(
 ) -> bytes:
     if not raw:
         return b""
+    if 2 * rate == VOICE_RATE and fast.is_available():
+        bq1, bq2 = _k_weight_biquads(rate)
+        fused = fast.raw_mono_to_voice_pcm_2x(
+            raw,
+            rate,
+            target_lufs=target_lufs,
+            fixed_gain=fixed_gain,
+            apply_fades=apply_fades,
+            bq1=bq1,
+            bq2=bq2,
+            ceiling=LIMITER_CEILING,
+            min_gain=MIN_GAIN,
+            max_gain=MAX_GAIN,
+            hb_taps_f32=_HB_TAPS_F32,
+        )
+        if fused is not None:
+            remainder = len(fused) % VOICE_FRAME_BYTES
+            if remainder:
+                fused += b"\x00" * (VOICE_FRAME_BYTES - remainder)
+            return fused
     leveled = level_mono_pcm(
         raw,
         rate,

@@ -105,7 +105,7 @@
                 then "-mavx2 -mfma -mbmi -mbmi2 -mpopcnt"
                 else "";
             in ''
-              $CC -O3 ${archFlags} -fno-math-errno -shared -fPIC -o libcapyfast.${ext} $src -lm
+              $CC -O3 ${archFlags} -funroll-loops -fno-math-errno -shared -fPIC -o libcapyfast.${ext} $src -lm -lpthread
             '';
             installPhase = let
               ext = if pkgs.stdenv.hostPlatform.isDarwin then "dylib" else "so";

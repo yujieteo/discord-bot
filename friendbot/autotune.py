@@ -199,18 +199,21 @@ def _pcm16_to_floats(raw: bytes) -> list[float]:
 
 
 def _floats_to_wav(samples: Sequence[float], rate: int) -> bytes:
-    pcm16 = array(
-        "h",
-        (max(-32768, min(32767, round(v * 32767.0))) for v in samples),
-    )
-    if sys.byteorder != "little":
-        pcm16.byteswap()
+    raw_bytes = fast.f32_to_pcm16_bytes(samples)
+    if raw_bytes is None:
+        pcm16 = array(
+            "h",
+            (max(-32768, min(32767, round(v * 32767.0))) for v in samples),
+        )
+        if sys.byteorder != "little":
+            pcm16.byteswap()
+        raw_bytes = pcm16.tobytes()
     buf = io.BytesIO()
     with wave.open(buf, "wb") as audio:
         audio.setnchannels(1)
         audio.setsampwidth(PCM_BYTES)
         audio.setframerate(rate)
-        audio.writeframes(pcm16.tobytes())
+        audio.writeframes(raw_bytes)
     return buf.getvalue()
 
 
@@ -257,6 +260,9 @@ def _dc_block(samples: list[float], rate: int) -> list[float]:
     """Gentle 35 Hz DC-blocking high-pass filter."""
     if not samples:
         return samples
+    native = fast.dc_block(samples, rate)
+    if native is not None:
+        return native
     r = math.exp(-2.0 * math.pi * 35.0 / rate)
     out = [0.0] * len(samples)
     x_prev = 0.0
@@ -397,6 +403,9 @@ def _viterbi_decode_f0(
 
 def estimate_f0_track(samples: Sequence[float], rate: int) -> tuple[list[float], int]:
     """Estimate smooth F0 via anti-aliased decimation, multi-candidate YIN & Viterbi."""
+    native = fast.estimate_f0_track(samples, rate)
+    if native is not None:
+        return native
     stride = max(1, rate // DOWNSAMPLE_TARGET)
     if stride > 1:
         # Anti-alias low-pass before decimation (cutoff well below Nyquist of ds_rate)
@@ -603,9 +612,15 @@ def _place_pitch_marks(
     seg_end: int,
 ) -> list[tuple[int, int]]:
     """Polarity-consistent, zero-phase low-pass GCI pitch-mark placement."""
-    seg = samples[seg_start:seg_end]
-    if len(seg) < 16:
+    if seg_end - seg_start < 16:
         return []
+    native_marks = fast.place_pitch_marks_arrays(
+        samples, f0s, hop, rate, seg_start, seg_end
+    )
+    if native_marks is not None:
+        m_pos, m_per = native_marks
+        return list(zip(m_pos, m_per, strict=True))
+    seg = samples[seg_start:seg_end]
     # Isolate fundamental glottal pulse without phase shift
     lp = _zero_phase_lowpass(seg, rate, 900.0)
     # Pick consistent polarity across the entire voiced segment (eliminates phase flips)
@@ -646,6 +661,11 @@ def _td_psola_segment(
     seg_len = seg_end - seg_start
     if len(marks) < 2:
         return list(samples[seg_start:seg_end])
+    native = fast.td_psola_segment(
+        samples, marks, targets, hop, rate, seg_start, seg_end
+    )
+    if native is not None:
+        return native
     out = [0.0] * seg_len
     norm = [0.0] * seg_len
     hann_cache: dict[int, list[float]] = {}
@@ -745,6 +765,43 @@ def autotune_wav(
     rate, raw = pcm(wav)
     if not raw:
         return wav
+    native_samples = fast.pcm16_to_f32_dc_block(raw, rate)
+    if native_samples is not None:
+        f0s, hop = estimate_f0_track(native_samples, rate)
+        targets = build_target_contour(
+            f0s, hop, rate, style, explicit_midi, note_weights=note_weights
+        )
+        segments = _voiced_segments(f0s, hop, len(native_samples))
+        if not segments:
+            return wav
+        result_arr = array("f", native_samples)
+        fade = max(1, round(rate * CROSSFADE_MS / 1000.0))
+        for seg_start, seg_end in segments:
+            marks_arr = fast.place_pitch_marks_arrays(
+                native_samples, f0s, hop, rate, seg_start, seg_end
+            )
+            if marks_arr is None or len(marks_arr[0]) < 2:
+                continue
+            shifted_arr = fast.td_psola_segment_arr(
+                native_samples,
+                marks_arr[0],
+                marks_arr[1],
+                targets,
+                hop,
+                rate,
+                seg_start,
+                seg_end,
+            )
+            if shifted_arr is not None:
+                fast.crossfade_segment_inplace(
+                    result_arr, native_samples, shifted_arr, seg_start, fade
+                )
+        if style.reverb > 0.0:
+            rev = fast.schroeder_reverb_arr(result_arr, rate, style.reverb)
+            if rev is not None:
+                result_arr = rev
+        return _floats_to_wav(result_arr, rate)
+
     samples = _dc_block(_pcm16_to_floats(raw), rate)
     f0s, hop = estimate_f0_track(samples, rate)
     targets = build_target_contour(
@@ -781,6 +838,38 @@ def pitch_shift_wav_psola(wav: bytes, semitones: float) -> bytes:
     rate, raw = pcm(wav)
     if not raw:
         return wav
+    native_samples = fast.pcm16_to_f32_dc_block(raw, rate)
+    if native_samples is not None:
+        f0s, hop = estimate_f0_track(native_samples, rate)
+        factor = 2.0 ** (semitones / 12.0)
+        targets = [f * factor if f > 0.0 else 0.0 for f in f0s]
+        segments = _voiced_segments(f0s, hop, len(native_samples))
+        if not segments:
+            return wav
+        result_arr = array("f", native_samples)
+        fade = max(1, round(rate * CROSSFADE_MS / 1000.0))
+        for seg_start, seg_end in segments:
+            marks_arr = fast.place_pitch_marks_arrays(
+                native_samples, f0s, hop, rate, seg_start, seg_end
+            )
+            if marks_arr is None or len(marks_arr[0]) < 2:
+                continue
+            shifted_arr = fast.td_psola_segment_arr(
+                native_samples,
+                marks_arr[0],
+                marks_arr[1],
+                targets,
+                hop,
+                rate,
+                seg_start,
+                seg_end,
+            )
+            if shifted_arr is not None:
+                fast.crossfade_segment_inplace(
+                    result_arr, native_samples, shifted_arr, seg_start, fade
+                )
+        return _floats_to_wav(result_arr, rate)
+
     samples = _dc_block(_pcm16_to_floats(raw), rate)
     f0s, hop = estimate_f0_track(samples, rate)
     factor = 2.0 ** (semitones / 12.0)
@@ -998,6 +1087,21 @@ def _td_psola_warp_segment(
     marks = _place_pitch_marks(samples, f0s, hop, rate, src_start, src_end)
     if len(marks) < 2:
         return _wsola_stretch_segment(samples, src_start, src_end, out_len, rate)
+
+    native = fast.td_psola_warp_segment(
+        samples,
+        marks,
+        out_len,
+        target_hz_at_out,
+        fallback_hz,
+        rate,
+        min_f0=MIN_F0,
+        max_f0=MAX_F0,
+        min_ratio=MIN_RATIO,
+        max_ratio=MAX_RATIO,
+    )
+    if native is not None:
+        return native
 
     out = [0.0] * out_len
     norm = [0.0] * out_len

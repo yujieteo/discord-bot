@@ -129,9 +129,14 @@ class Canvas:
     def rect(
         self, left: float, top: float, right: float, bottom: float, colour: Colour
     ) -> None:
-        ink = bytes(colour)
         x0, x1 = round(left * SCALE), round(right * SCALE)
-        for y in self.lines(top, bottom):
+        rows = self.lines(top, bottom)
+        if rows and fast.canvas_fill_rect(
+            self.rows, self.wide, self.clip, x0, x1, rows.start, rows.stop, colour
+        ):
+            return
+        ink = bytes(colour)
+        for y in rows:
             self.span(y, x0, x1, ink)
 
     def ellipse(
@@ -139,9 +144,23 @@ class Canvas:
     ) -> None:
         if rx <= 0 or ry <= 0:
             return
-        ink = bytes(colour)
         mid, tall = cx * SCALE, ry * SCALE
-        for y in self.lines(cy - ry, cy + ry):
+        rows = self.lines(cy - ry, cy + ry)
+        if rows and fast.canvas_fill_ellipse(
+            self.rows,
+            self.wide,
+            self.clip,
+            mid,
+            cy * SCALE,
+            rx * SCALE,
+            tall,
+            rows.start,
+            rows.stop,
+            colour,
+        ):
+            return
+        ink = bytes(colour)
+        for y in rows:
             dy = (y + 0.5 - cy * SCALE) / tall
             half = rx * SCALE * math.sqrt(max(0.0, 1 - dy * dy))
             self.span(y, round(mid - half), round(mid + half), ink)

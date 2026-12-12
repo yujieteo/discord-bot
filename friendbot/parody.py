@@ -568,7 +568,7 @@ def parse_parody_input(
 # ---------------------------------------------------------------------------
 # Fast Pure-Python Polyphonic Accompaniment Synthesizer
 # ---------------------------------------------------------------------------
-_BACKING_CACHE: dict[str, tuple[list[float], list[float]]] = {}
+_BACKING_CACHE: dict[str, tuple[Sequence[float], Sequence[float]]] = {}
 
 
 def _synth_epiano_note(midi: int, seconds: float, rate: int, amp: float) -> list[float]:
@@ -724,8 +724,8 @@ def _synth_hat(rate: int, amp: float, *, seed: int = 29) -> list[float]:
 
 
 def _mix_into(
-    left: list[float],
-    right: list[float],
+    left: list[float] | array[float],
+    right: list[float] | array[float],
     buf: Sequence[float],
     offset: int,
     *,
@@ -739,6 +739,16 @@ def _mix_into(
     theta = (max(-1.0, min(1.0, pan)) + 1.0) * (math.pi * 0.25)
     gl = math.cos(theta) * gain
     gr = math.sin(theta) * gain
+    if (
+        isinstance(left, array)
+        and isinstance(right, array)
+        and isinstance(buf, array)
+        and left.typecode == "f"
+        and right.typecode == "f"
+        and buf.typecode == "f"
+        and fast.mix_into_stereo(left, right, buf, offset, gl, gr)
+    ):
+        return
     start = max(0, offset)
     end = min(n_total, offset + len(buf))
     src_shift = start - offset
@@ -750,7 +760,7 @@ def _mix_into(
 
 def render_backing_stereo(
     song: ParodySong, *, rate: int = SYNTH_RATE
-) -> tuple[list[float], list[float]]:
+) -> tuple[Sequence[float], Sequence[float]]:
     """Synthesize and cache the song's stereo backing track at ``rate`` Hz."""
     if rate == SYNTH_RATE:
         cached = _BACKING_CACHE.get(song.key)
@@ -759,17 +769,33 @@ def render_backing_stereo(
 
     spb = song.sec_per_beat
     total_samples = max(1, round(song.duration_sec * rate))
-    left = [0.0] * total_samples
-    right = [0.0] * total_samples
+    use_fast_arr = fast.is_available()
+    left: list[float] | array[float] = (
+        array("f", [0.0]) * total_samples if use_fast_arr else [0.0] * total_samples
+    )
+    right: list[float] | array[float] = (
+        array("f", [0.0]) * total_samples if use_fast_arr else [0.0] * total_samples
+    )
 
-    note_cache: dict[tuple[str, int, int], list[float]] = {}
+    note_cache: dict[tuple[str, int, int], list[float] | array[float]] = {}
 
-    def get_note(kind: str, midi: int, dur_sec: float, amp: float) -> list[float]:
+    def get_note(
+        kind: str, midi: int, dur_sec: float, amp: float
+    ) -> list[float] | array[float]:
         dur_ms = max(25, round(dur_sec * 1000.0))
         key = (kind, midi, dur_ms)
         hit = note_cache.get(key)
         if hit is not None:
             return hit
+        if use_fast_arr:
+            n_samp = max(1, round((dur_ms / 1000.0) * rate))
+            freq = autotune.midi_to_hz(midi)
+            arr_note = fast.synth_note_array(
+                kind, _SINE_LUT_F32, n_samp, rate, freq, dur_ms / 1000.0, amp
+            )
+            if arr_note is not None:
+                note_cache[key] = arr_note
+                return arr_note
         if kind == "epiano":
             hit = _synth_epiano_note(midi, dur_ms / 1000.0, rate, amp)
         elif kind == "bass":
@@ -807,9 +833,16 @@ def render_backing_stereo(
             toggle = not toggle
 
     # 2. Groove percussion
-    kick = _synth_kick(rate, 0.28 if song.groove == "pop" else 0.20)
-    snare = _synth_snare(rate, 0.18 if song.groove != "sway" else 0.08)
-    hat = _synth_hat(rate, 0.075 if song.groove != "sway" else 0.045)
+    kick_raw = _synth_kick(rate, 0.28 if song.groove == "pop" else 0.20)
+    snare_raw = _synth_snare(rate, 0.18 if song.groove != "sway" else 0.08)
+    hat_raw = _synth_hat(rate, 0.075 if song.groove != "sway" else 0.045)
+    kick: list[float] | array[float] = (
+        array("f", kick_raw) if use_fast_arr else kick_raw
+    )
+    snare: list[float] | array[float] = (
+        array("f", snare_raw) if use_fast_arr else snare_raw
+    )
+    hat: list[float] | array[float] = array("f", hat_raw) if use_fast_arr else hat_raw
     total_whole_beats = int(song.total_beats)
     for b_idx in range(total_whole_beats):
         # Leave the final sustain tail clean after last phrase ends
@@ -959,6 +992,30 @@ def _normalize_and_pack_stereo(
     if n == 0:
         return b"", b""
 
+    if rate * 2 == kokoro_audio.VOICE_RATE and fast.is_available():
+        bq1, bq2 = kokoro_audio._k_weight_biquads(rate)
+        fused = fast.normalize_pack_stereo_2x(
+            left_24k,
+            right_24k,
+            n,
+            rate,
+            target_lufs=target_lufs,
+            dual_mono_offset=kokoro_audio.DUAL_MONO_LUFS_OFFSET,
+            bq1=bq1,
+            bq2=bq2,
+            ceiling=kokoro_audio.LIMITER_CEILING,
+            hb_taps_f32=kokoro_audio._HB_TAPS_F32,
+        )
+        if fused is not None:
+            rc, pcm_bytes = fused
+            if rc == 1:
+                zeros = b"\x00" * kokoro_audio.VOICE_FRAME_BYTES
+                return zeros, _stereo_pcm48_to_wav(zeros)
+            rem = len(pcm_bytes) % kokoro_audio.VOICE_FRAME_BYTES
+            if rem:
+                pcm_bytes += b"\x00" * (kokoro_audio.VOICE_FRAME_BYTES - rem)
+            return pcm_bytes, _stereo_pcm48_to_wav(pcm_bytes)
+
     # Measure integrated LUFS via mono sum (BS.1770-4 stereo power = +3.01 dB over mono)
     peak = max(
         max((abs(v) for v in left_24k[:n]), default=0.0),
@@ -1055,9 +1112,70 @@ def mix_parody_tracks(
     """
     back_l, back_r = render_backing_stereo(song, rate=rate)
     total_samples = len(back_l)
+    spb = song.sec_per_beat
+    has_vocals = False
+    if (
+        fast.is_available()
+        and isinstance(back_l, array)
+        and isinstance(back_r, array)
+        and back_l.typecode == "f"
+        and back_r.typecode == "f"
+    ):
+        vocal_bus_arr = array("f", [0.0]) * total_samples
+        vocal_env_arr = array("f", [0.0]) * total_samples
+        for phrase, spoken_wav in zip(song.phrases, phrase_wavs, strict=True):
+            if not spoken_wav:
+                continue
+            tuned_wav = render_phrase_vocal_wav(spoken_wav, phrase, spb)
+            v_rate, v_raw = kokoro_audio.pcm(tuned_wav)
+            if not v_raw:
+                continue
+            off = round(phrase.start_beat * spb * rate)
+            if v_rate == rate:
+                added = fast.parody_add_vocal_phrase(
+                    vocal_bus_arr, vocal_env_arr, v_raw, off, target_peak=0.78
+                )
+                if added and added > 0:
+                    has_vocals = True
+                continue
+            # Rare non-matching sample rate fallback
+            _, v_samples = _wav_to_mono_floats(tuned_wav)
+            if not v_samples:
+                continue
+            v_samples = _resample_linear(v_samples, v_rate, rate)
+            v_peak = max((abs(v) for v in v_samples), default=0.0)
+            if v_peak < 1e-4:
+                continue
+            norm_g = 0.78 / v_peak
+            end = min(total_samples, off + len(v_samples))
+            for idx in range(max(0, off), end):
+                val = v_samples[idx - off] * norm_g
+                vocal_bus_arr[idx] += val
+                if abs(val) > 0.015:
+                    vocal_env_arr[idx] = 1.0
+            has_vocals = True
+
+        attack = 1.0 - math.exp(-1.0 / max(1.0, rate * 0.012))
+        release = 1.0 - math.exp(-1.0 / max(1.0, rate * 0.065))
+        mixed = fast.parody_mix_vocal_pocket(
+            back_l,
+            back_r,
+            vocal_bus_arr if has_vocals else None,
+            vocal_env_arr if has_vocals else None,
+            has_vocals=has_vocals,
+            attack=attack,
+            release=release,
+            bg_hi=PARODY_BACKING_GAIN,
+            bg_lo=PARODY_BACKING_POCKET_GAIN,
+            vg=PARODY_VOCAL_GAIN,
+            inst_gain=PARODY_INSTRUMENTAL_ONLY_GAIN,
+        )
+        if mixed is not None:
+            pcm48, wav48 = _normalize_and_pack_stereo(mixed[0], mixed[1], rate=rate)
+            return pcm48, wav48, has_vocals
+
     vocal_bus = [0.0] * total_samples
     vocal_env = [0.0] * total_samples
-    spb = song.sec_per_beat
     has_vocals = False
 
     for phrase, spoken_wav in zip(song.phrases, phrase_wavs, strict=True):

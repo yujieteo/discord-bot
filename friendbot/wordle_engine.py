@@ -496,29 +496,38 @@ def _prefilter_guess_pool(
 ) -> list[str]:
     if len(candidates) <= 400 and len(allowed_guesses) <= 800:
         return list(allowed_guesses)
-    pos_freq = [0] * (5 * 26)
-    any_freq = [0] * 26
-    for w in candidates:
-        seen_mask = 0
-        for p in range(5):
-            ch = ord(w[p]) - 97
-            pos_freq[p * 26 + ch] += 1
-            bit = 1 << ch
-            if (seen_mask & bit) == 0:
-                seen_mask |= bit
-                any_freq[ch] += 1
     scored: list[tuple[float, str]] = []
-    for w in allowed_guesses:
-        seen_mask = 0
-        s = 0.0
-        for p in range(5):
-            ch = ord(w[p]) - 97
-            s += pos_freq[p * 26 + ch] * 1.4
-            bit = 1 << ch
-            if (seen_mask & bit) == 0:
-                seen_mask |= bit
-                s += any_freq[ch]
-        scored.append((s, w))
+    if fast.is_available():
+        packed_c = fast.wordle_pack_candidates(candidates)
+        packed_a = fast.wordle_pack_candidates(allowed_guesses)
+        native_scores = fast.wordle_prefilter_scores(
+            packed_c, len(candidates), packed_a, len(allowed_guesses)
+        )
+        if native_scores is not None:
+            scored = list(zip(native_scores, allowed_guesses, strict=True))
+    if not scored:
+        pos_freq = [0] * (5 * 26)
+        any_freq = [0] * 26
+        for w in candidates:
+            seen_mask = 0
+            for p in range(5):
+                ch = ord(w[p]) - 97
+                pos_freq[p * 26 + ch] += 1
+                bit = 1 << ch
+                if (seen_mask & bit) == 0:
+                    seen_mask |= bit
+                    any_freq[ch] += 1
+        for w in allowed_guesses:
+            seen_mask = 0
+            s = 0.0
+            for p in range(5):
+                ch = ord(w[p]) - 97
+                s += pos_freq[p * 26 + ch] * 1.4
+                bit = 1 << ch
+                if (seen_mask & bit) == 0:
+                    seen_mask |= bit
+                    s += any_freq[ch]
+            scored.append((s, w))
     scored.sort(key=lambda item: item[0], reverse=True)
     cap = 260 if len(candidates) > 500 else 500
     if strategy == "uniform":
@@ -781,6 +790,67 @@ def rank_live_guesses(
     weights = bayes_weights or UNIFORM_BAYES_WEIGHTS
     packed = fast.wordle_pack_candidates(candidates) if fast.is_available() else None
     ranked: list[_RankedCandidate] = []
+    if packed is not None and strategy != "bayes" and pool:
+        packed_pool = fast.wordle_pack_candidates(pool)
+        batch = fast.wordle_eval_batch(packed, n, packed_pool, len(pool))
+        if batch is not None:
+            stats_all, rcs = batch
+            for i, guess in enumerate(pool):
+                if rcs[i] != 0:
+                    continue
+                off = i * 13
+                max_bucket = int(stats_all[off + 0])
+                bucket_count = int(stats_all[off + 1])
+                entropy = float(stats_all[off + 2])
+                exp_rem = float(stats_all[off + 3])
+                max_bucket_ties = int(stats_all[off + 4])
+                w_denom = float(stats_all[off + 5])
+                w_numer = float(stats_all[off + 6])
+                unif_sum = float(stats_all[off + 7])
+                non_win_count = int(stats_all[off + 8])
+                singletons = int(stats_all[off + 9])
+                t1 = int(stats_all[off + 10])
+                t2 = int(stats_all[off + 11])
+                t3 = int(stats_all[off + 12])
+                weighted_exp = 1.0 + (w_numer / w_denom if w_denom > 0 else 0.0)
+                uniform_exp = 1.0 + (
+                    unif_sum / non_win_count if non_win_count > 0 else 0.0
+                )
+                top_k = min(3, non_win_count)
+                top_sum = (
+                    (_estimate_remaining(t1) if t1 > 0 else 0.0)
+                    + (_estimate_remaining(t2) if t2 > 0 else 0.0)
+                    + (_estimate_remaining(t3) if t3 > 0 else 0.0)
+                )
+                top3_exp = 1.0 + (top_sum / top_k if top_k > 0 else 0.0)
+                ranked.append(
+                    _RankedCandidate(
+                        guess=guess,
+                        entropy=entropy,
+                        expected_remaining=exp_rem,
+                        buckets=bucket_count,
+                        max_bucket=max_bucket,
+                        max_bucket_ties=max_bucket_ties,
+                        in_candidates=guess in cand_set,
+                        weighted_exp=weighted_exp,
+                        uniform_exp=uniform_exp,
+                        top3_exp=top3_exp,
+                        singletons=singletons,
+                        bayes_p4=0.0,
+                    )
+                )
+            ranked.sort(key=_rank_key(strategy))
+            return [
+                LiveSuggestion(
+                    guess=c.guess,
+                    entropy=c.entropy,
+                    expected_remaining=c.expected_remaining,
+                    buckets=c.buckets,
+                    max_bucket=c.max_bucket,
+                    in_candidates=c.in_candidates,
+                )
+                for c in ranked[:limit]
+            ]
     for guess in pool:
         ev = _evaluate_live_guess(
             guess,

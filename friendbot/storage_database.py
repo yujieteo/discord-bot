@@ -19,7 +19,11 @@ class Database:
         self.db.execute("PRAGMA foreign_keys=ON").close()
         if path != ":memory:":
             self.db.execute("PRAGMA journal_mode=WAL").close()
+            self.db.execute("PRAGMA synchronous=NORMAL").close()
             self.db.execute("PRAGMA busy_timeout=15000").close()
+            self.db.execute("PRAGMA cache_size=-32768").close()
+            self.db.execute("PRAGMA mmap_size=268435456").close()
+            self.db.execute("PRAGMA temp_store=MEMORY").close()
         require_retired(self.db)
         self.cleanup_retirement()
         self.db.executescript(SCHEMA).close()

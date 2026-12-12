@@ -166,6 +166,359 @@ def _configure_signatures(lib: ctypes.CDLL) -> None:
     ]
     lib.capy_synth_bell_guide.restype = ctypes.c_int
 
+    lib.capy_dc_block.argtypes = [c_float_p, c_float_p, ctypes.c_int, ctypes.c_int]
+    lib.capy_dc_block.restype = ctypes.c_int
+
+    lib.capy_biquad_highpass.argtypes = [
+        c_float_p,
+        c_float_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+    ]
+    lib.capy_biquad_highpass.restype = ctypes.c_int
+
+    lib.capy_frame_rms.argtypes = [
+        c_float_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        c_float_p,
+    ]
+    lib.capy_frame_rms.restype = ctypes.c_int
+
+    lib.capy_estimate_f0_track.argtypes = [
+        c_float_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        c_float_p,
+        ctypes.c_int,
+        c_int32_p,
+    ]
+    lib.capy_estimate_f0_track.restype = ctypes.c_int
+
+    lib.capy_measure_lufs_mono.argtypes = [
+        c_int16_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        c_double_p,
+    ]
+    lib.capy_measure_lufs_mono.restype = ctypes.c_int
+
+    lib.capy_lookahead_limit_pcm16.argtypes = [
+        c_int16_p,
+        c_int16_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+    ]
+    lib.capy_lookahead_limit_pcm16.restype = ctypes.c_int
+
+    lib.capy_halfband_upsample_2x_offline.argtypes = [
+        c_int16_p,
+        c_int16_p,
+        ctypes.c_int,
+        c_float_p,
+        ctypes.c_int,
+    ]
+    lib.capy_halfband_upsample_2x_offline.restype = ctypes.c_int
+
+    lib.capy_halfband_upsample_2x_stream.argtypes = [
+        c_int16_p,
+        c_int16_p,
+        ctypes.c_int,
+        c_float_p,
+        ctypes.c_int,
+        c_float_p,
+    ]
+    lib.capy_halfband_upsample_2x_stream.restype = ctypes.c_int
+
+    lib.capy_mono_to_stereo_pcm16.argtypes = [c_int16_p, c_int16_p, ctypes.c_int]
+    lib.capy_mono_to_stereo_pcm16.restype = ctypes.c_int
+
+    lib.capy_mix_into_stereo.argtypes = [
+        c_float_p,
+        c_float_p,
+        ctypes.c_int,
+        c_float_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_float,
+        ctypes.c_float,
+    ]
+    lib.capy_mix_into_stereo.restype = ctypes.c_int
+
+    lib.capy_mix_and_limit_frame.argtypes = [
+        c_int16_p,
+        ctypes.c_int,
+        c_int16_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_int,
+        c_float_p,
+        c_float_p,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        c_double_p,
+        c_int16_p,
+    ]
+    lib.capy_mix_and_limit_frame.restype = ctypes.c_int
+
+    lib.capy_wordle_eval_batch.argtypes = [
+        c_uint8_p,
+        ctypes.c_int,
+        c_uint8_p,
+        ctypes.c_int,
+        c_double_p,
+        c_int32_p,
+    ]
+    lib.capy_wordle_eval_batch.restype = ctypes.c_int
+
+    lib.capy_hanabi_distribution_from_pool.argtypes = [
+        c_int32_p,
+        c_uint32_p,
+        ctypes.c_int,
+        c_double_p,
+        c_double_p,
+    ]
+    lib.capy_hanabi_distribution_from_pool.restype = ctypes.c_int
+
+    lib.capy_wordle_prefilter_scores.argtypes = [
+        c_uint8_p,
+        ctypes.c_int,
+        c_uint8_p,
+        ctypes.c_int,
+        c_double_p,
+    ]
+    lib.capy_wordle_prefilter_scores.restype = ctypes.c_int
+
+    lib.capy_extract_vocal_features_pcm16.argtypes = [
+        c_int16_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        c_float_p,
+        c_float_p,
+        ctypes.c_int,
+        c_int32_p,
+        c_int32_p,
+    ]
+    lib.capy_extract_vocal_features_pcm16.restype = ctypes.c_int
+
+    lib.capy_raw_mono_to_voice_pcm_2x.argtypes = [
+        c_int16_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        c_float_p,
+        ctypes.c_int,
+        c_int16_p,
+    ]
+    lib.capy_raw_mono_to_voice_pcm_2x.restype = ctypes.c_int
+
+    lib.capy_td_psola_segment.argtypes = [
+        c_float_p,
+        ctypes.c_int,
+        c_int32_p,
+        c_int32_p,
+        ctypes.c_int,
+        c_float_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        c_float_p,
+    ]
+    lib.capy_td_psola_segment.restype = ctypes.c_int
+
+    lib.capy_lookahead_limit_f32.argtypes = [
+        c_float_p,
+        c_float_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+    ]
+    lib.capy_lookahead_limit_f32.restype = ctypes.c_int
+
+    lib.capy_normalize_pack_stereo_2x.argtypes = [
+        c_float_p,
+        c_float_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        c_float_p,
+        ctypes.c_int,
+        c_int16_p,
+    ]
+    lib.capy_normalize_pack_stereo_2x.restype = ctypes.c_int
+
+    lib.capy_td_psola_warp_segment.argtypes = [
+        c_float_p,
+        ctypes.c_int,
+        c_int32_p,
+        c_int32_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        c_float_p,
+        ctypes.c_double,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        c_float_p,
+    ]
+    lib.capy_td_psola_warp_segment.restype = ctypes.c_int
+
+    lib.capy_canvas_fill_rect.argtypes = [
+        c_uint8_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint8,
+        ctypes.c_uint8,
+        ctypes.c_uint8,
+    ]
+    lib.capy_canvas_fill_rect.restype = ctypes.c_int
+
+    lib.capy_canvas_fill_ellipse.argtypes = [
+        c_uint8_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint8,
+        ctypes.c_uint8,
+        ctypes.c_uint8,
+    ]
+    lib.capy_canvas_fill_ellipse.restype = ctypes.c_int
+
+    lib.capy_pcm16_to_f32_dc_block.argtypes = [
+        c_int16_p,
+        c_float_p,
+        ctypes.c_int,
+        ctypes.c_int,
+    ]
+    lib.capy_pcm16_to_f32_dc_block.restype = ctypes.c_int
+
+    lib.capy_f32_to_pcm16.argtypes = [c_float_p, c_int16_p, ctypes.c_int]
+    lib.capy_f32_to_pcm16.restype = ctypes.c_int
+
+    lib.capy_place_pitch_marks.argtypes = [
+        c_float_p,
+        ctypes.c_int,
+        c_float_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        c_int32_p,
+        c_int32_p,
+        ctypes.c_int,
+    ]
+    lib.capy_place_pitch_marks.restype = ctypes.c_int
+
+    lib.capy_crossfade_segment.argtypes = [
+        c_float_p,
+        c_float_p,
+        c_float_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+    ]
+    lib.capy_crossfade_segment.restype = ctypes.c_int
+
+    lib.capy_parody_add_vocal_phrase.argtypes = [
+        c_float_p,
+        c_float_p,
+        ctypes.c_int,
+        c_int16_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+    ]
+    lib.capy_parody_add_vocal_phrase.restype = ctypes.c_int
+
+    lib.capy_parody_mix_vocal_pocket.argtypes = [
+        c_float_p,
+        c_float_p,
+        c_float_p,
+        c_float_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        c_float_p,
+        c_float_p,
+    ]
+    lib.capy_parody_mix_vocal_pocket.restype = ctypes.c_int
+
 
 def _load() -> ctypes.CDLL | None:
     global _LIB, _ISA, _LOADED
@@ -457,3 +810,955 @@ def synth_note(
     if rc != 0:
         return None
     return out.tolist()
+
+
+# ---------------------------------------------------------------------------
+# Pass 2: Fused zero-boxing native entry points
+# ---------------------------------------------------------------------------
+
+
+def synth_note_array(
+    kind: str,
+    lut_f32: array[float],
+    n: int,
+    rate: int,
+    freq: float,
+    seconds: float,
+    amp: float,
+) -> array[float] | None:
+    """Return raw float32 array without boxing into Python list[float]."""
+    lib = _load()
+    if lib is None or len(lut_f32) != 4096 or n <= 0:
+        return None
+    out = array("f", [0.0]) * n
+    l_ptr = ctypes.cast(lut_f32.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    o_ptr = ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    if kind == "epiano":
+        rc = lib.capy_synth_epiano_note(l_ptr, n, rate, freq, seconds, amp, o_ptr)
+    elif kind == "bass":
+        rc = lib.capy_synth_bass_note(l_ptr, n, rate, freq, amp, o_ptr)
+    elif kind == "bell":
+        rc = lib.capy_synth_bell_guide(l_ptr, n, rate, freq, amp, o_ptr)
+    else:
+        return None
+    if rc != 0:
+        return None
+    return out
+
+
+def dc_block(samples: Sequence[float], rate: int) -> list[float] | None:
+    lib = _load()
+    if lib is None or not samples:
+        return None
+    n = len(samples)
+    in_arr = (
+        samples
+        if isinstance(samples, array) and samples.typecode == "f"
+        else array("f", samples)
+    )
+    out_arr = array("f", [0.0]) * n
+    in_p = ctypes.cast(in_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    out_p = ctypes.cast(out_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    if lib.capy_dc_block(in_p, out_p, n, rate) != 0:
+        return None
+    return out_arr.tolist()
+
+
+def biquad_highpass(
+    samples: Sequence[float], rate: int, cutoff_hz: float
+) -> list[float] | None:
+    lib = _load()
+    if lib is None or not samples:
+        return None
+    n = len(samples)
+    in_arr = (
+        samples
+        if isinstance(samples, array) and samples.typecode == "f"
+        else array("f", samples)
+    )
+    out_arr = array("f", [0.0]) * n
+    in_p = ctypes.cast(in_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    out_p = ctypes.cast(out_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    if lib.capy_biquad_highpass(in_p, out_p, n, rate, cutoff_hz) != 0:
+        return None
+    return out_arr.tolist()
+
+
+def frame_rms(
+    samples: Sequence[float], hop: int, win: int, n_frames: int
+) -> list[float] | None:
+    lib = _load()
+    if lib is None or not samples or n_frames <= 0:
+        return None
+    in_arr = (
+        samples
+        if isinstance(samples, array) and samples.typecode == "f"
+        else array("f", samples)
+    )
+    out_arr = array("f", [0.0]) * n_frames
+    in_p = ctypes.cast(in_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    out_p = ctypes.cast(out_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    if lib.capy_frame_rms(in_p, len(in_arr), hop, win, n_frames, out_p) != 0:
+        return None
+    return out_arr.tolist()
+
+
+def estimate_f0_track(
+    samples: Sequence[float], rate: int
+) -> tuple[list[float], int] | None:
+    """Single-call fused biquad + decimate + AVX2 YIN + Viterbi + median F0 tracker."""
+    lib = _load()
+    if lib is None or not samples or rate <= 0:
+        return None
+    in_arr = (
+        samples
+        if isinstance(samples, array) and samples.typecode == "f"
+        else array("f", samples)
+    )
+    n = len(in_arr)
+    max_frames = max(64, n // max(1, round(rate * 0.010)) + 16)
+    f0_arr = array("f", [0.0]) * max_frames
+    hop_out = ctypes.c_int32(0)
+    in_p = ctypes.cast(in_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    f0_p = ctypes.cast(f0_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    cnt = lib.capy_estimate_f0_track(
+        in_p, n, rate, f0_p, max_frames, ctypes.byref(hop_out)
+    )
+    if cnt < 0:
+        return None
+    return f0_arr[:cnt].tolist(), int(hop_out.value)
+
+
+def measure_lufs_mono(
+    samples: array[int],
+    rate: int,
+    biquad1: tuple[float, float, float, float, float],
+    biquad2: tuple[float, float, float, float, float],
+) -> float | None:
+    lib = _load()
+    if lib is None or samples.typecode != "h":
+        return None
+    lufs = ctypes.c_double(-70.0)
+    s_p = ctypes.cast(samples.buffer_info()[0], ctypes.POINTER(ctypes.c_int16))
+    rc = lib.capy_measure_lufs_mono(
+        s_p,
+        len(samples),
+        rate,
+        *biquad1,
+        *biquad2,
+        ctypes.byref(lufs),
+    )
+    if rc != 0:
+        return None
+    return float(lufs.value)
+
+
+def lookahead_limit_pcm16(
+    samples: array[int],
+    rate: int,
+    gain: float,
+    ceiling: float,
+    lookahead_ms: float = 2.5,
+    release_ms: float = 45.0,
+) -> array[int] | None:
+    lib = _load()
+    if lib is None or not samples or samples.typecode != "h":
+        return None
+    n = len(samples)
+    out = array("h", [0]) * n
+    in_p = ctypes.cast(samples.buffer_info()[0], ctypes.POINTER(ctypes.c_int16))
+    out_p = ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_int16))
+    rc = lib.capy_lookahead_limit_pcm16(
+        in_p, out_p, n, rate, gain, ceiling, lookahead_ms, release_ms
+    )
+    if rc != 0:
+        return None
+    return out
+
+
+def halfband_upsample_2x_offline(
+    samples: array[int], taps_f32: array[float]
+) -> array[int] | None:
+    lib = _load()
+    half = len(taps_f32)
+    if lib is None or not samples or samples.typecode != "h" or not (0 < half <= 32):
+        return None
+    n = len(samples)
+    out = array("h", [0]) * (2 * n)
+    in_p = ctypes.cast(samples.buffer_info()[0], ctypes.POINTER(ctypes.c_int16))
+    out_p = ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_int16))
+    t_p = ctypes.cast(taps_f32.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    if lib.capy_halfband_upsample_2x_offline(in_p, out_p, n, t_p, half) != 0:
+        return None
+    return out
+
+
+def halfband_upsample_2x_stream(
+    samples: array[int], taps_f32: array[float], hist: array[float]
+) -> array[int] | None:
+    lib = _load()
+    half = len(taps_f32)
+    if (
+        lib is None
+        or not samples
+        or samples.typecode != "h"
+        or not (0 < half <= 32)
+        or len(hist) != 2 * half
+    ):
+        return None
+    n = len(samples)
+    out = array("h", [0]) * (2 * n)
+    in_p = ctypes.cast(samples.buffer_info()[0], ctypes.POINTER(ctypes.c_int16))
+    out_p = ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_int16))
+    t_p = ctypes.cast(taps_f32.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    h_p = ctypes.cast(hist.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    if lib.capy_halfband_upsample_2x_stream(in_p, out_p, n, t_p, half, h_p) != 0:
+        return None
+    return out
+
+
+def mono_to_stereo_pcm16(mono: array[int]) -> bytes | None:
+    lib = _load()
+    if lib is None or mono.typecode != "h":
+        return None
+    n = len(mono)
+    if n == 0:
+        return b""
+    out = array("h", [0]) * (2 * n)
+    m_p = ctypes.cast(mono.buffer_info()[0], ctypes.POINTER(ctypes.c_int16))
+    s_p = ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_int16))
+    if lib.capy_mono_to_stereo_pcm16(m_p, s_p, n) != 0:
+        return None
+    if sys.byteorder != "little":
+        out.byteswap()
+    return out.tobytes()
+
+
+def mix_into_stereo(
+    left: array[float],
+    right: array[float],
+    buf: array[float],
+    offset: int,
+    gl: float,
+    gr: float,
+) -> bool:
+    lib = _load()
+    if lib is None or not buf:
+        return False
+    l_p = ctypes.cast(left.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    r_p = ctypes.cast(right.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    b_p = ctypes.cast(buf.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    return (
+        lib.capy_mix_into_stereo(
+            l_p,
+            r_p,
+            len(left),
+            b_p,
+            len(buf),
+            offset,
+            ctypes.c_float(gl),
+            ctypes.c_float(gr),
+        )
+        == 0
+    )
+
+
+def mix_and_limit_frame(
+    speech_pcm: bytes | None,
+    music_pcm: bytes | None,
+    n_pairs: int,
+    start_gain: float,
+    end_gain: float,
+    sp_gain: float,
+    fade_in_n: int,
+    cos_ramp_f32: array[float],
+    fade_in_f32: array[float],
+    ceiling: float,
+    att: float,
+    rel: float,
+    state: array[float],
+) -> bytes | None:
+    """Single-call fused speech+music mix, cosine ramp, and 4x true-peak limiter."""
+    lib = _load()
+    if lib is None or sys.byteorder != "little":
+        return None
+    out = array("h", [0]) * (n_pairs * 2)
+    null_i16 = ctypes.POINTER(ctypes.c_int16)()
+    sp_p = (
+        ctypes.cast(ctypes.c_char_p(speech_pcm), ctypes.POINTER(ctypes.c_int16))
+        if speech_pcm
+        else null_i16
+    )
+    mu_p = (
+        ctypes.cast(ctypes.c_char_p(music_pcm), ctypes.POINTER(ctypes.c_int16))
+        if music_pcm
+        else null_i16
+    )
+    cr_p = ctypes.cast(cos_ramp_f32.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    fi_p = ctypes.cast(fade_in_f32.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    st_p = ctypes.cast(state.buffer_info()[0], ctypes.POINTER(ctypes.c_double))
+    out_p = ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_int16))
+    rc = lib.capy_mix_and_limit_frame(
+        sp_p,
+        1 if speech_pcm else 0,
+        mu_p,
+        1 if music_pcm else 0,
+        n_pairs,
+        start_gain,
+        end_gain,
+        sp_gain,
+        fade_in_n,
+        cr_p,
+        fi_p,
+        ceiling,
+        att,
+        rel,
+        st_p,
+        out_p,
+    )
+    if rc != 0:
+        return None
+    return out.tobytes()
+
+
+def wordle_eval_batch(
+    packed_cands: bytes, n_cands: int, packed_pool: bytes, n_pool: int
+) -> tuple[array[float], array[int]] | None:
+    """Single-call batch Wordle evaluator for all `n_pool` guesses at once."""
+    lib = _load()
+    if (
+        lib is None
+        or n_cands <= 0
+        or n_pool <= 0
+        or len(packed_cands) != n_cands * 5
+        or len(packed_pool) != n_pool * 5
+    ):
+        return None
+    stats = array("d", [0.0]) * (n_pool * 13)
+    rcs = array("i", [0]) * n_pool
+    c_p = ctypes.cast(ctypes.c_char_p(packed_cands), ctypes.POINTER(ctypes.c_uint8))
+    p_p = ctypes.cast(ctypes.c_char_p(packed_pool), ctypes.POINTER(ctypes.c_uint8))
+    s_p = ctypes.cast(stats.buffer_info()[0], ctypes.POINTER(ctypes.c_double))
+    r_p = ctypes.cast(rcs.buffer_info()[0], ctypes.POINTER(ctypes.c_int32))
+    if lib.capy_wordle_eval_batch(c_p, n_cands, p_p, n_pool, s_p, r_p) != 0:
+        return None
+    return stats, rcs
+
+
+def hanabi_distribution_from_pool(
+    pool_25: Sequence[int], allowed_masks: Sequence[int]
+) -> tuple[float, list[list[float]]] | None:
+    lib = _load()
+    hand_len = len(allowed_masks)
+    if lib is None or hand_len <= 0 or hand_len > 6 or len(pool_25) != 25:
+        return None
+    p_arr = array("i", pool_25)
+    m_arr = array("I", allowed_masks)
+    prob_flat = array("d", [0.0]) * (hand_len * 25)
+    total = ctypes.c_double(0.0)
+    p_p = ctypes.cast(p_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_int32))
+    m_p = ctypes.cast(m_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_uint32))
+    o_p = ctypes.cast(prob_flat.buffer_info()[0], ctypes.POINTER(ctypes.c_double))
+    if (
+        lib.capy_hanabi_distribution_from_pool(
+            p_p, m_p, hand_len, o_p, ctypes.byref(total)
+        )
+        != 0
+    ):
+        return None
+    tot = float(total.value)
+    if tot <= 0.0:
+        return 0.0, []
+    return tot, [prob_flat[i * 25 : (i + 1) * 25].tolist() for i in range(hand_len)]
+
+
+# ---------------------------------------------------------------------------
+# Pass 3: Single-call zero-copy pipelines
+# ---------------------------------------------------------------------------
+
+
+def wordle_prefilter_scores(
+    packed_cands: bytes, n_cands: int, packed_allowed: bytes, n_allowed: int
+) -> array[float] | None:
+    lib = _load()
+    if (
+        lib is None
+        or n_cands <= 0
+        or n_allowed <= 0
+        or len(packed_cands) != n_cands * 5
+        or len(packed_allowed) != n_allowed * 5
+    ):
+        return None
+    out = array("d", [0.0]) * n_allowed
+    c_p = ctypes.cast(ctypes.c_char_p(packed_cands), ctypes.POINTER(ctypes.c_uint8))
+    a_p = ctypes.cast(ctypes.c_char_p(packed_allowed), ctypes.POINTER(ctypes.c_uint8))
+    o_p = ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_double))
+    if lib.capy_wordle_prefilter_scores(c_p, n_cands, a_p, n_allowed, o_p) != 0:
+        return None
+    return out
+
+
+def extract_vocal_features_pcm16(
+    pcm_raw: bytes, rate: int
+) -> tuple[list[float], list[float], int] | None:
+    """Single-call vocal decode -> DC-block -> 2x HP(260Hz) -> RMS + fused F0."""
+    lib = _load()
+    if lib is None or not pcm_raw or rate <= 0 or sys.byteorder != "little":
+        return None
+    n = len(pcm_raw) // 2
+    if n <= 0:
+        return None
+    max_frames = max(64, n // max(1, round(rate * 0.010)) + 32)
+    rms_arr = array("f", [0.0]) * max_frames
+    f0_arr = array("f", [0.0]) * max_frames
+    n_frames_out = ctypes.c_int32(0)
+    hop_out = ctypes.c_int32(0)
+    in_p = ctypes.cast(ctypes.c_char_p(pcm_raw), ctypes.POINTER(ctypes.c_int16))
+    r_p = ctypes.cast(rms_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    f_p = ctypes.cast(f0_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    rc = lib.capy_extract_vocal_features_pcm16(
+        in_p,
+        n,
+        rate,
+        r_p,
+        f_p,
+        max_frames,
+        ctypes.byref(n_frames_out),
+        ctypes.byref(hop_out),
+    )
+    if rc != 0:
+        return None
+    nf = int(n_frames_out.value)
+    return rms_arr[:nf].tolist(), f0_arr[:nf].tolist(), int(hop_out.value)
+
+
+def raw_mono_to_voice_pcm_2x(
+    raw_pcm: bytes,
+    rate: int,
+    *,
+    target_lufs: float,
+    fixed_gain: float | None,
+    apply_fades: bool,
+    bq1: tuple[float, float, float, float, float],
+    bq2: tuple[float, float, float, float, float],
+    ceiling: float,
+    min_gain: float,
+    max_gain: float,
+    hb_taps_f32: array[float],
+) -> bytes | None:
+    """Single-call LUFS -> lookahead limit -> fades -> AVX2 2x upsample -> stereo."""
+    lib = _load()
+    if lib is None or not raw_pcm or rate <= 0 or sys.byteorder != "little":
+        return None
+    n = len(raw_pcm) // 2
+    if n <= 0:
+        return b""
+    out = array("h", [0]) * (4 * n)
+    in_p = ctypes.cast(ctypes.c_char_p(raw_pcm), ctypes.POINTER(ctypes.c_int16))
+    t_p = ctypes.cast(hb_taps_f32.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    o_p = ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_int16))
+    rc = lib.capy_raw_mono_to_voice_pcm_2x(
+        in_p,
+        n,
+        rate,
+        target_lufs,
+        1 if fixed_gain is not None else 0,
+        float(fixed_gain) if fixed_gain is not None else 1.0,
+        1 if apply_fades else 0,
+        *bq1,
+        *bq2,
+        ceiling,
+        min_gain,
+        max_gain,
+        t_p,
+        len(hb_taps_f32),
+        o_p,
+    )
+    if rc != 0:
+        return None
+    return out.tobytes()
+
+
+def td_psola_segment(
+    samples: Sequence[float],
+    marks: Sequence[tuple[int, int]],
+    targets: Sequence[float],
+    hop: int,
+    rate: int,
+    seg_start: int,
+    seg_end: int,
+) -> list[float] | None:
+    lib = _load()
+    if lib is None or len(marks) < 2 or seg_end <= seg_start or not targets:
+        return None
+    s_arr = (
+        samples
+        if isinstance(samples, array) and samples.typecode == "f"
+        else array("f", samples)
+    )
+    t_arr = (
+        targets
+        if isinstance(targets, array) and targets.typecode == "f"
+        else array("f", targets)
+    )
+    m_pos = array("i", (m[0] for m in marks))
+    m_per = array("i", (m[1] for m in marks))
+    out = array("f", [0.0]) * (seg_end - seg_start)
+    rc = lib.capy_td_psola_segment(
+        ctypes.cast(s_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        len(s_arr),
+        ctypes.cast(m_pos.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+        ctypes.cast(m_per.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+        len(marks),
+        ctypes.cast(t_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        len(t_arr),
+        hop,
+        rate,
+        seg_start,
+        seg_end,
+        ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+    )
+    if rc != 0:
+        return None
+    return out.tolist()
+
+
+def lookahead_limit_f32(
+    samples: Sequence[float],
+    rate: int,
+    ceiling: float,
+    lookahead_ms: float = 2.5,
+    release_ms: float = 45.0,
+) -> list[float] | None:
+    lib = _load()
+    if lib is None or not samples or rate <= 0:
+        return None
+    n = len(samples)
+    in_arr = (
+        samples
+        if isinstance(samples, array) and samples.typecode == "f"
+        else array("f", samples)
+    )
+    out = array("f", [0.0]) * n
+    rc = lib.capy_lookahead_limit_f32(
+        ctypes.cast(in_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        n,
+        rate,
+        ceiling,
+        lookahead_ms,
+        release_ms,
+    )
+    if rc != 0:
+        return None
+    return out.tolist()
+
+
+def normalize_pack_stereo_2x(
+    left_24k: Sequence[float],
+    right_24k: Sequence[float],
+    n: int,
+    rate: int,
+    *,
+    target_lufs: float,
+    dual_mono_offset: float,
+    bq1: tuple[float, float, float, float, float],
+    bq2: tuple[float, float, float, float, float],
+    ceiling: float,
+    hb_taps_f32: array[float],
+) -> tuple[int, bytes] | None:
+    """Return `(rc, stereo_pcm48_bytes)` where `rc==1` means silent track."""
+    lib = _load()
+    if lib is None or n <= 0 or rate <= 0 or sys.byteorder != "little":
+        return None
+    l_arr = (
+        left_24k
+        if isinstance(left_24k, array) and left_24k.typecode == "f"
+        else array("f", left_24k[:n])
+    )
+    r_arr = (
+        right_24k
+        if isinstance(right_24k, array) and right_24k.typecode == "f"
+        else array("f", right_24k[:n])
+    )
+    out = array("h", [0]) * (4 * n)
+    rc = lib.capy_normalize_pack_stereo_2x(
+        ctypes.cast(l_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        ctypes.cast(r_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        n,
+        rate,
+        target_lufs,
+        dual_mono_offset,
+        *bq1,
+        *bq2,
+        ceiling,
+        ctypes.cast(hb_taps_f32.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        len(hb_taps_f32),
+        ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_int16)),
+    )
+    if rc < 0:
+        return None
+    if rc == 1:
+        return 1, b""
+    return 0, out.tobytes()
+
+
+def td_psola_warp_segment(
+    samples: Sequence[float],
+    marks: Sequence[tuple[int, int]],
+    out_len: int,
+    target_hz_at_out: Sequence[float],
+    fallback_hz: float,
+    rate: int,
+    *,
+    min_f0: float,
+    max_f0: float,
+    min_ratio: float,
+    max_ratio: float,
+) -> list[float] | None:
+    lib = _load()
+    if lib is None or len(marks) < 2 or out_len <= 0 or rate <= 0:
+        return None
+    s_arr = (
+        samples
+        if isinstance(samples, array) and samples.typecode == "f"
+        else array("f", samples)
+    )
+    t_arr = (
+        target_hz_at_out
+        if isinstance(target_hz_at_out, array) and target_hz_at_out.typecode == "f"
+        else array("f", target_hz_at_out[:out_len])
+    )
+    m_pos = array("i", (m[0] for m in marks))
+    m_per = array("i", (m[1] for m in marks))
+    out = array("f", [0.0]) * out_len
+    rc = lib.capy_td_psola_warp_segment(
+        ctypes.cast(s_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        len(s_arr),
+        ctypes.cast(m_pos.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+        ctypes.cast(m_per.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+        len(marks),
+        out_len,
+        ctypes.cast(t_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        fallback_hz,
+        rate,
+        min_f0,
+        max_f0,
+        min_ratio,
+        max_ratio,
+        ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+    )
+    if rc != 0:
+        return None
+    return out.tolist()
+
+
+def canvas_fill_rect(
+    rows: bytearray,
+    wide: int,
+    clip: tuple[int, int, int, int],
+    left: int,
+    right: int,
+    first_y: int,
+    last_y: int,
+    colour: tuple[int, int, int],
+) -> bool:
+    lib = _load()
+    if lib is None:
+        return False
+    buf = (ctypes.c_uint8 * len(rows)).from_buffer(rows)
+    return (
+        lib.capy_canvas_fill_rect(
+            buf,
+            wide,
+            clip[0],
+            clip[1],
+            clip[2],
+            clip[3],
+            left,
+            right,
+            first_y,
+            last_y,
+            colour[0],
+            colour[1],
+            colour[2],
+        )
+        == 0
+    )
+
+
+def canvas_fill_ellipse(
+    rows: bytearray,
+    wide: int,
+    clip: tuple[int, int, int, int],
+    cx_s: float,
+    cy_s: float,
+    rx_s: float,
+    ry_s: float,
+    first_y: int,
+    last_y: int,
+    colour: tuple[int, int, int],
+) -> bool:
+    lib = _load()
+    if lib is None:
+        return False
+    buf = (ctypes.c_uint8 * len(rows)).from_buffer(rows)
+    return (
+        lib.capy_canvas_fill_ellipse(
+            buf,
+            wide,
+            clip[0],
+            clip[1],
+            clip[2],
+            clip[3],
+            cx_s,
+            cy_s,
+            rx_s,
+            ry_s,
+            first_y,
+            last_y,
+            colour[0],
+            colour[1],
+            colour[2],
+        )
+        == 0
+    )
+
+
+# ---------------------------------------------------------------------------
+# Pass 6: Zero-boxing Autotune pipeline & Parody vocal-pocket mixer
+# ---------------------------------------------------------------------------
+
+
+def pcm16_to_f32_dc_block(raw: bytes, rate: int) -> array[float] | None:
+    lib = _load()
+    if lib is None or not raw or rate <= 0 or sys.byteorder != "little":
+        return None
+    n = len(raw) // 2
+    if n <= 0:
+        return array("f")
+    out = array("f", [0.0]) * n
+    in_p = ctypes.cast(ctypes.c_char_p(raw), ctypes.POINTER(ctypes.c_int16))
+    out_p = ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    if lib.capy_pcm16_to_f32_dc_block(in_p, out_p, n, rate) != 0:
+        return None
+    return out
+
+
+def f32_to_pcm16_bytes(samples: Sequence[float]) -> bytes | None:
+    lib = _load()
+    if lib is None or sys.byteorder != "little":
+        return None
+    n = len(samples)
+    if n == 0:
+        return b""
+    in_arr = (
+        samples
+        if isinstance(samples, array) and samples.typecode == "f"
+        else array("f", samples)
+    )
+    out = array("h", [0]) * n
+    in_p = ctypes.cast(in_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+    out_p = ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_int16))
+    if lib.capy_f32_to_pcm16(in_p, out_p, n) != 0:
+        return None
+    return out.tobytes()
+
+
+def place_pitch_marks_arrays(
+    samples: Sequence[float],
+    f0s: Sequence[float],
+    hop: int,
+    rate: int,
+    seg_start: int,
+    seg_end: int,
+) -> tuple[array[int], array[int]] | None:
+    lib = _load()
+    if lib is None or seg_end <= seg_start or not f0s:
+        return None
+    s_arr = (
+        samples
+        if isinstance(samples, array) and samples.typecode == "f"
+        else array("f", samples)
+    )
+    f_arr = f0s if isinstance(f0s, array) and f0s.typecode == "f" else array("f", f0s)
+    max_marks = max(16, (seg_end - seg_start) // 16 + 16)
+    pos_arr = array("i", [0]) * max_marks
+    per_arr = array("i", [0]) * max_marks
+    n_marks = lib.capy_place_pitch_marks(
+        ctypes.cast(s_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        len(s_arr),
+        ctypes.cast(f_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        len(f_arr),
+        hop,
+        rate,
+        seg_start,
+        seg_end,
+        ctypes.cast(pos_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+        ctypes.cast(per_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+        max_marks,
+    )
+    if n_marks < 0:
+        return None
+    return pos_arr[:n_marks], per_arr[:n_marks]
+
+
+def td_psola_segment_arr(
+    samples: array[float],
+    m_pos: array[int],
+    m_per: array[int],
+    targets: Sequence[float],
+    hop: int,
+    rate: int,
+    seg_start: int,
+    seg_end: int,
+) -> array[float] | None:
+    lib = _load()
+    n_marks = len(m_pos)
+    if lib is None or n_marks < 2 or seg_end <= seg_start or not targets:
+        return None
+    t_arr = (
+        targets
+        if isinstance(targets, array) and targets.typecode == "f"
+        else array("f", targets)
+    )
+    out = array("f", [0.0]) * (seg_end - seg_start)
+    rc = lib.capy_td_psola_segment(
+        ctypes.cast(samples.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        len(samples),
+        ctypes.cast(m_pos.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+        ctypes.cast(m_per.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+        n_marks,
+        ctypes.cast(t_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        len(t_arr),
+        hop,
+        rate,
+        seg_start,
+        seg_end,
+        ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+    )
+    if rc != 0:
+        return None
+    return out
+
+
+def crossfade_segment_inplace(
+    result: array[float],
+    orig: array[float],
+    shifted: array[float],
+    seg_start: int,
+    fade: int,
+) -> bool:
+    lib = _load()
+    if lib is None or not shifted:
+        return False
+    return (
+        lib.capy_crossfade_segment(
+            ctypes.cast(result.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+            ctypes.cast(orig.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+            ctypes.cast(shifted.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+            seg_start,
+            len(shifted),
+            fade,
+        )
+        == 0
+    )
+
+
+def schroeder_reverb_arr(
+    samples: array[float], rate: int, wet: float
+) -> array[float] | None:
+    lib = _load()
+    if lib is None or not samples:
+        return None
+    n = len(samples)
+    out_arr = array("f", [0.0]) * n
+    rc = lib.capy_schroeder_reverb(
+        ctypes.cast(samples.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        ctypes.cast(out_arr.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        n,
+        rate,
+        ctypes.c_float(wet),
+    )
+    if rc != 0:
+        return None
+    return out_arr
+
+
+def parody_add_vocal_phrase(
+    vocal_bus: array[float],
+    vocal_env: array[float],
+    phrase_pcm: bytes,
+    off: int,
+    target_peak: float = 0.78,
+) -> int | None:
+    lib = _load()
+    if lib is None or not phrase_pcm or sys.byteorder != "little":
+        return None
+    n_phrase = len(phrase_pcm) // 2
+    if n_phrase <= 0:
+        return 0
+    rc = lib.capy_parody_add_vocal_phrase(
+        ctypes.cast(vocal_bus.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        ctypes.cast(vocal_env.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        len(vocal_bus),
+        ctypes.cast(ctypes.c_char_p(phrase_pcm), ctypes.POINTER(ctypes.c_int16)),
+        n_phrase,
+        off,
+        target_peak,
+    )
+    if rc < 0:
+        return None
+    return int(rc)
+
+
+def parody_mix_vocal_pocket(
+    back_l: array[float],
+    back_r: array[float],
+    vocal_bus: array[float] | None,
+    vocal_env: array[float] | None,
+    *,
+    has_vocals: bool,
+    attack: float,
+    release: float,
+    bg_hi: float,
+    bg_lo: float,
+    vg: float,
+    inst_gain: float,
+) -> tuple[array[float], array[float]] | None:
+    lib = _load()
+    n = min(len(back_l), len(back_r))
+    if lib is None or n <= 0:
+        return None
+    mix_l = array("f", [0.0]) * n
+    mix_r = array("f", [0.0]) * n
+    null_f = ctypes.POINTER(ctypes.c_float)()
+    vb_p = (
+        ctypes.cast(vocal_bus.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+        if has_vocals and vocal_bus is not None
+        else null_f
+    )
+    ve_p = (
+        ctypes.cast(vocal_env.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
+        if has_vocals and vocal_env is not None
+        else null_f
+    )
+    rc = lib.capy_parody_mix_vocal_pocket(
+        ctypes.cast(back_l.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        ctypes.cast(back_r.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        vb_p,
+        ve_p,
+        n,
+        1 if has_vocals else 0,
+        attack,
+        release,
+        bg_hi,
+        bg_lo,
+        vg,
+        inst_gain,
+        ctypes.cast(mix_l.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+        ctypes.cast(mix_r.buffer_info()[0], ctypes.POINTER(ctypes.c_float)),
+    )
+    if rc != 0:
+        return None
+    return mix_l, mix_r

@@ -354,6 +354,19 @@ def distribution(
     allowed: list[list[CardId]], pool: list[int]
 ) -> tuple[float, list[list[float]]]:
     hand_len = len(allowed)
+    if fast.is_available() and 0 < hand_len <= 6 and len(pool) == 25:
+        allowed_masks: list[int] = []
+        for slot_cards in allowed:
+            m = 0
+            for c in slot_cards:
+                m |= 1 << c
+            allowed_masks.append(m)
+        native = fast.hanabi_distribution_from_pool(pool, allowed_masks)
+        if native is not None:
+            tot, rows = native
+            if tot <= 0.0:
+                return 0.0, _fallback_distribution(allowed, pool)
+            return tot, rows
     size = 1 << hand_len
     full = size - 1
     deck = [card for card, count in enumerate(pool) if count > 0 for _ in range(count)]
@@ -361,12 +374,6 @@ def distribution(
     masks = [
         sum(1 << i for i, s in enumerate(allowed_sets) if card in s) for card in deck
     ]
-    native = fast.hanabi_distribution(deck, masks, hand_len)
-    if native is not None:
-        tot, rows = native
-        if tot <= 0.0:
-            return 0.0, _fallback_distribution(allowed, pool)
-        return tot, rows
     prefix: list[list[float]] = [[0.0] * size]
     prefix[0][0] = 1.0
     for mask in masks:

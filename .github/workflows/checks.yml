@@ -32,26 +32,31 @@ jobs:
           mkdir -p "$RUNNER_TEMP/home"
           echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
           echo "PYTHONPYCACHEPREFIX=$RUNNER_TEMP/pycache" >> "$GITHUB_ENV"
-          HOME="$RUNNER_TEMP/home" nix develop --command python --version
+          python_path="$(HOME="$RUNNER_TEMP/home" nix develop --command bash -c 'command -v python')"
+          echo "CAPY_PYTHON=$python_path" >> "$GITHUB_ENV"
+          "$python_path" --version
 
-      - name: Lint with ruff
-        if: ${{ !cancelled() }}
-        run: nix shell --inputs-from . nixpkgs#ruff --command ruff check --no-cache
-
-      - name: Check the formatting with ruff
-        if: ${{ !cancelled() }}
-        run: nix shell --inputs-from . nixpkgs#ruff --command ruff format --check --no-cache
-
-      - name: Check the types with basedpyright
+      - name: Lint, format, and typecheck (parallel, single Nix eval)
         if: ${{ !cancelled() }}
         run: |
-          python_path="$(nix develop --command bash -c 'command -v python')"
-          nix shell --inputs-from . nixpkgs#basedpyright --command basedpyright --pythonpath "$python_path"
+          nix shell --inputs-from . nixpkgs#ruff nixpkgs#basedpyright --command bash -c '
+            ruff check --no-cache &
+            p1=$!
+            ruff format --check --no-cache &
+            p2=$!
+            basedpyright --pythonpath "$CAPY_PYTHON" &
+            p3=$!
+            fail=0
+            wait "$p1" || fail=1
+            wait "$p2" || fail=1
+            wait "$p3" || fail=1
+            exit "$fail"
+          '
 
-      - name: Run the unit tests
+      - name: Verify native SIMD library & run parallel unit tests
         if: ${{ !cancelled() }}
-        env:
-          DISCORD_BOT_DB: ${{ runner.temp }}/tests/bot.db
         run: |
-          mkdir -p "$RUNNER_TEMP/tests"
-          nix develop --command python -m unittest discover -s tests -t .
+          nix develop --command bash -c '
+            python -c "from friendbot import fast; assert fast.is_available(), \"libcapyfast unavailable\"; print(\"libcapyfast ISA:\", fast.isa_info())"
+            python scripts/run_tests_parallel.py -j 4
+          '

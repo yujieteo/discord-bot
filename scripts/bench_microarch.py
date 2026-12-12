@@ -27,6 +27,8 @@ from friendbot import (  # noqa: E402
     canvas,
     fast,
     hanabi_engine,
+    karaoke_dsp,
+    kokoro_audio,
     parody,
     voice_mixer,
     wordle_engine,
@@ -217,7 +219,148 @@ def bench_all() -> dict[str, object]:
             "kernel_speedup_x": round(wrd_py / max(0.001, wrd_pure_c), 1),
         }
 
-    # 8. Kokoro IPC serialization: JSON+base64 vs zero-copy binary frame (300 KB WAV)
+    # 8. Kokoro Audio full TTS post-processing pipeline (2 s @ 24 kHz -> 48 kHz stereo)
+    tts_samps = array(
+        "h",
+        (
+            int(14000 * math.sin(2.0 * math.pi * 260.0 * i / 24000))
+            for i in range(48000)
+        ),
+    )
+    tts_raw = tts_samps.tobytes()
+    os.environ["CAPYSLOP_FAST"] = "0"
+    ka_py = _median_ms(
+        lambda: kokoro_audio.raw_mono_to_voice_pcm(tts_raw, 24000), repeats=3
+    )
+    os.environ["CAPYSLOP_FAST"] = "1"
+    ka_c = _median_ms(
+        lambda: kokoro_audio.raw_mono_to_voice_pcm(tts_raw, 24000), repeats=7
+    )
+    kernels["kokoro_audio_2s_to_voice_pcm"] = {
+        "python_ms": round(ka_py, 3),
+        "native_ms": round(ka_c, 3),
+        "speedup_x": round(ka_py / max(0.001, ka_c), 1),
+    }
+
+    # 9. Karaoke DSP vocal feature extraction (2 s vocal @ 24 kHz)
+    kar_wav = kokoro_audio.wav_from_mono_pcm(tts_raw, 24000)
+    os.environ["CAPYSLOP_FAST"] = "0"
+    kd_py = _median_ms(lambda: karaoke_dsp.extract_vocal_features(kar_wav), repeats=3)
+    os.environ["CAPYSLOP_FAST"] = "1"
+    kd_c = _median_ms(lambda: karaoke_dsp.extract_vocal_features(kar_wav), repeats=5)
+    kernels["karaoke_dsp_2s_vocal_features"] = {
+        "python_ms": round(kd_py, 3),
+        "native_ms": round(kd_c, 3),
+        "speedup_x": round(kd_py / max(0.001, kd_c), 1),
+    }
+
+    # 10. Parody full song backing track synthesis (24 kHz stereo)
+    song = parody.resolve_parody_song("clubhouse")
+
+    def _run_backing() -> None:
+        parody._BACKING_CACHE.clear()
+        parody.render_backing_stereo(song, rate=24000)
+
+    os.environ["CAPYSLOP_FAST"] = "0"
+    pb_py = _median_ms(_run_backing, repeats=2)
+    os.environ["CAPYSLOP_FAST"] = "1"
+    pb_c = _median_ms(_run_backing, repeats=5)
+    kernels["parody_full_backing_24k"] = {
+        "python_ms": round(pb_py, 3),
+        "native_ms": round(pb_c, 3),
+        "speedup_x": round(pb_py / max(0.001, pb_c), 1),
+    }
+
+    # 11. Fused VoiceMixer._mix_frame (50 x 20 ms ramp+onset+hot frames = 1 s audio)
+    mu_b = array(
+        "h",
+        (
+            int(24000 * math.sin(2.0 * math.pi * 220.0 * (i // 2) / 48000))
+            for i in range(n_frame)
+        ),
+    ).tobytes()
+    sp_b = array(
+        "h",
+        (
+            int(22000 * math.sin(2.0 * math.pi * 550.0 * (i // 2) / 48000))
+            for i in range(n_frame)
+        ),
+    ).tobytes()
+
+    def _run_mix_frame_50() -> None:
+        vm = voice_mixer.VoiceMixer()
+        for _ in range(50):
+            vm._speech_fade_in_needed = True
+            vm._mix_frame(sp_b, mu_b, 0.8, 0.2, None)
+
+    os.environ["CAPYSLOP_FAST"] = "0"
+    vm_py = _median_ms(_run_mix_frame_50, repeats=3)
+    os.environ["CAPYSLOP_FAST"] = "1"
+    vm_c = _median_ms(_run_mix_frame_50, repeats=7)
+    kernels["voice_mixer_fused_mix_1s"] = {
+        "python_ms": round(vm_py, 3),
+        "native_ms": round(vm_c, 3),
+        "speedup_x": round(vm_py / max(0.001, vm_c), 1),
+        "per_20ms_frame_native_ms": round(vm_c / 50.0, 4),
+    }
+
+    # 12. Parody stereo mastering (_normalize_and_pack_stereo 2s @ 24k -> 48k stereo)
+    l_2s = array(
+        "f",
+        (0.45 * math.sin(2.0 * math.pi * 220.0 * i / 24000) for i in range(48000)),
+    )
+    r_2s = array(
+        "f",
+        (0.42 * math.sin(2.0 * math.pi * 330.0 * i / 24000) for i in range(48000)),
+    )
+    os.environ["CAPYSLOP_FAST"] = "0"
+    pm_py = _median_ms(
+        lambda: parody._normalize_and_pack_stereo(l_2s, r_2s, rate=24000), repeats=2
+    )
+    os.environ["CAPYSLOP_FAST"] = "1"
+    pm_c = _median_ms(
+        lambda: parody._normalize_and_pack_stereo(l_2s, r_2s, rate=24000), repeats=5
+    )
+    kernels["parody_master_stereo_2s"] = {
+        "python_ms": round(pm_py, 3),
+        "native_ms": round(pm_c, 3),
+        "speedup_x": round(pm_py / max(0.001, pm_c), 1),
+    }
+
+    # 13. Full autotune_wav (0.6 s vocal: F0 + TD-PSOLA + Schroeder reverb)
+    voc_raw = array("h", (int(15000 * v) for v in vocal)).tobytes()
+    voc_wav = kokoro_audio.wav_from_mono_pcm(voc_raw, rate)
+    pop_style = autotune.SING_STYLES[0]
+    os.environ["CAPYSLOP_FAST"] = "0"
+    at_py = _median_ms(lambda: autotune.autotune_wav(voc_wav, pop_style), repeats=3)
+    os.environ["CAPYSLOP_FAST"] = "1"
+    at_c = _median_ms(lambda: autotune.autotune_wav(voc_wav, pop_style), repeats=5)
+    kernels["autotune_full_wav_0.6s"] = {
+        "python_ms": round(at_py, 3),
+        "native_ms": round(at_c, 3),
+        "speedup_x": round(at_py / max(0.001, at_c), 1),
+    }
+
+    # 13b. Full parody mix_parody_tracks (backing + vocal pocket + 48k master)
+    phrase_wavs: list[bytes | None] = [None] * len(song.phrases)
+    phrase_wavs[0] = voc_wav
+
+    def _run_mix() -> bytes:
+        parody._BACKING_CACHE.clear()
+        pcm_out, _, _ = parody.mix_parody_tracks(song, phrase_wavs)
+        return pcm_out
+
+    os.environ["CAPYSLOP_FAST"] = "0"
+    mx_py = _median_ms(_run_mix, repeats=2)
+    os.environ["CAPYSLOP_FAST"] = "1"
+    mx_c = _median_ms(_run_mix, repeats=3)
+    kernels["parody_full_song_mix_and_master"] = {
+        "python_ms": round(mx_py, 3),
+        "native_ms": round(mx_c, 3),
+        "speedup_x": round(mx_py / max(0.001, mx_c), 1),
+    }
+
+    # 14. Kokoro IPC serialization: JSON+base64 vs zero-copy binary frame (300 KB WAV)
     wav_300k = bytes(range(256)) * 1200
 
     def _ipc_b64() -> bytes:

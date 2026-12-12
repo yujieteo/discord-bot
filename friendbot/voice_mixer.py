@@ -68,6 +68,8 @@ _SPEECH_FADE_IN_LUT: tuple[float, ...] = tuple(
     0.5 * (1.0 - math.cos(math.pi * s / _SPEECH_FADE_IN_SAMPLES))
     for s in range(_SPEECH_FADE_IN_SAMPLES)
 )
+_COS_RAMP_LUT_F32: array[float] = array("f", _COS_RAMP_LUT)
+_SPEECH_FADE_IN_LUT_F32: array[float] = array("f", _SPEECH_FADE_IN_LUT)
 
 # libopus CTL request numbers (opus_defines.h)
 _OPUS_GET_BITRATE = 4003
@@ -997,6 +999,66 @@ class VoiceMixer(discord.AudioSource):
                     self._last_speech_l = 0.0
                     self._last_speech_r = 0.0
                 return out_bytes
+
+        # Fast C path 5: fused bytes->bytes mix + cosine ramp + onset fade + 4x limiter
+        # Covers hot frames, onset fades, and ducking ramps with zero list[float] allocs
+        if not has_karaoke and not has_tails and fast.is_available():
+            padded_s = _pad_frame(speech_frame) if speech_frame else None
+            padded_m = _pad_frame(music_frame) if music_frame else None
+            if padded_s is not None:
+                sl, sr = struct.unpack_from("<hh", padded_s, FRAME_BYTES - 4)
+                self._last_speech_l = float(sl)
+                self._last_speech_r = float(sr)
+            else:
+                self._last_speech_l = 0.0
+                self._last_speech_r = 0.0
+            if padded_m is not None:
+                ml, mr = struct.unpack_from("<hh", padded_m, FRAME_BYTES - 4)
+                self._last_music_l = float(ml) * end_gain
+                self._last_music_r = float(mr) * end_gain
+            else:
+                self._last_music_l = 0.0
+                self._last_music_r = 0.0
+            sp_gain = (
+                SPEECH_MIX_GAIN
+                if (padded_s is not None and padded_m is not None)
+                else 1.0
+            )
+            fade_in_n = (
+                _SPEECH_FADE_IN_SAMPLES
+                if (padded_s is not None and self._speech_fade_in_needed)
+                else 0
+            )
+            if padded_s is not None:
+                self._speech_fade_in_needed = False
+            lim = self._limiter
+            st = lim._native_state
+            st[0] = lim._gain
+            st[1], st[2] = lim._hist_l
+            st[3], st[4] = lim._hist_r
+            st[5] = 0.0
+            fused = fast.mix_and_limit_frame(
+                padded_s,
+                padded_m,
+                SAMPLES_PER_CHANNEL,
+                start_gain,
+                end_gain,
+                sp_gain,
+                fade_in_n,
+                _COS_RAMP_LUT_F32,
+                _SPEECH_FADE_IN_LUT_F32,
+                lim.ceiling,
+                lim._attack,
+                lim._release,
+                st,
+            )
+            if fused is not None:
+                lim._gain = float(st[0])
+                lim._hist_l = (float(st[1]), float(st[2]))
+                lim._hist_r = (float(st[3]), float(st[4]))
+                if st[5] > 0.5:
+                    lim.engaged_frames += 1
+                return fused
 
         sp_samps = _bytes_to_pcm16(speech_frame) if speech_frame else None
         mu_samps = _bytes_to_pcm16(music_frame) if music_frame else None

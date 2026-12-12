@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from friendbot import autotune
+from friendbot import autotune, fast
 from friendbot.karaoke_phonetics import (
     analyze_phrase,
     estimate_singing_units,
@@ -863,6 +863,9 @@ def _biquad_highpass(
     n = len(samples)
     if n == 0 or cutoff_hz <= 0.0 or cutoff_hz >= rate * 0.45:
         return list(samples)
+    native = fast.biquad_highpass(samples, rate, cutoff_hz)
+    if native is not None:
+        return native
     k = math.tan(math.pi * cutoff_hz / rate)
     norm = 1.0 / (1.0 + math.sqrt(2.0) * k + k * k)
     b0 = norm
@@ -883,8 +886,8 @@ def _biquad_highpass(
 
 def extract_vocal_features(vocal_wav: bytes) -> VocalFeatures:
     """Extract frame-level formant RMS, onset flux, vocal activity, and Viterbi F0."""
-    samples, rate = _decode_mono_floats(vocal_wav)
-    if not samples or rate <= 0:
+    rate, raw_pcm = pcm(vocal_wav)
+    if not raw_pcm or rate <= 0:
         return VocalFeatures(
             rate=rate or VOCAL_ANALYSIS_RATE,
             duration_sec=0.0,
@@ -894,30 +897,48 @@ def extract_vocal_features(vocal_wav: bytes) -> VocalFeatures:
             activity=(),
             f0=F0Contour(hop_sec=0.012, hz=(), rate=rate or VOCAL_ANALYSIS_RATE),
         )
-    duration_sec = len(samples) / float(rate)
-    cleaned = autotune._dc_block(samples, rate)
-    # Vocal formant band (>= 260 Hz) rejects center-panned bass/kick from activity VAD
-    formant_band = _biquad_highpass(_biquad_highpass(cleaned, rate, 260.0), rate, 260.0)
-    raw_f0s, hop_samples = autotune.estimate_f0_track(cleaned, rate)
-    smooth_f0s = _smooth_reference_f0(raw_f0s)
-    hop_sec = hop_samples / float(rate)
-    win = max(64, round(rate * 0.025))
+    n_samples = len(raw_pcm) // PCM_BYTES
+    duration_sec = n_samples / float(rate)
 
-    n_frames = max(
-        len(smooth_f0s), max(1, (len(cleaned) - win) // max(1, hop_samples) + 1)
-    )
-    if len(smooth_f0s) < n_frames:
-        smooth_f0s.extend([0.0] * (n_frames - len(smooth_f0s)))
+    fused = fast.extract_vocal_features_pcm16(raw_pcm, rate)
+    if fused is not None:
+        rms_vals, raw_f0s, hop_samples = fused
+        smooth_f0s = _smooth_reference_f0(raw_f0s)
+        hop_sec = hop_samples / float(rate)
+        n_frames = len(rms_vals)
+        if len(smooth_f0s) < n_frames:
+            smooth_f0s.extend([0.0] * (n_frames - len(smooth_f0s)))
+    else:
+        samples, rate = _decode_mono_floats(vocal_wav)
+        cleaned = autotune._dc_block(samples, rate)
+        # Vocal formant band (>= 260 Hz) rejects center-panned bass/kick from VAD
+        formant_band = _biquad_highpass(
+            _biquad_highpass(cleaned, rate, 260.0), rate, 260.0
+        )
+        raw_f0s, hop_samples = autotune.estimate_f0_track(cleaned, rate)
+        smooth_f0s = _smooth_reference_f0(raw_f0s)
+        hop_sec = hop_samples / float(rate)
+        win = max(64, round(rate * 0.025))
 
-    rms_vals: list[float] = []
-    for i in range(n_frames):
-        s0 = i * hop_samples
-        s1 = min(len(formant_band), s0 + win)
-        if s1 <= s0:
-            rms_vals.append(0.0)
-            continue
-        seg = formant_band[s0:s1]
-        rms_vals.append(math.sqrt(sum(v * v for v in seg) / len(seg)))
+        n_frames = max(
+            len(smooth_f0s), max(1, (len(cleaned) - win) // max(1, hop_samples) + 1)
+        )
+        if len(smooth_f0s) < n_frames:
+            smooth_f0s.extend([0.0] * (n_frames - len(smooth_f0s)))
+
+        native_rms = fast.frame_rms(formant_band, hop_samples, win, n_frames)
+        if native_rms is not None:
+            rms_vals = native_rms
+        else:
+            rms_vals = []
+            for i in range(n_frames):
+                s0 = i * hop_samples
+                s1 = min(len(formant_band), s0 + win)
+                if s1 <= s0:
+                    rms_vals.append(0.0)
+                    continue
+                seg = formant_band[s0:s1]
+                rms_vals.append(math.sqrt(sum(v * v for v in seg) / len(seg)))
 
     # Adaptive noise floor & peak normalization on vocal formant energy
     sorted_rms = sorted(rms_vals)

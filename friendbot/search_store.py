@@ -564,7 +564,11 @@ class SearchStore:
         self.db = sqlite3.connect(path)
         if path != ":memory:":
             self.db.execute("PRAGMA journal_mode=WAL").close()
+            self.db.execute("PRAGMA synchronous=NORMAL").close()
             self.db.execute("PRAGMA busy_timeout=15000").close()
+            self.db.execute("PRAGMA cache_size=-32768").close()
+            self.db.execute("PRAGMA mmap_size=268435456").close()
+            self.db.execute("PRAGMA temp_store=MEMORY").close()
         self.db.executescript(SEARCH_SCHEMA).close()
         self._seed_if_empty()
 

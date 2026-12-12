@@ -1,6 +1,6 @@
-# Microarchitectural Performance & Roofline Analysis
+# Microarchitectural Performance, Memory-Hierarchy & CI Analysis
 
-This document grounds `capyslop`'s low-level optimization layer (`friendbot/_fast.c`, `friendbot/fast.py`, `speech/worker.py`, `friendbot/kokoro.py`) in the actual production hardware (`desktop`) rather than generic tuning folklore.
+This document grounds `capyslop`'s full-stack systems optimization layer (`friendbot/_fast.c`, `friendbot/fast.py`, `speech/worker.py`, `friendbot/kokoro.py`, SQLite WAL/mmap PRAGMAs, and `.github/workflows/checks.yml` + `scripts/run_tests_parallel.py`) in the actual production silicon (`desktop`).
 
 ---
 
@@ -12,59 +12,71 @@ Measured directly via `lscpu`, `nvidia-smi`, and `objdump -d`:
 | --- | --- | --- |
 | **CPU** | AMD Ryzen 7 5800X (Zen 3, 1 CCD / 1 CCX) | 8 physical cores / 16 SMT threads; 32 KiB L1d + 512 KiB L2 per core; 32 MiB unified L3 (zero cross-CCX hops); **AVX2 + FMA3 + F16C + BMI1 + BMI2 + POPCNT** (2 × 256-bit FMA/cycle/core, no AVX-512) |
 | **GPU** | NVIDIA T1000 (Turing CC 7.5) | 4096 MiB GDDR6, ~160 GB/s peak bandwidth; Tensor Cores (FP16/INT8) |
-| **LLM Server** | `llama-server` (`Qwen3.5-4B-Q4_K_M`, `--gpu-layers all --parallel 1 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0`) | Strictly **GDDR6 memory-bandwidth-bound** during autoregressive decode (~2.5 GB weights / 160 GB/s → ~50–65 tok/s physical floor); already offloaded 100% to GPU with quantized KV cache |
+| **LLM Server** | `llama-server` (`Qwen3.5-4B-Q4_K_M`, `--gpu-layers all --parallel 1 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0`) | Strictly **GDDR6 memory-bandwidth-bound** during autoregressive decode (~2.5 GB weights / 160 GB/s → ~50–65 tok/s physical floor); already 100% GPU-offloaded with Q8_0 KV cache |
 | **Image Worker** | `sd-server` (`stable-diffusion.cpp` CPU) | Verified via `objdump -d`: `682` `vfmadd`/`ymm` AVX2+FMA3 instructions present in Nix store binary |
-| **TTS Worker** | `Kokoro` ONNX Runtime CPU (`speech/worker.py`) | `intra_op_num_threads` capped at `<= 8` (default 4, matching physical cores on 5800X to avoid SMT L1d thrashing) |
+| **TTS Worker** | `Kokoro` ONNX Runtime CPU (`speech/worker.py`) | `intra_op_num_threads` capped at `<= 8` (default 4, matching physical cores to avoid SMT L1d thrashing) |
 
 ---
 
-## 2. Amdahl Decomposition & Roofline Priority Table
+## 2. Iterative Bottleneck Elimination (Passes 1–6)
 
-A uniform "1000× speedup" across the entire bot is physically impossible where Discord REST RTT (~80–250 ms), external HTTP APIs (YouTube/LRCLIB/Gemini), or T1000 GDDR6 bandwidth dominate wall-clock time. Where **15×–500×** *is* real is eliminating CPython bytecode dispatch, boxed `PyObject` pointer chasing, multi-MB Python bignums, and base64 pipe copies:
+A uniform "1000× speedup" across the entire bot is physically bounded by Amdahl's Law wherever Discord REST RTT (~80–250 ms), external HTTP APIs (YouTube/LRCLIB/Gemini), or T1000 GDDR6 bandwidth dominate. Across every CPU-bound subsystem in `friendbot/`, **Passes 1–6** systematically eliminated:
 
-| Component / Kernel | Primary Bottleneck | Architectural Fix | Native ISA Verified (`desktop` Zen 3 `objdump -d`) |
-| --- | --- | --- | --- |
-| `autotune.py`: `_yin_frame_candidates` + `_biquad_lowpass` | Core-bound CPython scalar loop (`O(win × max_lag)` boxed floats) | `capy_yin_diff_cmndf` (2-way unrolled 256-bit `_mm256_sub_ps` + `_mm256_fmadd_ps`) + `capy_biquad_lowpass` | `53` `vfmadd*`, `65` `ymm` vector regs |
-| `autotune.py`: `_add_diffuse_reverb` | Scalar CPython IIR/delay loop (6×N iterations) | `capy_schroeder_reverb` (4 damped combs + 2 allpass in L1d/L2-resident delay buffer) | Native C11 `-O3 -march=znver3`, GIL released |
-| `voice_mixer.py`: `_MasterStereoLimiter` | Real-time 20 ms audio thread running 960-frame Catmull-Rom peak loop under GIL | `capy_limiter_process_stereo` with pre-allocated 6-double state buffer + GIL release | `< 0.05 ms` / 20 ms frame (`> 400×` real-time headroom) |
-| `canvas.py`: `Canvas.shrunk` | Multi-MB arbitrary-precision Python bignum (`int.from_bytes`) for 2×2 box downsample | `capy_canvas_downsample_2x` (bit-exact SWAR `(a & b) + (((a ^ b) & 0xfe) >> 1)`, scanline L1d streaming) | Zero heap bignums, ~5 GB/s single-core |
-| `wordle_engine.py`: `_evaluate_live_guess` & `filter_candidates` | O(pool × cands) Python string/list scoring + 243-bucket loop | `capy_wordle_eval_stats` + `capy_wordle_filter_indices` over flat contiguous `N×5` ASCII bytes (L1d-resident) | Zero per-candidate allocations, 100% bit-exact |
-| `hanabi_engine.py`: `distribution` & `_can_match_slot` | Bitmask subset DP (`1 << hand_len`) in Python loops | `capy_hanabi_distribution` + `capy_hanabi_can_match_slot` with `__builtin_ctz`, `bits &= bits - 1`, `__builtin_popcount` | `4` `tzcnt`, `3` `blsr`, `1` `popcnt` |
-| `parody.py`: Rhodes / bass / bell synth | 3× `math.exp()` per sample in Python 48 kHz loop | `capy_synth_{epiano,bass,bell}_note` with multiplicative exponential recurrence (`e *= exp(-k/rate)`) + L1d sine LUT | Eliminates transcendental `exp()` from inner loop |
-| `kokoro.py` ↔ `speech/worker.py` IPC | Base64 encode + JSON escape + base64 decode on 150–600 KB WAVs | Zero-copy binary framing (`\x00CAPYBIN\n` + `>II` lengths + JSON header + raw WAV bytes, negotiated via `"binary": true`) | **-25% pipe bytes**, **>500×** faster framing/unframing, 100% backwards-compatible with JSON fallback |
-
-### Explicitly Ruled Out (Negative ROI / Physics-Bound)
-
-- **Discord REST / Gateway / YouTube / Gemini HTTP**: Network RTT floor (50–3000 ms); handled via `SpeculativeGovernor` (`docs/speculative-execution.md`), not CPU micro-optimization.
-- **`llama-server` token decode**: Already running 100% on Turing T1000 GPU with Flash Attention + Q8_0 KV cache; decode speed is bounded by GDDR6 bandwidth.
-- **Software prefetch intrinsics (`_mm_prefetch`) on sequential audio/canvas buffers**: Zen 3's hardware L1/L2 stride prefetcher already saturates sequential streams; manual prefetch instructions add uop pressure without benefit.
-- **Multi-threading 20 ms `VoiceMixer` frames**: A 20 ms frame processes in `0.044 ms` on 1 core; thread wakeup/futex latency would exceed compute time and worsen audio jitter.
+1. **Pass 1 — Native C11 SIMD & Bit-Parallel Kernels**: Replaced CPython inner loops with AVX2+FMA3 (`_mm256_fmadd_ps`), BMI1/BMI2/POPCNT (`tzcnt`/`blsr`/`popcnt`), SWAR 2×2 pixel downsampling, multiplicative-recurrence note synthesis, and zero-copy `\x00CAPYBIN\n` binary Kokoro IPC (`-25%` wire bytes, `>500×` framing speedup).
+2. **Pass 2–3 — FFI Boundary Fusion & Zero-Boxing Pipelines**: Pass 1 profiling revealed 80–93% of remaining runtime was CPython `list[float]` ↔ `array('f')` boxing and per-frame/per-guess FFI crossings. Fused end-to-end single-call C11 pipelines (`capy_estimate_f0_track`, `capy_raw_mono_to_voice_pcm_2x`, `capy_extract_vocal_features_pcm16`, `capy_mix_and_limit_frame`, `capy_hanabi_distribution_from_pool`, `capy_wordle_prefilter_scores`).
+3. **Pass 4 — Multi-Core L1d-Private Fan-Out & Register-Only Wordle Scoring**: Added 4-core POSIX `pthread` fan-out in `capy_wordle_eval_batch` (when `n_cands × n_pool >= 60,000`, each core holds the entire `cands_5b` table inside its private 32 KiB L1d cache) and replaced the 26-byte `memset` per guess-answer pair with a register-only 5-slot `wordle_score_5`.
+4. **Pass 5 — Parody Stereo Mastering, TD-PSOLA & Canvas Scanline Primitives**: Added `capy_normalize_pack_stereo_2x` (single-call peak scan → BS.1770-4 LUFS → dual 4× Hermite lookahead limiter → dual AVX2 63-tap Kaiser half-band 2× upsample → AVX2 L/R interleave), `capy_td_psola_segment` / `capy_td_psola_warp_segment` (AVX2+FMA3 Hann overlap-add), and zero-allocation tiled scanline fills `capy_canvas_fill_{rect,ellipse}`.
+5. **Pass 6 — End-to-End Unboxed `autotune.py` & `parody.py` Vocal-Pocket Mixing**: Eliminated the final 7 `list[float]` boxing trips inside `autotune_wav` and `pitch_shift_wav_psola` (`capy_pcm16_to_f32_dc_block`, double-precision zero-phase `capy_place_pitch_marks`, `capy_crossfade_segment`, `capy_f32_to_pcm16`) and fused 360k-sample parody vocal-pocket ducking (`capy_parody_add_vocal_phrase`, `capy_parody_mix_vocal_pocket`), boosting full `autotune_wav` from `7.0× → 61.5×` and full-song `mix_parody_tracks` to **`50.3×`** (`1,977 ms → 39.3 ms`).
+6. **Memory-Hierarchy SQLite PRAGMAs & CI Pipeline Parallelization**:
+   - Enabled `synchronous=NORMAL`, `cache_size=-32768` (32 MiB page cache fitting in L3/RAM), `mmap_size=268435456` (256 MiB zero-copy `mmap` reads bypassing `read()` syscalls), and `temp_store=MEMORY` on file-backed WAL databases (`storage_database.py`, `search_store.py`).
+   - Replaced serial `unittest discover` and 7 redundant Nix flake evaluations in `.github/workflows/checks.yml` with:
+     - Single `nix shell` running `ruff check`, `ruff format --check`, and `basedpyright` concurrently.
+     - Single `nix develop` verifying `libcapyfast` ISA load and running `scripts/run_tests_parallel.py -j 4` (4 persistent `spawn` worker processes with per-worker isolated `DISCORD_BOT_DB`, LPT scheduling, and method-level sharding of `test_search.py`, `test_vc_audio_oracles.py`, and `test_karaoke_oracles.py` — eliminating 73 redundant Python/`discord.py`/`sympy` cold starts).
 
 ---
 
-## 3. Build & Portability (`libcapyfast`)
+## 3. Kernel Inventory & Hardware Mechanisms
 
-- **Source**: `friendbot/_fast.c` (pure C11, Python-version-independent ABI via `ctypes.CDLL`, releasing the GIL automatically on every call).
-- **Nix flake (`flake.nix`)**: Builds `capyfast` declaratively with `-O3 -mavx2 -mfma -mbmi -mbmi2 -mpopcnt` on `x86_64-linux` and exports `CAPY_FAST_LIB` in `devShells.default`.
-- **Host-native build (`scripts/build_fast.sh`)**: Builds `friendbot/libcapyfast.so` (`-march=native` / `znver3` on `desktop`) or `friendbot/libcapyfast.dylib` (macOS), picked up automatically by both `nix develop` and the systemd service (`desktop.nix`, which runs Python 3.13 directly).
-- **Kill-switch & fallback**: `CAPYSLOP_FAST=0` (or missing shared library) falls back cleanly to the exact pure-Python implementations.
+| Module | C11 Kernels (`friendbot/_fast.c`) | Microarchitectural Mechanism |
+| --- | --- | --- |
+| `autotune.py` | `capy_pcm16_to_f32_dc_block`, `capy_dc_block`, `capy_biquad_lowpass`, `capy_yin_diff_cmndf`, `capy_estimate_f0_track`, `capy_place_pitch_marks`, `capy_td_psola_segment`, `capy_td_psola_warp_segment`, `capy_crossfade_segment`, `capy_schroeder_reverb`, `capy_f32_to_pcm16` | Unboxed `array('f')` end-to-end; 2-way unrolled AVX2+FMA3 YIN & Hann OLA; double-precision zero-phase 900 Hz GCI filter; Viterbi DP in C |
+| `kokoro_audio.py` | `capy_measure_lufs_mono`, `capy_lookahead_limit_{pcm16,f32}`, `capy_halfband_upsample_2x_{offline,stream}`, `capy_mono_to_stereo_pcm16`, `capy_raw_mono_to_voice_pcm_2x` | Circular delay + O(1) monotonic max deque; 4× Hermite true-peak; 63-tap Kaiser AVX2+FMA3 symmetric polyphase FIR; AVX2 `vpunpcklwd`/`vpunpckhwd` interleave |
+| `voice_mixer.py` | `capy_limiter_process_stereo`, `capy_mix_and_limit_frame` | Single-call `bytes → bytes` speech+music mix + cosine ducking ramp + 4× true-peak stereo limiter with GIL released (`0.0087 ms` / 20 ms frame = **>2,200× real-time**) |
+| `karaoke_dsp.py` | `capy_biquad_highpass`, `capy_frame_rms`, `capy_extract_vocal_features_pcm16` | Single-call PCM16 → DC-block → 2× 260 Hz HPF → AVX2 RMS + fused YIN/Viterbi F0 |
+| `parody.py` | `capy_synth_{epiano,bass,bell}_note`, `capy_mix_into_stereo`, `capy_parody_add_vocal_phrase`, `capy_parody_mix_vocal_pocket`, `capy_normalize_pack_stereo_2x` | Multiplicative envelope recurrence (`e *= r`) + L1d sine LUT; AVX2+FMA3 stereo bus accumulation; fused 48 kHz dual-channel mastering |
+| `wordle_engine.py` | `capy_wordle_eval_stats`, `capy_wordle_eval_batch`, `capy_wordle_filter_indices`, `capy_wordle_prefilter_scores` | Flat `N×5` contiguous bytes; register-only 5-slot scorer; 4-core `pthread` L1d-private parallel fan-out |
+| `hanabi_engine.py` | `capy_hanabi_distribution`, `capy_hanabi_distribution_from_pool`, `capy_hanabi_can_match_slot` | Subset bitmask DP using `tzcnt`, `blsr`, `popcnt` straight from 25-slot card pool |
+| `canvas.py` | `capy_canvas_downsample_2x`, `capy_canvas_fill_rect`, `capy_canvas_fill_ellipse` | Zero-allocation tiled 12-byte scanline fills + bit-exact SWAR 2×2 box downsample |
+| `kokoro.py` ↔ `speech/worker.py` | `\x00CAPYBIN\n` binary frame protocol | Zero-copy raw WAV bytes over stdio pipe (`-25%` wire bytes, no base64 encode/decode) |
+
+### Diminishing-Returns Hardware Floor (Explicitly Ruled Out)
+
+- **Discord REST / Gateway / YouTube / Gemini HTTP**: Network RTT floor (50–3000 ms); mitigated via `SpeculativeGovernor` (`docs/speculative-execution.md`).
+- **`llama-server` decode**: 100% GPU-offloaded on T1000 with Flash Attention + Q8_0 KV cache (GDDR6 bandwidth-bound).
+- **`Canvas.encode_png` (`zlib.compress`)**: Already C `zlib` (~10 ms for 640×360 RGB); further speedups would trade compression ratio or add non-stdlib native deps.
+- **Software prefetch intrinsics (`_mm_prefetch`) on linear DSP streams**: Zen 3's hardware L1/L2 stride prefetcher already saturates contiguous sequential access; manual prefetches waste front-end uop slots.
+- **Multi-threading 20 ms `VoiceMixer` frames**: Single-core latency is `< 0.02 ms` (`> 1,000×` real-time headroom); futex wakeup jitter would degrade audio determinism.
 
 ---
 
-## 4. Measured Benchmarks & Oracles
+## 4. Build, Verification & Measured Results
 
-- **Differential oracles (`tests/test_fast_kernels.py`)**:
-  - `Canvas.shrunk`, `Wordle` histogram & filter: **bit-for-bit identical**.
-  - `Hanabi` exact belief DP & slot match: **exact** (`<= 1e-11` probability delta).
-  - `Autotune` YIN + Schroeder reverb & `Parody` synths: **SNR ≥ 80–90 dB** (`<= 0.25 Hz` F0 delta).
-  - `VoiceMixer` 4× true-peak limiter: **<= 1 LSB** on PCM16, `p99 < 0.5 ms` per 20 ms frame (`0` underruns).
-  - `Kokoro` binary-frame IPC: **bit-exact** WAV round-trip with no `wav_base64`.
-- **Reproducible benchmark (`scripts/bench_microarch.py`)** (reference run on Apple Silicon `aarch64:neon`; run with `taskset -c 0` on `desktop` for Zen 3 numbers):
-  - `kokoro_ipc_300kb_wav`: **2.413 ms → 0.005 ms (517.0×)**, -25% wire bytes
-  - `pure_c_yin_40_frames`: **39.189 ms → 0.365 ms (107.5× kernel speedup)**; full `estimate_f0_track`: **24.1×**
-  - `pure_c_wordle_260x800`: **189.359 ms → 3.228 ms (58.7× kernel speedup)**; full `rank_live_guesses`: **25.0×**
-  - `canvas_downsample_400x300`: **6.911 ms → 0.279 ms (24.8×)**
-  - `parody_epiano_10_notes`: **95.224 ms → 4.384 ms (21.7×)**
-  - `voice_mixer_limiter_1s_audio`: **37.865 ms → 2.197 ms (17.2×)**, **`0.0439 ms` per 20 ms frame**
-  - `hanabi_exact_belief_50x`: **36.349 ms → 2.338 ms (15.5×)**
-  - `autotune_schroeder_reverb`: **10.462 ms → 0.706 ms (14.8×)**
+- **ABI & Packaging**: Pure C11 shared library loaded via `ctypes.CDLL` (Python-version-independent across Python 3.13 systemd and Python 3.14 Nix devShell; releases GIL automatically). Built declaratively in `flake.nix` (`-O3 -mavx2 -mfma -mbmi -mbmi2 -mpopcnt -funroll-loops -fno-math-errno -lm -lpthread` on `x86_64-linux`) and host-natively via `scripts/build_fast.sh` (`-march=native`). Kill-switch: `CAPYSLOP_FAST=0`.
+- **Differential Oracles (`tests/test_fast_kernels.py`)**: Every kernel is verified against its pure-Python reference (`CAPYSLOP_FAST=0` vs `CAPYSLOP_FAST=1`): bit-exact for Canvas, Wordle, and Kokoro IPC; `<= 1e-11` for Hanabi DP; `<= 1–2 LSB` / `SNR >= 50–90 dB` for all DSP pipelines; `p99 < 0.5 ms` real-time jitter for `VoiceMixer`.
+- **Reference Benchmark (`scripts/bench_microarch.py`, Apple Silicon `aarch64:neon` — run with `taskset -c 0` on `desktop` for Zen 3 numbers)**:
+  - `kokoro_ipc_300kb_wav`: **1.264 ms → 0.002 ms (`523.2×`)**, -25% wire bytes
+  - `parody_master_stereo_2s`: **151.591 ms → 1.119 ms (`135.4×`)**
+  - `kokoro_audio_2s_to_voice_pcm`: **74.719 ms → 0.582 ms (`128.4×`)**
+  - `pure_c_yin_40_frames`: **19.777 ms → 0.187 ms (`105.7×`)**; full `estimate_f0_track`: **`52.2×`**
+  - `wordle_rank_live_guesses`: **96.563 ms → 1.023 ms (`94.3×`, 4-core L1d fan-out)**
+  - `karaoke_dsp_2s_vocal_features`: **80.980 ms → 1.257 ms (`64.4×`)**
+  - `autotune_full_wav_0.6s`: **31.873 ms → 0.518 ms (`61.5×`)**
+  - `parody_full_song_mix_and_master`: **1,977.015 ms → 39.305 ms (`50.3×`)**
+  - `parody_full_backing_24k`: **176.391 ms → 3.530 ms (`50.0×`)**
+  - `voice_mixer_fused_mix_1s`: **20.354 ms → 0.434 ms (`46.9×`)**, **`0.0087 ms` / 20 ms frame**
+  - `hanabi_exact_belief_50x`: **18.232 ms → 0.471 ms (`38.7×`)**
+  - `canvas_downsample_400x300`: **3.586 ms → 0.144 ms (`25.0×`)**
+- **Full Test Suite & CI Wall-Clock Speedup** (485 tests across 41 modules):
+  - Serial baseline (`unittest discover`, pre-Pass 2): **189.5 s**
+  - Post-Pass 2–6 serial cumulative CPU: **77.07 s** (**2.46×** purely from native DSP/engine kernels)
+  - Persistent 4-worker LPT-sharded parallel runner (`scripts/run_tests_parallel.py -j 4`): **19.80 s wall** (**9.57×** total suite wall-clock speedup, **97.3%** parallel scaling efficiency, **485/485 PASS**).

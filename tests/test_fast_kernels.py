@@ -21,6 +21,7 @@ import struct
 import time
 import unittest
 from array import array
+from collections.abc import Sequence
 from unittest.mock import patch
 
 from friendbot import (
@@ -28,7 +29,9 @@ from friendbot import (
     canvas,
     fast,
     hanabi_engine,
+    karaoke_dsp,
     kokoro,
+    kokoro_audio,
     parody,
     voice_mixer,
     wordle_engine,
@@ -36,7 +39,7 @@ from friendbot import (
 from speech import worker as speech_worker
 
 
-def _snr_db(ref: list[float], cand: list[float]) -> float:
+def _snr_db(ref: Sequence[float], cand: Sequence[float]) -> float:
     assert len(ref) == len(cand)
     sig = sum(x * x for x in ref)
     err = sum((a - b) * (a - b) for a, b in zip(ref, cand, strict=True))
@@ -215,6 +218,234 @@ class DifferentialOracleTests(unittest.TestCase):
         lat_ms.sort()
         p99 = lat_ms[min(len(lat_ms) - 1, int(0.99 * len(lat_ms)))]
         self.assertLess(p99, 0.5)
+
+    def test_kokoro_audio_full_voice_pcm_pipeline_equivalence(self) -> None:
+        rate = 24000
+        n = int(rate * 0.5)
+        raw_samps = array(
+            "h",
+            (int(16000 * math.sin(2.0 * math.pi * 300.0 * i / rate)) for i in range(n)),
+        )
+        raw_bytes = raw_samps.tobytes()
+
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            lufs_py = kokoro_audio.measure_lufs_mono(raw_samps, rate)
+            lim_py = kokoro_audio.apply_gain_and_limiter(raw_bytes, 2.5, rate=rate)
+            up_py = kokoro_audio.HalfBandUpsampler2x().process_offline(raw_samps)
+            pcm_py = kokoro_audio.raw_mono_to_voice_pcm(raw_bytes, rate)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            lufs_fast = kokoro_audio.measure_lufs_mono(raw_samps, rate)
+            lim_fast = kokoro_audio.apply_gain_and_limiter(raw_bytes, 2.5, rate=rate)
+            up_fast = kokoro_audio.HalfBandUpsampler2x().process_offline(raw_samps)
+            pcm_fast = kokoro_audio.raw_mono_to_voice_pcm(raw_bytes, rate)
+
+        self.assertAlmostEqual(lufs_fast, lufs_py, delta=1e-6)
+        self.assertEqual(len(lim_fast), len(lim_py))
+        lim_a, lim_b = array("h"), array("h")
+        lim_a.frombytes(lim_py)
+        lim_b.frombytes(lim_fast)
+        self.assertLessEqual(
+            max(abs(x - y) for x, y in zip(lim_a, lim_b, strict=True)), 1
+        )
+        self.assertLessEqual(
+            max(abs(x - y) for x, y in zip(up_py, up_fast, strict=True)), 1
+        )
+        self.assertEqual(len(pcm_fast), len(pcm_py))
+        pa, pb = array("h"), array("h")
+        pa.frombytes(pcm_py)
+        pb.frombytes(pcm_fast)
+        self.assertLessEqual(max(abs(x - y) for x, y in zip(pa, pb, strict=True)), 2)
+
+    def test_fused_voice_mixer_frame_and_wordle_batch_equivalence(self) -> None:
+        # Fused VoiceMixer._mix_frame on ramp + speech onset
+        n_samp = voice_mixer.SAMPLES_PER_CHANNEL * 2
+        mu = array(
+            "h",
+            (
+                int(24000 * math.sin(2.0 * math.pi * 220.0 * (i // 2) / 48000))
+                for i in range(n_samp)
+            ),
+        ).tobytes()
+        sp = array(
+            "h",
+            (
+                int(22000 * math.sin(2.0 * math.pi * 550.0 * (i // 2) / 48000))
+                for i in range(n_samp)
+            ),
+        ).tobytes()
+        m_py = voice_mixer.VoiceMixer()
+        m_fast = voice_mixer.VoiceMixer()
+        m_py._speech_fade_in_needed = True
+        m_fast._speech_fade_in_needed = True
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            out_py = m_py._mix_frame(sp, mu, 0.8, 0.2, None)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            out_fast = m_fast._mix_frame(sp, mu, 0.8, 0.2, None)
+        a, b = array("h"), array("h")
+        a.frombytes(out_py)
+        b.frombytes(out_fast)
+        self.assertLessEqual(max(abs(x - y) for x, y in zip(a, b, strict=True)), 1)
+
+        # Fused Wordle rank_live_guesses batch equivalence
+        bank = wordle_engine.default_bank()
+        cands = list(bank.words_for("nyt-3209")[:200])
+        allowed = list(bank.words_for("all-14855")[:300])
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            r_py = wordle_engine.rank_live_guesses(cands, allowed, limit=6)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            r_fast = wordle_engine.rank_live_guesses(cands, allowed, limit=6)
+        self.assertEqual([x.guess for x in r_fast], [x.guess for x in r_py])
+        for x, y in zip(r_fast, r_py, strict=True):
+            self.assertAlmostEqual(x.entropy, y.entropy, delta=1e-9)
+
+    def test_karaoke_dsp_vocal_features_and_parody_backing_equivalence(self) -> None:
+        rate = 24000
+        raw = array(
+            "h",
+            (
+                int(14000 * math.sin(2.0 * math.pi * 330.0 * i / rate))
+                for i in range(int(rate * 0.4))
+            ),
+        ).tobytes()
+        wav = kokoro_audio.wav_from_mono_pcm(raw, rate)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            vf_py = karaoke_dsp.extract_vocal_features(wav)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            vf_fast = karaoke_dsp.extract_vocal_features(wav)
+        self.assertEqual(len(vf_fast.rms), len(vf_py.rms))
+        self.assertGreaterEqual(_snr_db(list(vf_py.rms), list(vf_fast.rms)), 70.0)
+
+        song = parody.resolve_parody_song("clubhouse")
+        parody._BACKING_CACHE.clear()
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            l_py, r_py = parody.render_backing_stereo(song, rate=8000)
+        parody._BACKING_CACHE.clear()
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            l_fast, r_fast = parody.render_backing_stereo(song, rate=8000)
+        self.assertGreaterEqual(_snr_db(l_py, l_fast), 80.0)
+        self.assertGreaterEqual(_snr_db(r_py, r_fast), 80.0)
+
+    def test_pass5_parody_mastering_td_psola_and_canvas_primitives_equivalence(
+        self,
+    ) -> None:
+        # 1. Parody stereo mastering (_normalize_and_pack_stereo)
+        rate = 24000
+        n = int(rate * 0.4)
+        l_sig = array(
+            "f",
+            (0.45 * math.sin(2.0 * math.pi * 220.0 * i / rate) for i in range(n)),
+        )
+        r_sig = array(
+            "f",
+            (0.42 * math.sin(2.0 * math.pi * 330.0 * i / rate) for i in range(n)),
+        )
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            pcm_py, _ = parody._normalize_and_pack_stereo(l_sig, r_sig, rate=rate)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            pcm_fast, _ = parody._normalize_and_pack_stereo(l_sig, r_sig, rate=rate)
+        self.assertEqual(len(pcm_fast), len(pcm_py))
+        pa, pb = array("h"), array("h")
+        pa.frombytes(pcm_py)
+        pb.frombytes(pcm_fast)
+        self.assertLessEqual(max(abs(x - y) for x, y in zip(pa, pb, strict=True)), 2)
+
+        # 2. Autotune full autotune_wav (F0 + TD-PSOLA + Schroeder reverb)
+        vocal_raw = array(
+            "h",
+            (int(15000 * math.sin(2.0 * math.pi * 210.0 * i / rate)) for i in range(n)),
+        ).tobytes()
+        vocal_wav = kokoro_audio.wav_from_mono_pcm(vocal_raw, rate)
+        style = autotune.SING_STYLES[0]
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            at_py = autotune.autotune_wav(vocal_wav, style)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            at_fast = autotune.autotune_wav(vocal_wav, style)
+        _, raw_a = kokoro_audio.pcm(at_py)
+        _, raw_b = kokoro_audio.pcm(at_fast)
+        sa, sb = array("h"), array("h")
+        sa.frombytes(raw_a)
+        sb.frombytes(raw_b)
+        self.assertEqual(len(sa), len(sb))
+        self.assertGreaterEqual(
+            _snr_db([float(x) for x in sa], [float(x) for x in sb]), 60.0
+        )
+
+        # 3. Canvas rect + ellipse scanline primitives bit-for-bit identical
+        rng = random.Random(99)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            c_py = canvas.Canvas(160, 90, (20, 30, 40))
+            for _ in range(20):
+                col = (rng.randrange(256), rng.randrange(256), rng.randrange(256))
+                c_py.rect(
+                    rng.uniform(0, 100),
+                    rng.uniform(0, 60),
+                    rng.uniform(100, 160),
+                    rng.uniform(60, 90),
+                    col,
+                )
+                c_py.ellipse(
+                    rng.uniform(10, 150),
+                    rng.uniform(10, 80),
+                    rng.uniform(3, 35),
+                    rng.uniform(3, 25),
+                    col,
+                )
+            out_py = c_py.shrunk()
+        rng = random.Random(99)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            c_fast = canvas.Canvas(160, 90, (20, 30, 40))
+            for _ in range(20):
+                col = (rng.randrange(256), rng.randrange(256), rng.randrange(256))
+                c_fast.rect(
+                    rng.uniform(0, 100),
+                    rng.uniform(0, 60),
+                    rng.uniform(100, 160),
+                    rng.uniform(60, 90),
+                    col,
+                )
+                c_fast.ellipse(
+                    rng.uniform(10, 150),
+                    rng.uniform(10, 80),
+                    rng.uniform(3, 35),
+                    rng.uniform(3, 25),
+                    col,
+                )
+            out_fast = c_fast.shrunk()
+        self.assertEqual(out_fast, out_py)
+
+        # 4. Pass 6: pitch_shift_wav_psola & parody.mix_parody_tracks vocal pocket
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            ps_py = autotune.pitch_shift_wav_psola(vocal_wav, 3.0)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            ps_fast = autotune.pitch_shift_wav_psola(vocal_wav, 3.0)
+        _, psa = kokoro_audio.pcm(ps_py)
+        _, psb = kokoro_audio.pcm(ps_fast)
+        pa2, pb2 = array("h"), array("h")
+        pa2.frombytes(psa)
+        pb2.frombytes(psb)
+        self.assertEqual(len(pa2), len(pb2))
+        self.assertGreaterEqual(
+            _snr_db([float(x) for x in pa2], [float(x) for x in pb2]), 60.0
+        )
+
+        song = parody.PARODY_SONGS[0]
+        parody._BACKING_CACHE.clear()
+        phrase_wavs: list[bytes | None] = [None] * len(song.phrases)
+        phrase_wavs[0] = vocal_wav
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            parody._BACKING_CACHE.clear()
+            mix_py, _, hv_py = parody.mix_parody_tracks(song, phrase_wavs)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            parody._BACKING_CACHE.clear()
+            mix_fast, _, hv_fast = parody.mix_parody_tracks(song, phrase_wavs)
+        self.assertTrue(hv_py and hv_fast)
+        self.assertEqual(len(mix_py), len(mix_fast))
+        ma, mb = array("h"), array("h")
+        ma.frombytes(mix_py)
+        mb.frombytes(mix_fast)
+        self.assertGreaterEqual(
+            _snr_db([float(x) for x in ma], [float(x) for x in mb]), 50.0
+        )
 
 
 class KokoroBinaryIpcTests(unittest.IsolatedAsyncioTestCase):
