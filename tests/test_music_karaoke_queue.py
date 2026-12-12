@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
-from friendbot import karaoke
+from friendbot import karaoke, ui
 from friendbot.karaoke_dsp import (
     BACKING_RATE,
     F0Contour,
@@ -930,6 +930,229 @@ class KaraokeQueueTests(unittest.IsolatedAsyncioTestCase):
 
         await kar.shutdown()
         await music.cog_unload()
+        await tts.cog_unload()
+
+    async def test_music_controller_suppresses_embeds_on_render_and_edits(
+        self,
+    ) -> None:
+        hub = GuildAudioHub()
+        tts = TTS(MagicMock(), hub=hub)
+        music = Music(tts, hub)
+        guild = cast(Any, SimpleNamespace(id=88101, voice_client=None))
+        state = music._state(guild.id)
+        track = Track(
+            title="Never Gonna Give You Up",
+            webpage_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            stream_url="https://example.com/rick.opus",
+            duration=213,
+            requester="Alice",
+        )
+        state.current = track
+
+        rendered = render_controller_text(state, hub.mixer_for(guild.id))
+        assert (
+            "[Never Gonna Give You Up](<https://www.youtube.com/watch?v=dQw4w9WgXcQ>)"
+            in rendered
+        )
+
+        msg = MagicMock()
+        msg.edit = AsyncMock()
+        ctx = SimpleNamespace(
+            guild=guild,
+            channel=SimpleNamespace(id=123),
+            reply=AsyncMock(return_value=msg),
+        )
+        await music.post_controller(ctx, guild)  # type: ignore[arg-type]
+        assert ctx.reply.await_args is not None
+        assert ctx.reply.await_args.kwargs.get("suppress_embeds") is True
+
+        await music.refresh_controller(guild)
+        assert msg.edit.await_args is not None
+        assert msg.edit.await_args.kwargs.get("suppress") is True
+
+        interaction = MagicMock()
+        interaction.response.is_done.return_value = False
+        interaction.response.edit_message = AsyncMock()
+        await music.edit_controller_interaction(interaction, guild)
+        assert interaction.response.edit_message.await_args is not None
+        assert (
+            interaction.response.edit_message.await_args.kwargs.get("suppress_embeds")
+            is True
+        )
+
+        # Fallback path when interaction response is already done
+        msg.edit.reset_mock()
+        interaction.response.is_done.return_value = True
+        await music.edit_controller_interaction(interaction, guild)
+        assert msg.edit.await_args is not None
+        assert msg.edit.await_args.kwargs.get("suppress") is True
+
+        # Webhook/Interaction messages do not accept suppress= on .edit()
+        webhook_msg = MagicMock(spec=discord.WebhookMessage)
+        webhook_msg.edit = AsyncMock()
+        state.controller_msg = webhook_msg
+        await music.refresh_controller(guild)
+        assert webhook_msg.edit.await_args is not None
+        assert "suppress" not in webhook_msg.edit.await_args.kwargs
+
+        # Retiring a regular controller message preserves suppress=True
+        msg.edit.reset_mock()
+        state.controller_msg = msg
+        await music._retire_controller(state)
+        assert msg.edit.await_args is not None
+        assert msg.edit.await_args.kwargs.get("suppress") is True
+
+        await music.cog_unload()
+        await tts.cog_unload()
+
+    async def test_karaoke_pitch_changes_reveal_actor_with_disappearing_message(
+        self,
+    ) -> None:
+        hub = GuildAudioHub()
+        tts = TTS(MagicMock(), hub=hub)
+        cog = karaoke.Karaoke(tts, hub)
+        guild = cast(Any, SimpleNamespace(id=88202, voice_client=None))
+        channel = SimpleNamespace(id=777111, guild=guild, send=AsyncMock())
+        controller_msg = SimpleNamespace(edit=AsyncMock(), channel=channel)
+
+        analysis = SimpleNamespace(
+            duration_sec=120.0,
+            lines=(),
+            f0=SimpleNamespace(hz=(), hop_sec=0.02),
+            instrumental_wav=b"RIFF" + b"\x00" * 64,
+            backend="test",
+        )
+        state = karaoke.GuildKaraokeState(
+            guild_id=guild.id,
+            track_id="t-pitch",
+            title="Test Karaoke",
+            analysis=cast(Any, analysis),
+            done_event=asyncio.Event(),
+            mode="vc",
+            controller_msg=cast(Any, controller_msg),
+        )
+        view = karaoke.KaraokeControlView(cog, guild)
+        state.controller_view = view
+        cog.sessions[guild.id] = state
+        view.sync_items()
+
+        def _button_by_suffix(
+            target_view: discord.ui.View, suffix: str
+        ) -> discord.ui.Button[Any]:
+            for child in target_view.children:
+                if isinstance(child, discord.ui.Button) and str(
+                    child.custom_id or ""
+                ).endswith(suffix):
+                    return child
+            raise AssertionError(f"Button ending with {suffix!r} not found")
+
+        alice = SimpleNamespace(id=101, display_name="Alice", mention="<@101>")
+        bob = SimpleNamespace(id=202, display_name="Bob", mention="<@202>")
+
+        def _make_interaction(user: Any) -> Any:
+            return SimpleNamespace(
+                user=user,
+                channel=channel,
+                response=SimpleNamespace(defer=AsyncMock()),
+                followup=SimpleNamespace(send=AsyncMock()),
+            )
+
+        with patch(
+            "friendbot.karaoke.pitch_shift_wav_ffmpeg",
+            side_effect=lambda wav, _semi: wav,
+        ):
+            # Pitch +1 button reveals Alice in a disappearing message
+            await _button_by_suffix(view, ":pup").callback(_make_interaction(alice))
+            assert state.pitch_semitones == 1
+            assert channel.send.await_count == 1
+            args, kwargs = channel.send.await_args
+            assert "<@101>" in args[0]
+            assert "raised pitch" in args[0]
+            assert "+1" in args[0]
+            assert kwargs["delete_after"] == karaoke.PITCH_NOTICE_DELETE_AFTER
+            assert kwargs["allowed_mentions"] is ui.NONE
+
+            # Pitch -1 button back to 0 reveals Bob resetting pitch
+            await _button_by_suffix(view, ":pdown").callback(_make_interaction(bob))
+            assert state.pitch_semitones == 0
+            assert channel.send.await_count == 2
+            args, kwargs = channel.send.await_args
+            assert "<@202>" in args[0]
+            assert "reset pitch" in args[0]
+            assert kwargs["delete_after"] == karaoke.PITCH_NOTICE_DELETE_AFTER
+            assert kwargs["allowed_mentions"] is ui.NONE
+
+            # Reset when already at 0 sends no notice
+            await cog.adjust_pitch_live(guild, target=0, actor=alice, channel=channel)
+            assert channel.send.await_count == 2
+
+            # ?karaoke pitch -2 reveals author in a disappearing reply
+            ctx = SimpleNamespace(
+                guild=guild,
+                channel=channel,
+                author=alice,
+                reply=AsyncMock(),
+                message=SimpleNamespace(attachments=[]),
+            )
+            await cog.start_karaoke(ctx, "pitch -2")  # type: ignore[arg-type]
+            assert state.pitch_semitones == -2
+            assert ctx.reply.await_args is not None
+            reply_args, reply_kwargs = ctx.reply.await_args
+            assert "<@101>" in reply_args[0]
+            assert "lowered pitch" in reply_args[0]
+            assert "-2" in reply_args[0]
+            assert reply_kwargs["delete_after"] == karaoke.PITCH_NOTICE_DELETE_AFTER
+            assert reply_kwargs["allowed_mentions"] is ui.NONE
+
+            # Text-mode buttons reveal actor on pitch change, not on lyric sync nudge
+            state.mode = "text"
+            text_view = karaoke.KaraokeTextView(cog, guild.id)
+            state.controller_view = text_view
+            channel.send.reset_mock()
+            with patch.object(
+                cog,
+                "_render_text_media",
+                new=AsyncMock(return_value=(b"mp4bytes", "mp4")),
+            ):
+                lower_btn = next(
+                    c
+                    for c in text_view.children
+                    if isinstance(c, discord.ui.Button)
+                    and "Lower Pitch" in (c.label or "")
+                )
+                await lower_btn.callback(_make_interaction(bob))
+                assert state.pitch_semitones == -3
+                notice_calls = [
+                    call
+                    for call in channel.send.await_args_list
+                    if call.args and isinstance(call.args[0], str)
+                ]
+                assert len(notice_calls) == 1
+                assert "<@202>" in notice_calls[0].args[0]
+                assert "lowered pitch" in notice_calls[0].args[0]
+                assert (
+                    notice_calls[0].kwargs["delete_after"]
+                    == karaoke.PITCH_NOTICE_DELETE_AFTER
+                )
+                assert notice_calls[0].kwargs["allowed_mentions"] is ui.NONE
+
+                # Sync-only adjustment does NOT trigger a pitch notice
+                channel.send.reset_mock()
+                earlier_btn = next(
+                    c
+                    for c in text_view.children
+                    if isinstance(c, discord.ui.Button)
+                    and "Lyrics Earlier" in (c.label or "")
+                )
+                await earlier_btn.callback(_make_interaction(alice))
+                sync_notice_calls = [
+                    call
+                    for call in channel.send.await_args_list
+                    if call.args and isinstance(call.args[0], str)
+                ]
+                assert sync_notice_calls == []
+
+        await cog.shutdown()
         await tts.cog_unload()
 
 

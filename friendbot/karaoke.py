@@ -70,6 +70,7 @@ TELEPROMPTER_IDLE_TICK_SEC = 4.0
 DISCORD_MAX_UPLOAD_BYTES = 24 * 1024 * 1024
 MIN_PITCH_SEMITONES = -12
 MAX_PITCH_SEMITONES = 12
+PITCH_NOTICE_DELETE_AFTER = 10.0
 SYNC_NUDGE_STEP_SEC = 0.25
 PICKER_TIMEOUT_SEC = 90.0
 MAX_KARAOKE_QUEUE = 20
@@ -182,6 +183,32 @@ class KaraokeArgs:
 
 def _clamp_semitones(value: int) -> int:
     return max(MIN_PITCH_SEMITONES, min(MAX_PITCH_SEMITONES, value))
+
+
+def _format_pitch_actor(actor: Any) -> str:
+    mention = getattr(actor, "mention", None)
+    if isinstance(mention, str) and mention:
+        return mention
+    name = getattr(actor, "display_name", None) or getattr(actor, "name", None)
+    if isinstance(name, str) and name:
+        return f"**{name}**"
+    if isinstance(actor, str) and actor.strip():
+        return f"**{actor.strip()}**"
+    return ""
+
+
+def format_pitch_change_notice(actor: Any, old_semi: int, new_semi: int) -> str:
+    who = _format_pitch_actor(actor)
+    label = format_pitch_shift(new_semi)
+    if new_semi == 0:
+        if who:
+            return f"🎹 {who} reset pitch to **{label}**."
+        return f"🎹 Pitch reset to **{label}**."
+    emoji = "🔼" if new_semi > old_semi else "🔽"
+    verb = "raised" if new_semi > old_semi else "lowered"
+    if who:
+        return f"{emoji} {who} {verb} pitch to **{label}** (`{new_semi:+d}`)."
+    return f"{emoji} Pitch {verb} to **{label}** (`{new_semi:+d}`)."
 
 
 def _norm_tokens(text: str) -> set[str]:
@@ -966,7 +993,12 @@ class KaraokeControlView(discord.ui.View):
         async def on_pitch_down(interaction: discord.Interaction) -> None:
             with contextlib.suppress(discord.NotFound, discord.HTTPException):
                 await interaction.response.defer()
-            await self.cog.adjust_pitch_live(self.guild, delta=-1)
+            await self.cog.adjust_pitch_live(
+                self.guild,
+                delta=-1,
+                actor=interaction.user,
+                channel=interaction.channel,
+            )
 
         pitch_down_btn.callback = on_pitch_down
         self.add_item(pitch_down_btn)
@@ -982,7 +1014,12 @@ class KaraokeControlView(discord.ui.View):
         async def on_reset_pitch(interaction: discord.Interaction) -> None:
             with contextlib.suppress(discord.NotFound, discord.HTTPException):
                 await interaction.response.defer()
-            await self.cog.adjust_pitch_live(self.guild, target=0)
+            await self.cog.adjust_pitch_live(
+                self.guild,
+                target=0,
+                actor=interaction.user,
+                channel=interaction.channel,
+            )
 
         reset_pitch_btn.callback = on_reset_pitch
         self.add_item(reset_pitch_btn)
@@ -998,7 +1035,12 @@ class KaraokeControlView(discord.ui.View):
         async def on_pitch_up(interaction: discord.Interaction) -> None:
             with contextlib.suppress(discord.NotFound, discord.HTTPException):
                 await interaction.response.defer()
-            await self.cog.adjust_pitch_live(self.guild, delta=+1)
+            await self.cog.adjust_pitch_live(
+                self.guild,
+                delta=+1,
+                actor=interaction.user,
+                channel=interaction.channel,
+            )
 
         pitch_up_btn.callback = on_pitch_up
         self.add_item(pitch_up_btn)
@@ -1196,7 +1238,10 @@ class KaraokeTextView(discord.ui.View):
             with contextlib.suppress(discord.NotFound, discord.HTTPException):
                 await interaction.response.defer()
             err = await self.cog.rerender_text_session(
-                self.session_key, pitch_delta=-1, channel=interaction.channel
+                self.session_key,
+                pitch_delta=-1,
+                channel=interaction.channel,
+                actor=interaction.user,
             )
             if err:
                 with contextlib.suppress(discord.NotFound, discord.HTTPException):
@@ -1215,7 +1260,10 @@ class KaraokeTextView(discord.ui.View):
             with contextlib.suppress(discord.NotFound, discord.HTTPException):
                 await interaction.response.defer()
             err = await self.cog.rerender_text_session(
-                self.session_key, pitch_delta=+1, channel=interaction.channel
+                self.session_key,
+                pitch_delta=+1,
+                channel=interaction.channel,
+                actor=interaction.user,
             )
             if err:
                 with contextlib.suppress(discord.NotFound, discord.HTTPException):
@@ -1607,22 +1655,45 @@ class Karaoke(commands.Cog):
             return None
         return self.set_lyric_offset(session_key, state.lyric_offset_sec + delta_sec)
 
+    async def _announce_pitch_change(
+        self,
+        channel: Any,
+        *,
+        actor: Any,
+        old_semi: int,
+        new_semi: int,
+    ) -> None:
+        if actor is None or channel is None or not can_post(channel):
+            return
+        if not callable(getattr(channel, "send", None)):
+            return
+        notice = format_pitch_change_notice(actor, old_semi, new_semi)
+        with contextlib.suppress(discord.HTTPException):
+            await channel.send(
+                notice,
+                allowed_mentions=ui.NONE,
+                delete_after=PITCH_NOTICE_DELETE_AFTER,
+            )
+
     async def adjust_pitch_live(
         self,
         guild: discord.Guild,
         *,
         delta: int | None = None,
         target: int | None = None,
+        actor: Any = None,
+        channel: Any = None,
     ) -> str | None:
         """Transpose the active VC karaoke track without losing playback position."""
         async with self._guild_lock(guild.id):
             state = self.sessions.get(guild.id)
             if state is None:
                 return "No active karaoke session."
+            old_semi = state.pitch_semitones
             new_semi = _clamp_semitones(
-                target if target is not None else state.pitch_semitones + (delta or 0)
+                target if target is not None else old_semi + (delta or 0)
             )
-            if new_semi == state.pitch_semitones:
+            if new_semi == old_semi:
                 return None
 
             mixer = self.hub.mixer_for(guild.id)
@@ -1665,6 +1736,13 @@ class Karaoke(commands.Cog):
                         view=state.controller_view,
                         allowed_mentions=ui.NONE,
                     )
+            notice_channel = channel or getattr(state.controller_msg, "channel", None)
+            await self._announce_pitch_change(
+                notice_channel,
+                actor=actor,
+                old_semi=old_semi,
+                new_semi=new_semi,
+            )
             return None
 
     async def rerender_text_session(
@@ -1676,17 +1754,19 @@ class Karaoke(commands.Cog):
         offset_delta: float | None = None,
         offset_target: float | None = None,
         channel: Any = None,
+        actor: Any = None,
     ) -> str | None:
         """Re-render a text-channel karaoke video after a pitch or sync change."""
         state = self.sessions.get(session_key)
         if state is None:
             return "That karaoke session is no longer active."
 
-        new_semi = state.pitch_semitones
+        old_semi = state.pitch_semitones
+        new_semi = old_semi
         if pitch_target is not None:
             new_semi = _clamp_semitones(pitch_target)
         elif pitch_delta is not None:
-            new_semi = _clamp_semitones(state.pitch_semitones + pitch_delta)
+            new_semi = _clamp_semitones(old_semi + pitch_delta)
 
         new_off = state.lyric_offset_sec
         if offset_target is not None:
@@ -1696,10 +1776,7 @@ class Karaoke(commands.Cog):
                 max(-15.0, min(15.0, state.lyric_offset_sec + offset_delta)), 2
             )
 
-        if (
-            new_semi == state.pitch_semitones
-            and abs(new_off - state.lyric_offset_sec) < 0.005
-        ):
+        if new_semi == old_semi and abs(new_off - state.lyric_offset_sec) < 0.005:
             return None
 
         if state.controller_msg is not None:
@@ -1714,7 +1791,7 @@ class Karaoke(commands.Cog):
                     allowed_mentions=ui.NONE,
                 )
 
-        if new_semi != state.pitch_semitones:
+        if new_semi != old_semi:
             state.active_wav = await asyncio.to_thread(
                 pitch_shift_wav_ffmpeg, state.analysis.instrumental_wav, new_semi
             )
@@ -1743,6 +1820,14 @@ class Karaoke(commands.Cog):
                     ),
                     allowed_mentions=ui.NONE,
                 )
+        if new_semi != old_semi:
+            notice_channel = channel or getattr(state.controller_msg, "channel", None)
+            await self._announce_pitch_change(
+                notice_channel,
+                actor=actor,
+                old_semi=old_semi,
+                new_semi=new_semi,
+            )
         return None
 
     async def rerender_text_session_pitch(
@@ -1752,9 +1837,14 @@ class Karaoke(commands.Cog):
         delta: int | None = None,
         target: int | None = None,
         channel: Any = None,
+        actor: Any = None,
     ) -> str | None:
         return await self.rerender_text_session(
-            session_key, pitch_delta=delta, pitch_target=target, channel=channel
+            session_key,
+            pitch_delta=delta,
+            pitch_target=target,
+            channel=channel,
+            actor=actor,
         )
 
     async def _render_text_media(self, state: GuildKaraokeState) -> tuple[bytes, str]:
@@ -2870,14 +2960,24 @@ class Karaoke(commands.Cog):
                 )
                 return
             if state.mode == "vc" and guild is not None:
+                old_semi = state.pitch_semitones
                 await self.adjust_pitch_live(guild, target=target_semi)
+                notice = (
+                    format_pitch_change_notice(ctx.author, old_semi, target_semi)
+                    if target_semi != old_semi
+                    else f"🎹 Pitch is already **{format_pitch_shift(target_semi)}**."
+                )
                 await ctx.reply(
-                    f"🎹 Pitch set to **{format_pitch_shift(target_semi)}**.",
+                    notice,
                     allowed_mentions=ui.NONE,
+                    delete_after=PITCH_NOTICE_DELETE_AFTER,
                 )
             else:
                 await self.rerender_text_session(
-                    session_key, pitch_target=target_semi, channel=ctx.channel
+                    session_key,
+                    pitch_target=target_semi,
+                    channel=ctx.channel,
+                    actor=ctx.author,
                 )
             return
         if len(parts) == 2 and parts[0].casefold() in ("offset", "sync"):

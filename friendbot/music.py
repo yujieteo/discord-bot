@@ -1278,6 +1278,37 @@ def build_ffmpeg_source(
     )
 
 
+async def _edit_controller_message(
+    msg: discord.Message,
+    *,
+    content: Any = discord.utils.MISSING,
+    view: discord.ui.View | None = None,
+    allowed_mentions: discord.AllowedMentions | None = None,
+) -> None:
+    """Edit the live music controller while keeping link embeds suppressed."""
+    if isinstance(msg, (discord.WebhookMessage, discord.InteractionMessage)):
+        if content is discord.utils.MISSING:
+            await msg.edit(view=view)
+        elif allowed_mentions is not None:
+            await msg.edit(
+                content=content, view=view, allowed_mentions=allowed_mentions
+            )
+        else:
+            await msg.edit(content=content, view=view)
+        return
+    if content is discord.utils.MISSING:
+        await msg.edit(view=view, suppress=True)
+    elif allowed_mentions is not None:
+        await msg.edit(
+            content=content,
+            view=view,
+            allowed_mentions=allowed_mentions,
+            suppress=True,
+        )
+    else:
+        await msg.edit(content=content, view=view, suppress=True)
+
+
 def render_controller_text(state: GuildMusic, mixer: VoiceMixer) -> str:
     lines: list[str] = []
     mode_badges: list[str] = []
@@ -1290,7 +1321,7 @@ def render_controller_text(state: GuildMusic, mixer: VoiceMixer) -> str:
     if state.current is not None:
         status = "⏸️ **Paused**" if mixer.music_paused else "▶️ **Now Playing**"
         link = (
-            f"[{state.current.title}]({state.current.webpage_url})"
+            f"[{state.current.title}](<{state.current.webpage_url.strip('<>')}>)"
             if state.current.webpage_url
             else state.current.title
         )
@@ -1958,7 +1989,7 @@ class MusicPlayerView(discord.ui.View):
         state.controller_view = None
         if msg is not None:
             with contextlib.suppress(discord.HTTPException):
-                await msg.edit(view=None)
+                await _edit_controller_message(msg, view=None)
 
 
 class Music(commands.Cog):
@@ -2202,7 +2233,7 @@ class Music(commands.Cog):
             old_view.stop()
         if old_msg is not None:
             with contextlib.suppress(discord.HTTPException):
-                await old_msg.edit(view=None)
+                await _edit_controller_message(old_msg, view=None)
 
     async def refresh_controller(self, guild: discord.Guild) -> None:
         self._publish_stage(guild.id)
@@ -2216,7 +2247,8 @@ class Music(commands.Cog):
             state.controller_view.sync_items()
         content = render_controller_text(state, mixer)
         try:
-            await state.controller_msg.edit(
+            await _edit_controller_message(
+                state.controller_msg,
                 content=content,
                 view=state.controller_view,
                 allowed_mentions=ui.NONE,
@@ -2242,7 +2274,10 @@ class Music(commands.Cog):
         if not interaction.response.is_done():
             try:
                 await interaction.response.edit_message(
-                    content=content, view=view, allowed_mentions=ui.NONE
+                    content=content,
+                    view=view,
+                    allowed_mentions=ui.NONE,
+                    suppress_embeds=True,
                 )
                 return
             except (discord.NotFound, discord.HTTPException):
@@ -2252,8 +2287,11 @@ class Music(commands.Cog):
                 )
         if state.controller_msg is not None:
             with contextlib.suppress(discord.HTTPException):
-                await state.controller_msg.edit(
-                    content=content, view=view, allowed_mentions=ui.NONE
+                await _edit_controller_message(
+                    state.controller_msg,
+                    content=content,
+                    view=view,
+                    allowed_mentions=ui.NONE,
                 )
 
     async def post_controller(
@@ -2805,7 +2843,7 @@ class Music(commands.Cog):
 
     async def _clear_message_view(self, msg: discord.Message) -> None:
         with contextlib.suppress(discord.HTTPException):
-            await msg.edit(view=None)
+            await _edit_controller_message(msg, view=None)
 
     async def open_controller(self, ctx: commands.Context[commands.Bot]) -> None:
         guild = ctx.guild
