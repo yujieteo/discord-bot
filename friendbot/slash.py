@@ -196,24 +196,12 @@ class Slash(commands.Cog):
                 callback=self._ctx_save_clip,
             )
             self.bot.tree.add_command(self._save_clip_ctx_menu)
-        self._debug_render_ctx_menu: app_commands.ContextMenu | None = None
-        if search is not None:
-            self._debug_render_ctx_menu = app_commands.ContextMenu(
-                name="Debug Render",
-                callback=self._ctx_debug_render,
-            )
-            self.bot.tree.add_command(self._debug_render_ctx_menu)
 
     async def cog_unload(self) -> None:
         if self._save_clip_ctx_menu is not None:
             self.bot.tree.remove_command(
                 self._save_clip_ctx_menu.name,
                 type=self._save_clip_ctx_menu.type,
-            )
-        if self._debug_render_ctx_menu is not None:
-            self.bot.tree.remove_command(
-                self._debug_render_ctx_menu.name,
-                type=self._debug_render_ctx_menu.type,
             )
 
     async def _ctx_save_clip(
@@ -227,18 +215,6 @@ class Slash(commands.Cog):
                 )
             return
         await clips.open_save_modal_from_context_menu(interaction, message)
-
-    async def _ctx_debug_render(
-        self, interaction: discord.Interaction, message: discord.Message
-    ) -> None:
-        search = self.search
-        if search is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Math renderer is not enabled on this bot.", ephemeral=True
-                )
-            return
-        await search.open_debug_from_context_menu(interaction, message)
 
     async def _clip_autocomplete(
         self, interaction: discord.Interaction, current: str
@@ -1259,25 +1235,15 @@ class Slash(commands.Cog):
             math_font=math_font.value if math_font is not None else None,
             text_font=text_font.value if text_font is not None else None,
             attached_text=attached_text,
-            raw_discord_content=formula,
         )
-        sent_msg: discord.Message | None = None
         with contextlib.suppress(discord.HTTPException):
             if out.png_pages:
-                sent_msg = await interaction.followup.send(
-                    files=out.make_files(), allowed_mentions=ui.NONE, wait=True
+                await interaction.followup.send(
+                    files=out.make_files(), allowed_mentions=ui.NONE
                 )
             elif out.error is not None:
-                sent_msg = await interaction.followup.send(
-                    out.error[:1950], allowed_mentions=ui.NONE, wait=True
-                )
-            elif out.debug_view is not None:
-                sent_msg = await interaction.followup.send(
-                    view=out.debug_view,
-                    files=out.debug_view.make_initial_files(),
-                    ephemeral=True,
-                    allowed_mentions=ui.NONE,
-                    wait=True,
+                await interaction.followup.send(
+                    out.error[:1900], allowed_mentions=ui.NONE
                 )
             elif out.card is not None:
                 make_file = getattr(out.card, "make_initial_file", None)
@@ -1285,13 +1251,10 @@ class Slash(commands.Cog):
                 send_kwargs: dict[str, Any] = {
                     "view": out.card,
                     "allowed_mentions": ui.NONE,
-                    "wait": True,
                 }
                 if isinstance(initial_file, discord.File):
                     send_kwargs["file"] = initial_file
-                sent_msg = await interaction.followup.send(**send_kwargs)
-        if out.trace is not None and sent_msg is not None:
-            search.render_traces.bind_messages(out.trace, reply_message_id=sent_msg.id)
+                await interaction.followup.send(**send_kwargs)
 
     @app_commands.command(
         name="tex",
@@ -1379,45 +1342,6 @@ class Slash(commands.Cog):
             theme=theme,
             math_font=math_font,
             text_font=text_font,
-        )
-
-    @app_commands.command(
-        name="debug",
-        description="Ephemeral LaTeX/Typst render debugger: errors, warnings, bbox, source",
-    )
-    @app_commands.describe(
-        target="Optional trace ID (r-xxxxxxxx), message link, or message ID",
-        mode="Optional engine mode when passing an inline formula",
-        formula="Optional inline LaTeX/Typst snippet to debug-compile privately",
-        visual="Open directly with visual bounding-box and overfull-rule overlay",
-    )
-    @app_commands.choices(
-        mode=[
-            app_commands.Choice(name="LaTeX", value="latex"),
-            app_commands.Choice(name="Typst", value="typst"),
-        ]
-    )
-    async def slash_debug(
-        self,
-        interaction: discord.Interaction,
-        target: str = "",
-        mode: app_commands.Choice[str] | None = None,
-        formula: str = "",
-        visual: bool = False,
-    ) -> None:
-        search = self.search
-        if search is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Math renderer is not enabled on this bot.", ephemeral=True
-                )
-            return
-        await search.open_debug_from_slash(
-            interaction,
-            target=target,
-            mode=mode.value if mode is not None else "",
-            formula=formula,
-            visual=visual,
         )
 
     @commands.command(hidden=True, help="Sync Discord slash commands (owner only).")
