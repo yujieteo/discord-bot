@@ -1208,19 +1208,28 @@ def parody_now_playing_card(
     voice_label: str,
     has_vocals: bool,
     filter_name: str = "",
+    is_studio: bool = False,
 ) -> ui.Card:
-    meta = f"{song.key_name} · {round(song.bpm)} BPM · {song.subtitle}"
+    meta = (
+        f"{song.subtitle}"
+        if is_studio
+        else f"{song.key_name} · {round(song.bpm)} BPM · {song.subtitle}"
+    )
     if filter_name:
         meta += f" · filter `{filter_name}`"
     if channel is not None:
         status = f"🔊 Playing on-key in <#{channel.id}> — {song.hype_cta}"
     else:
         status = f"🎙️ Sent as voice message — {song.hype_cta}"
-    singer_note = (
-        f"-# Sung by {voice_label.split(' · ', 1)[0]} (pitch-locked to {song.key_name})"
-        if has_vocals
-        else f"-# Instrumental melody ({song.key_name}; voice worker unavailable)"
-    )
+    if is_studio:
+        singer_note = "-# Mastered from the original track · on-key vocal splice"
+    elif has_vocals:
+        singer_name = voice_label.split(" · ", 1)[0]
+        singer_note = f"-# Sung by {singer_name} (pitch-locked to {song.key_name})"
+    else:
+        singer_note = (
+            f"-# Instrumental melody ({song.key_name}; voice worker unavailable)"
+        )
     lines = [
         f"## {song.emoji} {song.title}",
         f"*{meta}*",
@@ -2756,6 +2765,7 @@ class TTS(commands.Cog):
                     voice_label=voice_label,
                     has_vocals=rendered.has_vocals,
                     filter_name=active_filter,
+                    is_studio=rendered.source == "studio",
                 ),
                 reply=False,
             )
@@ -2775,6 +2785,7 @@ class TTS(commands.Cog):
                         voice_label=voice_label,
                         has_vocals=rendered.has_vocals,
                         filter_name=active_filter,
+                        is_studio=rendered.source == "studio",
                     ),
                     reply=False,
                 )

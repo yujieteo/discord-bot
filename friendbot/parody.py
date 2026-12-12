@@ -16,6 +16,7 @@ import base64
 import io
 import logging
 import math
+import os
 import random
 import sys
 import wave
@@ -23,6 +24,7 @@ from array import array
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal, cast
 
 from friendbot import autotune, kokoro_audio, voice_filters
@@ -43,6 +45,8 @@ PARODY_BACKING_POCKET_GAIN = 0.27
 PARODY_VOCAL_GAIN = 0.92
 PARODY_INSTRUMENTAL_ONLY_GAIN = 0.85
 PARODY_CACHE_MAX = 16
+DEFAULT_PARODY_AUDIO_DIR = "~/.local/share/discord-bot/parodies"
+STUDIO_DECODE_TIMEOUT = 25.0
 
 # Precomputed 4096-entry sine lookup table for fast pure-Python synthesis
 _LUT_SIZE = 4096
@@ -129,6 +133,7 @@ class ParodySong:
     phrases: tuple[ParodyPhrase, ...]
     hype_cta: str
     emoji: str
+    studio_lyrics: tuple[str, ...] = ()
 
     @property
     def sec_per_beat(self) -> float:
@@ -140,7 +145,8 @@ class ParodySong:
 
     @property
     def lyrics_block(self) -> str:
-        return "\n".join(f"> {phrase.display_line}" for phrase in self.phrases)
+        lines = self.studio_lyrics or tuple(p.display_line for p in self.phrases)
+        return "\n".join(f"> {line}" for line in lines)
 
 
 def _n(midi: int, beats: float) -> NoteEvent:
@@ -272,6 +278,12 @@ CLUBHOUSE_SONG = ParodySong(
     ),
     hype_cta="Come inside the Capyslop Clubhouse — hop in VC and play!",
     emoji="🏠",
+    studio_lyrics=(
+        "Hey everybody! It's me, Capyslop!",
+        "Miska, Muska, Capyslop!",
+        "C-A-P-Y, S-L-O-P! (That's me!)",
+        "It's the Capyslop Clubhouse — come inside, it's fun inside!",
+    ),
 )
 
 # ---------------------------------------------------------------------------
@@ -363,6 +375,12 @@ ILOVEYOU_SONG = ParodySong(
     ),
     hype_cta="Warm pond vibes — come hang out with the capy family in VC!",
     emoji="💜",
+    studio_lyrics=(
+        "I love capy, capy loves me,",
+        "We're a capy family,",
+        "With a great big hug and a kiss from me to you,",
+        "Won't you say you love capy too!",
+    ),
 )
 
 # ---------------------------------------------------------------------------
@@ -481,6 +499,12 @@ BARNEY_THEME_SONG = ParodySong(
     ),
     hype_cta="A capyslop sensation — jump in VC and play with Capy!",
     emoji="🦕",
+    studio_lyrics=(
+        "Capy is a capyslop from our imagination,",
+        "And when he's tall he's what we call a capyslop sensation!",
+        "Capy's friends are big and small, they come from lots of places...",
+        "Capy comes to play with us whenever we may need him!",
+    ),
 )
 
 PARODY_SONGS: tuple[ParodySong, ...] = (
@@ -1081,13 +1105,78 @@ class RenderedParody:
     pcm48: bytes
     wav48: bytes
     has_vocals: bool
+    source: Literal["studio", "synth"] = "synth"
+    ogg_bytes: bytes = b""
 
 
-_RENDER_CACHE: OrderedDict[tuple[str, str, str], RenderedParody] = OrderedDict()
+_RENDER_CACHE: OrderedDict[tuple[str, ...], RenderedParody] = OrderedDict()
 
 
 def clear_parody_cache() -> None:
     _RENDER_CACHE.clear()
+
+
+def parody_audio_dir() -> Path:
+    raw = os.environ.get("CAPY_PARODY_DIR", DEFAULT_PARODY_AUDIO_DIR).strip()
+    return Path(raw or DEFAULT_PARODY_AUDIO_DIR).expanduser()
+
+
+def parody_audio_path(song_key: str, *, audio_dir: Path | None = None) -> Path:
+    base = audio_dir if audio_dir is not None else parody_audio_dir()
+    return base / f"{song_key}.ogg"
+
+
+async def _decode_studio_ogg(
+    path: Path,
+    *,
+    filter_name: str = "",
+    encoder: str = "ffmpeg",
+) -> tuple[bytes, bytes, bytes]:
+    raw_ogg = await asyncio.to_thread(path.read_bytes)
+    args = [
+        encoder,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(path),
+        "-f",
+        "s16le",
+        "-ar",
+        str(kokoro_audio.VOICE_RATE),
+        "-ac",
+        "2",
+        "pipe:1",
+    ]
+    proc = await asyncio.create_subprocess_exec(
+        *args,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), STUDIO_DECODE_TIMEOUT)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.communicate()
+    if proc.returncode != 0 or not out:
+        msg = err.decode("utf-8", errors="replace").strip() or "ffmpeg decode failed"
+        raise RuntimeError(f"Failed to decode studio parody {path}: {msg}")
+    rem = len(out) % kokoro_audio.VOICE_FRAME_BYTES
+    pcm48 = out + b"\x00" * (kokoro_audio.VOICE_FRAME_BYTES - rem) if rem else out
+    if filter_name:
+        pcm48 = await voice_filters.apply_filter_pcm48_stereo(
+            pcm48, filter_name, encoder
+        )
+        rem_f = len(pcm48) % kokoro_audio.VOICE_FRAME_BYTES
+        if rem_f:
+            pcm48 += b"\x00" * (kokoro_audio.VOICE_FRAME_BYTES - rem_f)
+    wav48 = await asyncio.to_thread(_stereo_pcm48_to_wav, pcm48)
+    passthrough_ogg = (
+        raw_ogg if (not filter_name and raw_ogg.startswith(b"OggS")) else b""
+    )
+    return pcm48, wav48, passthrough_ogg
 
 
 PhraseSynthFn = Callable[[str, Voice], Awaitable[bytes]]
@@ -1101,9 +1190,41 @@ async def render_parody_song(
     synth_phrase_wav: PhraseSynthFn | None = None,
     filter_name: str = "",
     encoder: str = "ffmpeg",
+    audio_dir: Path | None = None,
 ) -> RenderedParody:
-    """Synthesize (or fetch cached) 48 kHz stereo parody audio for ``song``."""
-    cache_key = (song.key, voice.name, filter_name)
+    """Load pre-mastered studio parody audio if installed, else synthesize on key."""
+    asset = parody_audio_path(song.key, audio_dir=audio_dir)
+    if asset.is_file() and synth_phrase_wav is None:
+        try:
+            mtime = str(asset.stat().st_mtime_ns)
+            studio_key = ("studio", song.key, str(asset), mtime, filter_name)
+            cached = _RENDER_CACHE.get(studio_key)
+            if cached is not None:
+                _RENDER_CACHE.move_to_end(studio_key)
+                return cached
+            pcm48, wav48, passthrough_ogg = await _decode_studio_ogg(
+                asset, filter_name=filter_name, encoder=encoder
+            )
+            result = RenderedParody(
+                song=song,
+                pcm48=pcm48,
+                wav48=wav48,
+                has_vocals=True,
+                source="studio",
+                ogg_bytes=passthrough_ogg,
+            )
+            _RENDER_CACHE[studio_key] = result
+            while len(_RENDER_CACHE) > PARODY_CACHE_MAX:
+                _RENDER_CACHE.popitem(last=False)
+            return result
+        except Exception:
+            log.warning(
+                "Studio parody asset %s failed; falling back to synth",
+                asset,
+                exc_info=True,
+            )
+
+    cache_key = ("synth", song.key, voice.name, filter_name)
     cached = _RENDER_CACHE.get(cache_key)
     if cached is not None:
         _RENDER_CACHE.move_to_end(cache_key)
@@ -1212,9 +1333,11 @@ async def encode_parody_clip(
     *,
     encoder: str = "ffmpeg",
 ) -> Clip:
-    """Encode a rendered 48 kHz stereo parody WAV to a Discord Ogg/Opus voice clip."""
+    """Encode (or pass through) a 48 kHz stereo parody to a Discord Ogg/Opus clip."""
     mono_wav = await asyncio.to_thread(_stereo_pcm48_to_mono_wav, rendered.pcm48)
     duration, levels = await asyncio.to_thread(kokoro_audio.waveform, mono_wav)
+    if rendered.ogg_bytes and rendered.ogg_bytes.startswith(b"OggS"):
+        return Clip(rendered.ogg_bytes, duration, levels)
     data = await process_audio(
         rendered.wav48,
         [

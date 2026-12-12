@@ -6,11 +6,14 @@ import base64
 import io
 import json
 import math
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 import wave
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -268,6 +271,63 @@ class ParodyScoreTests(unittest.TestCase):
 class ParodyAcousticOracleTests(unittest.TestCase):
     def setUp(self) -> None:
         parody.clear_parody_cache()
+        self._empty_dir = tempfile.TemporaryDirectory()
+        self._orig_env = os.environ.get("CAPY_PARODY_DIR")
+        os.environ["CAPY_PARODY_DIR"] = self._empty_dir.name
+
+    def tearDown(self) -> None:
+        if self._orig_env is None:
+            os.environ.pop("CAPY_PARODY_DIR", None)
+        else:
+            os.environ["CAPY_PARODY_DIR"] = self._orig_env
+        self._empty_dir.cleanup()
+
+    def test_studio_ogg_asset_loads_and_passes_through_without_reencode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            asset = Path(tmp) / "clubhouse.ogg"
+            wav = _make_voice_like_wav(220.0, seconds=0.5, rate=24000)
+            enc = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    "pipe:0",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    "-c:a",
+                    "libopus",
+                    "-b:a",
+                    "96k",
+                    "-f",
+                    "ogg",
+                    str(asset),
+                ],
+                input=wav,
+                capture_output=True,
+                check=True,
+            )
+            del enc
+            raw_bytes = asset.read_bytes()
+
+            async def _run() -> tuple[parody.RenderedParody, Any]:
+                rendered = await parody.render_parody_song(
+                    parody.CLUBHOUSE_SONG,
+                    Voice("am_adam", 0, 1.0),
+                    audio_dir=Path(tmp),
+                )
+                clip = await parody.encode_parody_clip(rendered)
+                return rendered, clip
+
+            rendered, clip = asyncio.run(_run())
+            self.assertEqual(rendered.source, "studio")
+            self.assertTrue(rendered.has_vocals)
+            self.assertEqual(len(rendered.pcm48) % kokoro_audio.VOICE_FRAME_BYTES, 0)
+            self.assertGreater(len(rendered.pcm48), 0)
+            self.assertEqual(clip.data, raw_bytes)
 
     def test_rendered_vocals_track_target_melody_on_key(self) -> None:
         """External F0 oracle: verify TD-PSOLA vocals lock within 35 cents of key."""
@@ -370,6 +430,16 @@ class ParodyAcousticOracleTests(unittest.TestCase):
 class ParodyCommandTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         parody.clear_parody_cache()
+        self._empty_dir = tempfile.TemporaryDirectory()
+        self._orig_env = os.environ.get("CAPY_PARODY_DIR")
+        os.environ["CAPY_PARODY_DIR"] = self._empty_dir.name
+
+    def tearDown(self) -> None:
+        if self._orig_env is None:
+            os.environ.pop("CAPY_PARODY_DIR", None)
+        else:
+            os.environ["CAPY_PARODY_DIR"] = self._orig_env
+        self._empty_dir.cleanup()
 
     async def test_parody_no_args_shows_picker_card(self) -> None:
         tts = TTS(FakeParodyWorker())
