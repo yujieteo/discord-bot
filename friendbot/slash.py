@@ -7,7 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from friendbot import ui
+from friendbot import parody, ui
 from friendbot.adventure import Adventure
 from friendbot.ask import Ask
 from friendbot.clips import (
@@ -73,6 +73,17 @@ SING_STYLE_CHOICES: list[app_commands.Choice[str]] = [
     app_commands.Choice(name="Trap", value="trap"),
     app_commands.Choice(name="Robot", value="robot"),
     app_commands.Choice(name="Siren", value="siren"),
+]
+
+PARODY_SONG_CHOICES: list[app_commands.Choice[str]] = [
+    *(
+        app_commands.Choice(
+            name=f"{song.emoji} {song.title} ({song.key_name})",
+            value=song.key,
+        )
+        for song in parody.PARODY_SONGS
+    ),
+    app_commands.Choice(name="🎲 Random Capy Parody", value="random"),
 ]
 
 VOICE_PRESET_CHOICES: list[app_commands.Choice[str]] = [
@@ -185,12 +196,24 @@ class Slash(commands.Cog):
                 callback=self._ctx_save_clip,
             )
             self.bot.tree.add_command(self._save_clip_ctx_menu)
+        self._debug_render_ctx_menu: app_commands.ContextMenu | None = None
+        if search is not None:
+            self._debug_render_ctx_menu = app_commands.ContextMenu(
+                name="Debug Render",
+                callback=self._ctx_debug_render,
+            )
+            self.bot.tree.add_command(self._debug_render_ctx_menu)
 
     async def cog_unload(self) -> None:
         if self._save_clip_ctx_menu is not None:
             self.bot.tree.remove_command(
                 self._save_clip_ctx_menu.name,
                 type=self._save_clip_ctx_menu.type,
+            )
+        if self._debug_render_ctx_menu is not None:
+            self.bot.tree.remove_command(
+                self._debug_render_ctx_menu.name,
+                type=self._debug_render_ctx_menu.type,
             )
 
     async def _ctx_save_clip(
@@ -204,6 +227,18 @@ class Slash(commands.Cog):
                 )
             return
         await clips.open_save_modal_from_context_menu(interaction, message)
+
+    async def _ctx_debug_render(
+        self, interaction: discord.Interaction, message: discord.Message
+    ) -> None:
+        search = self.search
+        if search is None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Math renderer is not enabled on this bot.", ephemeral=True
+                )
+            return
+        await search.open_debug_from_context_menu(interaction, message)
 
     async def _clip_autocomplete(
         self, interaction: discord.Interaction, current: str
@@ -454,6 +489,38 @@ class Slash(commands.Cog):
             interaction,
             lambda ctx: self.tts._run_sing(ctx, raw, use_super=False),
             ack=f"🎵 Singing: {lyrics[:120]}",
+        )
+
+    @app_commands.command(
+        name="parody",
+        description="Play an on-key Capy parody (Clubhouse, Barney) in VC.",
+    )
+    @app_commands.describe(
+        song="Which Capy parody song to play",
+        voice_filter="Optional audio filter",
+        output="Where to send the audio",
+    )
+    @app_commands.choices(
+        song=PARODY_SONG_CHOICES,
+        voice_filter=FILTER_CHOICES,
+        output=OUTPUT_CHOICES,
+    )
+    async def slash_parody(
+        self,
+        interaction: discord.Interaction,
+        song: app_commands.Choice[str],
+        voice_filter: app_commands.Choice[str] | None = None,
+        output: app_commands.Choice[str] | None = None,
+    ) -> None:
+        prefix = build_flag_prefix(
+            voice_filter.value if voice_filter else None,
+            output.value if output else None,
+        )
+        raw = f"{prefix} {song.value}".strip()
+        await self._run(
+            interaction,
+            lambda ctx: self.tts._run_parody(ctx, raw),
+            ack=f"🎵 Playing parody: {song.name}",
         )
 
     @app_commands.command(
@@ -1192,15 +1259,25 @@ class Slash(commands.Cog):
             math_font=math_font.value if math_font is not None else None,
             text_font=text_font.value if text_font is not None else None,
             attached_text=attached_text,
+            raw_discord_content=formula,
         )
+        sent_msg: discord.Message | None = None
         with contextlib.suppress(discord.HTTPException):
             if out.png_pages:
-                await interaction.followup.send(
-                    files=out.make_files(), allowed_mentions=ui.NONE
+                sent_msg = await interaction.followup.send(
+                    files=out.make_files(), allowed_mentions=ui.NONE, wait=True
                 )
             elif out.error is not None:
-                await interaction.followup.send(
-                    out.error[:1900], allowed_mentions=ui.NONE
+                sent_msg = await interaction.followup.send(
+                    out.error[:1950], allowed_mentions=ui.NONE, wait=True
+                )
+            elif out.debug_view is not None:
+                sent_msg = await interaction.followup.send(
+                    view=out.debug_view,
+                    files=out.debug_view.make_initial_files(),
+                    ephemeral=True,
+                    allowed_mentions=ui.NONE,
+                    wait=True,
                 )
             elif out.card is not None:
                 make_file = getattr(out.card, "make_initial_file", None)
@@ -1208,10 +1285,13 @@ class Slash(commands.Cog):
                 send_kwargs: dict[str, Any] = {
                     "view": out.card,
                     "allowed_mentions": ui.NONE,
+                    "wait": True,
                 }
                 if isinstance(initial_file, discord.File):
                     send_kwargs["file"] = initial_file
-                await interaction.followup.send(**send_kwargs)
+                sent_msg = await interaction.followup.send(**send_kwargs)
+        if out.trace is not None and sent_msg is not None:
+            search.render_traces.bind_messages(out.trace, reply_message_id=sent_msg.id)
 
     @app_commands.command(
         name="tex",
@@ -1299,6 +1379,45 @@ class Slash(commands.Cog):
             theme=theme,
             math_font=math_font,
             text_font=text_font,
+        )
+
+    @app_commands.command(
+        name="debug",
+        description="Ephemeral LaTeX/Typst render debugger: errors, warnings, bbox, source",
+    )
+    @app_commands.describe(
+        target="Optional trace ID (r-xxxxxxxx), message link, or message ID",
+        mode="Optional engine mode when passing an inline formula",
+        formula="Optional inline LaTeX/Typst snippet to debug-compile privately",
+        visual="Open directly with visual bounding-box and overfull-rule overlay",
+    )
+    @app_commands.choices(
+        mode=[
+            app_commands.Choice(name="LaTeX", value="latex"),
+            app_commands.Choice(name="Typst", value="typst"),
+        ]
+    )
+    async def slash_debug(
+        self,
+        interaction: discord.Interaction,
+        target: str = "",
+        mode: app_commands.Choice[str] | None = None,
+        formula: str = "",
+        visual: bool = False,
+    ) -> None:
+        search = self.search
+        if search is None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    "Math renderer is not enabled on this bot.", ephemeral=True
+                )
+            return
+        await search.open_debug_from_slash(
+            interaction,
+            target=target,
+            mode=mode.value if mode is not None else "",
+            formula=formula,
+            visual=visual,
         )
 
     @commands.command(hidden=True, help="Sync Discord slash commands (owner only).")

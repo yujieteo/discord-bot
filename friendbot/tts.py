@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast, override
 import discord
 from discord.ext import commands
 
-from friendbot import conlangs, kokoro, skit, ui, voice_filters
+from friendbot import conlangs, kokoro, parody, skit, ui, voice_filters
 from friendbot.ask_errors import LlmError
 from friendbot.autotune import (
     DEFAULT_STYLE,
@@ -1170,6 +1170,75 @@ def sing_help_card(current_voice: str) -> ui.Card:
     return ui.Card(["\n".join(lines)], ui.CAPY, actions=actions)
 
 
+def parody_picker_card(*, unknown: str = "") -> ui.Card:
+    lines = ["🎵 **On-key Capy Parodies**"]
+    if unknown:
+        lines.append(f"Unknown parody `{unknown}` — pick one below:")
+    else:
+        lines.append(
+            "Use `?parody <song>` (or `?clubhouse`) to play an on-key Capy parody "
+            "in VC or as a voice note. "
+            "Supports `--vc`, `--note`, `--both`, and `--filter`."
+        )
+    lines.append("")
+    for song in parody.PARODY_SONGS:
+        aliases = ", ".join(f"`{a}`" for a in song.aliases[:2])
+        lines.append(
+            f"- {song.emoji} `?parody {song.key}` — **{song.title}** "
+            f"({song.key_name} · {round(song.bpm)} BPM; also {aliases})"
+        )
+    actions = (
+        *(
+            ui.Action(
+                f"{song.emoji} {song.title}",
+                f"parody {song.key}",
+                main=song.key == "clubhouse",
+            )
+            for song in parody.PARODY_SONGS
+        ),
+        ui.Action("🎲 Surprise me", "parody random"),
+    )
+    return ui.Card(["\n".join(lines)], ui.CAPY, actions=actions)
+
+
+def parody_now_playing_card(
+    song: parody.ParodySong,
+    *,
+    channel: VoiceTarget | None,
+    voice_label: str,
+    has_vocals: bool,
+    filter_name: str = "",
+) -> ui.Card:
+    meta = f"{song.key_name} · {round(song.bpm)} BPM · {song.subtitle}"
+    if filter_name:
+        meta += f" · filter `{filter_name}`"
+    if channel is not None:
+        status = f"🔊 Playing on-key in <#{channel.id}> — {song.hype_cta}"
+    else:
+        status = f"🎙️ Sent as voice message — {song.hype_cta}"
+    singer_note = (
+        f"-# Sung by {voice_label.split(' · ', 1)[0]} (pitch-locked to {song.key_name})"
+        if has_vocals
+        else f"-# Instrumental melody ({song.key_name}; voice worker unavailable)"
+    )
+    lines = [
+        f"## {song.emoji} {song.title}",
+        f"*{meta}*",
+        status,
+        "",
+        song.lyrics_block,
+        "",
+        singer_note,
+    ]
+    actions = [ui.Action("🔁 Replay", f"parody {song.key}", main=True)]
+    for other in parody.PARODY_SONGS:
+        if other.key != song.key:
+            actions.append(
+                ui.Action(f"{other.emoji} {other.title}", f"parody {other.key}")
+            )
+    return ui.Card(["\n".join(lines)], ui.CAPY, actions=tuple(actions))
+
+
 def voice_picker_card(
     body: str,
     *,
@@ -1233,6 +1302,7 @@ class TTS(commands.Cog):
         self.super_defaults: dict[tuple[int, int], bool] = {}
         self.queues: dict[int, GuildQueue] = {}
         self.locks: dict[int, asyncio.Lock] = {}
+        self._parody_tasks: dict[int, asyncio.Task[None]] = {}
         self.autotts_users: dict[tuple[int, int], bool] = {}
         self._intro_cooldown: dict[tuple[int, int], float] = {}
         self._warmup: asyncio.Task[None] | None = None
@@ -1492,12 +1562,21 @@ class TTS(commands.Cog):
                 state.items.get_nowait()
         state.queued_by_user.clear()
 
+    def _cancel_parody(self, guild_id: int) -> bool:
+        task = self._parody_tasks.pop(guild_id, None)
+        if task is None or task.done():
+            return False
+        task.cancel()
+        self.hub.mixer_for(guild_id).stop_speech()
+        return True
+
     async def _shutdown_guild(
         self,
         guild: discord.Guild,
         *,
         disconnect: bool = True,
     ) -> bool:
+        self._cancel_parody(guild.id)
         self._clear_queue(guild.id)
         for key in [k for k in self.autotts_users if k[0] == guild.id]:
             self.autotts_users.pop(key, None)
@@ -2602,6 +2681,104 @@ class TTS(commands.Cog):
             else:
                 await self._send_voice_note(ctx, local_sing)
 
+    async def _run_parody(
+        self,
+        ctx: commands.Context[commands.Bot],
+        raw: str,
+        *,
+        default_song: str = "",
+    ) -> None:
+        guild = ctx.guild
+        if guild is None:
+            return
+        parsed = parody.parse_parody_input(raw, default_song=default_song, rng=self.rng)
+        if parsed.song is None:
+            await ui.show(ctx, parody_picker_card(unknown=parsed.raw_song))
+            return
+        song = parsed.song
+        active_filter = self._effective_filter(guild.id, ctx.author.id, parsed.flags)
+        voice_label, voice = self.voice_for(guild.id, ctx.author.id)
+        channel = target_channel(ctx)
+        want_vc, want_note = resolve_targets(channel, parsed.flags.mode)
+        if want_vc and channel is None:
+            await ui.show(
+                ctx,
+                ui.card(
+                    "Join a voice channel first, or drop `--vc` to send a voice note.",
+                    ui.CAPY,
+                ),
+            )
+            return
+        encoder = str(getattr(self.worker, "encoder", "ffmpeg"))
+        async with ctx.typing():
+            rendered = await parody.render_parody_song(
+                song,
+                voice,
+                worker=self.worker,
+                filter_name=active_filter,
+                encoder=encoder,
+            )
+
+        played_vc = False
+        if want_vc and channel is not None:
+            vc = await self._ensure_connected(ctx, channel)
+            if vc is None:
+                return
+            self._cancel_parody(guild.id)
+            self.hub.mixer_for(guild.id).stop_speech()
+            with contextlib.suppress(discord.HTTPException):
+                await ctx.message.add_reaction(SING_EMOJI)
+            played_vc = True
+
+            async def _play_parody_task() -> None:
+                try:
+                    await self._play_pcm(vc, rendered.pcm48)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    log.warning(
+                        "Parody VC playback failed guild=%s song=%s",
+                        guild.id,
+                        song.key,
+                        exc_info=True,
+                    )
+                finally:
+                    cur = self._parody_tasks.get(guild.id)
+                    if cur is asyncio.current_task():
+                        self._parody_tasks.pop(guild.id, None)
+
+            self._parody_tasks[guild.id] = asyncio.create_task(_play_parody_task())
+            await ui.show(
+                ctx,
+                parody_now_playing_card(
+                    song,
+                    channel=channel,
+                    voice_label=voice_label,
+                    has_vocals=rendered.has_vocals,
+                    filter_name=active_filter,
+                ),
+                reply=False,
+            )
+
+        if want_note:
+
+            async def _encode_note() -> Clip:
+                return await parody.encode_parody_clip(rendered, encoder=encoder)
+
+            sent = await self._send_voice_note(ctx, _encode_note)
+            if sent and not played_vc:
+                await ui.show(
+                    ctx,
+                    parody_now_playing_card(
+                        song,
+                        channel=None,
+                        voice_label=voice_label,
+                        has_vocals=rendered.has_vocals,
+                        filter_name=active_filter,
+                    ),
+                    reply=False,
+                )
+
     async def _run_translate(
         self,
         ctx: commands.Context[commands.Bot],
@@ -3308,6 +3485,22 @@ class TTS(commands.Cog):
         await self._run_sing(ctx, text, use_super=False)
 
     @commands.command(
+        aliases=("parodies", "clubhouse"),
+        help=(
+            "Play an on-key Capy parody in VC (or voice note): "
+            "?parody clubhouse (or ?clubhouse), ?parody iloveyou, ?parody barney. "
+            "Supports --vc, --note, --both, and --filter flags."
+        ),
+    )
+    @commands.guild_only()
+    async def parody(
+        self, ctx: commands.Context[commands.Bot], *, text: str = ""
+    ) -> None:
+        invoked = (ctx.invoked_with or "").casefold()
+        default_song = "clubhouse" if invoked == "clubhouse" else ""
+        await self._run_parody(ctx, text, default_song=default_song)
+
+    @commands.command(
         aliases=("tr", "trans"),
         help=(
             "All-way translate natural & fictional languages "
@@ -3594,7 +3787,7 @@ class TTS(commands.Cog):
         if clear_all:
             self._clear_queue(guild.id)
         mixer = self.hub.mixer_for(guild.id)
-        active = False
+        active = self._cancel_parody(guild.id)
         if state is not None and (
             state.speaking
             or state.active_stream is not None

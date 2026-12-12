@@ -58,6 +58,7 @@ TOPICS: dict[str, tuple[str, ...]] = {
     "🔊 Voice": (
         "tts",
         "sing",
+        "parody",
         "choir",
         "translate",
         "skit",
@@ -80,7 +81,7 @@ TOPICS: dict[str, tuple[str, ...]] = {
     ),
     "⚔️ Friends": ("aura", "auraboard", "review", "award", "unaward", "profile"),
     "📎 Clips": ("c", "clip"),
-    "🔍 Search": ("s", "tex", "typst"),
+    "🔍 Search": ("s", "tex", "typst", "debug"),
 }
 OTHER = "💬 Other"
 OVERVIEW = "📖 All commands"
