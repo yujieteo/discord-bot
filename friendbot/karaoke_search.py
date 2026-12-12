@@ -28,6 +28,7 @@ from friendbot.karaoke_phonetics import (
     fold_for_search,
     strip_diacritics_nfkc,
 )
+from friendbot.speculate import SpeculativeGovernor, default_governor
 
 
 @dataclass(frozen=True)
@@ -592,41 +593,75 @@ def search_lines_in_document(
 
 
 class SpeculativePrefetcher:
-    """Cancel-safe background prefetcher for top-K search candidates."""
+    """Cancel-safe, scope-isolated prefetcher backed by SpeculativeGovernor."""
 
-    def __init__(self) -> None:
-        self._tasks: dict[str, asyncio.Task[object]] = {}
+    def __init__(
+        self,
+        *,
+        governor: SpeculativeGovernor | None = None,
+        default_scope: str = "karaoke:prefetch",
+        trigger: str = "karaoke.version_top1",
+        resource: str | None = "yt_dlp",
+        ttl_s: float = 120.0,
+    ) -> None:
+        self._governor: SpeculativeGovernor | None = governor
+        self._default_scope = default_scope
+        self._trigger = trigger
+        self._resource = resource
+        self._ttl_s = ttl_s
+        self._scopes: set[str] = set()
 
-    def prefetch(self, key: str, coro_factory: Callable[[], Awaitable[object]]) -> None:
-        existing = self._tasks.get(key)
-        if existing is not None and not existing.done():
-            return
+    def _gov(self) -> SpeculativeGovernor:
+        return self._governor if self._governor is not None else default_governor()
 
-        async def _runner() -> object:
-            return await coro_factory()
+    def prefetch(
+        self,
+        key: str,
+        coro_factory: Callable[[], Awaitable[object]],
+        *,
+        scope: str | None = None,
+        epoch: int | None = None,
+        resource: str | None = ...,  # type: ignore[assignment]
+        ttl_s: float | None = None,
+    ) -> None:
+        sc = scope or self._default_scope
+        self._scopes.add(sc)
+        res = self._resource if resource is ... else resource
+        self._gov().submit(
+            self._trigger,
+            key,
+            coro_factory,
+            scope=sc,
+            epoch=epoch,
+            resource=res,
+            ttl_s=self._ttl_s if ttl_s is None else ttl_s,
+        )
 
-        self._tasks[key] = asyncio.create_task(_runner())
+    async def consume(
+        self,
+        key: str,
+        *,
+        scope: str | None = None,
+        expected_epoch: int | None = None,
+    ) -> object | None:
+        return await self._gov().consume(
+            key,
+            scope=scope,
+            expected_epoch=expected_epoch,
+        )
 
-    async def consume(self, key: str) -> object | None:
-        task = self._tasks.pop(key, None)
-        if task is None:
-            return None
-        try:
-            return await task
-        except asyncio.CancelledError:
-            return None
-        except Exception:
-            return None
+    def cancel_scope(self, scope: str, *, keep: str | None = None) -> int:
+        cancelled = self._gov().cancel_scope(scope, keep_key=keep)
+        if keep is None:
+            self._scopes.discard(scope)
+        return cancelled
 
     def cancel_all(self, *, keep: str | None = None) -> int:
         cancelled = 0
-        for key in list(self._tasks):
-            if key == keep:
-                continue
-            task = self._tasks.pop(key)
-            if not task.done():
-                task.cancel()
-                cancelled += 1
+        for sc in list(self._scopes):
+            cancelled += self._gov().cancel_scope(sc, keep_key=keep)
+            if keep is None:
+                self._scopes.discard(sc)
         return cancelled
 
 

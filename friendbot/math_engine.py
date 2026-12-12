@@ -41,6 +41,11 @@ from friendbot.math_themes import (
     MathStyle,
     resolve_math_style,
 )
+from friendbot.speculate import (
+    current_priority,
+    default_governor,
+    kill_process_group,
+)
 
 ENGINE_CACHE_VERSION = "v4"
 MAX_PAGES = 10  # Discord's max attachments per message
@@ -666,35 +671,60 @@ async def _run_sandboxed_traced(
     mem_mb: int,
 ) -> tuple[int, str, str, int, bool]:
     """Run subprocess with OS rlimits; return `(rc, stdout, stderr, ms, timed_out)`."""
-    t0 = time.monotonic()
-    preexec = _make_rlimit_preexec(cpu_secs, mem_mb)
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        cwd=cwd,
-        env=env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        preexec_fn=preexec,  # type: ignore[arg-type]
-    )
-    try:
-        stdout_b, stderr_b = await asyncio.wait_for(
-            proc.communicate(), timeout=timeout_s
+    gov = default_governor()
+    async with gov.gate_current("math_compiler", feature="math.compiler"):
+        t0 = time.monotonic()
+        t0_ns = time.perf_counter_ns()
+        preexec = _make_rlimit_preexec(cpu_secs, mem_mb)
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=cwd,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            preexec_fn=preexec,  # type: ignore[arg-type]
         )
-    except TimeoutError:
-        with contextlib.suppress(ProcessLookupError, OSError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        with contextlib.suppress(Exception):
-            await proc.wait()
+        try:
+            stdout_b, stderr_b = await asyncio.wait_for(
+                proc.communicate(), timeout=timeout_s
+            )
+        except TimeoutError:
+            await kill_process_group(proc)
+            elapsed = int((time.monotonic() - t0) * 1000)
+            gov.spans.record(
+                "math.compiler",
+                "compute",
+                (time.perf_counter_ns() - t0_ns) / 1_000_000.0,
+                priority=current_priority(),
+                outcome="timeout",
+            )
+            return -int(signal.SIGKILL), "", "", elapsed, True
+        except BaseException:
+            await kill_process_group(proc)
+            gov.spans.record(
+                "math.compiler",
+                "compute",
+                (time.perf_counter_ns() - t0_ns) / 1_000_000.0,
+                priority=current_priority(),
+                outcome="cancelled",
+            )
+            raise
+        elapsed_ms = (time.perf_counter_ns() - t0_ns) / 1_000_000.0
+        gov.spans.record(
+            "math.compiler",
+            "compute",
+            elapsed_ms,
+            priority=current_priority(),
+            outcome="ok" if proc.returncode == 0 else "error",
+        )
         elapsed = int((time.monotonic() - t0) * 1000)
-        return -int(signal.SIGKILL), "", "", elapsed, True
-    elapsed = int((time.monotonic() - t0) * 1000)
-    return (
-        proc.returncode if proc.returncode is not None else -1,
-        stdout_b.decode("utf-8", "replace"),
-        stderr_b.decode("utf-8", "replace"),
-        elapsed,
-        False,
-    )
+        return (
+            proc.returncode if proc.returncode is not None else -1,
+            stdout_b.decode("utf-8", "replace"),
+            stderr_b.decode("utf-8", "replace"),
+            elapsed,
+            False,
+        )
 
 
 async def _run_sandboxed(

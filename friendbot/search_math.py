@@ -21,6 +21,11 @@ from friendbot.math_themes import (
     resolve_math_style,
     validate_render_input,
 )
+from friendbot.speculate import (
+    communicate_cancel_safe,
+    current_priority,
+    default_governor,
+)
 
 # ── Canonical Unicode TR#25 / unicode-math Symbol Tables ─────────────────
 
@@ -1850,8 +1855,9 @@ async def _resolve_typst_env() -> tuple[str | None, str | None]:
                     'printf "%s\n%s\n" "$(command -v typst)" "$CAPY_TYPST_FONTS"',
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL,
+                    start_new_session=True,
                 )
-                out, _ = await asyncio.wait_for(proc.communicate(), timeout=20.0)
+                out, _ = await communicate_cancel_safe(proc, timeout_s=20.0)
                 lines = out.decode("utf-8", "replace").splitlines()
                 cand_bin = lines[0].strip() if len(lines) > 0 else ""
                 cand_fonts = lines[1].strip() if len(lines) > 1 else ""
@@ -2037,13 +2043,19 @@ async def _compile_typst_doc(
         if font_dir:
             cmd.extend(["--ignore-system-fonts", "--font-path", font_dir])
         cmd.extend(["--root", tmp, str(src_path), str(out_path)])
+        gov = default_governor()
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+            async with gov.gate_current("math_compiler", feature="search.typst"):
+                with gov.spans.span(
+                    "search.typst", "compute", priority=current_priority()
+                ):
+                    proc = await asyncio.create_subprocess_exec(
+                        *cmd,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        start_new_session=True,
+                    )
+                    _, stderr = await communicate_cancel_safe(proc, timeout_s=timeout_s)
         except TimeoutError as exc:
             if raise_on_error:
                 raise MathRenderError(

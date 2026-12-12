@@ -43,6 +43,7 @@ from friendbot.karaoke_search import (
 from friendbot.karaoke_stage import KaraokeBeamServer, KaraokeBeamSession
 from friendbot.karaoke_worker import analyze_track
 from friendbot.limits import can_post
+from friendbot.speculate import communicate_cancel_safe, default_governor
 from friendbot.tts import TTS, guild_voice_client, target_channel
 from friendbot.vc_arbiter import (
     ClaimKaraoke,
@@ -560,12 +561,11 @@ async def download_stream_to_wav(track: music.Track, dest_path: Path) -> None:
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
     try:
-        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=DOWNLOAD_TIMEOUT)
+        _, stderr = await communicate_cancel_safe(proc, timeout_s=DOWNLOAD_TIMEOUT)
     except TimeoutError as exc:
-        proc.kill()
-        await proc.communicate()
         msg = "Downloading audio timed out."
         raise RuntimeError(msg) from exc
     if proc.returncode != 0 or not dest_path.exists():
@@ -613,8 +613,11 @@ async def encode_pcm48_to_ogg(pcm48: bytes) -> bytes:
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
-    stdout, stderr = await asyncio.wait_for(proc.communicate(pcm48), timeout=60.0)
+    stdout, stderr = await communicate_cancel_safe(
+        proc, input_bytes=pcm48, timeout_s=60.0
+    )
     if proc.returncode != 0 or not stdout:
         detail = stderr.decode("utf-8", errors="replace").strip().splitlines()
         msg = f"Ogg/Opus encode failed: {detail[-1] if detail else proc.returncode}"
@@ -1354,6 +1357,8 @@ class Karaoke(commands.Cog):
             self.queues[guild_id] = deque(items)
         else:
             self.queues.pop(guild_id, None)
+        self._cancel_queue_prefetch(guild_id)
+        self._schedule_queue_prefetch(guild_id)
         state = self.sessions.get(guild_id)
         if state is not None:
             if isinstance(state.controller_view, KaraokeControlView):
@@ -1364,12 +1369,45 @@ class Karaoke(commands.Cog):
     def clear_queue(self, guild_id: int) -> int:
         q = self.queues.pop(guild_id, None)
         count = len(q) if q else 0
+        self._cancel_queue_prefetch(guild_id)
         state = self.sessions.get(guild_id)
         if state is not None:
             if isinstance(state.controller_view, KaraokeControlView):
                 state.controller_view.sync_items()
             state.teleprompter_wake.set()
         return count
+
+    def _queue_prefetch_scope(self, guild_id: int) -> str:
+        return f"karaoke:queue:{guild_id}"
+
+    def _queue_prefetch_key(self, guild_id: int, entry: QueuedKaraokeTrack) -> str:
+        return f"karaoke:queue:{guild_id}:{entry.track.webpage_url or entry.title}"
+
+    def _cancel_queue_prefetch(self, guild_id: int) -> None:
+        default_governor().cancel_scope(self._queue_prefetch_scope(guild_id))
+
+    def _schedule_queue_prefetch(self, guild_id: int) -> None:
+        q = self.queues.get(guild_id)
+        if not q:
+            return
+        nxt = q[0]
+        if not nxt.track.webpage_url:
+            return
+        age = time.monotonic() - nxt.track.fetched_at
+        if nxt.track.stream_url and age < music.STREAM_URL_TTL * 0.5:
+            return
+        scope = self._queue_prefetch_scope(guild_id)
+        key = self._queue_prefetch_key(guild_id, nxt)
+        epoch = self._queue_gen.get(guild_id, 0)
+        default_governor().submit(
+            "karaoke.next_queue",
+            key,
+            lambda t=nxt.track: music.refresh_track(t),
+            scope=scope,
+            epoch=epoch,
+            resource="yt_dlp",
+            ttl_s=music.STREAM_URL_TTL * 0.5,
+        )
 
     def skip_track(self, guild_id: int, clear_all: bool = False) -> bool:
         cleared = self.clear_queue(guild_id) if clear_all else 0
@@ -1919,6 +1957,7 @@ class Karaoke(commands.Cog):
         had_advance = False
         if clear_queue:
             self._queue_gen[guild_id] = self._queue_gen.get(guild_id, 0) + 1
+            self._cancel_queue_prefetch(guild_id)
             q = self.queues.pop(guild_id, None)
             had_queue = bool(q)
             adv = self._advance_tasks.pop(guild_id, None)
@@ -1989,6 +2028,17 @@ class Karaoke(commands.Cog):
                 entry = q.popleft()
                 if not q:
                     self.queues.pop(guild_id, None)
+                prefetched_track = await default_governor().consume(
+                    self._queue_prefetch_key(guild_id, entry),
+                    scope=self._queue_prefetch_scope(guild_id),
+                    expected_epoch=expected_gen,
+                )
+                active_track = (
+                    prefetched_track
+                    if isinstance(prefetched_track, music.Track)
+                    else entry.track
+                )
+                self._schedule_queue_prefetch(guild_id)
                 status_msg = prev_msg
                 prev_msg = None
                 pitch_hint = format_pitch_shift(entry.parsed.pitch_semitones)
@@ -2014,7 +2064,7 @@ class Karaoke(commands.Cog):
                     title=entry.title,
                     requester=entry.requester,
                     parsed=entry.parsed,
-                    track=entry.track,
+                    track=active_track,
                     lyrics_raw=entry.lyrics_raw,
                     chosen_lrc=entry.chosen_lrc,
                     status_msg=status_msg,
@@ -3109,12 +3159,14 @@ class Karaoke(commands.Cog):
             if should_offer_version_picker(parsed.query, lrc_candidates):
                 # Speculatively prefetch top-1 candidate while user picks a version
                 top_cand = lrc_candidates[0]
+                picker_scope = f"karaoke:picker:{session_key}"
                 prefetch_key = f"yt:{session_key}:{top_cand.display_title}"
                 self.search_coordinator.prefetcher.prefetch(
                     prefetch_key,
                     lambda c=top_cand: extract_best_matched_track(
                         c, ctx.author.display_name
                     ),
+                    scope=picker_scope,
                 )
                 picker = KaraokeVersionPickerView(
                     lrc_candidates, requester_id=ctx.author.id
@@ -3130,15 +3182,17 @@ class Karaoke(commands.Cog):
                 )
                 await picker.done_event.wait()
                 if picker.cancelled:
-                    self.search_coordinator.prefetcher.cancel_all()
+                    self.search_coordinator.prefetcher.cancel_scope(picker_scope)
                     return
                 chosen_lrc = picker.selected or lrc_candidates[0]
                 if chosen_lrc is top_cand:
-                    got = await self.search_coordinator.prefetcher.consume(prefetch_key)
+                    got = await self.search_coordinator.prefetcher.consume(
+                        prefetch_key, scope=picker_scope
+                    )
                     if isinstance(got, music.Track):
                         prefetched_track = got
                 else:
-                    self.search_coordinator.prefetcher.cancel_all()
+                    self.search_coordinator.prefetcher.cancel_scope(picker_scope)
             elif lrc_candidates:
                 chosen_lrc = lrc_candidates[0]
 

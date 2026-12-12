@@ -18,6 +18,7 @@ from friendbot.ask_errors import LlmError
 from friendbot.limits import can_post
 from friendbot.personas import Voice
 from friendbot.quip_judge import RIVAL_PROMPT, Judge, clean_answer, clean_rival
+from friendbot.speculate import default_governor
 from friendbot.tts import GAMESHOW_HOST_VOICE, TTS
 from friendbot.vc_arbiter import ClaimGameShow, GuildVoiceArbiter, ReleaseOwner
 from friendbot.vc_stage import StageActivity, VCStageHub, render_discord_stage
@@ -1227,20 +1228,39 @@ class GameShow(commands.Cog):
         cue = self._host_cue(
             text, use_super=use_super, host_style=host_style, guild_id=guild_id
         )
+        scope = f"gameshow:tts:{guild_id or 0}"
+        key = f"gameshow:tts:{guild_id or 0}:{use_super}:{cue}"
+        resource = "gemini" if use_super else "kokoro"
+        gov = default_governor()
 
         async def _prep() -> bytes | None:
-            try:
-                pcm = await self.tts.prepare_speech(
-                    cue, voice=self.host_voice, use_super=use_super
-                )
-                return pcm or None
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.warning("Speculative game-show TTS failed", exc_info=True)
-                return None
+            pcm = await self.tts.prepare_speech(
+                cue, voice=self.host_voice, use_super=use_super
+            )
+            return pcm or None
 
-        return asyncio.create_task(_prep())
+        handle = gov.submit(
+            "gameshow.host_tts",
+            key,
+            _prep,
+            scope=scope,
+            resource=resource,
+            ttl_s=90.0,
+        )
+
+        async def _await_spec() -> bytes | None:
+            if handle is None:
+                return None
+            try:
+                got = await gov.consume(
+                    handle.key, scope=handle.scope, expected_epoch=handle.epoch
+                )
+                return got if isinstance(got, bytes) and got else None
+            except asyncio.CancelledError:
+                gov.invalidate_key(handle.key)
+                raise
+
+        return asyncio.create_task(_await_spec())
 
     async def _host_say(
         self,
@@ -2011,18 +2031,50 @@ class GameShow(commands.Cog):
                 for mid, prompt in items:
                     bot_slots.append((mid, bot, prompt))
 
-        # Speculatively generate all bot answers in parallel during human typing
-        bot_answer_tasks: list[asyncio.Task[str]] = [
-            asyncio.create_task(
-                bot_players.write_quip_answer(
-                    bot,
-                    prompt,
+        # Speculatively generate bot answers under priority admission control
+        # (foreground `?ask` preempts/gates local 1-slot llama-cpp so humans wait 0ms)
+        quip_scope = f"gameshow:quip:{guild.id}:{spec.round_num}"
+        quip_resource = "gemini" if use_super else "llama_cpp"
+        gov = default_governor()
+
+        def _spawn_bot_quip(
+            idx: int, bot: bot_players.BotContestant, prompt: str
+        ) -> asyncio.Task[str]:
+            fallback_quip = self.rng.choice(bot.fallback_quips)
+            handle = gov.submit(
+                "gameshow.bot_quips",
+                f"{quip_scope}:{bot.bot_id}:{idx}",
+                lambda b=bot, p=prompt: bot_players.write_quip_answer(
+                    b,
+                    p,
                     ask=self.ask,
                     use_super=use_super,
                     rng=self.rng,
-                )
+                ),
+                scope=quip_scope,
+                resource=quip_resource,
+                ttl_s=QUIP_ANSWER_SECONDS + 30.0,
             )
-            for _, bot, prompt in bot_slots
+
+            async def _consume_quip() -> str:
+                if handle is None:
+                    return fallback_quip
+                try:
+                    got = await gov.consume(
+                        handle.key, scope=handle.scope, expected_epoch=handle.epoch
+                    )
+                    if isinstance(got, str) and got.strip():
+                        return got
+                except asyncio.CancelledError:
+                    gov.invalidate_key(handle.key)
+                    raise
+                return fallback_quip
+
+            return asyncio.create_task(_consume_quip())
+
+        bot_answer_tasks: list[asyncio.Task[str]] = [
+            _spawn_bot_quip(i, bot, prompt)
+            for i, (_, bot, prompt) in enumerate(bot_slots)
         ]
         pending.extend(bot_answer_tasks)
 

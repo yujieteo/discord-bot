@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import io
 import logging
@@ -32,6 +33,7 @@ from friendbot.math_debug_ui import (
 from friendbot.math_engine import (
     RenderResult,
     render_math_pipeline,
+    resolve_render_toolchain,
     validate_and_dryrun_preamble,
     validate_macro,
 )
@@ -61,6 +63,7 @@ from friendbot.search_sources import (
 )
 from friendbot.search_store import SearchStore
 from friendbot.search_text import BANG_ALIASES, SOURCE_LABELS
+from friendbot.speculate import default_governor
 from friendbot.storage import Store
 
 log = logging.getLogger(__name__)
@@ -513,6 +516,8 @@ class SearchCard(ui.Card):
         self._rendered_pages: dict[int, bytes] = (
             {0: initial_png} if initial_png is not None else {}
         )
+        self._spec_scope = f"search_card:{id(self)}"
+        self._spec_epoch = 0
         super().__init__(
             pages,
             colour,
@@ -521,6 +526,54 @@ class SearchCard(ui.Card):
         )
         if any(self.page_math) and self.timeout is None:
             self.timeout = ui.TIMEOUT
+        self._schedule_math_prefetch()
+
+    def _math_spec_key(self, page: int, style: MathStyle | None) -> str:
+        st_sig = (
+            f"{style.theme.key}:{style.math_font.key}:{style.text_font.key}"
+            if style is not None
+            else "default"
+        )
+        return f"{self._spec_scope}:p{page}:{st_sig}"
+
+    def _schedule_math_prefetch(self) -> None:
+        """Speculatively pre-render at most 1 upcoming math page (pure, read-only)."""
+        if self.closed or not self.page_math:
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        target_page: int | None = None
+        for cand in (self.page, self.page + 1):
+            if (
+                0 <= cand < len(self.page_math)
+                and self.page_math[cand]
+                and cand not in self._rendered_pages
+            ):
+                target_page = cand
+                break
+        if target_page is None:
+            return
+        formulas = list(self.page_math[target_page])
+        style = self.style
+        key = self._math_spec_key(target_page, style)
+        default_governor().submit(
+            "search.page_math",
+            key,
+            lambda f=formulas, st=style: render_typst_png(
+                f, style=st, cache_dir=self.cache_dir
+            ),
+            scope=self._spec_scope,
+            epoch=self._spec_epoch,
+            resource="math_compiler",
+            ttl_s=float(ui.TIMEOUT),
+        )
+
+    @override
+    async def on_timeout(self) -> None:
+        default_governor().cancel_scope(self._spec_scope)
+        await super().on_timeout()
 
     def make_initial_file(self) -> discord.File | None:
         if self.initial_png is None:
@@ -554,6 +607,7 @@ class SearchCard(ui.Card):
             await interaction.response.edit_message(
                 view=self, attachments=files, allowed_mentions=ui.NONE
             )
+        self._schedule_math_prefetch()
 
     async def render_current_math(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
@@ -571,6 +625,15 @@ class SearchCard(ui.Card):
                 )
         png = self._rendered_pages.get(self.page)
         if png is None:
+            spec_key = self._math_spec_key(self.page, active_style)
+            got = await default_governor().consume(
+                spec_key,
+                scope=self._spec_scope,
+                expected_epoch=self._spec_epoch,
+            )
+            if isinstance(got, bytes) and got:
+                png = got
+        if png is None:
             png = await render_typst_png(
                 self.page_math[self.page],
                 style=active_style,
@@ -587,6 +650,7 @@ class SearchCard(ui.Card):
                 attachments=[discord.File(io.BytesIO(png), filename="math.png")],
                 allowed_mentions=ui.NONE,
             )
+        self._schedule_math_prefetch()
 
 
 def _extract_hit_formulas(hit: SearchHit) -> list[str]:
@@ -726,7 +790,23 @@ class Search(commands.Cog):
             )
         )
 
+    def prewarm_toolchain(self) -> None:
+        """Speculatively resolve Typst/XeLaTeX toolchain paths once on startup."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        default_governor().submit(
+            "math.toolchain_prewarm",
+            "math:toolchain:resolve",
+            resolve_render_toolchain,
+            scope="math:toolchain",
+            resource=None,
+            ttl_s=3600.0,
+        )
+
     async def shutdown(self) -> None:
+        default_governor().cancel_scope("math:toolchain")
         await self.engine.close()
         self.search_store.close()
 

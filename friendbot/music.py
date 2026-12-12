@@ -26,6 +26,11 @@ from discord.oggparse import OggStream
 from friendbot import ui
 from friendbot.gemini_live import needs_live_delivery
 from friendbot.limits import can_post, can_use_super
+from friendbot.speculate import (
+    communicate_cancel_safe,
+    current_priority,
+    default_governor,
+)
 from friendbot.storage import SavedMusicSession, Store
 from friendbot.tts import PRESETS, TTS, guild_voice_client, resolve_voice
 from friendbot.vc_arbiter import (
@@ -429,6 +434,8 @@ class GuildMusic:
     shuffle_cycle_remaining: int = 0
     prefetched: Track | None = None
     prefetch_task: asyncio.Task[None] | None = None
+    prefetch_epoch: int = 0
+    guild_id: int = 0
     controller_msg: discord.Message | None = None
     controller_view: "MusicPlayerView | None" = None
     channel: discord.abc.Messageable | None = None
@@ -846,24 +853,28 @@ def parse_ytdlp_json(raw_json: str, requester: str) -> Track:
 
 async def _run_ytdlp(args: list[str], *, ytdlp: str | None = None) -> bytes:
     binary = ytdlp or os.environ.get("YTDLP_BIN", "yt-dlp")
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            binary,
-            *args,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-    except FileNotFoundError as exc:
-        msg = "yt-dlp is not installed on this bot host."
-        raise MusicError(msg) from exc
-    try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), EXTRACT_TIMEOUT)
-    except TimeoutError as exc:
-        proc.kill()
-        await proc.communicate()
-        msg = "Searching for that track timed out. Try again."
-        raise MusicError(msg) from exc
+    gov = default_governor()
+    async with gov.gate_current("yt_dlp", feature="music.yt_dlp"):
+        with gov.spans.span("music.yt_dlp", "backend_io", priority=current_priority()):
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    binary,
+                    *args,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    start_new_session=True,
+                )
+            except FileNotFoundError as exc:
+                msg = "yt-dlp is not installed on this bot host."
+                raise MusicError(msg) from exc
+            try:
+                stdout, stderr = await communicate_cancel_safe(
+                    proc, timeout_s=EXTRACT_TIMEOUT
+                )
+            except TimeoutError as exc:
+                msg = "Searching for that track timed out. Try again."
+                raise MusicError(msg) from exc
     if proc.returncode != 0 or not stdout:
         detail = stderr.decode("utf-8", "replace").strip().splitlines()
         log.warning(
@@ -2033,7 +2044,7 @@ class Music(commands.Cog):
     def _state(self, guild_id: int) -> GuildMusic:
         state = self.guilds.get(guild_id)
         if state is None:
-            state = GuildMusic()
+            state = GuildMusic(guild_id=guild_id)
             self.guilds[guild_id] = state
         return state
 
@@ -2073,10 +2084,22 @@ class Music(commands.Cog):
             return state.current
         return None
 
+    def _prefetch_scope(self, state: GuildMusic) -> str:
+        return f"music:{state.guild_id or id(state)}"
+
+    def _prefetch_key(self, state: GuildMusic, webpage_url: str) -> str:
+        return f"music:{state.guild_id or id(state)}:{webpage_url}"
+
     def _cancel_prefetch(self, state: GuildMusic) -> None:
+        state.prefetch_epoch += 1
+        default_governor().cancel_scope(self._prefetch_scope(state))
         if state.prefetch_task is not None and not state.prefetch_task.done():
             state.prefetch_task.cancel()
         state.prefetch_task = None
+
+    def _invalidate_prefetch(self, state: GuildMusic) -> None:
+        self._cancel_prefetch(state)
+        state.prefetched = None
 
     def _schedule_prefetch(self, state: GuildMusic, current_duration: int) -> None:
         self._cancel_prefetch(state)
@@ -2084,27 +2107,40 @@ class Music(commands.Cog):
         if upcoming is None or not upcoming.webpage_url:
             return
         delay = max(0.0, current_duration - PREFETCH_LEAD_SECONDS)
+        scope = self._prefetch_scope(state)
+        key = self._prefetch_key(state, upcoming.webpage_url)
+        epoch = state.prefetch_epoch
 
-        async def _prefetch() -> None:
-            try:
-                if delay > 0:
-                    await asyncio.sleep(delay)
-                expected = self._next_expected_track(state)
-                if expected is None or expected.webpage_url != upcoming.webpage_url:
-                    return
-                age = time.monotonic() - expected.fetched_at
-                if age < STREAM_URL_TTL * 0.5 and expected.stream_url:
+        async def _prefetch() -> Track | None:
+            expected = self._next_expected_track(state)
+            if (
+                state.prefetch_epoch != epoch
+                or expected is None
+                or expected.webpage_url != upcoming.webpage_url
+            ):
+                return None
+            age = time.monotonic() - expected.fetched_at
+            if age < STREAM_URL_TTL * 0.5 and expected.stream_url:
+                if state.prefetch_epoch == epoch:
                     state.prefetched = expected
-                    return
-                refreshed = await refresh_track(expected)
-                state.prefetched = refreshed
-                log.info("Music prefetched fresh stream for %r", refreshed.title)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.warning("Speculative music prefetch failed", exc_info=True)
+                return expected
+            refreshed = await refresh_track(expected)
+            if state.prefetch_epoch != epoch:
+                return None
+            state.prefetched = refreshed
+            log.info("Music prefetched fresh stream for %r", refreshed.title)
+            return refreshed
 
-        state.prefetch_task = asyncio.create_task(_prefetch())
+        default_governor().submit(
+            "music.next_track",
+            key,
+            _prefetch,
+            scope=scope,
+            epoch=epoch,
+            resource="yt_dlp",
+            ttl_s=STREAM_URL_TTL * 0.5,
+            delay_s=delay,
+        )
 
     def set_loop_mode(self, guild: discord.Guild, mode: LoopMode) -> LoopMode:
         state = self._state(guild.id)
@@ -2115,7 +2151,7 @@ class Music(commands.Cog):
         if state.prefetched is not None and (
             expected is None or state.prefetched.webpage_url != expected.webpage_url
         ):
-            state.prefetched = None
+            self._invalidate_prefetch(state)
         if mode == "single":
             state.last_notice = "🔂 Loop set to **Single** (repeating current track)."
         elif mode == "all":
@@ -2252,7 +2288,7 @@ class Music(commands.Cog):
             state.prefetched is not None
             and state.prefetched.webpage_url == removed.webpage_url
         ):
-            state.prefetched = None
+            self._invalidate_prefetch(state)
         return removed
 
     def _voice_conflict_message(
@@ -2292,7 +2328,7 @@ class Music(commands.Cog):
             return 0
         count = len(state.queue)
         state.queue.clear()
-        state.prefetched = None
+        self._invalidate_prefetch(state)
         state.shuffle_cycle_remaining = 0
         return count
 
@@ -2339,8 +2375,7 @@ class Music(commands.Cog):
         tracks = tracks[:slots_now]
         if play_next and len(tracks) == 1:
             state.queue.appendleft(tracks[0])
-            if state.prefetched is not None:
-                state.prefetched = None
+            self._invalidate_prefetch(state)
             state.last_notice = (
                 f"⏭️ Playing next: **{tracks[0].title}** ({member.display_name})."
             )
@@ -2517,11 +2552,24 @@ class Music(commands.Cog):
                 state.current_seek_offset = track.start_at
                 state.last_notice = ""
                 track_failed = False
+                prefetched_hit: Track | None = None
+                if track.webpage_url:
+                    got = await default_governor().consume(
+                        self._prefetch_key(state, track.webpage_url),
+                        scope=self._prefetch_scope(state),
+                        expected_epoch=state.prefetch_epoch,
+                        wait_if_inflight=True,
+                    )
+                    if isinstance(got, Track) and got.webpage_url == track.webpage_url:
+                        prefetched_hit = got
                 if (
-                    state.prefetched is not None
+                    prefetched_hit is None
+                    and state.prefetched is not None
                     and state.prefetched.webpage_url == track.webpage_url
                 ):
-                    track = replace(state.prefetched, start_at=track.start_at)
+                    prefetched_hit = state.prefetched
+                if prefetched_hit is not None:
+                    track = replace(prefetched_hit, start_at=track.start_at)
                     state.prefetched = None
                     state.current = track
                 elif track.webpage_url and (
@@ -3142,8 +3190,7 @@ class Music(commands.Cog):
         tracks = tracks[:slots_now]
         if play_next and len(tracks) == 1:
             state.queue.appendleft(tracks[0])
-            if state.prefetched is not None:
-                state.prefetched = None
+            self._invalidate_prefetch(state)
             state.last_notice = f"⏭️ Playing next: **{tracks[0].title}**"
         elif len(tracks) > 1:
             state.queue.extend(tracks)

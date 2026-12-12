@@ -39,6 +39,7 @@ from friendbot.quips import Quips
 from friendbot.review import Review
 from friendbot.search import Search
 from friendbot.slash import Slash
+from friendbot.speculate import default_governor
 from friendbot.speech import Speech
 from friendbot.storage import Store
 from friendbot.tabletop import Tabletop
@@ -257,6 +258,7 @@ class FriendBot(commands.Bot):
             await self.clips.shutdown()
         if self.search is not None:
             await self.search.shutdown()
+        await default_governor().shutdown()
         self.vc_stage.close()
         try:
             await super().close()
@@ -292,6 +294,8 @@ class FriendBot(commands.Bot):
                 await self.music.restore_sessions(self, self.store)
             except Exception:
                 log.warning("Failed to restore VC sessions on ready", exc_info=True)
+        if self.search is not None:
+            self.search.prewarm_toolchain()
 
     @override
     async def on_command_error(

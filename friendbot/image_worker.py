@@ -6,6 +6,8 @@ from typing import Any, Protocol
 
 import aiohttp
 
+from friendbot.speculate import current_priority, default_governor
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -127,36 +129,41 @@ class ImageWorker:
         return await self._paint_with(prompt, size=SUPER_SIZE, steps=SUPER_STEPS)
 
     async def _paint_with(self, prompt: str, *, size: int, steps: int) -> bytes:
-        await self.start()
-        payload: dict[str, Any] = {
-            "prompt": prompt,
-            "negative_prompt": NEGATIVE,
-            "steps": steps,
-            "cfg_scale": GUIDANCE,
-            "width": size,
-            "height": size,
-            "sampler_name": "euler a",
-            "seed": -1,
-        }
-        try:
-            async with self.client().post(
-                f"{sd_url()}/sdapi/v1/txt2img", json=payload
-            ) as resp:
-                if resp.status != HTTP_OK:
-                    msg = f"Image worker returned HTTP {resp.status}"
-                    raise ImageError(msg)
-                data: Any = await resp.json()
-            return base64.b64decode(data["images"][0], validate=True)
-        except (
-            aiohttp.ClientError,
-            TimeoutError,
-            KeyError,
-            IndexError,
-            TypeError,
-            ValueError,
-        ) as e:
-            msg = f"Image request failed: {e!r}"
-            raise ImageError(msg) from e
+        gov = default_governor()
+        async with gov.gate_current("sd_server", feature="image.sd_server"):
+            with gov.spans.span(
+                "image.sd_server", "compute", priority=current_priority()
+            ):
+                await self.start()
+                payload: dict[str, Any] = {
+                    "prompt": prompt,
+                    "negative_prompt": NEGATIVE,
+                    "steps": steps,
+                    "cfg_scale": GUIDANCE,
+                    "width": size,
+                    "height": size,
+                    "sampler_name": "euler a",
+                    "seed": -1,
+                }
+                try:
+                    async with self.client().post(
+                        f"{sd_url()}/sdapi/v1/txt2img", json=payload
+                    ) as resp:
+                        if resp.status != HTTP_OK:
+                            msg = f"Image worker returned HTTP {resp.status}"
+                            raise ImageError(msg)
+                        data: Any = await resp.json()
+                    return base64.b64decode(data["images"][0], validate=True)
+                except (
+                    aiohttp.ClientError,
+                    TimeoutError,
+                    KeyError,
+                    IndexError,
+                    TypeError,
+                    ValueError,
+                ) as e:
+                    msg = f"Image request failed: {e!r}"
+                    raise ImageError(msg) from e
 
     async def stop(self) -> None:
         process, self.process = self.process, None

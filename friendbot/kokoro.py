@@ -16,6 +16,11 @@ from friendbot import autotune, conlangs, kokoro_audio, voice_filters
 from friendbot.autotune import SingStyle
 from friendbot.kokoro_audio import pitch_filters, pitch_options
 from friendbot.personas import Voice
+from friendbot.speculate import (
+    communicate_cancel_safe,
+    current_priority,
+    default_governor,
+)
 from friendbot.speech import Clip, Part
 
 PCM_BYTES = kokoro_audio.PCM_BYTES
@@ -234,17 +239,15 @@ async def process_audio(wav: bytes, options: Sequence[str], executable: str) -> 
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
-    try:
-        data, _ = await asyncio.wait_for(process.communicate(wav), ENCODE_TIMEOUT)
-        if process.returncode or not data:
-            msg = "Speech audio processing failed"
-            raise RuntimeError(msg)
-        return data
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.communicate()
+    data, _ = await communicate_cancel_safe(
+        process, input_bytes=wav, timeout_s=ENCODE_TIMEOUT
+    )
+    if process.returncode or not data:
+        msg = "Speech audio processing failed"
+        raise RuntimeError(msg)
+    return data
 
 
 async def encode(
@@ -573,6 +576,21 @@ class Kokoro:
         if not text.strip() or len(text) > MAX_TEXT:
             msg = f"Speech text must contain 1 to {MAX_TEXT} characters"
             raise ValueError(msg)
+        gov = default_governor()
+        async with gov.gate_current("kokoro", feature="kokoro.request_wav"):
+            with gov.spans.span(
+                "kokoro.request_wav", "backend_io", priority=current_priority()
+            ):
+                return await self._request_wav_unlocked(text, voice, speed, lang=lang)
+
+    async def _request_wav_unlocked(
+        self,
+        text: str,
+        voice: str,
+        speed: float = 1,
+        *,
+        lang: str | None = None,
+    ) -> dict[str, Any]:
         await self.start()
         process = self.process
         reader = self.reader

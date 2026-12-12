@@ -50,6 +50,7 @@ from friendbot.adventure_store import (
 )
 from friendbot.adventure_story import MOVES
 from friendbot.limits import can_post
+from friendbot.speculate import default_governor
 from friendbot.storage import Store
 
 log = logging.getLogger(__name__)
@@ -689,10 +690,72 @@ class Adventure(commands.Cog):
     def release_view(self, view: AdventurePlayView) -> None:
         if self._active_views.get(view.slot_id) is view:
             self._active_views.pop(view.slot_id, None)
+            default_governor().cancel_scope(self._spec_scope(view.slot_id))
+
+    @override
+    async def cog_unload(self) -> None:
+        for slot_id in list(self._active_views):
+            default_governor().cancel_scope(self._spec_scope(slot_id))
+
+    def _spec_scope(self, slot_id: str) -> str:
+        return f"adventure:{slot_id}"
+
+    @staticmethod
+    def _spec_epoch(lease_gen: int, turn: int) -> int:
+        return (lease_gen << 20) | (turn & 0xFFFFF)
+
+    @staticmethod
+    def _spec_key(
+        slot_id: str, lease_gen: int, turn: int, kind: str, action_id: str
+    ) -> str:
+        return f"adventure:{slot_id}:{lease_gen}:{turn}:{kind}:{action_id}"
+
+    def _schedule_next_frames(self, view: AdventurePlayView) -> None:
+        """Purely speculatively pre-render next choice/combat PNG frames (no DB I/O)."""
+        if view.closed:
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        state = view.state
+        scope = self._spec_scope(view.slot_id)
+        epoch = self._spec_epoch(view.lease_gen, state.turn)
+        gov = default_governor()
+        candidates: list[tuple[str, str, AdventureState]] = []
+        if isinstance(state.phase, StoryBeat):
+            for choice in available_choices(state)[: ui.ROW]:
+                res = step_choice(state, choice.id, expected_turn=state.turn)
+                if not isinstance(res, StepRejected):
+                    candidates.append(("choice", choice.id, res.state))
+        elif isinstance(state.phase, CombatState):
+            combat = state.phase
+            actions: list[str] = list(combat.hand[: ui.ROW])
+            if combat.mercy >= combat.mercy_target:
+                actions.append("spare")
+            actions.append("flee")
+            for act_id in actions:
+                res = step_combat(state, act_id, expected_turn=state.turn)
+                if not isinstance(res, StepRejected):
+                    candidates.append(("combat", act_id, res.state))
+        for kind, act_id, next_state in candidates:
+            key = self._spec_key(view.slot_id, view.lease_gen, state.turn, kind, act_id)
+            gov.submit(
+                "adventure.next_frame",
+                key,
+                lambda st=next_state: asyncio.to_thread(
+                    render_adventure_frame, st, plates_dir=self.plates_dir
+                ),
+                scope=scope,
+                epoch=epoch,
+                resource="adventure_art",
+                ttl_s=PLAY_TIMEOUT,
+            )
 
     async def _register_leased_view(self, view: AdventurePlayView) -> None:
         prior = self._active_views.get(view.slot_id)
         self._active_views[view.slot_id] = view
+        default_governor().cancel_scope(self._spec_scope(view.slot_id))
         if prior is not None and prior is not view:
             await close_adventure_view(prior)
 
@@ -719,6 +782,7 @@ class Adventure(commands.Cog):
                     )
                 except discord.HTTPException:
                     log.warning("Failed to post adventure play card", exc_info=True)
+        self._schedule_next_frames(view)
         return view
 
     async def open_launcher_from_slash(self, interaction: discord.Interaction) -> None:
@@ -891,6 +955,7 @@ class Adventure(commands.Cog):
             expected_turn=expected_turn,
             expected_lease=expected_lease,
             stepper=lambda st: step_choice(st, choice_id, expected_turn=expected_turn),
+            action_key=("choice", choice_id),
         )
 
     async def handle_combat_action(
@@ -908,6 +973,7 @@ class Adventure(commands.Cog):
             expected_turn=expected_turn,
             expected_lease=expected_lease,
             stepper=lambda st: step_combat(st, action_id, expected_turn=expected_turn),
+            action_key=("combat", action_id),
         )
 
     async def _apply_turn(
@@ -918,6 +984,7 @@ class Adventure(commands.Cog):
         expected_turn: int,
         expected_lease: int,
         stepper: Any,
+        action_key: tuple[str, str] | None = None,
     ) -> bool:
         if not can_post(interaction.channel):
             return False
@@ -958,7 +1025,25 @@ class Adventure(commands.Cog):
 
             view.state = saved.state
             view.version = saved.version
-            png = render_adventure_frame(view.state, plates_dir=self.plates_dir)
+            png: bytes | None = None
+            scope = self._spec_scope(view.slot_id)
+            prev_epoch = self._spec_epoch(expected_lease, expected_turn)
+            if action_key is not None:
+                spec_key = self._spec_key(
+                    view.slot_id,
+                    expected_lease,
+                    expected_turn,
+                    action_key[0],
+                    action_key[1],
+                )
+                got = await default_governor().consume(
+                    spec_key, scope=scope, expected_epoch=prev_epoch
+                )
+                if isinstance(got, bytes) and got:
+                    png = got
+            default_governor().cancel_scope(scope)
+            if png is None:
+                png = render_adventure_frame(view.state, plates_dir=self.plates_dir)
             view.build()
 
         file = _png_file(png)
@@ -975,4 +1060,5 @@ class Adventure(commands.Cog):
                     attachments=[file],
                     allowed_mentions=ui.NONE,
                 )
+        self._schedule_next_frames(view)
         return True

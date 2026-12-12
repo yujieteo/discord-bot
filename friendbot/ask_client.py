@@ -18,6 +18,7 @@ from friendbot.gemini_live import (
     GeminiLiveError,
     GeminiQuotaError,
 )
+from friendbot.speculate import current_priority, default_governor
 from friendbot.speech import Speech
 
 log = logging.getLogger(__name__)
@@ -62,9 +63,14 @@ class AskClient(commands.Cog):
         max_tokens: int = MAX_TOKENS,
         temperature: float | None = None,
     ) -> str:
-        return await request_reply(
-            self.client(), self.url, chat, max_tokens, temperature
-        )
+        gov = default_governor()
+        async with gov.gate_current("llama_cpp", feature="ask.llama_cpp"):
+            with gov.spans.span(
+                "ask.llama_cpp", "backend_io", priority=current_priority()
+            ):
+                return await request_reply(
+                    self.client(), self.url, chat, max_tokens, temperature
+                )
 
     async def request_gemini(
         self,
@@ -77,14 +83,19 @@ class AskClient(commands.Cog):
     ) -> str | None:
         if self.gemini is None or not self.gemini.available():
             return None
+        gov = default_governor()
         try:
-            return await self.gemini.generate_text(
-                chat,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                images=images,
-                search=search,
-            )
+            async with gov.gate_current("gemini", feature="ask.gemini"):
+                with gov.spans.span(
+                    "ask.gemini", "backend_io", priority=current_priority()
+                ):
+                    return await self.gemini.generate_text(
+                        chat,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        images=images,
+                        search=search,
+                    )
         except GeminiQuotaError as exc:
             log.info(
                 "Gemini text quota unavailable (%s); falling back to local LLM", exc

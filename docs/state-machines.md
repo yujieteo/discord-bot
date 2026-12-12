@@ -78,6 +78,7 @@ The map keeps the newest `RECENT_TURNS` replies in memory, and each turn is also
 | Image worker | `image_worker.py`, `ImageWorker` | stopped → starting → ready. If the process exits, the next `start` starts it again. | `process` and its `returncode` |
 | Speech engine | `speech/worker.py`, `Worker` | not loaded → loaded → closed. It is busy when `MAX_PENDING` requests wait. | `_engine`, `_closed` and `_pending` |
 | Speech queue | `speech.py`, `Speech` | queued → posted, one at a time | `tasks` and the lock |
+| Speculative governor | `speculate.py`, `SpeculativeGovernor`, `PriorityResourceGate` | idle → admitted/in-flight → cached/consumed, squashed (stale epoch), shed (foreground contention / breaker open), or cancelled; adaptive breaker closed ↔ open → half-open probe | `_epochs`, `_inflight`, bounded LRU `_cache` (`max_entries`, `max_bytes`, TTL), per-resource `PriorityResourceGate` (`FOREGROUND > SPECULATIVE`), and per-trigger `TriggerStats`. See `docs/speculative-execution.md`. |
 
 The model queue in `ask.py` and `imagegen.py` uses a lock. A request that has to wait gets a reaction until its turn starts.
 

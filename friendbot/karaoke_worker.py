@@ -16,6 +16,7 @@ from friendbot.karaoke_dsp import (
     WordTiming,
     analyze_track_dsp_async,
 )
+from friendbot.speculate import communicate_cancel_safe
 
 log = logging.getLogger(__name__)
 
@@ -106,15 +107,15 @@ async def analyze_track_with_worker(
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(
-            proc.communicate((request + "\n").encode("utf-8")),
-            timeout=timeout,
+        stdout, stderr = await communicate_cancel_safe(
+            proc,
+            input_bytes=(request + "\n").encode("utf-8"),
+            timeout_s=timeout,
         )
     except TimeoutError as exc:
-        proc.kill()
-        await proc.communicate()
         msg = f"Karaoke ML worker timed out after {timeout:.0f}s"
         raise RuntimeError(msg) from exc
 
