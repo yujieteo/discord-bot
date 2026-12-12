@@ -279,10 +279,11 @@ CLUBHOUSE_SONG = ParodySong(
     hype_cta="Come inside the Capyslop Clubhouse — hop in VC and play!",
     emoji="🏠",
     studio_lyrics=(
-        "Hey everybody! It's me, Capyslop!",
-        "Miska, Muska, Capyslop!",
-        "C-A-P-Y, S-L-O-P! (That's me!)",
+        "Hey everybody! It's me, Capyslop! Wanna come inside my Clubhouse?",
+        "Cappa, Sloppa, Capyslop! • C-A-P-Y, S-L-O-P! (That's me!)",
         "It's the Capyslop Clubhouse — come inside, it's fun inside!",
+        "Roll call: Grandpa, Pip, Mabel, Pebble, Karen & Capyslop!",
+        "Hop in voice, come play tonight!",
     ),
 )
 
@@ -376,10 +377,10 @@ ILOVEYOU_SONG = ParodySong(
     hype_cta="Warm pond vibes — come hang out with the capy family in VC!",
     emoji="💜",
     studio_lyrics=(
-        "I love capy, capy loves me,",
-        "We're a capy family,",
-        "With a great big hug and a kiss from me to you,",
-        "Won't you say you love capy too!",
+        "I love Capy, Capy loves me — we're a warm pond family,",
+        "With a great big boop and an orange just for you,",
+        "Capy loves you, you love me — best pond friends like friends should be,",
+        "With a cozy soak and a melon just for you, won't you love this Capy too!",
     ),
 )
 
@@ -500,10 +501,10 @@ BARNEY_THEME_SONG = ParodySong(
     hype_cta="A capyslop sensation — jump in VC and play with Capy!",
     emoji="🦕",
     studio_lyrics=(
-        "Capy is a capyslop from our imagination,",
-        "And when he's tall he's what we call a capyslop sensation!",
-        "Capy's friends are big and small, they come from lots of places...",
-        "Capy comes to play with us whenever we may need him!",
+        "Capy is a water pig from our imagination — a Capyslop sensation!",
+        "Capy's friends are big and small, they hop in voice to hang out,",
+        "Capy shows us lots of games, Wordles, art, and cozy Discord chatter!",
+        "Capy comes to play with us whenever we may need him — come and feed him!",
     ),
 )
 
