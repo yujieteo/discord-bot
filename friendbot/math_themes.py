@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
 STYLE_VERSION = "v3"
 MAX_RENDER_INPUT_LEN = 65_536
@@ -526,6 +527,10 @@ _FORBIDDEN_TYPST_RE = re.compile(
 
 class MathRenderError(Exception):
     """Raised when user LaTeX/Typst input violates sandbox bounds or fails compile."""
+
+    def __init__(self, message: str, *, trace: Any = None) -> None:
+        super().__init__(message)
+        self.trace: Any = trace
 
 
 def validate_render_input(raw: str) -> str:
