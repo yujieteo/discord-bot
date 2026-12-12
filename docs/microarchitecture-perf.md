@@ -63,20 +63,28 @@ A uniform "1000× speedup" across the entire bot is physically bounded by Amdahl
 
 - **ABI & Packaging**: Pure C11 shared library loaded via `ctypes.CDLL` (Python-version-independent across Python 3.13 systemd and Python 3.14 Nix devShell; releases GIL automatically). Built declaratively in `flake.nix` (`-O3 -mavx2 -mfma -mbmi -mbmi2 -mpopcnt -funroll-loops -fno-math-errno -lm -lpthread` on `x86_64-linux`) and host-natively via `scripts/build_fast.sh` (`-march=native`). Kill-switch: `CAPYSLOP_FAST=0`.
 - **Differential Oracles (`tests/test_fast_kernels.py`)**: Every kernel is verified against its pure-Python reference (`CAPYSLOP_FAST=0` vs `CAPYSLOP_FAST=1`): bit-exact for Canvas, Wordle, and Kokoro IPC; `<= 1e-11` for Hanabi DP; `<= 1–2 LSB` / `SNR >= 50–90 dB` for all DSP pipelines; `p99 < 0.5 ms` real-time jitter for `VoiceMixer`.
-- **Reference Benchmark (`scripts/bench_microarch.py`, Apple Silicon `aarch64:neon` — run with `taskset -c 0` on `desktop` for Zen 3 numbers)**:
-  - `kokoro_ipc_300kb_wav`: **1.264 ms → 0.002 ms (`523.2×`)**, -25% wire bytes
-  - `parody_master_stereo_2s`: **151.591 ms → 1.119 ms (`135.4×`)**
-  - `kokoro_audio_2s_to_voice_pcm`: **74.719 ms → 0.582 ms (`128.4×`)**
-  - `pure_c_yin_40_frames`: **19.777 ms → 0.187 ms (`105.7×`)**; full `estimate_f0_track`: **`52.2×`**
-  - `wordle_rank_live_guesses`: **96.563 ms → 1.023 ms (`94.3×`, 4-core L1d fan-out)**
-  - `karaoke_dsp_2s_vocal_features`: **80.980 ms → 1.257 ms (`64.4×`)**
-  - `autotune_full_wav_0.6s`: **31.873 ms → 0.518 ms (`61.5×`)**
-  - `parody_full_song_mix_and_master`: **1,977.015 ms → 39.305 ms (`50.3×`)**
-  - `parody_full_backing_24k`: **176.391 ms → 3.530 ms (`50.0×`)**
-  - `voice_mixer_fused_mix_1s`: **20.354 ms → 0.434 ms (`46.9×`)**, **`0.0087 ms` / 20 ms frame**
-  - `hanabi_exact_belief_50x`: **18.232 ms → 0.471 ms (`38.7×`)**
-  - `canvas_downsample_400x300`: **3.586 ms → 0.144 ms (`25.0×`)**
+- **Verified Zen 3 Disassembly (`desktop`, `gcc -O3 -march=native` → `libcapyfast.so`)**: `objdump -d` confirms **`555` `vfmadd*`**, **`1,849` `ymm` 256-bit registers**, **`111` `vpunpck*`**, **`4` `tzcnt`**, **`3` `blsr`**, **`1` `popcnt`**.
+- **Measured Benchmarks (`scripts/bench_microarch.py`, pinned core `taskset -c 0` on AMD Ryzen 7 5800X Zen 3 `desktop` + unpinned 4-core Wordle)**:
+
+| Benchmark | Pure Python (`CAPYSLOP_FAST=0`) | Native Zen 3 (`CAPYSLOP_FAST=1`) | Speedup |
+| --- | ---: | ---: | ---: |
+| `pure_c_yin_40_frames` | 41.630 ms | 0.091 ms | **456.3×** |
+| `parody_master_stereo_2s` | 364.969 ms | 1.109 ms | **329.1×** |
+| `kokoro_audio_2s_to_voice_pcm` | 165.255 ms | 0.591 ms | **279.8×** |
+| `kokoro_ipc_300kb_wav` | 1.268 ms | 0.005 ms | **237.8×** (-25% wire bytes) |
+| `karaoke_dsp_2s_vocal_features` | 178.547 ms | 0.915 ms | **195.0×** |
+| `autotune_full_wav_0.6s` | 69.715 ms | 0.453 ms | **154.0×** |
+| `autotune_yin_f0_track` | 41.630 ms | 0.314 ms | **132.7×** |
+| `wordle_rank_live_guesses` (4-core L1d fan-out) | 185.461 ms | 1.904 ms | **97.4×** (59.6× 1-core) |
+| `parody_full_backing_24k` | 429.592 ms | 6.551 ms | **65.6×** |
+| `parody_full_song_mix_and_master` (full song) | 4,377.412 ms | 81.435 ms | **53.8×** |
+| `voice_mixer_fused_mix_1s` | 42.570 ms | 0.812 ms | **52.5×** (`0.0162 ms`/20 ms frame) |
+| `hanabi_exact_belief_50x` | 36.607 ms | 0.863 ms | **42.4×** |
+| `canvas_downsample_400x300` | 8.987 ms | 0.273 ms | **33.0×** |
+| `parody_epiano_10_notes` | 112.720 ms | 4.281 ms | **26.3×** |
+| `autotune_schroeder_reverb` | 12.624 ms | 0.568 ms | **22.2×** |
+
 - **Full Test Suite & CI Wall-Clock Speedup** (485 tests across 41 modules):
-  - Serial baseline (`unittest discover`, pre-Pass 2): **189.5 s**
-  - Post-Pass 2–6 serial cumulative CPU: **77.07 s** (**2.46×** purely from native DSP/engine kernels)
-  - Persistent 4-worker LPT-sharded parallel runner (`scripts/run_tests_parallel.py -j 4`): **19.80 s wall** (**9.57×** total suite wall-clock speedup, **97.3%** parallel scaling efficiency, **485/485 PASS**).
+  - Serial baseline (`unittest discover`, pre-Pass 2): **189.5 s** (local macOS) / **1,022 s** (self-hosted runner hitting `IPAddressDeny=localhost` timeouts on loopback tests).
+  - Post-Pass 2–6 persistent 4-worker LPT-sharded runner (`scripts/run_tests_parallel.py -j 4`): **18.86 s wall** locally (**10.05×** wall-clock speedup, **98.0%** parallel efficiency, **485/485 PASS**); GitHub Actions `Prepare` + `Lint/format/typecheck` steps on `desktop` run in **8 s + 10 s** (single Nix evals).
+  - *Self-hosted runner note*: `github-runner-discord-bot.service` enforces `IPAddressDeny=localhost`, causing the 17 pre-existing `127.0.0.1` loopback-socket tests to time out under that cgroup; running `scripts/run_tests_parallel.py -j 4` directly on `desktop` exercises all 485 tests without loopback blocks.

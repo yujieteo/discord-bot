@@ -36,6 +36,7 @@ _SHARD_MODULES: frozenset[str] = frozenset(
 
 # Known heavy test targets scheduled first (Longest Processing Time first)
 _PRIORITY_PREFIXES: tuple[str, ...] = (
+    "tests.test_vc_upgrades",
     "tests.test_search.UniversalSearchBenchmarkAndResilienceTests.test_fault_injection",
     "tests.test_search.UniversalSearchBenchmarkAndResilienceTests.test_xelatex_all_bundled_fonts",
     "tests.test_math_debug",
