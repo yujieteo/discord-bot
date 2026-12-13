@@ -493,12 +493,18 @@ def _prefilter_guess_pool(
     candidates: Sequence[str],
     allowed_guesses: Sequence[str],
     strategy: LiveStrategy,
+    *,
+    packed_cands: bytes | None = None,
 ) -> list[str]:
     if len(candidates) <= 400 and len(allowed_guesses) <= 800:
         return list(allowed_guesses)
     scored: list[tuple[float, str]] = []
     if fast.is_available():
-        packed_c = fast.wordle_pack_candidates(candidates)
+        packed_c = (
+            packed_cands
+            if packed_cands is not None
+            else fast.wordle_pack_candidates(candidates)
+        )
         packed_a = fast.wordle_pack_candidates(allowed_guesses)
         native_scores = fast.wordle_prefilter_scores(
             packed_c, len(candidates), packed_a, len(allowed_guesses)
@@ -786,15 +792,46 @@ def rank_live_guesses(
         ]
     cand_set = frozenset(candidates)
     inv_n = 1.0 / n
-    pool = _prefilter_guess_pool(candidates, allowed_guesses, strategy)
-    weights = bayes_weights or UNIFORM_BAYES_WEIGHTS
     packed = fast.wordle_pack_candidates(candidates) if fast.is_available() else None
+    pool = _prefilter_guess_pool(
+        candidates, allowed_guesses, strategy, packed_cands=packed
+    )
+    weights = bayes_weights or UNIFORM_BAYES_WEIGHTS
     ranked: list[_RankedCandidate] = []
     if packed is not None and strategy != "bayes" and pool:
         packed_pool = fast.wordle_pack_candidates(pool)
         batch = fast.wordle_eval_batch(packed, n, packed_pool, len(pool))
         if batch is not None:
             stats_all, rcs = batch
+            if strategy == "avg":
+                fast_keys: list[tuple[float, int, float, int]] = []
+                for i, guess in enumerate(pool):
+                    if rcs[i] != 0:
+                        continue
+                    off = i * 13
+                    fast_keys.append(
+                        (
+                            round(stats_all[off + 3], 9),
+                            0 if guess in cand_set else 1,
+                            -stats_all[off + 2],
+                            i,
+                        )
+                    )
+                fast_keys.sort()
+                out_sugg: list[LiveSuggestion] = []
+                for _, in_c_flag, _, idx in fast_keys[:limit]:
+                    off = idx * 13
+                    out_sugg.append(
+                        LiveSuggestion(
+                            guess=pool[idx],
+                            entropy=float(stats_all[off + 2]),
+                            expected_remaining=float(stats_all[off + 3]),
+                            buckets=int(stats_all[off + 1]),
+                            max_bucket=int(stats_all[off + 0]),
+                            in_candidates=in_c_flag == 0,
+                        )
+                    )
+                return out_sugg
             for i, guess in enumerate(pool):
                 if rcs[i] != 0:
                     continue

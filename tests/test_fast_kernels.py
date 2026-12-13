@@ -390,6 +390,17 @@ class DifferentialOracleTests(unittest.TestCase):
                     rng.uniform(3, 25),
                     col,
                 )
+                c_py.ring(
+                    rng.uniform(20, 140),
+                    rng.uniform(20, 70),
+                    rng.uniform(5, 25),
+                    rng.uniform(2, 6),
+                    col,
+                )
+                c_py.polygon(
+                    [(rng.uniform(5, 155), rng.uniform(5, 85)) for _ in range(5)],
+                    col,
+                )
             out_py = c_py.shrunk()
         rng = random.Random(99)
         with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
@@ -408,6 +419,17 @@ class DifferentialOracleTests(unittest.TestCase):
                     rng.uniform(10, 80),
                     rng.uniform(3, 35),
                     rng.uniform(3, 25),
+                    col,
+                )
+                c_fast.ring(
+                    rng.uniform(20, 140),
+                    rng.uniform(20, 70),
+                    rng.uniform(5, 25),
+                    rng.uniform(2, 6),
+                    col,
+                )
+                c_fast.polygon(
+                    [(rng.uniform(5, 155), rng.uniform(5, 85)) for _ in range(5)],
                     col,
                 )
             out_fast = c_fast.shrunk()

@@ -671,7 +671,14 @@ def _synth_bell_guide(midi: int, seconds: float, rate: int, amp: float) -> list[
     return out
 
 
+_PERC_CACHE: dict[tuple[str, int, float, int], list[float]] = {}
+
+
 def _synth_kick(rate: int, amp: float) -> list[float]:
+    key = ("kick", rate, amp, 0)
+    cached = _PERC_CACHE.get(key)
+    if cached is not None:
+        return cached
     n = max(1, round(rate * 0.14))
     out = [0.0] * n
     phase = 0.0
@@ -685,10 +692,15 @@ def _synth_kick(rate: int, amp: float) -> list[float]:
             env *= i / 48.0
         out[i] = lut[int(phase) & mask] * amp * env
         phase += freq * _LUT_SIZE / rate
+    _PERC_CACHE[key] = out
     return out
 
 
 def _synth_snare(rate: int, amp: float, *, seed: int = 17) -> list[float]:
+    key = ("snare", rate, amp, seed)
+    cached = _PERC_CACHE.get(key)
+    if cached is not None:
+        return cached
     rng = random.Random(seed)
     n = max(1, round(rate * 0.11))
     out = [0.0] * n
@@ -706,10 +718,15 @@ def _synth_snare(rate: int, amp: float, *, seed: int = 17) -> list[float]:
         phase += tone_step
         env = math.exp(-24.0 * t)
         out[i] = (0.65 * hp * env + 0.35 * body) * amp
+    _PERC_CACHE[key] = out
     return out
 
 
 def _synth_hat(rate: int, amp: float, *, seed: int = 29) -> list[float]:
+    key = ("hat", rate, amp, seed)
+    cached = _PERC_CACHE.get(key)
+    if cached is not None:
+        return cached
     rng = random.Random(seed)
     n = max(1, round(rate * 0.04))
     out = [0.0] * n
@@ -720,6 +737,7 @@ def _synth_hat(rate: int, amp: float, *, seed: int = 29) -> list[float]:
         hp = noise - 0.85 * prev
         prev = noise
         out[i] = hp * amp * math.exp(-75.0 * t)
+    _PERC_CACHE[key] = out
     return out
 
 

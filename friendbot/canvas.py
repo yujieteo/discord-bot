@@ -182,10 +182,24 @@ class Canvas:
     def ring(
         self, cx: float, cy: float, radius: float, width: float, colour: Colour
     ) -> None:
-        ink = bytes(colour)
         outer, inner = (radius + width / 2) * SCALE, (radius - width / 2) * SCALE
         mid = cx * SCALE
-        for y in self.lines(cy - radius - width / 2, cy + radius + width / 2):
+        rows = self.lines(cy - radius - width / 2, cy + radius + width / 2)
+        if rows and fast.canvas_fill_ring(
+            self.rows,
+            self.wide,
+            self.clip,
+            mid,
+            cy * SCALE,
+            outer,
+            inner,
+            rows.start,
+            rows.stop,
+            colour,
+        ):
+            return
+        ink = bytes(colour)
+        for y in rows:
             dy = y + 0.5 - cy * SCALE
             far = math.sqrt(max(0.0, outer * outer - dy * dy))
             near = math.sqrt(inner * inner - dy * dy) if abs(dy) < inner else 0.0
@@ -198,6 +212,19 @@ class Canvas:
     def polygon(self, points: Sequence[Point], colour: Colour) -> None:
         if len(points) < CHANNELS:
             return
+        tops = [p[1] for p in points]
+        rows = self.lines(min(tops), max(tops))
+        if rows and fast.canvas_fill_polygon(
+            self.rows,
+            self.wide,
+            self.clip,
+            points,
+            float(SCALE),
+            rows.start,
+            rows.stop,
+            colour,
+        ):
+            return
         ink = bytes(colour)
         edges: list[tuple[float, float, float, float]] = []
         for start, end in pairwise([*points, points[0]]):
@@ -209,8 +236,7 @@ class Canvas:
         edges.sort()
         live: list[tuple[float, float, float, float]] = []
         used = 0
-        tops = [p[1] for p in points]
-        for y in self.lines(min(tops), max(tops)):
+        for y in rows:
             mid = y + 0.5
             while used < len(edges) and edges[used][0] <= mid:
                 live.append(edges[used])

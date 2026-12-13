@@ -10,6 +10,7 @@ import ctypes
 import logging
 import os
 import sys
+import threading
 from array import array
 from collections.abc import Sequence
 from pathlib import Path
@@ -22,6 +23,23 @@ _LIB_EXT = ".dylib" if sys.platform == "darwin" else ".so"
 _LIB: ctypes.CDLL | None = None
 _ISA: str = "python-fallback"
 _LOADED: bool = False
+
+_C_FLOAT_P = ctypes.POINTER(ctypes.c_float)
+_C_DOUBLE_P = ctypes.POINTER(ctypes.c_double)
+_C_INT16_P = ctypes.POINTER(ctypes.c_int16)
+_NULL_I16 = _C_INT16_P()
+_TLS = threading.local()
+_U8_ARRAY_TYPES: dict[int, type[ctypes.Array[ctypes.c_uint8]]] = {}
+
+
+def _u8_view(rows: bytearray) -> ctypes.Array[ctypes.c_uint8]:
+    n = len(rows)
+    arr_t = _U8_ARRAY_TYPES.get(n)
+    if arr_t is None:
+        arr_t = ctypes.c_uint8 * n
+        if len(_U8_ARRAY_TYPES) < 64:
+            _U8_ARRAY_TYPES[n] = arr_t
+    return arr_t.from_buffer(rows)
 
 
 def _env_enabled() -> bool:
@@ -518,6 +536,68 @@ def _configure_signatures(lib: ctypes.CDLL) -> None:
         c_float_p,
     ]
     lib.capy_parody_mix_vocal_pocket.restype = ctypes.c_int
+
+    lib.capy_canvas_fill_ring.argtypes = [
+        c_uint8_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint8,
+        ctypes.c_uint8,
+        ctypes.c_uint8,
+    ]
+    lib.capy_canvas_fill_ring.restype = ctypes.c_int
+
+    lib.capy_canvas_fill_polygon.argtypes = [
+        c_uint8_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        c_double_p,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint8,
+        ctypes.c_uint8,
+        ctypes.c_uint8,
+    ]
+    lib.capy_canvas_fill_polygon.restype = ctypes.c_int
+
+    lib.capy_warp_word_into_mix.argtypes = [
+        c_float_p,
+        ctypes.c_int,
+        c_float_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        c_float_p,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        c_float_p,
+        ctypes.c_int,
+    ]
+    lib.capy_warp_word_into_mix.restype = ctypes.c_int
 
 
 def _load() -> ctypes.CDLL | None:
@@ -1082,22 +1162,23 @@ def mix_and_limit_frame(
     lib = _load()
     if lib is None or sys.byteorder != "little":
         return None
-    out = array("h", [0]) * (n_pairs * 2)
-    null_i16 = ctypes.POINTER(ctypes.c_int16)()
+    need = n_pairs * 2
+    out: array[int] | None = getattr(_TLS, "mix_out", None)
+    if out is None or len(out) != need:
+        out = array("h", [0]) * need
+        _TLS.mix_out = out
     sp_p = (
-        ctypes.cast(ctypes.c_char_p(speech_pcm), ctypes.POINTER(ctypes.c_int16))
+        ctypes.cast(ctypes.c_char_p(speech_pcm), _C_INT16_P)
         if speech_pcm
-        else null_i16
+        else _NULL_I16
     )
     mu_p = (
-        ctypes.cast(ctypes.c_char_p(music_pcm), ctypes.POINTER(ctypes.c_int16))
-        if music_pcm
-        else null_i16
+        ctypes.cast(ctypes.c_char_p(music_pcm), _C_INT16_P) if music_pcm else _NULL_I16
     )
-    cr_p = ctypes.cast(cos_ramp_f32.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
-    fi_p = ctypes.cast(fade_in_f32.buffer_info()[0], ctypes.POINTER(ctypes.c_float))
-    st_p = ctypes.cast(state.buffer_info()[0], ctypes.POINTER(ctypes.c_double))
-    out_p = ctypes.cast(out.buffer_info()[0], ctypes.POINTER(ctypes.c_int16))
+    cr_p = ctypes.cast(cos_ramp_f32.buffer_info()[0], _C_FLOAT_P)
+    fi_p = ctypes.cast(fade_in_f32.buffer_info()[0], _C_FLOAT_P)
+    st_p = ctypes.cast(state.buffer_info()[0], _C_DOUBLE_P)
+    out_p = ctypes.cast(out.buffer_info()[0], _C_INT16_P)
     rc = lib.capy_mix_and_limit_frame(
         sp_p,
         1 if speech_pcm else 0,
@@ -1466,7 +1547,7 @@ def canvas_fill_rect(
     lib = _load()
     if lib is None:
         return False
-    buf = (ctypes.c_uint8 * len(rows)).from_buffer(rows)
+    buf = _u8_view(rows)
     return (
         lib.capy_canvas_fill_rect(
             buf,
@@ -1502,7 +1583,7 @@ def canvas_fill_ellipse(
     lib = _load()
     if lib is None:
         return False
-    buf = (ctypes.c_uint8 * len(rows)).from_buffer(rows)
+    buf = _u8_view(rows)
     return (
         lib.capy_canvas_fill_ellipse(
             buf,
@@ -1762,3 +1843,140 @@ def parody_mix_vocal_pocket(
     if rc != 0:
         return None
     return mix_l, mix_r
+
+
+# ---------------------------------------------------------------------------
+# Pass 7: Canvas ring/polygon scanlines & fused warp_and_pitch_wav word step
+# ---------------------------------------------------------------------------
+
+
+def canvas_fill_ring(
+    rows: bytearray,
+    wide: int,
+    clip: tuple[int, int, int, int],
+    cx_s: float,
+    cy_s: float,
+    outer_s: float,
+    inner_s: float,
+    first_y: int,
+    last_y: int,
+    colour: tuple[int, int, int],
+) -> bool:
+    lib = _load()
+    if lib is None:
+        return False
+    buf = _u8_view(rows)
+    return (
+        lib.capy_canvas_fill_ring(
+            buf,
+            wide,
+            clip[0],
+            clip[1],
+            clip[2],
+            clip[3],
+            cx_s,
+            cy_s,
+            outer_s,
+            inner_s,
+            first_y,
+            last_y,
+            colour[0],
+            colour[1],
+            colour[2],
+        )
+        == 0
+    )
+
+
+def canvas_fill_polygon(
+    rows: bytearray,
+    wide: int,
+    clip: tuple[int, int, int, int],
+    points: Sequence[tuple[float, float]],
+    scale: float,
+    first_y: int,
+    last_y: int,
+    colour: tuple[int, int, int],
+) -> bool:
+    lib = _load()
+    n_pts = len(points)
+    if lib is None or n_pts < 3:
+        return False
+    pts_arr = array("d")
+    for px, py in points:
+        pts_arr.append(px)
+        pts_arr.append(py)
+    buf = _u8_view(rows)
+    return (
+        lib.capy_canvas_fill_polygon(
+            buf,
+            wide,
+            clip[0],
+            clip[1],
+            clip[2],
+            clip[3],
+            ctypes.cast(pts_arr.buffer_info()[0], _C_DOUBLE_P),
+            n_pts,
+            scale,
+            first_y,
+            last_y,
+            colour[0],
+            colour[1],
+            colour[2],
+        )
+        == 0
+    )
+
+
+def warp_word_into_mix(
+    samples: array[float],
+    f0s_arr: array[float],
+    hop: int,
+    rate: int,
+    smooth_ref_arr: array[float],
+    target_f0_hop_sec: float,
+    voice_med_hz: float,
+    src_s: int,
+    src_e: int,
+    tgt_s: int,
+    tgt_len: int,
+    fade_samples: int,
+    *,
+    min_f0: float,
+    max_f0: float,
+    min_ratio: float,
+    max_ratio: float,
+    out_mix: array[float],
+) -> bool:
+    lib = _load()
+    if lib is None or tgt_len <= 0 or src_e <= src_s:
+        return False
+    ref_p = (
+        ctypes.cast(smooth_ref_arr.buffer_info()[0], _C_FLOAT_P)
+        if len(smooth_ref_arr) > 0
+        else ctypes.POINTER(ctypes.c_float)()
+    )
+    rc = lib.capy_warp_word_into_mix(
+        ctypes.cast(samples.buffer_info()[0], _C_FLOAT_P),
+        len(samples),
+        ctypes.cast(f0s_arr.buffer_info()[0], _C_FLOAT_P),
+        len(f0s_arr),
+        hop,
+        rate,
+        ref_p,
+        len(smooth_ref_arr),
+        target_f0_hop_sec,
+        voice_med_hz,
+        src_s,
+        src_e,
+        tgt_s,
+        tgt_len,
+        fade_samples,
+        min_f0,
+        max_f0,
+        min_ratio,
+        max_ratio,
+        ctypes.cast(out_mix.buffer_info()[0], _C_FLOAT_P),
+        len(out_mix),
+    )
+    return rc == 0

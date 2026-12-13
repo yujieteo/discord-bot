@@ -21,6 +21,8 @@
 
 #if defined(__AVX2__)
 #include <immintrin.h>
+#elif defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 
 #if defined(_WIN32)
@@ -58,6 +60,123 @@ static inline float hsum256_ps(__m256 v) {
 }
 #endif
 
+/*
+ * Algebraic 4-lag register-blocked YIN difference + CMNDF:
+ *   sum_i (x[i] - x[i+lag])^2 = E(0,W) + E(lag,W) - 2 * dot(x[0..W), x[lag..lag+W))
+ * Computing 4 consecutive lags simultaneously loads x[i] ONCE per 4 lags and
+ * saturates both 256-bit FMA execution pipes on Zen 3 (16 FLOPs/cycle).
+ */
+static void yin_diff_cmndf_from_psq(
+    const float *restrict frame,
+    const double *restrict psq,
+    int win,
+    int max_lag,
+    double *restrict cmndf_out
+) {
+    const double e0 = psq[win] - psq[0];
+    cmndf_out[0] = 1.0;
+    double running = 0.0;
+    int lag = 1;
+
+#if defined(__AVX2__) && defined(__FMA__)
+    for (; lag + 3 <= max_lag; lag += 4) {
+        const float *restrict p0 = frame + lag;
+        const float *restrict p1 = frame + lag + 1;
+        const float *restrict p2 = frame + lag + 2;
+        const float *restrict p3 = frame + lag + 3;
+        __m256 s0 = _mm256_setzero_ps();
+        __m256 s1 = _mm256_setzero_ps();
+        __m256 s2 = _mm256_setzero_ps();
+        __m256 s3 = _mm256_setzero_ps();
+        int i = 0;
+        for (; i + 8 <= win; i += 8) {
+            __m256 va = _mm256_loadu_ps(frame + i);
+            s0 = _mm256_fmadd_ps(va, _mm256_loadu_ps(p0 + i), s0);
+            s1 = _mm256_fmadd_ps(va, _mm256_loadu_ps(p1 + i), s1);
+            s2 = _mm256_fmadd_ps(va, _mm256_loadu_ps(p2 + i), s2);
+            s3 = _mm256_fmadd_ps(va, _mm256_loadu_ps(p3 + i), s3);
+        }
+        double dot0 = (double)hsum256_ps(s0);
+        double dot1 = (double)hsum256_ps(s1);
+        double dot2 = (double)hsum256_ps(s2);
+        double dot3 = (double)hsum256_ps(s3);
+        for (; i < win; ++i) {
+            double a = (double)frame[i];
+            dot0 += a * (double)p0[i];
+            dot1 += a * (double)p1[i];
+            dot2 += a * (double)p2[i];
+            dot3 += a * (double)p3[i];
+        }
+        double dots[4] = {dot0, dot1, dot2, dot3};
+        for (int k = 0; k < 4; ++k) {
+            int lk = lag + k;
+            double d = e0 + (psq[lk + win] - psq[lk]) - 2.0 * dots[k];
+            if (d < 0.0) d = 0.0;
+            running += d;
+            cmndf_out[lk] = (running > 1e-12) ? (d * (double)lk / running) : 1.0;
+        }
+    }
+#elif defined(__ARM_NEON)
+    for (; lag + 3 <= max_lag; lag += 4) {
+        const float *restrict p0 = frame + lag;
+        const float *restrict p1 = frame + lag + 1;
+        const float *restrict p2 = frame + lag + 2;
+        const float *restrict p3 = frame + lag + 3;
+        float32x4_t s0 = vdupq_n_f32(0.0f);
+        float32x4_t s1 = vdupq_n_f32(0.0f);
+        float32x4_t s2 = vdupq_n_f32(0.0f);
+        float32x4_t s3 = vdupq_n_f32(0.0f);
+        int i = 0;
+        for (; i + 4 <= win; i += 4) {
+            float32x4_t va = vld1q_f32(frame + i);
+            s0 = vfmaq_f32(s0, va, vld1q_f32(p0 + i));
+            s1 = vfmaq_f32(s1, va, vld1q_f32(p1 + i));
+            s2 = vfmaq_f32(s2, va, vld1q_f32(p2 + i));
+            s3 = vfmaq_f32(s3, va, vld1q_f32(p3 + i));
+        }
+        double dot0 = (double)vaddvq_f32(s0);
+        double dot1 = (double)vaddvq_f32(s1);
+        double dot2 = (double)vaddvq_f32(s2);
+        double dot3 = (double)vaddvq_f32(s3);
+        for (; i < win; ++i) {
+            double a = (double)frame[i];
+            dot0 += a * (double)p0[i];
+            dot1 += a * (double)p1[i];
+            dot2 += a * (double)p2[i];
+            dot3 += a * (double)p3[i];
+        }
+        double dots[4] = {dot0, dot1, dot2, dot3};
+        for (int k = 0; k < 4; ++k) {
+            int lk = lag + k;
+            double d = e0 + (psq[lk + win] - psq[lk]) - 2.0 * dots[k];
+            if (d < 0.0) d = 0.0;
+            running += d;
+            cmndf_out[lk] = (running > 1e-12) ? (d * (double)lk / running) : 1.0;
+        }
+    }
+#endif
+
+    for (; lag <= max_lag; ++lag) {
+        const float *restrict shifted = frame + lag;
+        double dot = 0.0;
+#if defined(__AVX2__) && defined(__FMA__)
+        __m256 s0 = _mm256_setzero_ps();
+        int i = 0;
+        for (; i + 8 <= win; i += 8) {
+            s0 = _mm256_fmadd_ps(_mm256_loadu_ps(frame + i), _mm256_loadu_ps(shifted + i), s0);
+        }
+        dot = (double)hsum256_ps(s0);
+        for (; i < win; ++i) dot += (double)frame[i] * (double)shifted[i];
+#else
+        for (int i = 0; i < win; ++i) dot += (double)frame[i] * (double)shifted[i];
+#endif
+        double d = e0 + (psq[lag + win] - psq[lag]) - 2.0 * dot;
+        if (d < 0.0) d = 0.0;
+        running += d;
+        cmndf_out[lag] = (running > 1e-12) ? (d * (double)lag / running) : 1.0;
+    }
+}
+
 CAPY_API int capy_yin_diff_cmndf(
     const float *restrict ds,
     int ds_len,
@@ -75,69 +194,22 @@ CAPY_API int capy_yin_diff_cmndf(
     }
 
     const float *restrict frame = ds + start;
+    const int span = win + max_lag;
+    double psq_stack[2048];
+    double *psq = (span + 1 <= 2048) ? psq_stack : (double *)malloc((size_t)(span + 1) * sizeof(double));
+    if (!psq) return -1;
 
-    /* Energy / RMS over [start, start + win) */
-    double energy = 0.0;
-#if defined(__AVX2__) && defined(__FMA__)
-    {
-        __m256 acc0 = _mm256_setzero_ps();
-        __m256 acc1 = _mm256_setzero_ps();
-        int i = 0;
-        for (; i + 16 <= win; i += 16) {
-            __m256 v0 = _mm256_loadu_ps(frame + i);
-            __m256 v1 = _mm256_loadu_ps(frame + i + 8);
-            acc0 = _mm256_fmadd_ps(v0, v0, acc0);
-            acc1 = _mm256_fmadd_ps(v1, v1, acc1);
-        }
-        energy = (double)hsum256_ps(_mm256_add_ps(acc0, acc1));
-        for (; i < win; ++i) {
-            double v = (double)frame[i];
-            energy += v * v;
-        }
-    }
-#else
-    for (int i = 0; i < win; ++i) {
+    double acc = 0.0;
+    psq[0] = 0.0;
+    for (int i = 0; i < span; ++i) {
         double v = (double)frame[i];
-        energy += v * v;
+        acc += v * v;
+        psq[i + 1] = acc;
     }
-#endif
-    *rms_out = sqrt(energy / (double)win);
+    *rms_out = sqrt(psq[win] / (double)win);
+    yin_diff_cmndf_from_psq(frame, psq, win, max_lag, cmndf_out);
 
-    cmndf_out[0] = 1.0;
-    double running = 0.0;
-
-    for (int lag = 1; lag <= max_lag; ++lag) {
-        const float *restrict shifted = frame + lag;
-        double d = 0.0;
-#if defined(__AVX2__) && defined(__FMA__)
-        __m256 s0 = _mm256_setzero_ps();
-        __m256 s1 = _mm256_setzero_ps();
-        int i = 0;
-        for (; i + 16 <= win; i += 16) {
-            __m256 a0 = _mm256_loadu_ps(frame + i);
-            __m256 b0 = _mm256_loadu_ps(shifted + i);
-            __m256 diff0 = _mm256_sub_ps(a0, b0);
-            s0 = _mm256_fmadd_ps(diff0, diff0, s0);
-
-            __m256 a1 = _mm256_loadu_ps(frame + i + 8);
-            __m256 b1 = _mm256_loadu_ps(shifted + i + 8);
-            __m256 diff1 = _mm256_sub_ps(a1, b1);
-            s1 = _mm256_fmadd_ps(diff1, diff1, s1);
-        }
-        d = (double)hsum256_ps(_mm256_add_ps(s0, s1));
-        for (; i < win; ++i) {
-            double df = (double)frame[i] - (double)shifted[i];
-            d += df * df;
-        }
-#else
-        for (int i = 0; i < win; ++i) {
-            double df = (double)frame[i] - (double)shifted[i];
-            d += df * df;
-        }
-#endif
-        running += d;
-        cmndf_out[lag] = (running > 1e-12) ? (d * (double)lag / running) : 1.0;
-    }
+    if (psq != psq_stack) free(psq);
     return 0;
 }
 
@@ -177,7 +249,7 @@ CAPY_API int capy_biquad_lowpass(
 }
 
 /* ------------------------------------------------------------------------- *
- * 2. Schroeder Diffuse Reverb: 4 damped combs + 2 series allpass diffusers  *
+ * 2. Fused Single-Pass 4-Comb + 2-Allpass Schroeder Reverb (0 heap allocs)  *
  * ------------------------------------------------------------------------- */
 
 CAPY_API int capy_schroeder_reverb(
@@ -196,73 +268,132 @@ CAPY_API int capy_schroeder_reverb(
     }
 
     static const double comb_secs[4] = {0.0297, 0.0371, 0.0433, 0.0531};
-    static const double comb_gains[4] = {0.58, 0.54, 0.50, 0.46};
+    static const float comb_gains[4] = {0.58f, 0.54f, 0.50f, 0.46f};
     static const double ap_secs[2] = {0.0051, 0.0017};
-    static const double ap_gains[2] = {0.55, 0.45};
-    const double damp = 0.25;
-    const double one_minus_damp = 0.75;
+    static const float ap_gains[2] = {0.55f, 0.45f};
 
-    int comb_d[4];
-    int max_d = 16;
-    for (int c = 0; c < 4; ++c) {
-        int d = (int)llround((double)rate * comb_secs[c]);
-        if (d < 16) d = 16;
-        comb_d[c] = d;
-        if (d > max_d) max_d = d;
-    }
-    int ap_d[2];
-    for (int a = 0; a < 2; ++a) {
-        int d = (int)llround((double)rate * ap_secs[a]);
-        if (d < 8) d = 8;
-        ap_d[a] = d;
-        if (d > max_d) max_d = d;
-    }
+    int cd0 = (int)llround((double)rate * comb_secs[0]); if (cd0 < 16) cd0 = 16;
+    int cd1 = (int)llround((double)rate * comb_secs[1]); if (cd1 < 16) cd1 = 16;
+    int cd2 = (int)llround((double)rate * comb_secs[2]); if (cd2 < 16) cd2 = 16;
+    int cd3 = (int)llround((double)rate * comb_secs[3]); if (cd3 < 16) cd3 = 16;
+    int ad0 = (int)llround((double)rate * ap_secs[0]); if (ad0 < 8) ad0 = 8;
+    int ad1 = (int)llround((double)rate * ap_secs[1]); if (ad1 < 8) ad1 = 8;
 
-    double *acc = (double *)calloc((size_t)n, sizeof(double));
-    double *delay_buf = (double *)malloc((size_t)max_d * sizeof(double));
-    if (!acc || !delay_buf) {
-        free(acc);
-        free(delay_buf);
-        return -1;
-    }
+    const int total_d = cd0 + cd1 + cd2 + cd3 + ad0 + ad1;
+    float stack_ring[12288] __attribute__((aligned(64)));
+    float *ring = (total_d <= 12288) ? stack_ring : (float *)malloc((size_t)total_d * sizeof(float));
+    if (!ring) return -1;
+    memset(ring, 0, (size_t)total_d * sizeof(float));
 
-    for (int c = 0; c < 4; ++c) {
-        int d = comb_d[c];
-        double g = comb_gains[c];
-        memset(delay_buf, 0, (size_t)d * sizeof(double));
-        double lp_state = 0.0;
-        int pos = 0;
-        for (int i = 0; i < n; ++i) {
-            double y = delay_buf[pos];
-            lp_state = one_minus_damp * y + damp * lp_state;
-            delay_buf[pos] = (double)in[i] + lp_state * g;
-            acc[i] += y * 0.25;
-            if (++pos == d) pos = 0;
-        }
-    }
+    float *restrict c0 = ring;
+    float *restrict c1 = c0 + cd0;
+    float *restrict c2 = c1 + cd1;
+    float *restrict c3 = c2 + cd2;
+    float *restrict a0 = c3 + cd3;
+    float *restrict a1 = a0 + ad0;
 
-    for (int a = 0; a < 2; ++a) {
-        int d = ap_d[a];
-        double g = ap_gains[a];
-        memset(delay_buf, 0, (size_t)d * sizeof(double));
-        int pos = 0;
-        for (int i = 0; i < n; ++i) {
-            double x = acc[i];
-            double delayed = delay_buf[pos];
-            delay_buf[pos] = x + delayed * g;
-            acc[i] = delayed - g * x;
-            if (++pos == d) pos = 0;
-        }
-    }
+    int p0 = 0, p1 = 0, p2 = 0, p3 = 0, pa0 = 0, pa1 = 0;
+    const float dry = 1.0f - 0.35f * wet;
+    const float ap_g0 = ap_gains[0];
+    const float ap_g1 = ap_gains[1];
 
-    const double dry = 1.0 - 0.35 * (double)wet;
-    const double wet_d = (double)wet;
+#if defined(__AVX2__) && defined(__FMA__)
+    const __m128 vg = _mm_loadu_ps(comb_gains);
+    const __m128 vdamp = _mm_set1_ps(0.25f);
+    const __m128 vomd = _mm_set1_ps(0.75f);
+    __m128 vlp = _mm_setzero_ps();
+    float wbuf[4] __attribute__((aligned(16)));
+
     for (int i = 0; i < n; ++i) {
-        out[i] = (float)((double)in[i] * dry + acc[i] * wet_d);
-    }
+        float x = in[i];
+        float y0 = c0[p0], y1 = c1[p1], y2 = c2[p2], y3 = c3[p3];
+        __m128 vy = _mm_set_ps(y3, y2, y1, y0);
+        vlp = _mm_fmadd_ps(vomd, vy, _mm_mul_ps(vdamp, vlp));
+        __m128 vw = _mm_fmadd_ps(vlp, vg, _mm_set1_ps(x));
+        _mm_store_ps(wbuf, vw);
+        c0[p0] = wbuf[0]; if (++p0 == cd0) p0 = 0;
+        c1[p1] = wbuf[1]; if (++p1 == cd1) p1 = 0;
+        c2[p2] = wbuf[2]; if (++p2 == cd2) p2 = 0;
+        c3[p3] = wbuf[3]; if (++p3 == cd3) p3 = 0;
 
-    free(delay_buf);
-    free(acc);
+        float acc = (y0 + y1 + y2 + y3) * 0.25f;
+
+        float d0 = a0[pa0];
+        a0[pa0] = acc + d0 * ap_g0;
+        acc = d0 - ap_g0 * acc;
+        if (++pa0 == ad0) pa0 = 0;
+
+        float d1 = a1[pa1];
+        a1[pa1] = acc + d1 * ap_g1;
+        acc = d1 - ap_g1 * acc;
+        if (++pa1 == ad1) pa1 = 0;
+
+        out[i] = x * dry + acc * wet;
+    }
+#elif defined(__ARM_NEON)
+    const float32x4_t vg = vld1q_f32(comb_gains);
+    const float32x4_t vdamp = vdupq_n_f32(0.25f);
+    const float32x4_t vomd = vdupq_n_f32(0.75f);
+    float32x4_t vlp = vdupq_n_f32(0.0f);
+    float wbuf[4] __attribute__((aligned(16)));
+
+    for (int i = 0; i < n; ++i) {
+        float x = in[i];
+        float ybuf[4] = {c0[p0], c1[p1], c2[p2], c3[p3]};
+        float32x4_t vy = vld1q_f32(ybuf);
+        vlp = vfmaq_f32(vmulq_f32(vdamp, vlp), vomd, vy);
+        float32x4_t vw = vfmaq_f32(vdupq_n_f32(x), vlp, vg);
+        vst1q_f32(wbuf, vw);
+        c0[p0] = wbuf[0]; if (++p0 == cd0) p0 = 0;
+        c1[p1] = wbuf[1]; if (++p1 == cd1) p1 = 0;
+        c2[p2] = wbuf[2]; if (++p2 == cd2) p2 = 0;
+        c3[p3] = wbuf[3]; if (++p3 == cd3) p3 = 0;
+
+        float acc = (ybuf[0] + ybuf[1] + ybuf[2] + ybuf[3]) * 0.25f;
+
+        float d0 = a0[pa0];
+        a0[pa0] = acc + d0 * ap_g0;
+        acc = d0 - ap_g0 * acc;
+        if (++pa0 == ad0) pa0 = 0;
+
+        float d1 = a1[pa1];
+        a1[pa1] = acc + d1 * ap_g1;
+        acc = d1 - ap_g1 * acc;
+        if (++pa1 == ad1) pa1 = 0;
+
+        out[i] = x * dry + acc * wet;
+    }
+#else
+    float lp0 = 0.0f, lp1 = 0.0f, lp2 = 0.0f, lp3 = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        float x = in[i];
+        float y0 = c0[p0], y1 = c1[p1], y2 = c2[p2], y3 = c3[p3];
+        lp0 = 0.75f * y0 + 0.25f * lp0;
+        lp1 = 0.75f * y1 + 0.25f * lp1;
+        lp2 = 0.75f * y2 + 0.25f * lp2;
+        lp3 = 0.75f * y3 + 0.25f * lp3;
+        c0[p0] = x + lp0 * comb_gains[0]; if (++p0 == cd0) p0 = 0;
+        c1[p1] = x + lp1 * comb_gains[1]; if (++p1 == cd1) p1 = 0;
+        c2[p2] = x + lp2 * comb_gains[2]; if (++p2 == cd2) p2 = 0;
+        c3[p3] = x + lp3 * comb_gains[3]; if (++p3 == cd3) p3 = 0;
+
+        float acc = (y0 + y1 + y2 + y3) * 0.25f;
+
+        float d0 = a0[pa0];
+        a0[pa0] = acc + d0 * ap_g0;
+        acc = d0 - ap_g0 * acc;
+        if (++pa0 == ad0) pa0 = 0;
+
+        float d1 = a1[pa1];
+        a1[pa1] = acc + d1 * ap_g1;
+        acc = d1 - ap_g1 * acc;
+        if (++pa1 == ad1) pa1 = 0;
+
+        out[i] = x * dry + acc * wet;
+    }
+#endif
+
+    if (ring != stack_ring) free(ring);
     return 0;
 }
 
@@ -349,12 +480,20 @@ CAPY_API int capy_limiter_process_stereo(
 }
 
 /* ------------------------------------------------------------------------- *
- * 4. Canvas 2x2 Box Downsample (100% bit-exact SWAR/SIMD match to canvas.py)*
+ * 4. Canvas 2x2 Box Downsample (100% bit-exact AVX2/NEON/SWAR floor-avg)    *
  * ------------------------------------------------------------------------- */
 
 static inline uint8_t swar_avg_u8(uint8_t a, uint8_t b) {
     return (uint8_t)((a & b) + (((a ^ b) & 0xfe) >> 1));
 }
+
+#if defined(__AVX2__)
+static inline __m256i avx2_floor_avg_epu8(__m256i a, __m256i b, __m256i mask7f) {
+    __m256i x = _mm256_xor_si256(a, b);
+    __m256i half = _mm256_and_si256(_mm256_srli_epi16(x, 1), mask7f);
+    return _mm256_add_epi8(_mm256_and_si256(a, b), half);
+}
+#endif
 
 CAPY_API int capy_canvas_downsample_2x(
     const uint8_t *restrict src,
@@ -369,12 +508,66 @@ CAPY_API int capy_canvas_downsample_2x(
     const int src_stride = src_w * 3;
     const int dst_stride = width * 3;
 
+#if defined(__AVX2__)
+    const __m256i mask7f = _mm256_set1_epi8(0x7f);
+    /* Compact pixel 0 (bytes 0,1,2) and pixel 2 (bytes 6,7,8) in each 128-bit lane */
+    const __m256i compact_shuf = _mm256_setr_epi8(
+        0, 1, 2, 6, 7, 8, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        0, 1, 2, 6, 7, 8, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
+    );
+#elif defined(__ARM_NEON)
+    static const uint8_t k_compact_tbl[16] = {
+        0, 1, 2, 6, 7, 8, 12, 13, 14, 0, 0, 0, 0, 0, 0, 0
+    };
+    const uint8x16_t neon_tbl = vld1q_u8(k_compact_tbl);
+#endif
+
     for (int y = 0; y < height; ++y) {
         const uint8_t *restrict r0 = src + (size_t)(2 * y) * (size_t)src_stride;
         const uint8_t *restrict r1 = r0 + (size_t)src_stride;
         uint8_t *restrict out_row = dst + (size_t)y * (size_t)dst_stride;
+        int x = 0;
 
-        for (int x = 0; x < width; ++x) {
+#if defined(__AVX2__)
+        /* 4 output pixels (24 src bytes -> 12 dst bytes) per AVX2 step; guard +6 for safe 8B store */
+        for (; x + 6 <= width; x += 4) {
+            const int sx = x * 6;
+            const int dx = x * 3;
+            __m256i a0 = _mm256_inserti128_si256(
+                _mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)(r0 + sx))),
+                _mm_loadu_si128((const __m128i *)(r0 + sx + 12)), 1
+            );
+            __m256i b0 = _mm256_inserti128_si256(
+                _mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)(r0 + sx + 3))),
+                _mm_loadu_si128((const __m128i *)(r0 + sx + 15)), 1
+            );
+            __m256i a1 = _mm256_inserti128_si256(
+                _mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)(r1 + sx))),
+                _mm_loadu_si128((const __m128i *)(r1 + sx + 12)), 1
+            );
+            __m256i b1 = _mm256_inserti128_si256(
+                _mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)(r1 + sx + 3))),
+                _mm_loadu_si128((const __m128i *)(r1 + sx + 15)), 1
+            );
+            __m256i h0 = avx2_floor_avg_epu8(a0, b0, mask7f);
+            __m256i h1 = avx2_floor_avg_epu8(a1, b1, mask7f);
+            __m256i v = _mm256_shuffle_epi8(avx2_floor_avg_epu8(h0, h1, mask7f), compact_shuf);
+            _mm_storel_epi64((__m128i *)(out_row + dx), _mm256_castsi256_si128(v));
+            _mm_storel_epi64((__m128i *)(out_row + dx + 6), _mm256_extracti128_si256(v, 1));
+        }
+#elif defined(__ARM_NEON)
+        /* NEON vhaddq_u8 is a single-instruction exact floor((a+b)/2) */
+        for (; x + 5 <= width; x += 2) {
+            const int sx = x * 6;
+            const int dx = x * 3;
+            uint8x16_t h0 = vhaddq_u8(vld1q_u8(r0 + sx), vld1q_u8(r0 + sx + 3));
+            uint8x16_t h1 = vhaddq_u8(vld1q_u8(r1 + sx), vld1q_u8(r1 + sx + 3));
+            uint8x16_t v = vqtbl1q_u8(vhaddq_u8(h0, h1), neon_tbl);
+            vst1_u8(out_row + dx, vget_low_u8(v));
+        }
+#endif
+
+        for (; x < width; ++x) {
             const int sx = x * 6;
             const int dx = x * 3;
             uint8_t s0_r = swar_avg_u8(r0[sx + 3], r0[sx + 0]);
@@ -699,7 +892,7 @@ CAPY_API int capy_hanabi_can_match_slot(
 }
 
 /* ------------------------------------------------------------------------- *
- * 7. Parody Additive Synth Notes (multiplicative exponential recurrence)    *
+ * 7. Parody Additive Synth Notes (AVX2 8-wide gather + loop-split ADSR)     *
  * ------------------------------------------------------------------------- */
 
 CAPY_API int capy_synth_epiano_note(
@@ -721,6 +914,7 @@ CAPY_API int capy_synth_epiano_note(
     int rel = (int)llround((double)rate * 0.08);
     if (rel > n / 3) rel = n / 3;
     if (rel < 1) rel = 1;
+    const int rel_start = n - rel;
     const double decay_k = 2.4 / ((seconds > 0.25) ? seconds : 0.25);
 
     const double d_env = exp(-decay_k / (double)rate);
@@ -731,22 +925,106 @@ CAPY_API int capy_synth_epiano_note(
 
     double env_exp = 1.0, e2 = 1.0, e3 = 1.0;
     double p1 = 0.0, p2 = 0.0, p3 = 0.0;
+    int i = 0;
 
-    for (int i = 0; i < n; ++i) {
-        double env = env_exp;
-        if (i < att) env *= (double)i * inv_att;
-        else if (i >= n - rel) env *= (double)(n - i) * inv_rel;
-
+    /* Attack ramp [0, att) */
+    for (; i < att && i < n; ++i) {
+        double env = env_exp * ((double)i * inv_att);
         double s = (double)lut_4096[((int)p1) & 4095]
                  + 0.34 * (double)lut_4096[((int)p2) & 4095] * e2
                  + 0.12 * (double)lut_4096[((int)p3) & 4095] * e3;
         out[i] = (float)(s * amp * env);
-        p1 += step1;
-        p2 += step2;
-        p3 += step3;
-        env_exp *= d_env;
-        e2 *= d_h2;
-        e3 *= d_h3;
+        p1 += step1; p2 += step2; p3 += step3;
+        env_exp *= d_env; e2 *= d_h2; e3 *= d_h3;
+    }
+
+#if defined(__AVX2__) && defined(__FMA__)
+    if (i + 8 <= rel_start) {
+        const __m256i mask = _mm256_set1_epi32(4095);
+        const __m256 v_inv4096 = _mm256_set1_ps(1.0f / 4096.0f);
+        const __m256 v_4096 = _mm256_set1_ps(4096.0f);
+        const __m256 v_c2 = _mm256_set1_ps(0.34f);
+        const __m256 v_c3 = _mm256_set1_ps(0.12f);
+        const __m256 v_amp = _mm256_set1_ps((float)amp);
+        const __m256 vs1_8 = _mm256_set1_ps((float)(step1 * 8.0));
+        const __m256 vs2_8 = _mm256_set1_ps((float)(step2 * 8.0));
+        const __m256 vs3_8 = _mm256_set1_ps((float)(step3 * 8.0));
+        const __m256 vd_env8 = _mm256_set1_ps((float)pow(d_env, 8.0));
+        const __m256 vd_h28 = _mm256_set1_ps((float)pow(d_h2, 8.0));
+        const __m256 vd_h38 = _mm256_set1_ps((float)pow(d_h3, 8.0));
+
+        float init_p1[8], init_p2[8], init_p3[8];
+        float init_ee[8], init_e2[8], init_e3[8];
+        double tp1 = fmod(p1, 4096.0), tp2 = fmod(p2, 4096.0), tp3 = fmod(p3, 4096.0);
+        double tee = env_exp, te2 = e2, te3 = e3;
+        for (int k = 0; k < 8; ++k) {
+            init_p1[k] = (float)tp1; tp1 += step1;
+            init_p2[k] = (float)tp2; tp2 += step2;
+            init_p3[k] = (float)tp3; tp3 += step3;
+            init_ee[k] = (float)tee; tee *= d_env;
+            init_e2[k] = (float)te2; te2 *= d_h2;
+            init_e3[k] = (float)te3; te3 *= d_h3;
+        }
+        __m256 vp1 = _mm256_loadu_ps(init_p1);
+        __m256 vp2 = _mm256_loadu_ps(init_p2);
+        __m256 vp3 = _mm256_loadu_ps(init_p3);
+        __m256 vee = _mm256_loadu_ps(init_ee);
+        __m256 ve2 = _mm256_loadu_ps(init_e2);
+        __m256 ve3 = _mm256_loadu_ps(init_e3);
+
+        int vec_iters = 0;
+        for (; i + 8 <= rel_start; i += 8, ++vec_iters) {
+            __m256i i1 = _mm256_and_si256(_mm256_cvttps_epi32(vp1), mask);
+            __m256i i2 = _mm256_and_si256(_mm256_cvttps_epi32(vp2), mask);
+            __m256i i3 = _mm256_and_si256(_mm256_cvttps_epi32(vp3), mask);
+            __m256 s1 = _mm256_i32gather_ps(lut_4096, i1, 4);
+            __m256 s2 = _mm256_i32gather_ps(lut_4096, i2, 4);
+            __m256 s3 = _mm256_i32gather_ps(lut_4096, i3, 4);
+            __m256 s = _mm256_fmadd_ps(_mm256_mul_ps(v_c2, s2), ve2, s1);
+            s = _mm256_fmadd_ps(_mm256_mul_ps(v_c3, s3), ve3, s);
+            _mm256_storeu_ps(out + i, _mm256_mul_ps(s, _mm256_mul_ps(v_amp, vee)));
+
+            vp1 = _mm256_add_ps(vp1, vs1_8);
+            vp2 = _mm256_add_ps(vp2, vs2_8);
+            vp3 = _mm256_add_ps(vp3, vs3_8);
+            if ((vec_iters & 63) == 63) {
+                vp1 = _mm256_fnmadd_ps(_mm256_floor_ps(_mm256_mul_ps(vp1, v_inv4096)), v_4096, vp1);
+                vp2 = _mm256_fnmadd_ps(_mm256_floor_ps(_mm256_mul_ps(vp2, v_inv4096)), v_4096, vp2);
+                vp3 = _mm256_fnmadd_ps(_mm256_floor_ps(_mm256_mul_ps(vp3, v_inv4096)), v_4096, vp3);
+            }
+            vee = _mm256_mul_ps(vee, vd_env8);
+            ve2 = _mm256_mul_ps(ve2, vd_h28);
+            ve3 = _mm256_mul_ps(ve3, vd_h38);
+        }
+        int advanced = vec_iters * 8;
+        p1 += step1 * (double)advanced;
+        p2 += step2 * (double)advanced;
+        p3 += step3 * (double)advanced;
+        env_exp *= pow(d_env, (double)advanced);
+        e2 *= pow(d_h2, (double)advanced);
+        e3 *= pow(d_h3, (double)advanced);
+    }
+#endif
+
+    /* Remaining sustain [i, rel_start) */
+    for (; i < rel_start; ++i) {
+        double s = (double)lut_4096[((int)p1) & 4095]
+                 + 0.34 * (double)lut_4096[((int)p2) & 4095] * e2
+                 + 0.12 * (double)lut_4096[((int)p3) & 4095] * e3;
+        out[i] = (float)(s * amp * env_exp);
+        p1 += step1; p2 += step2; p3 += step3;
+        env_exp *= d_env; e2 *= d_h2; e3 *= d_h3;
+    }
+
+    /* Release ramp [rel_start, n) */
+    for (; i < n; ++i) {
+        double env = env_exp * ((double)(n - i) * inv_rel);
+        double s = (double)lut_4096[((int)p1) & 4095]
+                 + 0.34 * (double)lut_4096[((int)p2) & 4095] * e2
+                 + 0.12 * (double)lut_4096[((int)p3) & 4095] * e3;
+        out[i] = (float)(s * amp * env);
+        p1 += step1; p2 += step2; p3 += step3;
+        env_exp *= d_env; e2 *= d_h2; e3 *= d_h3;
     }
     return 0;
 }
@@ -768,6 +1046,7 @@ CAPY_API int capy_synth_bass_note(
     int rel = (int)llround((double)rate * 0.045);
     if (rel > n / 3) rel = n / 3;
     if (rel < 1) rel = 1;
+    const int rel_start = n - rel;
 
     const double d_env = exp(-2.8 / (double)rate);
     const double d_h2 = exp(-6.0 / (double)rate);
@@ -776,19 +1055,75 @@ CAPY_API int capy_synth_bass_note(
 
     double env_exp = 1.0, e2 = 1.0;
     double p1 = 0.0, p2 = 0.0;
+    int i = 0;
 
-    for (int i = 0; i < n; ++i) {
-        double env = env_exp;
-        if (i < att) env *= (double)i * inv_att;
-        else if (i >= n - rel) env *= (double)(n - i) * inv_rel;
-
+    for (; i < att && i < n; ++i) {
+        double env = env_exp * ((double)i * inv_att);
         double s = (double)lut_4096[((int)p1) & 4095]
                  + 0.28 * (double)lut_4096[((int)p2) & 4095] * e2;
         out[i] = (float)(s * amp * env);
-        p1 += step1;
-        p2 += step2;
-        env_exp *= d_env;
-        e2 *= d_h2;
+        p1 += step1; p2 += step2; env_exp *= d_env; e2 *= d_h2;
+    }
+
+#if defined(__AVX2__) && defined(__FMA__)
+    if (i + 8 <= rel_start) {
+        const __m256i mask = _mm256_set1_epi32(4095);
+        const __m256 v_inv4096 = _mm256_set1_ps(1.0f / 4096.0f);
+        const __m256 v_4096 = _mm256_set1_ps(4096.0f);
+        const __m256 v_c2 = _mm256_set1_ps(0.28f);
+        const __m256 v_amp = _mm256_set1_ps((float)amp);
+        const __m256 vs1_8 = _mm256_set1_ps((float)(step1 * 8.0));
+        const __m256 vs2_8 = _mm256_set1_ps((float)(step2 * 8.0));
+        const __m256 vd_env8 = _mm256_set1_ps((float)pow(d_env, 8.0));
+        const __m256 vd_h28 = _mm256_set1_ps((float)pow(d_h2, 8.0));
+        float init_p1[8], init_p2[8], init_ee[8], init_e2[8];
+        double tp1 = fmod(p1, 4096.0), tp2 = fmod(p2, 4096.0);
+        double tee = env_exp, te2 = e2;
+        for (int k = 0; k < 8; ++k) {
+            init_p1[k] = (float)tp1; tp1 += step1;
+            init_p2[k] = (float)tp2; tp2 += step2;
+            init_ee[k] = (float)tee; tee *= d_env;
+            init_e2[k] = (float)te2; te2 *= d_h2;
+        }
+        __m256 vp1 = _mm256_loadu_ps(init_p1);
+        __m256 vp2 = _mm256_loadu_ps(init_p2);
+        __m256 vee = _mm256_loadu_ps(init_ee);
+        __m256 ve2 = _mm256_loadu_ps(init_e2);
+        int vec_iters = 0;
+        for (; i + 8 <= rel_start; i += 8, ++vec_iters) {
+            __m256 s1 = _mm256_i32gather_ps(lut_4096, _mm256_and_si256(_mm256_cvttps_epi32(vp1), mask), 4);
+            __m256 s2 = _mm256_i32gather_ps(lut_4096, _mm256_and_si256(_mm256_cvttps_epi32(vp2), mask), 4);
+            __m256 s = _mm256_fmadd_ps(_mm256_mul_ps(v_c2, s2), ve2, s1);
+            _mm256_storeu_ps(out + i, _mm256_mul_ps(s, _mm256_mul_ps(v_amp, vee)));
+            vp1 = _mm256_add_ps(vp1, vs1_8);
+            vp2 = _mm256_add_ps(vp2, vs2_8);
+            if ((vec_iters & 63) == 63) {
+                vp1 = _mm256_fnmadd_ps(_mm256_floor_ps(_mm256_mul_ps(vp1, v_inv4096)), v_4096, vp1);
+                vp2 = _mm256_fnmadd_ps(_mm256_floor_ps(_mm256_mul_ps(vp2, v_inv4096)), v_4096, vp2);
+            }
+            vee = _mm256_mul_ps(vee, vd_env8);
+            ve2 = _mm256_mul_ps(ve2, vd_h28);
+        }
+        int advanced = vec_iters * 8;
+        p1 += step1 * (double)advanced;
+        p2 += step2 * (double)advanced;
+        env_exp *= pow(d_env, (double)advanced);
+        e2 *= pow(d_h2, (double)advanced);
+    }
+#endif
+
+    for (; i < rel_start; ++i) {
+        double s = (double)lut_4096[((int)p1) & 4095]
+                 + 0.28 * (double)lut_4096[((int)p2) & 4095] * e2;
+        out[i] = (float)(s * amp * env_exp);
+        p1 += step1; p2 += step2; env_exp *= d_env; e2 *= d_h2;
+    }
+    for (; i < n; ++i) {
+        double env = env_exp * ((double)(n - i) * inv_rel);
+        double s = (double)lut_4096[((int)p1) & 4095]
+                 + 0.28 * (double)lut_4096[((int)p2) & 4095] * e2;
+        out[i] = (float)(s * amp * env);
+        p1 += step1; p2 += step2; env_exp *= d_env; e2 *= d_h2;
     }
     return 0;
 }
@@ -810,6 +1145,7 @@ CAPY_API int capy_synth_bell_guide(
     int rel = (int)llround((double)rate * 0.05);
     if (rel > n / 3) rel = n / 3;
     if (rel < 1) rel = 1;
+    const int rel_start = n - rel;
 
     const double d_env = exp(-4.2 / (double)rate);
     const double inv_att = 1.0 / (double)att;
@@ -817,18 +1153,70 @@ CAPY_API int capy_synth_bell_guide(
 
     double env_exp = 1.0;
     double p1 = 0.0, p2 = 0.0;
+    int i = 0;
 
-    for (int i = 0; i < n; ++i) {
-        double env = env_exp;
-        if (i < att) env *= (double)i * inv_att;
-        else if (i >= n - rel) env *= (double)(n - i) * inv_rel;
-
+    for (; i < att && i < n; ++i) {
+        double env = env_exp * ((double)i * inv_att);
         double s = (double)lut_4096[((int)p1) & 4095]
                  + 0.18 * (double)lut_4096[((int)p2) & 4095];
         out[i] = (float)(s * amp * env);
-        p1 += step1;
-        p2 += step2;
-        env_exp *= d_env;
+        p1 += step1; p2 += step2; env_exp *= d_env;
+    }
+
+#if defined(__AVX2__) && defined(__FMA__)
+    if (i + 8 <= rel_start) {
+        const __m256i mask = _mm256_set1_epi32(4095);
+        const __m256 v_inv4096 = _mm256_set1_ps(1.0f / 4096.0f);
+        const __m256 v_4096 = _mm256_set1_ps(4096.0f);
+        const __m256 v_c2 = _mm256_set1_ps(0.18f);
+        const __m256 v_amp = _mm256_set1_ps((float)amp);
+        const __m256 vs1_8 = _mm256_set1_ps((float)(step1 * 8.0));
+        const __m256 vs2_8 = _mm256_set1_ps((float)(step2 * 8.0));
+        const __m256 vd_env8 = _mm256_set1_ps((float)pow(d_env, 8.0));
+        float init_p1[8], init_p2[8], init_ee[8];
+        double tp1 = fmod(p1, 4096.0), tp2 = fmod(p2, 4096.0);
+        double tee = env_exp;
+        for (int k = 0; k < 8; ++k) {
+            init_p1[k] = (float)tp1; tp1 += step1;
+            init_p2[k] = (float)tp2; tp2 += step2;
+            init_ee[k] = (float)tee; tee *= d_env;
+        }
+        __m256 vp1 = _mm256_loadu_ps(init_p1);
+        __m256 vp2 = _mm256_loadu_ps(init_p2);
+        __m256 vee = _mm256_loadu_ps(init_ee);
+        int vec_iters = 0;
+        for (; i + 8 <= rel_start; i += 8, ++vec_iters) {
+            __m256 s1 = _mm256_i32gather_ps(lut_4096, _mm256_and_si256(_mm256_cvttps_epi32(vp1), mask), 4);
+            __m256 s2 = _mm256_i32gather_ps(lut_4096, _mm256_and_si256(_mm256_cvttps_epi32(vp2), mask), 4);
+            __m256 s = _mm256_fmadd_ps(v_c2, s2, s1);
+            _mm256_storeu_ps(out + i, _mm256_mul_ps(s, _mm256_mul_ps(v_amp, vee)));
+            vp1 = _mm256_add_ps(vp1, vs1_8);
+            vp2 = _mm256_add_ps(vp2, vs2_8);
+            if ((vec_iters & 63) == 63) {
+                vp1 = _mm256_fnmadd_ps(_mm256_floor_ps(_mm256_mul_ps(vp1, v_inv4096)), v_4096, vp1);
+                vp2 = _mm256_fnmadd_ps(_mm256_floor_ps(_mm256_mul_ps(vp2, v_inv4096)), v_4096, vp2);
+            }
+            vee = _mm256_mul_ps(vee, vd_env8);
+        }
+        int advanced = vec_iters * 8;
+        p1 += step1 * (double)advanced;
+        p2 += step2 * (double)advanced;
+        env_exp *= pow(d_env, (double)advanced);
+    }
+#endif
+
+    for (; i < rel_start; ++i) {
+        double s = (double)lut_4096[((int)p1) & 4095]
+                 + 0.18 * (double)lut_4096[((int)p2) & 4095];
+        out[i] = (float)(s * amp * env_exp);
+        p1 += step1; p2 += step2; env_exp *= d_env;
+    }
+    for (; i < n; ++i) {
+        double env = env_exp * ((double)(n - i) * inv_rel);
+        double s = (double)lut_4096[((int)p1) & 4095]
+                 + 0.18 * (double)lut_4096[((int)p2) & 4095];
+        out[i] = (float)(s * amp * env);
+        p1 += step1; p2 += step2; env_exp *= d_env;
     }
     return 0;
 }
@@ -970,20 +1358,38 @@ CAPY_API int capy_estimate_f0_track(
     if (!ds) return -1;
 
     if (stride > 1) {
-        float *filt = (float *)malloc((size_t)n * sizeof(float));
-        if (!filt) {
-            free(ds);
-            return -1;
-        }
+        /* Fused anti-alias Butterworth lowpass + stride decimation (zero intermediate buffer) */
         double cutoff = ds_rate * 0.42;
         if (cutoff > 1400.0) cutoff = 1400.0;
-        capy_biquad_lowpass(samples, filt, n, rate, cutoff);
-        int idx = 0;
-        for (int i = 0; i < n; i += stride) {
-            ds[idx++] = filt[i];
+        if (cutoff >= (double)rate * 0.48) {
+            int idx = 0;
+            for (int i = 0; i < n; i += stride) ds[idx++] = samples[i];
+            ds_len = idx;
+        } else {
+            const double pi = 3.14159265358979323846;
+            const double k = tan(pi * cutoff / (double)rate);
+            const double rt2 = 1.41421356237309504880;
+            const double norm = 1.0 / (1.0 + rt2 * k + k * k);
+            const double b0 = k * k * norm;
+            const double b1 = 2.0 * b0;
+            const double b2 = b0;
+            const double a1 = 2.0 * (k * k - 1.0) * norm;
+            const double a2 = (1.0 - rt2 * k + k * k) * norm;
+            double z1 = 0.0, z2 = 0.0;
+            int idx = 0;
+            int next_take = 0;
+            for (int i = 0; i < n; ++i) {
+                double x = (double)samples[i];
+                double y = b0 * x + z1;
+                z1 = b1 * x - a1 * y + z2;
+                z2 = b2 * x - a2 * y;
+                if (i == next_take) {
+                    ds[idx++] = (float)y;
+                    next_take += stride;
+                }
+            }
+            ds_len = idx;
         }
-        ds_len = idx;
-        free(filt);
     } else {
         memcpy(ds, samples, (size_t)n * sizeof(float));
         ds_len = n;
@@ -1000,7 +1406,8 @@ CAPY_API int capy_estimate_f0_track(
         return -2;
     }
 
-    /* Up to 5 candidates per frame (4 voiced valleys + 1 unvoiced) */
+    /* Precompute cumulative squared energy ONCE for all frames */
+    double *psq = (double *)malloc((size_t)(ds_len + 1) * sizeof(double));
     double *cand_f0 = (double *)malloc((size_t)n_frames * 5 * sizeof(double));
     double *cand_cost = (double *)malloc((size_t)n_frames * 5 * sizeof(double));
     int *cand_cnt = (int *)malloc((size_t)n_frames * sizeof(int));
@@ -1010,25 +1417,33 @@ CAPY_API int capy_estimate_f0_track(
     int *backptrs = (int *)malloc((size_t)n_frames * 5 * sizeof(int));
     float *raw_f0 = (float *)malloc((size_t)n_frames * sizeof(float));
 
-    if (!cand_f0 || !cand_cost || !cand_cnt || !cmndf || !dp_prev || !dp_curr || !backptrs || !raw_f0) {
-        free(ds); free(cand_f0); free(cand_cost); free(cand_cnt);
+    if (!psq || !cand_f0 || !cand_cost || !cand_cnt || !cmndf || !dp_prev || !dp_curr || !backptrs || !raw_f0) {
+        free(ds); free(psq); free(cand_f0); free(cand_cost); free(cand_cnt);
         free(cmndf); free(dp_prev); free(dp_curr); free(backptrs); free(raw_f0);
         return -1;
     }
 
-    const double ENERGY_GATE = 0.012;
+    double psq_acc = 0.0;
+    psq[0] = 0.0;
+    for (int i = 0; i < ds_len; ++i) {
+        double v = (double)ds[i];
+        psq_acc += v * v;
+        psq[i + 1] = psq_acc;
+    }
+
+    const double ENERGY_GATE_SQ = 0.012 * 0.012 * (double)win;
     const double YIN_VOICED_LIMIT = 0.30;
 
     for (int f = 0; f < n_frames; ++f) {
         int start = f * hop;
-        double rms = 0.0;
-        capy_yin_diff_cmndf(ds, ds_len, start, win, max_lag, cmndf, &rms);
-        if (rms < ENERGY_GATE) {
+        /* O(1) silence gate BEFORE running YIN */
+        if ((psq[start + win] - psq[start]) < ENERGY_GATE_SQ) {
             cand_f0[f * 5 + 0] = 0.0;
             cand_cost[f * 5 + 0] = 0.0;
             cand_cnt[f] = 1;
             continue;
         }
+        yin_diff_cmndf_from_psq(ds + start, psq + start, win, max_lag, cmndf);
         /* Keep top-4 local minima by insertion sort (tiny, branch-friendly) */
         double best_v[4] = {1e9, 1e9, 1e9, 1e9};
         int best_l[4] = {0, 0, 0, 0};
@@ -1163,7 +1578,7 @@ CAPY_API int capy_estimate_f0_track(
         }
     }
 
-    free(ds); free(cand_f0); free(cand_cost); free(cand_cnt);
+    free(ds); free(psq); free(cand_f0); free(cand_cost); free(cand_cnt);
     free(cmndf); free(dp_prev); free(dp_curr); free(backptrs); free(raw_f0);
     return n_frames;
 }
@@ -1623,11 +2038,18 @@ CAPY_API int capy_mix_and_limit_frame(
 }
 
 /* ------------------------------------------------------------------------- *
- * 12. Fused Single-Call Wordle Batch Evaluator (0 per-guess FFI overhead)   *
+ * 12. 32-way AVX2 / 16-way NEON SoA Branchless Wordle Batch Evaluator       *
  * ------------------------------------------------------------------------- */
 
 typedef struct {
     const uint8_t *cands_5b;
+    const uint8_t *col0;
+    const uint8_t *col1;
+    const uint8_t *col2;
+    const uint8_t *col3;
+    const uint8_t *col4;
+    const double *log2_tbl;
+    double log2_n;
     int n_cands;
     const uint8_t *pool_5b;
     int start_g;
@@ -1636,13 +2058,221 @@ typedef struct {
     int32_t *out_rc;
 } WordleBatchSlice;
 
+static int wordle_eval_stats_soa(
+    const WordleBatchSlice *restrict s,
+    const uint8_t *restrict guess_5b,
+    int32_t *restrict counts,
+    double *restrict stats_13
+) {
+    const int n_cands = s->n_cands;
+    memset(counts, 0, 243 * sizeof(int32_t));
+    int i = 0;
+
+#if defined(__AVX2__)
+    {
+        const __m256i gv0 = _mm256_set1_epi8((char)guess_5b[0]);
+        const __m256i gv1 = _mm256_set1_epi8((char)guess_5b[1]);
+        const __m256i gv2 = _mm256_set1_epi8((char)guess_5b[2]);
+        const __m256i gv3 = _mm256_set1_epi8((char)guess_5b[3]);
+        const __m256i gv4 = _mm256_set1_epi8((char)guess_5b[4]);
+        const __m256i ones = _mm256_set1_epi8((char)0xFF);
+        const __m256i v1 = _mm256_set1_epi8(1);
+        const __m256i v2 = _mm256_set1_epi8(2);
+        uint8_t pats[32] __attribute__((aligned(32)));
+
+        for (; i + 32 <= n_cands; i += 32) {
+            __m256i c0 = _mm256_loadu_si256((const __m256i *)(s->col0 + i));
+            __m256i c1 = _mm256_loadu_si256((const __m256i *)(s->col1 + i));
+            __m256i c2 = _mm256_loadu_si256((const __m256i *)(s->col2 + i));
+            __m256i c3 = _mm256_loadu_si256((const __m256i *)(s->col3 + i));
+            __m256i c4 = _mm256_loadu_si256((const __m256i *)(s->col4 + i));
+
+            __m256i eq0 = _mm256_cmpeq_epi8(c0, gv0);
+            __m256i eq1 = _mm256_cmpeq_epi8(c1, gv1);
+            __m256i eq2 = _mm256_cmpeq_epi8(c2, gv2);
+            __m256i eq3 = _mm256_cmpeq_epi8(c3, gv3);
+            __m256i eq4 = _mm256_cmpeq_epi8(c4, gv4);
+
+            __m256i r0 = _mm256_andnot_si256(eq0, c0);
+            __m256i r1 = _mm256_andnot_si256(eq1, c1);
+            __m256i r2 = _mm256_andnot_si256(eq2, c2);
+            __m256i r3 = _mm256_andnot_si256(eq3, c3);
+            __m256i r4 = _mm256_andnot_si256(eq4, c4);
+
+            __m256i y0, y1, y2, y3, y4;
+#define AVX2_YELLOW(GPOS, GV, EQG, YOUT) do { \
+    __m256i need = _mm256_xor_si256((EQG), ones); \
+    __m256i ym = _mm256_setzero_si256(); \
+    __m256i h; \
+    if ((GPOS) != 0) { h = _mm256_and_si256(need, _mm256_cmpeq_epi8(r0, (GV))); r0 = _mm256_andnot_si256(h, r0); need = _mm256_andnot_si256(h, need); ym = _mm256_or_si256(ym, h); } \
+    if ((GPOS) != 1) { h = _mm256_and_si256(need, _mm256_cmpeq_epi8(r1, (GV))); r1 = _mm256_andnot_si256(h, r1); need = _mm256_andnot_si256(h, need); ym = _mm256_or_si256(ym, h); } \
+    if ((GPOS) != 2) { h = _mm256_and_si256(need, _mm256_cmpeq_epi8(r2, (GV))); r2 = _mm256_andnot_si256(h, r2); need = _mm256_andnot_si256(h, need); ym = _mm256_or_si256(ym, h); } \
+    if ((GPOS) != 3) { h = _mm256_and_si256(need, _mm256_cmpeq_epi8(r3, (GV))); r3 = _mm256_andnot_si256(h, r3); need = _mm256_andnot_si256(h, need); ym = _mm256_or_si256(ym, h); } \
+    if ((GPOS) != 4) { h = _mm256_and_si256(need, _mm256_cmpeq_epi8(r4, (GV))); r4 = _mm256_andnot_si256(h, r4); need = _mm256_andnot_si256(h, need); ym = _mm256_or_si256(ym, h); } \
+    (YOUT) = ym; \
+} while (0)
+            AVX2_YELLOW(0, gv0, eq0, y0);
+            AVX2_YELLOW(1, gv1, eq1, y1);
+            AVX2_YELLOW(2, gv2, eq2, y2);
+            AVX2_YELLOW(3, gv3, eq3, y3);
+            AVX2_YELLOW(4, gv4, eq4, y4);
+#undef AVX2_YELLOW
+
+            __m256i s0 = _mm256_or_si256(_mm256_and_si256(eq0, v2), _mm256_and_si256(y0, v1));
+            __m256i s1 = _mm256_or_si256(_mm256_and_si256(eq1, v2), _mm256_and_si256(y1, v1));
+            __m256i s2 = _mm256_or_si256(_mm256_and_si256(eq2, v2), _mm256_and_si256(y2, v1));
+            __m256i s3 = _mm256_or_si256(_mm256_and_si256(eq3, v2), _mm256_and_si256(y3, v1));
+            __m256i s4 = _mm256_or_si256(_mm256_and_si256(eq4, v2), _mm256_and_si256(y4, v1));
+
+            /* Horner base-3 in uint8_t (max 242 <= 255) */
+            __m256i p = _mm256_add_epi8(_mm256_add_epi8(_mm256_add_epi8(s4, s4), s4), s3);
+            p = _mm256_add_epi8(_mm256_add_epi8(_mm256_add_epi8(p, p), p), s2);
+            p = _mm256_add_epi8(_mm256_add_epi8(_mm256_add_epi8(p, p), p), s1);
+            p = _mm256_add_epi8(_mm256_add_epi8(_mm256_add_epi8(p, p), p), s0);
+            _mm256_store_si256((__m256i *)pats, p);
+
+            for (int k = 0; k < 32; ++k) {
+                ++counts[pats[k]];
+            }
+        }
+    }
+#elif defined(__ARM_NEON)
+    {
+        const uint8x16_t gv0 = vdupq_n_u8(guess_5b[0]);
+        const uint8x16_t gv1 = vdupq_n_u8(guess_5b[1]);
+        const uint8x16_t gv2 = vdupq_n_u8(guess_5b[2]);
+        const uint8x16_t gv3 = vdupq_n_u8(guess_5b[3]);
+        const uint8x16_t gv4 = vdupq_n_u8(guess_5b[4]);
+        const uint8x16_t v1 = vdupq_n_u8(1);
+        const uint8x16_t v2 = vdupq_n_u8(2);
+        uint8_t pats[16] __attribute__((aligned(16)));
+
+        for (; i + 16 <= n_cands; i += 16) {
+            uint8x16_t c0 = vld1q_u8(s->col0 + i);
+            uint8x16_t c1 = vld1q_u8(s->col1 + i);
+            uint8x16_t c2 = vld1q_u8(s->col2 + i);
+            uint8x16_t c3 = vld1q_u8(s->col3 + i);
+            uint8x16_t c4 = vld1q_u8(s->col4 + i);
+
+            uint8x16_t eq0 = vceqq_u8(c0, gv0);
+            uint8x16_t eq1 = vceqq_u8(c1, gv1);
+            uint8x16_t eq2 = vceqq_u8(c2, gv2);
+            uint8x16_t eq3 = vceqq_u8(c3, gv3);
+            uint8x16_t eq4 = vceqq_u8(c4, gv4);
+
+            uint8x16_t r0 = vbicq_u8(c0, eq0);
+            uint8x16_t r1 = vbicq_u8(c1, eq1);
+            uint8x16_t r2 = vbicq_u8(c2, eq2);
+            uint8x16_t r3 = vbicq_u8(c3, eq3);
+            uint8x16_t r4 = vbicq_u8(c4, eq4);
+
+            uint8x16_t y0, y1, y2, y3, y4;
+#define NEON_YELLOW(GPOS, GV, EQG, YOUT) do { \
+    uint8x16_t need = vmvnq_u8((EQG)); \
+    uint8x16_t ym = vdupq_n_u8(0); \
+    uint8x16_t h; \
+    if ((GPOS) != 0) { h = vandq_u8(need, vceqq_u8(r0, (GV))); r0 = vbicq_u8(r0, h); need = vbicq_u8(need, h); ym = vorrq_u8(ym, h); } \
+    if ((GPOS) != 1) { h = vandq_u8(need, vceqq_u8(r1, (GV))); r1 = vbicq_u8(r1, h); need = vbicq_u8(need, h); ym = vorrq_u8(ym, h); } \
+    if ((GPOS) != 2) { h = vandq_u8(need, vceqq_u8(r2, (GV))); r2 = vbicq_u8(r2, h); need = vbicq_u8(need, h); ym = vorrq_u8(ym, h); } \
+    if ((GPOS) != 3) { h = vandq_u8(need, vceqq_u8(r3, (GV))); r3 = vbicq_u8(r3, h); need = vbicq_u8(need, h); ym = vorrq_u8(ym, h); } \
+    if ((GPOS) != 4) { h = vandq_u8(need, vceqq_u8(r4, (GV))); r4 = vbicq_u8(r4, h); need = vbicq_u8(need, h); ym = vorrq_u8(ym, h); } \
+    (YOUT) = ym; \
+} while (0)
+            NEON_YELLOW(0, gv0, eq0, y0);
+            NEON_YELLOW(1, gv1, eq1, y1);
+            NEON_YELLOW(2, gv2, eq2, y2);
+            NEON_YELLOW(3, gv3, eq3, y3);
+            NEON_YELLOW(4, gv4, eq4, y4);
+#undef NEON_YELLOW
+
+            uint8x16_t s0 = vorrq_u8(vandq_u8(eq0, v2), vandq_u8(y0, v1));
+            uint8x16_t s1 = vorrq_u8(vandq_u8(eq1, v2), vandq_u8(y1, v1));
+            uint8x16_t s2 = vorrq_u8(vandq_u8(eq2, v2), vandq_u8(y2, v1));
+            uint8x16_t s3 = vorrq_u8(vandq_u8(eq3, v2), vandq_u8(y3, v1));
+            uint8x16_t s4 = vorrq_u8(vandq_u8(eq4, v2), vandq_u8(y4, v1));
+
+            uint8x16_t p = vaddq_u8(vaddq_u8(vaddq_u8(s4, s4), s4), s3);
+            p = vaddq_u8(vaddq_u8(vaddq_u8(p, p), p), s2);
+            p = vaddq_u8(vaddq_u8(vaddq_u8(p, p), p), s1);
+            p = vaddq_u8(vaddq_u8(vaddq_u8(p, p), p), s0);
+            vst1q_u8(pats, p);
+
+            for (int k = 0; k < 16; ++k) {
+                ++counts[pats[k]];
+            }
+        }
+    }
+#endif
+
+    for (; i < n_cands; ++i) {
+        ++counts[wordle_score_5(s->cands_5b + (size_t)i * 5, guess_5b)];
+    }
+
+    int max_b = 0;
+    int b_cnt = 0;
+    for (int p = 0; p < 242; ++p) {
+        int c = counts[p];
+        if (c > 0) {
+            ++b_cnt;
+            if (c > max_b) max_b = c;
+        }
+    }
+    if (counts[242] > 0) ++b_cnt;
+    if (max_b == n_cands) {
+        stats_13[0] = (double)max_b;
+        return 1;
+    }
+
+    const double inv_n = 1.0 / (double)n_cands;
+    const double log2_n = s->log2_n;
+    const double *restrict l2 = s->log2_tbl;
+    double entropy = 0.0, exp_rem = 1.0;
+    int max_ties = 0, non_win = 0, singletons = 0;
+    double w_denom = 0.0, w_numer = 0.0, unif_sum = 0.0;
+    int t1 = 0, t2 = 0, t3 = 0;
+
+    for (int p = 0; p < 243; ++p) {
+        int c = counts[p];
+        if (c == 0) continue;
+        double prob = (double)c * inv_n;
+        double lg_c = l2[c];
+        entropy -= prob * (lg_c - log2_n);
+        if (p == 242) continue;
+        double est = (c == 1) ? 1.0 : ((c == 2) ? 1.5 : (1.0 + 0.36 * lg_c));
+        exp_rem += prob * est;
+        double w2 = (double)c * (double)c;
+        w_denom += w2;
+        w_numer += w2 * est;
+        unif_sum += (c == 1) ? 1.0 : ((c == 2) ? 2.0 : (2.15 + 0.06 * lg_c));
+        ++non_win;
+        if (c == 1) ++singletons;
+        if (c == max_b) ++max_ties;
+        if (c >= t1) { t3 = t2; t2 = t1; t1 = c; }
+        else if (c >= t2) { t3 = t2; t2 = c; }
+        else if (c > t3) { t3 = c; }
+    }
+    stats_13[0] = (double)max_b;
+    stats_13[1] = (double)b_cnt;
+    stats_13[2] = entropy;
+    stats_13[3] = exp_rem;
+    stats_13[4] = (double)max_ties;
+    stats_13[5] = w_denom;
+    stats_13[6] = w_numer;
+    stats_13[7] = unif_sum;
+    stats_13[8] = (double)non_win;
+    stats_13[9] = (double)singletons;
+    stats_13[10] = (double)t1;
+    stats_13[11] = (double)t2;
+    stats_13[12] = (double)t3;
+    return 0;
+}
+
 static void *wordle_batch_worker(void *arg) {
     WordleBatchSlice *s = (WordleBatchSlice *)arg;
-    int32_t counts[243];
+    int32_t counts[243] __attribute__((aligned(64)));
     for (int g = s->start_g; g < s->end_g; ++g) {
-        s->out_rc[g] = capy_wordle_eval_stats(
-            s->cands_5b,
-            s->n_cands,
+        s->out_rc[g] = wordle_eval_stats_soa(
+            s,
             s->pool_5b + (size_t)g * 5,
             counts,
             s->out_stats + (size_t)g * 13
@@ -1662,7 +2292,37 @@ CAPY_API int capy_wordle_eval_batch(
     if (!cands_5b || !pool_5b || !out_stats_13_x_pool || !out_rc_x_pool || n_cands <= 0 || n_pool < 0) {
         return -1;
     }
-    /* Fan out across 4 physical cores (each keeps cands_5b resident in private 32 KiB L1d) */
+    if (n_pool == 0) return 0;
+
+    /* Transpose AoS (N x 5) -> 5 cache-line-aligned SoA planes + precompute log2 LUT */
+    const int n_pad = (n_cands + 31) & ~31;
+    uint8_t *soa = (uint8_t *)malloc((size_t)n_pad * 5);
+    double *log2_tbl = (double *)malloc((size_t)(n_cands + 1) * sizeof(double));
+    if (!soa || !log2_tbl) {
+        free(soa);
+        free(log2_tbl);
+        return -1;
+    }
+    uint8_t *col0 = soa;
+    uint8_t *col1 = soa + n_pad;
+    uint8_t *col2 = soa + 2 * n_pad;
+    uint8_t *col3 = soa + 3 * n_pad;
+    uint8_t *col4 = soa + 4 * n_pad;
+    for (int i = 0; i < n_cands; ++i) {
+        const uint8_t *w = cands_5b + (size_t)i * 5;
+        col0[i] = w[0];
+        col1[i] = w[1];
+        col2[i] = w[2];
+        col3[i] = w[3];
+        col4[i] = w[4];
+    }
+    log2_tbl[0] = 0.0;
+    for (int c = 1; c <= n_cands; ++c) {
+        log2_tbl[c] = log2((double)c);
+    }
+    const double log2_n = log2_tbl[n_cands];
+
+    /* Fan out across 4 physical cores (each keeps 5 SoA planes in private 32 KiB L1d) */
     if ((long long)n_cands * (long long)n_pool >= 60000LL && n_pool >= 32) {
         const int n_threads = 4;
         pthread_t threads[3];
@@ -1674,6 +2334,13 @@ CAPY_API int capy_wordle_eval_batch(
             int e = s + chunk;
             if (e > n_pool) e = n_pool;
             slices[t].cands_5b = cands_5b;
+            slices[t].col0 = col0;
+            slices[t].col1 = col1;
+            slices[t].col2 = col2;
+            slices[t].col3 = col3;
+            slices[t].col4 = col4;
+            slices[t].log2_tbl = log2_tbl;
+            slices[t].log2_n = log2_n;
             slices[t].n_cands = n_cands;
             slices[t].pool_5b = pool_5b;
             slices[t].start_g = s;
@@ -1694,18 +2361,30 @@ CAPY_API int capy_wordle_eval_batch(
         for (int t = 0; t < spawned; ++t) {
             pthread_join(threads[t], NULL);
         }
+        free(soa);
+        free(log2_tbl);
         return 0;
     }
-    int32_t counts[243];
-    for (int g = 0; g < n_pool; ++g) {
-        out_rc_x_pool[g] = capy_wordle_eval_stats(
-            cands_5b,
-            n_cands,
-            pool_5b + (size_t)g * 5,
-            counts,
-            out_stats_13_x_pool + (size_t)g * 13
-        );
-    }
+
+    WordleBatchSlice single;
+    single.cands_5b = cands_5b;
+    single.col0 = col0;
+    single.col1 = col1;
+    single.col2 = col2;
+    single.col3 = col3;
+    single.col4 = col4;
+    single.log2_tbl = log2_tbl;
+    single.log2_n = log2_n;
+    single.n_cands = n_cands;
+    single.pool_5b = pool_5b;
+    single.start_g = 0;
+    single.end_g = n_pool;
+    single.out_stats = out_stats_13_x_pool;
+    single.out_rc = out_rc_x_pool;
+    wordle_batch_worker(&single);
+
+    free(soa);
+    free(log2_tbl);
     return 0;
 }
 
@@ -2377,17 +3056,53 @@ CAPY_API int capy_td_psola_warp_segment(
  * ------------------------------------------------------------------------- */
 
 static inline void fill_rgb_span(uint8_t *restrict dst, int count, uint8_t r, uint8_t g, uint8_t b) {
-    /* Tile 4 pixels (12 bytes) at a time for fast L1d streaming stores */
     int i = 0;
+#if defined(__AVX2__)
+    if (count >= 32) {
+        uint8_t pat[96] __attribute__((aligned(32)));
+        for (int k = 0; k < 32; ++k) {
+            pat[k * 3 + 0] = r;
+            pat[k * 3 + 1] = g;
+            pat[k * 3 + 2] = b;
+        }
+        __m256i v0 = _mm256_load_si256((const __m256i *)(pat + 0));
+        __m256i v1 = _mm256_load_si256((const __m256i *)(pat + 32));
+        __m256i v2 = _mm256_load_si256((const __m256i *)(pat + 64));
+        for (; i + 32 <= count; i += 32) {
+            uint8_t *p = dst + (size_t)i * 3;
+            _mm256_storeu_si256((__m256i *)(p + 0), v0);
+            _mm256_storeu_si256((__m256i *)(p + 32), v1);
+            _mm256_storeu_si256((__m256i *)(p + 64), v2);
+        }
+    }
+#elif defined(__ARM_NEON)
+    if (count >= 16) {
+        uint8_t pat[48] __attribute__((aligned(16)));
+        for (int k = 0; k < 16; ++k) {
+            pat[k * 3 + 0] = r;
+            pat[k * 3 + 1] = g;
+            pat[k * 3 + 2] = b;
+        }
+        uint8x16_t v0 = vld1q_u8(pat + 0);
+        uint8x16_t v1 = vld1q_u8(pat + 16);
+        uint8x16_t v2 = vld1q_u8(pat + 32);
+        for (; i + 16 <= count; i += 16) {
+            uint8_t *p = dst + (size_t)i * 3;
+            vst1q_u8(p + 0, v0);
+            vst1q_u8(p + 16, v1);
+            vst1q_u8(p + 32, v2);
+        }
+    }
+#endif
     for (; i + 4 <= count; i += 4) {
-        uint8_t *p = dst + i * 3;
+        uint8_t *p = dst + (size_t)i * 3;
         p[0] = r; p[1] = g; p[2] = b;
         p[3] = r; p[4] = g; p[5] = b;
         p[6] = r; p[7] = g; p[8] = b;
         p[9] = r; p[10] = g; p[11] = b;
     }
     for (; i < count; ++i) {
-        uint8_t *p = dst + i * 3;
+        uint8_t *p = dst + (size_t)i * 3;
         p[0] = r; p[1] = g; p[2] = b;
     }
 }
@@ -2703,5 +3418,415 @@ CAPY_API int capy_parody_mix_vocal_pocket(
             mix_r[i] = back_r[i] * g;
         }
     }
+    return 0;
+}
+
+/* ========================================================================= *
+ * PASS 7: CANVAS RING + POLYGON SCANLINE C11 & FUSED WARP_AND_PITCH_WAV     *
+ * ========================================================================= */
+
+CAPY_API int capy_canvas_fill_ring(
+    uint8_t *restrict rows,
+    int wide,
+    int x0, int y0, int x1, int y1,
+    double cx_s, double cy_s,
+    double outer_s, double inner_s,
+    int first_y, int last_y,
+    uint8_t r, uint8_t g, uint8_t b
+) {
+    if (!rows || wide <= 0 || outer_s <= 0.0) return -1;
+    if (first_y < y0) first_y = y0;
+    if (last_y > y1) last_y = y1;
+    if (first_y >= last_y) return 0;
+    const size_t stride = (size_t)wide * 3;
+    const double outer2 = outer_s * outer_s;
+    const double inner2 = inner_s * inner_s;
+
+    for (int y = first_y; y < last_y; ++y) {
+        double dy = (double)y + 0.5 - cy_s;
+        double dy2 = dy * dy;
+        double f_rad = outer2 - dy2;
+        double far = (f_rad > 0.0) ? sqrt(f_rad) : 0.0;
+        double near = (inner_s > 0.0 && fabs(dy) < inner_s) ? sqrt(inner2 - dy2) : 0.0;
+        uint8_t *row_ptr = rows + (size_t)y * stride;
+        if (near > 0.0) {
+            int l1 = (int)llrint(cx_s - far);
+            int r1 = (int)llrint(cx_s - near);
+            if (l1 < x0) l1 = x0;
+            if (r1 > x1) r1 = x1;
+            if (r1 > l1) fill_rgb_span(row_ptr + (size_t)l1 * 3, r1 - l1, r, g, b);
+
+            int l2 = (int)llrint(cx_s + near);
+            int r2 = (int)llrint(cx_s + far);
+            if (l2 < x0) l2 = x0;
+            if (r2 > x1) r2 = x1;
+            if (r2 > l2) fill_rgb_span(row_ptr + (size_t)l2 * 3, r2 - l2, r, g, b);
+        } else {
+            int l = (int)llrint(cx_s - far);
+            int rr = (int)llrint(cx_s + far);
+            if (l < x0) l = x0;
+            if (rr > x1) rr = x1;
+            if (rr > l) fill_rgb_span(row_ptr + (size_t)l * 3, rr - l, r, g, b);
+        }
+    }
+    return 0;
+}
+
+typedef struct {
+    double top;
+    double bot;
+    double x;
+    double slope;
+} PolyEdge;
+
+static int cmp_poly_edge(const void *pa, const void *pb) {
+    const PolyEdge *a = (const PolyEdge *)pa;
+    const PolyEdge *b = (const PolyEdge *)pb;
+    if (a->top < b->top) return -1;
+    if (a->top > b->top) return 1;
+    if (a->bot < b->bot) return -1;
+    if (a->bot > b->bot) return 1;
+    return 0;
+}
+
+CAPY_API int capy_canvas_fill_polygon(
+    uint8_t *restrict rows,
+    int wide,
+    int x0, int y0, int x1, int y1,
+    const double *restrict pts_xy,
+    int n_pts,
+    double scale,
+    int first_y, int last_y,
+    uint8_t r, uint8_t g, uint8_t b
+) {
+    if (!rows || !pts_xy || wide <= 0 || n_pts < 3) return -1;
+    if (first_y < y0) first_y = y0;
+    if (last_y > y1) last_y = y1;
+    if (first_y >= last_y) return 0;
+
+    PolyEdge stack_edges[128];
+    PolyEdge stack_live[128];
+    PolyEdge *edges = (n_pts <= 128) ? stack_edges : (PolyEdge *)malloc((size_t)n_pts * sizeof(PolyEdge));
+    PolyEdge *live = (n_pts <= 128) ? stack_live : (PolyEdge *)malloc((size_t)n_pts * sizeof(PolyEdge));
+    double stack_xs[128];
+    double *xs = (n_pts <= 128) ? stack_xs : (double *)malloc((size_t)n_pts * sizeof(double));
+    if (!edges || !live || !xs) {
+        if (edges && edges != stack_edges) free(edges);
+        if (live && live != stack_live) free(live);
+        if (xs && xs != stack_xs) free(xs);
+        return -1;
+    }
+
+    int n_edges = 0;
+    for (int i = 0; i < n_pts; ++i) {
+        int j = (i + 1 == n_pts) ? 0 : (i + 1);
+        double ax = pts_xy[2 * i], ay = pts_xy[2 * i + 1];
+        double bx = pts_xy[2 * j], by = pts_xy[2 * j + 1];
+        if (ay == by) continue;
+        if (ay > by) {
+            double tx = ax; ax = bx; bx = tx;
+            double ty = ay; ay = by; by = ty;
+        }
+        edges[n_edges].top = ay * scale;
+        edges[n_edges].bot = by * scale;
+        edges[n_edges].x = ax * scale;
+        edges[n_edges].slope = (bx - ax) / (by - ay);
+        ++n_edges;
+    }
+    if (n_edges > 1) {
+        qsort(edges, (size_t)n_edges, sizeof(PolyEdge), cmp_poly_edge);
+    }
+
+    const size_t stride = (size_t)wide * 3;
+    int used = 0;
+    int n_live = 0;
+
+    for (int y = first_y; y < last_y; ++y) {
+        double mid = (double)y + 0.5;
+        while (used < n_edges && edges[used].top <= mid) {
+            live[n_live++] = edges[used++];
+        }
+        int keep = 0;
+        for (int k = 0; k < n_live; ++k) {
+            if (live[k].bot > mid) {
+                live[keep] = live[k];
+                double xval = live[k].x + (mid - live[k].top) * live[k].slope;
+                /* Insertion sort xval into xs[0..keep] (tiny active edge count!) */
+                int pos = keep;
+                while (pos > 0 && xs[pos - 1] > xval) {
+                    xs[pos] = xs[pos - 1];
+                    --pos;
+                }
+                xs[pos] = xval;
+                ++keep;
+            }
+        }
+        n_live = keep;
+        uint8_t *row_ptr = rows + (size_t)y * stride;
+        for (int k = 0; k + 1 < n_live; k += 2) {
+            int l = (int)llrint(xs[k]);
+            int rr = (int)llrint(xs[k + 1]);
+            if (l < x0) l = x0;
+            if (rr > x1) rr = x1;
+            if (rr > l) fill_rgb_span(row_ptr + (size_t)l * 3, rr - l, r, g, b);
+        }
+    }
+
+    if (edges != stack_edges) free(edges);
+    if (live != stack_live) free(live);
+    if (xs != stack_xs) free(xs);
+    return 0;
+}
+
+static int cmp_float_asc(const void *pa, const void *pb) {
+    float a = *(const float *)pa;
+    float b = *(const float *)pb;
+    return (a > b) - (a < b);
+}
+
+static void wsola_stretch_c(
+    const float *restrict samples,
+    int seg_start,
+    int seg_end,
+    int target_len,
+    int rate,
+    float *restrict out
+) {
+    const int src_len = seg_end - seg_start;
+    if (target_len <= 0) return;
+    if (src_len <= 0) {
+        memset(out, 0, (size_t)target_len * sizeof(float));
+        return;
+    }
+    if (src_len == target_len) {
+        memcpy(out, samples + seg_start, (size_t)target_len * sizeof(float));
+        return;
+    }
+    int win = (int)llrint((double)rate * 0.024);
+    if (src_len < win) win = src_len;
+    if (target_len < win) win = target_len;
+    if (win < 64) win = 64;
+    int hop_out = win / 2;
+    if (hop_out < 16) hop_out = 16;
+
+    float *hann = (float *)malloc((size_t)win * sizeof(float));
+    float *norm = (float *)calloc((size_t)target_len, sizeof(float));
+    if (!hann || !norm) {
+        free(hann); free(norm);
+        memset(out, 0, (size_t)target_len * sizeof(float));
+        return;
+    }
+    memset(out, 0, (size_t)target_len * sizeof(float));
+    const double two_pi = 6.28318530717958647692;
+    for (int k = 0; k < win; ++k) {
+        hann[k] = (float)(0.5 * (1.0 - cos(two_pi * (double)k / (double)win)));
+    }
+    double denom = (target_len > 1) ? (double)(target_len - 1) : 1.0;
+    int max_off = (src_len > win) ? (src_len - win) : 0;
+    int pos_out = 0;
+    while (pos_out < target_len) {
+        double frac = (double)pos_out / denom;
+        int pos_src = seg_start + (int)llrint(frac * (double)max_off);
+        int k_hi = win;
+        if (pos_out + k_hi > target_len) k_hi = target_len - pos_out;
+        if (pos_src + k_hi > seg_end) k_hi = seg_end - pos_src;
+        for (int k = 0; k < k_hi; ++k) {
+            if (pos_src + k >= seg_start) {
+                float w = hann[k];
+                out[pos_out + k] += samples[pos_src + k] * w;
+                norm[pos_out + k] += w;
+            }
+        }
+        pos_out += hop_out;
+    }
+    for (int i = 0; i < target_len; ++i) {
+        if (norm[i] > 1e-4f) out[i] /= norm[i];
+    }
+    free(hann);
+    free(norm);
+}
+
+/*
+ * Fused single-call per-word warp + TD-PSOLA/WSOLA + consonant crossfade + edge fade + mix-add
+ * for autotune.py:warp_and_pitch_wav (eliminates 200k+ Python _ref_hz_at calls per song).
+ */
+CAPY_API int capy_warp_word_into_mix(
+    const float *restrict samples,
+    int n_samples,
+    const float *restrict f0s,
+    int n_f0s,
+    int hop,
+    int rate,
+    const float *restrict smooth_ref,
+    int n_ref,
+    double target_f0_hop_sec,
+    double voice_med_hz,
+    int src_s,
+    int src_e,
+    int tgt_s,
+    int tgt_len,
+    int fade_samples,
+    double min_f0,
+    double max_f0,
+    double min_ratio,
+    double max_ratio,
+    float *restrict out_mix,
+    int total_samples
+) {
+    if (!samples || !f0s || !out_mix || tgt_len <= 0 || src_e <= src_s) return 0;
+    if (tgt_s < 0 || tgt_s + tgt_len > total_samples) return -1;
+
+    /* 1. Build per-sample target F0 contour across [tgt_s, tgt_s + tgt_len) */
+    float *tgt_f0 = (float *)malloc((size_t)tgt_len * sizeof(float));
+    float *voiced_tmp = (float *)malloc((size_t)tgt_len * sizeof(float));
+    float *word_out = (float *)calloc((size_t)tgt_len, sizeof(float));
+    if (!tgt_f0 || !voiced_tmp || !word_out) {
+        free(tgt_f0); free(voiced_tmp); free(word_out);
+        return -1;
+    }
+
+    int n_voiced_tgt = 0;
+    if (smooth_ref && n_ref > 0 && target_f0_hop_sec > 0.0) {
+        const double inv_step = 1.0 / ((double)rate * target_f0_hop_sec);
+        for (int k = 0; k < tgt_len; ++k) {
+            double pos = (double)(tgt_s + k) * inv_step;
+            float hz = 0.0f;
+            if (pos >= 0.0 && pos < (double)n_ref) {
+                int lo = (int)pos;
+                int hi = (lo + 1 < n_ref) ? (lo + 1) : (n_ref - 1);
+                double a = (double)smooth_ref[lo];
+                double b = (double)smooth_ref[hi];
+                if (a <= 0.0) hz = (float)b;
+                else if (b <= 0.0) hz = (float)a;
+                else hz = (float)(a + (pos - (double)lo) * (b - a));
+            }
+            tgt_f0[k] = hz;
+            if (hz > 0.0f) voiced_tmp[n_voiced_tgt++] = hz;
+        }
+    } else {
+        memset(tgt_f0, 0, (size_t)tgt_len * sizeof(float));
+    }
+
+    double fallback_hz = voice_med_hz;
+    if (n_voiced_tgt > 0) {
+        qsort(voiced_tmp, (size_t)n_voiced_tgt, sizeof(float), cmp_float_asc);
+        fallback_hz = (double)voiced_tmp[n_voiced_tgt / 2];
+    }
+    free(voiced_tmp);
+
+    /* 2. Find voiced frame bounds inside [src_s, src_e) */
+    int f_lo = src_s / hop;
+    if (f_lo < 0) f_lo = 0;
+    int f_hi = (src_e + hop - 1) / hop;
+    if (f_hi > n_f0s) f_hi = n_f0s;
+    int first_vf = -1, last_vf = -1;
+    for (int f = f_lo; f < f_hi; ++f) {
+        if (f0s[f] > 0.0f) {
+            if (first_vf < 0) first_vf = f;
+            last_vf = f;
+        }
+    }
+
+    const double pi = 3.14159265358979323846;
+    if (first_vf < 0) {
+        wsola_stretch_c(samples, src_s, src_e, tgt_len, rate, word_out);
+    } else {
+        int v_src_s = first_vf * hop;
+        if (v_src_s < src_s) v_src_s = src_s;
+        int v_src_e = (last_vf + 1) * hop;
+        if (v_src_e > src_e) v_src_e = src_e;
+
+        int lead_src = (v_src_s > src_s) ? (v_src_s - src_s) : 0;
+        int coda_src = (src_e > v_src_e) ? (src_e - v_src_e) : 0;
+        int lead_cap = (int)llrint((double)tgt_len * 0.28);
+        int coda_cap = (int)llrint((double)tgt_len * 0.25);
+        int lead_out = (lead_src < lead_cap) ? lead_src : lead_cap;
+        int coda_out = (coda_src < coda_cap) ? coda_src : coda_cap;
+        int vowel_out_len = tgt_len - lead_out - coda_out;
+        if (vowel_out_len < 1) vowel_out_len = 1;
+
+        float *vowel_audio = (float *)malloc((size_t)vowel_out_len * sizeof(float));
+        int max_marks = (v_src_e - v_src_s) / 16 + 32;
+        if (max_marks < 32) max_marks = 32;
+        int32_t *m_pos = (int32_t *)malloc((size_t)max_marks * sizeof(int32_t));
+        int32_t *m_per = (int32_t *)malloc((size_t)max_marks * sizeof(int32_t));
+        if (!vowel_audio || !m_pos || !m_per) {
+            free(vowel_audio); free(m_pos); free(m_per);
+            free(tgt_f0); free(word_out);
+            return -1;
+        }
+        int n_marks = capy_place_pitch_marks(
+            samples, n_samples, f0s, n_f0s, hop, rate, v_src_s, v_src_e, m_pos, m_per, max_marks
+        );
+        if (n_marks < 2) {
+            wsola_stretch_c(samples, v_src_s, v_src_e, vowel_out_len, rate, vowel_audio);
+        } else {
+            capy_td_psola_warp_segment(
+                samples, n_samples, m_pos, m_per, n_marks,
+                vowel_out_len, tgt_f0 + lead_out, fallback_hz, rate,
+                min_f0, max_f0, min_ratio, max_ratio, vowel_audio
+            );
+        }
+        free(m_pos);
+        free(m_per);
+
+        if (lead_out > 0) {
+            int cp = lead_out;
+            if (src_s + cp > n_samples) cp = n_samples - src_s;
+            if (cp > tgt_len) cp = tgt_len;
+            if (cp > 0) memcpy(word_out, samples + src_s, (size_t)cp * sizeof(float));
+        }
+        for (int i = 0; i < vowel_out_len && lead_out + i < tgt_len; ++i) {
+            int dst_i = lead_out + i;
+            if (lead_out > 0 && i < fade_samples) {
+                double mix = 0.5 * (1.0 - cos(pi * (double)i / (double)fade_samples));
+                word_out[dst_i] = (float)((double)word_out[dst_i] * (1.0 - mix) + (double)vowel_audio[i] * mix);
+            } else {
+                word_out[dst_i] = vowel_audio[i];
+            }
+        }
+        free(vowel_audio);
+
+        if (coda_out > 0) {
+            int coda_start_src = src_e - coda_out;
+            if (coda_start_src < v_src_e) coda_start_src = v_src_e;
+            int coda_dst_base = lead_out + vowel_out_len;
+            for (int i = 0; i < coda_out && coda_start_src + i < n_samples && coda_dst_base + i < tgt_len; ++i) {
+                int dst_i = coda_dst_base + i;
+                float val = samples[coda_start_src + i];
+                if (i < fade_samples) {
+                    double mix = 0.5 * (1.0 - cos(pi * (double)i / (double)fade_samples));
+                    word_out[dst_i] = (float)((double)word_out[dst_i] * (1.0 - mix) + (double)val * mix);
+                } else {
+                    word_out[dst_i] = val;
+                }
+            }
+        }
+    }
+
+    /* 3. Edge fades + accumulate into out_mix[tgt_s .. tgt_s + tgt_len) */
+    int f = tgt_len / 3;
+    if (fade_samples < f) f = fade_samples;
+    if (f > 0) {
+        for (int i = 0; i < f; ++i) {
+            float gain = (float)(0.5 * (1.0 - cos(pi * (double)i / (double)f)));
+            word_out[i] *= gain;
+            word_out[tgt_len - 1 - i] *= gain;
+        }
+    }
+    int i = 0;
+#if defined(__AVX2__)
+    for (; i + 8 <= tgt_len; i += 8) {
+        __m256 a = _mm256_loadu_ps(out_mix + tgt_s + i);
+        __m256 b = _mm256_loadu_ps(word_out + i);
+        _mm256_storeu_ps(out_mix + tgt_s + i, _mm256_add_ps(a, b));
+    }
+#endif
+    for (; i < tgt_len; ++i) {
+        out_mix[tgt_s + i] += word_out[i];
+    }
+
+    free(tgt_f0);
+    free(word_out);
     return 0;
 }

@@ -1201,6 +1201,60 @@ def warp_and_pitch_wav(
     if not raw or not words or len(words) != len(target_word_spans_sec):
         return _floats_to_wav([0.0] * total_samples, rate)
 
+    native_samples = fast.pcm16_to_f32_dc_block(raw, rate)
+    if native_samples is not None:
+        f0s, hop = estimate_f0_track(native_samples, rate)
+        voiced_src = sorted(v for v in f0s if v > 0.0)
+        voice_med_hz = voiced_src[len(voiced_src) // 2] if voiced_src else 185.0
+        transposed_ref, _ = transpose_contour_to_voice(target_f0_hz, voice_med_hz)
+        smooth_ref = list(transposed_ref)
+        if glide_ms > 0.5 and target_f0_hop_sec > 0.0 and smooth_ref:
+            alpha = 1.0 - math.exp(-(target_f0_hop_sec * 1000.0) / glide_ms)
+            prev = 0.0
+            for i, hz in enumerate(smooth_ref):
+                if hz <= 0.0:
+                    prev = 0.0
+                    continue
+                prev = hz if prev <= 0.0 else prev + alpha * (hz - prev)
+                smooth_ref[i] = prev
+        src_spans = segment_spoken_words(native_samples, rate, words, f0s=f0s, hop=hop)
+        out_arr = array("f", [0.0]) * total_samples
+        fade_samples = max(16, round(rate * CROSSFADE_MS / 1000.0))
+        f0s_arr = array("f", f0s)
+        ref_arr = array("f", smooth_ref)
+        for (src_s, src_e), (tgt_s_sec, tgt_e_sec) in zip(
+            src_spans, target_word_spans_sec, strict=True
+        ):
+            tgt_s = max(0, min(total_samples - 1, round(tgt_s_sec * rate)))
+            tgt_e = max(tgt_s + 1, min(total_samples, round(tgt_e_sec * rate)))
+            tgt_len = tgt_e - tgt_s
+            if tgt_len <= 0 or src_e <= src_s:
+                continue
+            fast.warp_word_into_mix(
+                native_samples,
+                f0s_arr,
+                hop,
+                rate,
+                ref_arr,
+                target_f0_hop_sec,
+                voice_med_hz,
+                src_s,
+                src_e,
+                tgt_s,
+                tgt_len,
+                fade_samples,
+                min_f0=MIN_F0,
+                max_f0=MAX_F0,
+                min_ratio=MIN_RATIO,
+                max_ratio=MAX_RATIO,
+                out_mix=out_arr,
+            )
+        if reverb > 0.0:
+            rev = fast.schroeder_reverb_arr(out_arr, rate, reverb)
+            if rev is not None:
+                out_arr = rev
+        return _floats_to_wav(out_arr, rate)
+
     samples = _dc_block(_pcm16_to_floats(raw), rate)
     f0s, hop = estimate_f0_track(samples, rate)
     voiced_src = sorted(v for v in f0s if v > 0.0)

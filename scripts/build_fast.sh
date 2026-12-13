@@ -1,31 +1,53 @@
 #!/usr/bin/env bash
 # Build libcapyfast native SIMD/bit-parallel kernel library for the current host.
+# Pass --pgo to run 2-stage Profile-Guided Optimization + LTO on Linux/GCC.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="${ROOT}/friendbot/_fast.c"
 OS="$(uname -s)"
 ARCH="$(uname -m)"
+USE_PGO=0
+if [[ "${1:-}" == "--pgo" ]]; then
+  USE_PGO=1
+fi
 
 if [[ "${OS}" == "Darwin" ]]; then
   OUT="${ROOT}/friendbot/libcapyfast.dylib"
   CC="${CC:-cc}"
-  FLAGS=(-O3 -funroll-loops -fno-math-errno -shared -fPIC)
+  FLAGS=(-O3 -funroll-loops -fno-math-errno -fno-trapping-math -shared -fPIC)
 else
   OUT="${ROOT}/friendbot/libcapyfast.so"
   CC="${CC:-gcc}"
   if [[ "${ARCH}" == "x86_64" ]]; then
-    # Target Zen 3 / AVX2+FMA3+BMI1+BMI2+POPCNT when supported, else generic x86-64
+    # Target Zen 3 / AVX2+FMA3+BMI1+BMI2+POPCNT + LTO when supported
     if grep -qE '\bavx2\b' /proc/cpuinfo 2>/dev/null; then
-      FLAGS=(-O3 -march=native -mavx2 -mfma -mbmi -mbmi2 -mpopcnt -funroll-loops -fno-math-errno -shared -fPIC)
+      FLAGS=(
+        -O3 -march=native -mavx2 -mfma -mbmi -mbmi2 -mpopcnt
+        -mprefer-vector-width=256 -funroll-loops -fomit-frame-pointer
+        -fno-math-errno -fno-trapping-math -flto -shared -fPIC
+      )
     else
-      FLAGS=(-O3 -funroll-loops -fno-math-errno -shared -fPIC)
+      FLAGS=(-O3 -funroll-loops -fno-math-errno -fno-trapping-math -flto -shared -fPIC)
     fi
   else
-    FLAGS=(-O3 -funroll-loops -fno-math-errno -shared -fPIC)
+    FLAGS=(-O3 -funroll-loops -fno-math-errno -fno-trapping-math -flto -shared -fPIC)
   fi
 fi
 
-echo "==> Building ${OUT} with ${CC} ${FLAGS[*]}"
-"${CC}" "${FLAGS[@]}" -o "${OUT}" "${SRC}" -lm -lpthread
-echo "==> Built ${OUT}"
+if [[ "${USE_PGO}" -eq 1 && "${OS}" != "Darwin" ]]; then
+  PGO_DIR="$(mktemp -d "${TMPDIR:-/tmp}/capyfast-pgo-XXXXXX")"
+  trap 'rm -rf "${PGO_DIR}"' EXIT
+  echo "==> PGO Stage 1 (instrumented): ${OUT}"
+  "${CC}" "${FLAGS[@]}" "-fprofile-generate=${PGO_DIR}" -o "${OUT}" "${SRC}" -lm -lpthread
+  echo "==> PGO Stage 2 (training workload)"
+  TRAIN_PY="${CAPY_TRAIN_PYTHON:-python3}"
+  CAPYSLOP_FAST=1 "${TRAIN_PY}" "${ROOT}/scripts/bench_microarch.py" >/dev/null
+  echo "==> PGO Stage 3 (optimized rebuild): ${OUT}"
+  "${CC}" "${FLAGS[@]}" "-fprofile-use=${PGO_DIR}" -fprofile-correction -o "${OUT}" "${SRC}" -lm -lpthread
+  echo "==> Built PGO+LTO ${OUT}"
+else
+  echo "==> Building ${OUT} with ${CC} ${FLAGS[*]}"
+  "${CC}" "${FLAGS[@]}" -o "${OUT}" "${SRC}" -lm -lpthread
+  echo "==> Built ${OUT}"
+fi

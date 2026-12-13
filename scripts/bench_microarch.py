@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from friendbot import (  # noqa: E402
+    art,
     autotune,
     canvas,
     fast,
@@ -219,6 +220,19 @@ def bench_all() -> dict[str, object]:
             "kernel_speedup_x": round(wrd_py / max(0.001, wrd_pure_c), 1),
         }
 
+        packed_pool = b"".join(pool_b)
+        wrd_soa_c = _median_ms(
+            lambda: fast.wordle_eval_batch(
+                packed, len(cands), packed_pool, len(pool_b)
+            ),
+            repeats=11,
+        )
+        kernels["pure_c_wordle_soa_simd_260x800"] = {
+            "python_ms": round(wrd_py, 3),
+            "native_kernel_ms": round(wrd_soa_c, 3),
+            "kernel_speedup_x": round(wrd_py / max(0.001, wrd_soa_c), 1),
+        }
+
     # 8. Kokoro Audio full TTS post-processing pipeline (2 s @ 24 kHz -> 48 kHz stereo)
     tts_samps = array(
         "h",
@@ -358,6 +372,22 @@ def bench_all() -> dict[str, object]:
         "python_ms": round(mx_py, 3),
         "native_ms": round(mx_c, 3),
         "speedup_x": round(mx_py / max(0.001, mx_c), 1),
+    }
+
+    # 13c. Full procedural capybara art render + 2x2 downsample + PNG encode
+    art_style = next(iter(art.STYLES))
+    os.environ["CAPYSLOP_FAST"] = "0"
+    art_py = _median_ms(
+        lambda: art.paint_art(art_style, "sunset forest capy"), repeats=3
+    )
+    os.environ["CAPYSLOP_FAST"] = "1"
+    art_c = _median_ms(
+        lambda: art.paint_art(art_style, "sunset forest capy"), repeats=5
+    )
+    kernels["art_paint_capy_png"] = {
+        "python_ms": round(art_py, 3),
+        "native_ms": round(art_c, 3),
+        "speedup_x": round(art_py / max(0.001, art_c), 1),
     }
 
     # 14. Kokoro IPC serialization: JSON+base64 vs zero-copy binary frame (300 KB WAV)
