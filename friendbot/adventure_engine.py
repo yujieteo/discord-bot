@@ -44,14 +44,14 @@ type StepErrorCode = Literal[
 ]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StoryBeat:
     """Exploring a narrative scene with authored choices."""
 
     scene_id: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CombatState:
     """Turn-based monster encounter with deck-dealt buttons and enemy intent."""
 
@@ -70,7 +70,7 @@ class CombatState:
     last_fx: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EndingState:
     """Terminal epilogue state."""
 
@@ -81,7 +81,7 @@ class EndingState:
 type AdventurePhase = StoryBeat | CombatState | EndingState
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AdventureState:
     """Complete serializable state of a single adventure save."""
 
@@ -99,7 +99,7 @@ class AdventureState:
     format_version: int = FORMAT_VERSION
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StepOk:
     """Successful state transition."""
 
@@ -107,7 +107,7 @@ class StepOk:
     event: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StepRejected:
     """Rejected transition with zero state mutation."""
 

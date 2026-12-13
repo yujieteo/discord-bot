@@ -147,7 +147,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS ref_units_trgm USING fts5(
 _FTS_TOKEN_RE = re.compile(r"[0-9A-Za-z_]+")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class IndexedDoc:
     doc_id: str
     source_id: str
@@ -159,7 +159,7 @@ class IndexedDoc:
     license: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CachedHttpEntry:
     cache_key: str
     source_id: str
@@ -172,7 +172,7 @@ class CachedHttpEntry:
     expires_at: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SyncStatus:
     source_id: str
     doc_count: int
@@ -180,7 +180,7 @@ class SyncStatus:
     detail: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PiBaseMatch:
     space_id: str
     name: str

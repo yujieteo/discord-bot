@@ -1,7 +1,7 @@
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable
-from typing import Any, Literal
+from collections.abc import Awaitable, Callable, Iterable
+from typing import Any, Literal, TypeVar
 
 import discord
 from discord import app_commands
@@ -32,63 +32,69 @@ from friendbot.voice_filters import VOICE_FILTERS
 from friendbot.wordle import PRESET_OPTIONS, Wordle
 
 log = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
-CAPY_CHOICES: list[app_commands.Choice[str]] = [
-    app_commands.Choice(name="Grandpa (elder capybara)", value="Grandpa"),
-    app_commands.Choice(name="Pip (young inventor)", value="Pip"),
-    app_commands.Choice(name="Mabel (collector)", value="Mabel"),
-    app_commands.Choice(name="Pebble (baby capybara)", value="Pebble"),
-    app_commands.Choice(name="Karen (standards inspector)", value="Karen"),
-]
 
-FILTER_CHOICES: list[app_commands.Choice[str]] = [
-    app_commands.Choice(name="Clean (no filter)", value="clean"),
-    *(
-        app_commands.Choice(name=f"{f.label} — {f.description}", value=f.key)
-        for f in VOICE_FILTERS
-    ),
-]
+def _choices(pairs: Iterable[tuple[str, str]]) -> list[app_commands.Choice[str]]:
+    return [app_commands.Choice(name=name[:100], value=val) for name, val in pairs]
 
-OUTPUT_CHOICES: list[app_commands.Choice[str]] = [
-    app_commands.Choice(name="Auto (VC if in one, else voice note)", value="auto"),
-    app_commands.Choice(name="Voice note in text chat", value="note"),
-    app_commands.Choice(name="Voice channel only", value="vc"),
-    app_commands.Choice(name="Both VC and voice note", value="both"),
-]
 
-CHOIR_STYLE_CHOICES: list[app_commands.Choice[str]] = [
-    app_commands.Choice(name="Cathedral Choir (default)", value=""),
-    app_commands.Choice(name="Gospel Choir", value="gospel"),
-    app_commands.Choice(name="Barbershop Quartet", value="barbershop"),
-    app_commands.Choice(name="Sea Shanty", value="sea shanty"),
-    app_commands.Choice(name="Grand Opera", value="opera"),
-    app_commands.Choice(name="Soft Lullaby", value="lullaby"),
-]
-
-SING_STYLE_CHOICES: list[app_commands.Choice[str]] = [
-    app_commands.Choice(name="Pop (default)", value="pop"),
-    app_commands.Choice(name="T-Pain autotune", value="tpain"),
-    app_commands.Choice(name="Opera", value="opera"),
-    app_commands.Choice(name="Happy Birthday", value="birthday"),
-    app_commands.Choice(name="Trap", value="trap"),
-    app_commands.Choice(name="Robot", value="robot"),
-    app_commands.Choice(name="Siren", value="siren"),
-]
-
-PARODY_SONG_CHOICES: list[app_commands.Choice[str]] = [
-    *(
-        app_commands.Choice(
-            name=f"{song.emoji} {song.title} ({song.key_name})",
-            value=song.key,
-        )
-        for song in parody.PARODY_SONGS
-    ),
-    app_commands.Choice(name="🎲 Random Capy Parody", value="random"),
-]
-
-VOICE_PRESET_CHOICES: list[app_commands.Choice[str]] = [
-    app_commands.Choice(name=preset.label, value=preset.key) for preset in PRESETS
-]
+CAPY_CHOICES = _choices(
+    (
+        ("Grandpa (elder capybara)", "Grandpa"),
+        ("Pip (young inventor)", "Pip"),
+        ("Mabel (collector)", "Mabel"),
+        ("Pebble (baby capybara)", "Pebble"),
+        ("Karen (standards inspector)", "Karen"),
+    )
+)
+FILTER_CHOICES = _choices(
+    (
+        ("Clean (no filter)", "clean"),
+        *((f"{f.label} — {f.description}", f.key) for f in VOICE_FILTERS),
+    )
+)
+OUTPUT_CHOICES = _choices(
+    (
+        ("Auto (VC if in one, else voice note)", "auto"),
+        ("Voice note in text chat", "note"),
+        ("Voice channel only", "vc"),
+        ("Both VC and voice note", "both"),
+    )
+)
+CHOIR_STYLE_CHOICES = _choices(
+    (
+        ("Cathedral Choir (default)", ""),
+        ("Gospel Choir", "gospel"),
+        ("Barbershop Quartet", "barbershop"),
+        ("Sea Shanty", "sea shanty"),
+        ("Grand Opera", "opera"),
+        ("Soft Lullaby", "lullaby"),
+    )
+)
+SING_STYLE_CHOICES = _choices(
+    (
+        ("Pop (default)", "pop"),
+        ("T-Pain autotune", "tpain"),
+        ("Opera", "opera"),
+        ("Happy Birthday", "birthday"),
+        ("Trap", "trap"),
+        ("Robot", "robot"),
+        ("Siren", "siren"),
+    )
+)
+PARODY_SONG_CHOICES = _choices(
+    (
+        *((f"{s.emoji} {s.title} ({s.key_name})", s.key) for s in parody.PARODY_SONGS),
+        ("🎲 Random Capy Parody", "random"),
+    )
+)
+VOICE_PRESET_CHOICES = _choices((p.label, p.key) for p in PRESETS)
+WORDLE_PRESET_CHOICES = _choices((label, key) for key, label, _, _, _ in PRESET_OPTIONS)
+_MATH_THEME_CHOICES = _choices((th.name, th.key) for th in MATH_THEMES.values())
+_MATH_FONT_CHOICES = _choices((f.label, f.key) for f in MATH_FONTS.values())
+_TEXT_FONT_CHOICES = _choices((f.label, f.key) for f in TEXT_FONTS.values())
+_SEARCH_CHOICES = _choices(SEARCH_SOURCE_CHOICES)
 
 POPULAR_LANGUAGES: tuple[str, ...] = (
     "English",
@@ -120,9 +126,7 @@ POPULAR_LANGUAGES: tuple[str, ...] = (
     "Lojban",
 )
 
-WORDLE_PRESET_CHOICES: list[app_commands.Choice[str]] = [
-    app_commands.Choice(name=label, value=key) for key, label, _, _, _ in PRESET_OPTIONS
-]
+_CLIP_ERRORS = (ClipPermissionError, ClipRateLimitError, ClipStorageError, MediaError)
 
 
 def build_flag_prefix(
@@ -137,6 +141,43 @@ def build_flag_prefix(
     if output and output != "auto":
         parts.append(f"--{output}")
     return " ".join(parts)
+
+
+def _with_flags(
+    voice_filter: app_commands.Choice[str] | None,
+    output: app_commands.Choice[str] | None,
+    body: str,
+) -> str:
+    prefix = build_flag_prefix(
+        voice_filter.value if voice_filter else None,
+        output.value if output else None,
+    )
+    return f"{prefix} {body}".strip()
+
+
+async def _ephemeral(interaction: discord.Interaction, msg: str) -> None:
+    with contextlib.suppress(discord.NotFound, discord.HTTPException):
+        await interaction.response.send_message(msg, ephemeral=True)
+
+
+async def _followup_ephemeral(interaction: discord.Interaction, msg: str) -> None:
+    with contextlib.suppress(discord.HTTPException):
+        await interaction.followup.send(msg, ephemeral=True, allowed_mentions=ui.NONE)
+
+
+async def _send_card_followup(
+    interaction: discord.Interaction, card: Any, *, wait: bool = False
+) -> discord.Message | None:
+    make_file = getattr(card, "make_initial_file", None)
+    initial_file = make_file() if callable(make_file) else None
+    kwargs: dict[str, Any] = {"view": card, "allowed_mentions": ui.NONE}
+    if wait:
+        kwargs["wait"] = True
+    if isinstance(initial_file, discord.File):
+        kwargs["file"] = initial_file
+    with contextlib.suppress(discord.HTTPException):
+        return await interaction.followup.send(**kwargs)
+    return None
 
 
 async def language_autocomplete(
@@ -208,56 +249,57 @@ class Slash(commands.Cog):
         self.adventure = adventure
         self.clips = clips
         self.search = search
-        self._save_clip_ctx_menu: app_commands.ContextMenu | None = None
-        if clips is not None:
-            self._save_clip_ctx_menu = app_commands.ContextMenu(
-                name="Save as Clip",
-                callback=self._ctx_save_clip,
-            )
-            self.bot.tree.add_command(self._save_clip_ctx_menu)
-        self._debug_render_ctx_menu: app_commands.ContextMenu | None = None
-        if search is not None:
-            self._debug_render_ctx_menu = app_commands.ContextMenu(
-                name="Debug Render",
-                callback=self._ctx_debug_render,
-            )
-            self.bot.tree.add_command(self._debug_render_ctx_menu)
+        self._ctx_menus: list[app_commands.ContextMenu] = []
+        for enabled, name, cb in (
+            (clips is not None, "Save as Clip", self._ctx_save_clip),
+            (search is not None, "Debug Render", self._ctx_debug_render),
+        ):
+            if enabled:
+                menu = app_commands.ContextMenu(name=name, callback=cb)
+                self._ctx_menus.append(menu)
+                self.bot.tree.add_command(menu)
 
     async def cog_unload(self) -> None:
-        if self._save_clip_ctx_menu is not None:
-            self.bot.tree.remove_command(
-                self._save_clip_ctx_menu.name,
-                type=self._save_clip_ctx_menu.type,
-            )
-        if self._debug_render_ctx_menu is not None:
-            self.bot.tree.remove_command(
-                self._debug_render_ctx_menu.name,
-                type=self._debug_render_ctx_menu.type,
-            )
+        for menu in self._ctx_menus:
+            self.bot.tree.remove_command(menu.name, type=menu.type)
+
+    async def _require(
+        self,
+        interaction: discord.Interaction,
+        cog: _T | None,
+        disabled_msg: str,
+        *,
+        guild_msg: str | None = None,
+        check_channel: bool = False,
+    ) -> _T | None:
+        if cog is None:
+            await _ephemeral(interaction, disabled_msg)
+            return None
+        if guild_msg is not None and interaction.guild is None:
+            await _ephemeral(interaction, guild_msg)
+            return None
+        if check_channel and not can_post(interaction.channel):
+            await _ephemeral(interaction, "Capyslop isn't enabled in this channel.")
+            return None
+        return cog
 
     async def _ctx_save_clip(
         self, interaction: discord.Interaction, message: discord.Message
     ) -> None:
-        clips = self.clips
-        if clips is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Clips are not enabled on this bot.", ephemeral=True
-                )
-            return
-        await clips.open_save_modal_from_context_menu(interaction, message)
+        clips = await self._require(
+            interaction, self.clips, "Clips are not enabled on this bot."
+        )
+        if clips is not None:
+            await clips.open_save_modal_from_context_menu(interaction, message)
 
     async def _ctx_debug_render(
         self, interaction: discord.Interaction, message: discord.Message
     ) -> None:
-        search = self.search
-        if search is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Math renderer is not enabled on this bot.", ephemeral=True
-                )
-            return
-        await search.open_debug_from_context_menu(interaction, message)
+        search = await self._require(
+            interaction, self.search, "Math renderer is not enabled on this bot."
+        )
+        if search is not None:
+            await search.open_debug_from_context_menu(interaction, message)
 
     async def _clip_autocomplete(
         self, interaction: discord.Interaction, current: str
@@ -271,23 +313,23 @@ class Slash(commands.Cog):
             include_nsfw=is_channel_nsfw(interaction.channel),
             limit=25,
         )
-        choices: list[app_commands.Choice[str]] = []
-        for hit in hits[:25]:
-            tag = " [NSFW]" if hit.source_is_nsfw else ""
-            label = f"{hit.display_name}{tag} ({hit.use_count} uses)"
-            choices.append(
-                app_commands.Choice(name=label[:100], value=hit.canonical_name[:100])
+        return [
+            app_commands.Choice(
+                name=(
+                    f"{h.display_name}{' [NSFW]' if h.source_is_nsfw else ''}"
+                    f" ({h.use_count} uses)"
+                )[:100],
+                value=h.canonical_name[:100],
             )
-        return choices
+            for h in hits[:25]
+        ]
 
     async def _search_autocomplete(
-        self, interaction: discord.Interaction, current: str
+        self, _interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
-        del interaction
-        search = self.search
-        if search is None:
+        if self.search is None:
             return []
-        hits = search.autocomplete_queries(current, limit=25)
+        hits = self.search.autocomplete_queries(current, limit=25)
         return [app_commands.Choice(name=h[:100], value=h[:100]) for h in hits[:25]]
 
     async def _run(
@@ -299,16 +341,10 @@ class Slash(commands.Cog):
         ack: str = "Done!",
     ) -> None:
         if guild_only and interaction.guild is None:
-            with contextlib.suppress(discord.HTTPException):
-                await interaction.response.send_message(
-                    "Use this command inside a server channel.", ephemeral=True
-                )
+            await _ephemeral(interaction, "Use this command inside a server channel.")
             return
         if not can_post(interaction.channel):
-            with contextlib.suppress(discord.HTTPException):
-                await interaction.response.send_message(
-                    "Capyslop isn't enabled in this channel.", ephemeral=True
-                )
+            await _ephemeral(interaction, "Capyslop isn't enabled in this channel.")
             return
         try:
             await interaction.response.defer()
@@ -348,8 +384,7 @@ class Slash(commands.Cog):
         if not sent:
             with contextlib.suppress(discord.HTTPException):
                 await interaction.followup.send(
-                    view=ui.card(ack, ui.CAPY),
-                    allowed_mentions=ui.NONE,
+                    view=ui.card(ack, ui.CAPY), allowed_mentions=ui.NONE
                 )
 
     @app_commands.command(
@@ -429,11 +464,7 @@ class Slash(commands.Cog):
         voice_filter: app_commands.Choice[str] | None = None,
         output: app_commands.Choice[str] | None = None,
     ) -> None:
-        prefix = build_flag_prefix(
-            voice_filter.value if voice_filter else None,
-            output.value if output else None,
-        )
-        raw = f"{prefix} {message}".strip()
+        raw = _with_flags(voice_filter, output, message)
         await self._run(
             interaction,
             lambda ctx: self.tts._run_tts(ctx, raw, use_super=False),
@@ -451,9 +482,7 @@ class Slash(commands.Cog):
         output="Where to send the audio",
     )
     @app_commands.choices(
-        style=CHOIR_STYLE_CHOICES,
-        voice_filter=FILTER_CHOICES,
-        output=OUTPUT_CHOICES,
+        style=CHOIR_STYLE_CHOICES, voice_filter=FILTER_CHOICES, output=OUTPUT_CHOICES
     )
     async def slash_choir(
         self,
@@ -463,12 +492,8 @@ class Slash(commands.Cog):
         voice_filter: app_commands.Choice[str] | None = None,
         output: app_commands.Choice[str] | None = None,
     ) -> None:
-        prefix = build_flag_prefix(
-            voice_filter.value if voice_filter else None,
-            output.value if output else None,
-        )
         styled = f"({style.value}) {lyrics}" if (style and style.value) else lyrics
-        raw = f"{prefix} {styled}".strip()
+        raw = _with_flags(voice_filter, output, styled)
         await self._run(
             interaction,
             lambda ctx: call_cmd(self.tts.choir, self.tts, ctx, text=raw),
@@ -476,8 +501,7 @@ class Slash(commands.Cog):
         )
 
     @app_commands.command(
-        name="sing",
-        description="Sing lyrics in VC or send a singing voice message.",
+        name="sing", description="Sing lyrics in VC or send a singing voice message."
     )
     @app_commands.describe(
         lyrics="Lyrics to sing",
@@ -486,9 +510,7 @@ class Slash(commands.Cog):
         output="Where to send the audio",
     )
     @app_commands.choices(
-        style=SING_STYLE_CHOICES,
-        voice_filter=FILTER_CHOICES,
-        output=OUTPUT_CHOICES,
+        style=SING_STYLE_CHOICES, voice_filter=FILTER_CHOICES, output=OUTPUT_CHOICES
     )
     async def slash_sing(
         self,
@@ -498,12 +520,8 @@ class Slash(commands.Cog):
         voice_filter: app_commands.Choice[str] | None = None,
         output: app_commands.Choice[str] | None = None,
     ) -> None:
-        prefix = build_flag_prefix(
-            voice_filter.value if voice_filter else None,
-            output.value if output else None,
-        )
         styled = f"{style.value} {lyrics}" if style else lyrics
-        raw = f"{prefix} {styled}".strip()
+        raw = _with_flags(voice_filter, output, styled)
         await self._run(
             interaction,
             lambda ctx: self.tts._run_sing(ctx, raw, use_super=False),
@@ -520,10 +538,7 @@ class Slash(commands.Cog):
         output="Where to send the audio",
     )
     @app_commands.autocomplete(song=parody_song_autocomplete)
-    @app_commands.choices(
-        voice_filter=FILTER_CHOICES,
-        output=OUTPUT_CHOICES,
-    )
+    @app_commands.choices(voice_filter=FILTER_CHOICES, output=OUTPUT_CHOICES)
     async def slash_parody(
         self,
         interaction: discord.Interaction,
@@ -531,11 +546,7 @@ class Slash(commands.Cog):
         voice_filter: app_commands.Choice[str] | None = None,
         output: app_commands.Choice[str] | None = None,
     ) -> None:
-        prefix = build_flag_prefix(
-            voice_filter.value if voice_filter else None,
-            output.value if output else None,
-        )
-        raw = f"{prefix} {song}".strip()
+        raw = _with_flags(voice_filter, output, song)
         resolved = parody.resolve_parody_song(song)
         label = resolved.title if resolved is not None else song
         await self._run(
@@ -556,8 +567,7 @@ class Slash(commands.Cog):
         output="Where to send the audio",
     )
     @app_commands.autocomplete(
-        language=language_autocomplete,
-        from_language=language_autocomplete,
+        language=language_autocomplete, from_language=language_autocomplete
     )
     @app_commands.choices(voice_filter=FILTER_CHOICES, output=OUTPUT_CHOICES)
     async def slash_translate(
@@ -569,16 +579,12 @@ class Slash(commands.Cog):
         voice_filter: app_commands.Choice[str] | None = None,
         output: app_commands.Choice[str] | None = None,
     ) -> None:
-        prefix = build_flag_prefix(
-            voice_filter.value if voice_filter else None,
-            output.value if output else None,
-        )
         lang_spec = (
             f"{from_language.strip()}->{language.strip()}"
             if from_language.strip()
             else language.strip()
         )
-        raw = f"{prefix} {lang_spec} {text}".strip()
+        raw = _with_flags(voice_filter, output, f"{lang_spec} {text}")
         await self._run(
             interaction,
             lambda ctx: self.tts._run_translate(ctx, raw, use_super=False),
@@ -602,14 +608,9 @@ class Slash(commands.Cog):
         voice_filter: app_commands.Choice[str] | None = None,
         output: app_commands.Choice[str] | None = None,
     ) -> None:
-        prefix = build_flag_prefix(
-            voice_filter.value if voice_filter else None,
-            output.value if output else None,
-        )
-        raw = f"{prefix} {topic}".strip()
+        raw = _with_flags(voice_filter, output, topic)
         await self._run(
-            interaction,
-            lambda ctx: self.tts._run_skit(ctx, raw, use_super=False),
+            interaction, lambda ctx: self.tts._run_skit(ctx, raw, use_super=False)
         )
 
     @app_commands.command(
@@ -621,22 +622,15 @@ class Slash(commands.Cog):
         play_next="Insert at the front of the queue to play right after this song",
     )
     async def slash_play(
-        self,
-        interaction: discord.Interaction,
-        song: str = "",
-        play_next: bool = False,
+        self, interaction: discord.Interaction, song: str = "", play_next: bool = False
     ) -> None:
         cleaned = song.strip()
-        if not cleaned:
-            await self._run(
-                interaction,
-                lambda ctx: self.music.open_controller(ctx),
-            )
-            return
-        await self._run(
-            interaction,
-            lambda ctx: self.music.play_track(ctx, cleaned, play_next=play_next),
+        runner = (
+            (lambda ctx: self.music.play_track(ctx, cleaned, play_next=play_next))
+            if cleaned
+            else (lambda ctx: self.music.open_controller(ctx))
         )
+        await self._run(interaction, runner)
 
     @app_commands.command(name="queue", description="Show the VC music queue.")
     async def slash_queue(self, interaction: discord.Interaction) -> None:
@@ -729,16 +723,13 @@ class Slash(commands.Cog):
         bots: app_commands.Range[int, 0, 5] | None = None,
         topic: str = "",
     ) -> None:
-        if mode == "menu":
-            args = ""
-        elif mode == "stop":
-            args = "stop"
+        if mode in ("menu", "stop"):
+            args = "" if mode == "menu" else "stop"
         else:
             parts = [mode, str(rounds)]
             if bots is not None:
                 parts.append(f"bots={bots}")
-            cleaned_topic = " ".join(topic.split()).strip()
-            if cleaned_topic:
+            if cleaned_topic := " ".join(topic.split()).strip():
                 parts.append(cleaned_topic)
             args = " ".join(parts)
         await self._run(
@@ -790,10 +781,9 @@ class Slash(commands.Cog):
         voice_filter: app_commands.Choice[str] | None = None,
     ) -> None:
         async def runner(ctx: commands.Context[commands.Bot]) -> None:
-            guild = ctx.guild
-            if guild is not None and voice_filter is not None:
+            if ctx.guild is not None and voice_filter is not None:
                 val = "" if voice_filter.value == "clean" else voice_filter.value
-                self.tts.set_filter_pref(guild.id, ctx.author.id, val)
+                self.tts.set_filter_pref(ctx.guild.id, ctx.author.id, val)
             if preset is not None or voice_filter is None:
                 await call_cmd(
                     self.tts.voice, self.tts, ctx, name=preset.value if preset else ""
@@ -821,16 +811,14 @@ class Slash(commands.Cog):
         )
 
     @app_commands.command(
-        name="intro",
-        description="Set or clear your VC entrance greeting.",
+        name="intro", description="Set or clear your VC entrance greeting."
     )
     @app_commands.describe(line="Greeting line to speak when you join VC (or 'off')")
     async def slash_intro(
         self, interaction: discord.Interaction, line: str = ""
     ) -> None:
         await self._run(
-            interaction,
-            lambda ctx: self.tts._run_intro(ctx, line, use_super=False),
+            interaction, lambda ctx: self.tts._run_intro(ctx, line, use_super=False)
         )
 
     @app_commands.command(
@@ -845,8 +833,7 @@ class Slash(commands.Cog):
     ) -> None:
         arg = "" if mode == "toggle" else mode
         await self._run(
-            interaction,
-            lambda ctx: self.tts._run_autotts(ctx, arg, use_super=False),
+            interaction, lambda ctx: self.tts._run_autotts(ctx, arg, use_super=False)
         )
 
     @app_commands.command(
@@ -872,12 +859,10 @@ class Slash(commands.Cog):
         text_only: bool = False,
         lyrics: str | None = None,
     ) -> None:
-        karaoke = self.karaoke
+        karaoke = await self._require(
+            interaction, self.karaoke, "Karaoke is not enabled on this bot."
+        )
         if karaoke is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Karaoke is not enabled on this bot.", ephemeral=True
-                )
             return
         parts = [song.strip()]
         if pitch != 0:
@@ -890,9 +875,7 @@ class Slash(commands.Cog):
             parts.extend(["--lyrics", lyrics.strip()])
         raw = " ".join(p for p in parts if p)
         await self._run(
-            interaction,
-            lambda ctx: karaoke.start_karaoke(ctx, raw),
-            guild_only=False,
+            interaction, lambda ctx: karaoke.start_karaoke(ctx, raw), guild_only=False
         )
 
     @app_commands.command(
@@ -902,18 +885,14 @@ class Slash(commands.Cog):
         ),
     )
     async def slash_adventure(self, interaction: discord.Interaction) -> None:
-        adventure = self.adventure
-        if adventure is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Adventure is not enabled on this bot.", ephemeral=True
-                )
-            return
-        await adventure.open_launcher_from_slash(interaction)
+        adventure = await self._require(
+            interaction, self.adventure, "Adventure is not enabled on this bot."
+        )
+        if adventure is not None:
+            await adventure.open_launcher_from_slash(interaction)
 
     @app_commands.command(
-        name="c",
-        description="Replay a saved server clip by name or alias.",
+        name="c", description="Replay a saved server clip by name or alias."
     )
     @app_commands.describe(name="Clip name or alias")
     @app_commands.autocomplete(name=_clip_autocomplete)
@@ -925,24 +904,14 @@ class Slash(commands.Cog):
     async def _run_clip_replay(
         self, interaction: discord.Interaction, name: str
     ) -> None:
-        clips = self.clips
-        if clips is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Clips are not enabled on this bot.", ephemeral=True
-                )
-            return
-        if interaction.guild is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Use clips inside a server channel.", ephemeral=True
-                )
-            return
-        if not can_post(interaction.channel):
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Capyslop isn't enabled in this channel.", ephemeral=True
-                )
+        clips = await self._require(
+            interaction,
+            self.clips,
+            "Clips are not enabled on this bot.",
+            guild_msg="Use clips inside a server channel.",
+            check_channel=True,
+        )
+        if clips is None or interaction.guild is None:
             return
         try:
             await interaction.response.defer()
@@ -957,28 +926,16 @@ class Slash(commands.Cog):
                 sender=interaction.followup.send,
                 interaction=interaction,
             )
-        except (
-            ClipPermissionError,
-            ClipRateLimitError,
-            ClipStorageError,
-            MediaError,
-        ) as exc:
-            with contextlib.suppress(discord.HTTPException):
-                await interaction.followup.send(
-                    str(exc), ephemeral=True, allowed_mentions=ui.NONE
-                )
+        except _CLIP_ERRORS as exc:
+            await _followup_ephemeral(interaction, str(exc))
         except Exception:
             log.exception("Failed to replay clip %s via slash", name)
-            with contextlib.suppress(discord.HTTPException):
-                await interaction.followup.send(
-                    "Failed to replay that clip — try again.",
-                    ephemeral=True,
-                    allowed_mentions=ui.NONE,
-                )
+            await _followup_ephemeral(
+                interaction, "Failed to replay that clip — try again."
+            )
 
     clip_slash = app_commands.Group(
-        name="clip",
-        description="Save, search, and manage shared server clips.",
+        name="clip", description="Save, search, and manage shared server clips."
     )
 
     @clip_slash.command(name="play", description="Replay a saved server clip.")
@@ -1005,18 +962,14 @@ class Slash(commands.Cog):
         message: str,
         overwrite: bool = False,
     ) -> None:
-        clips = self.clips
+        clips = await self._require(
+            interaction,
+            self.clips,
+            "Use clips inside a server channel.",
+            guild_msg="Use clips inside a server channel.",
+            check_channel=True,
+        )
         if clips is None or interaction.guild is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Use clips inside a server channel.", ephemeral=True
-                )
-            return
-        if not can_post(interaction.channel):
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Capyslop isn't enabled in this channel.", ephemeral=True
-                )
             return
         target = parse_message_target(
             message,
@@ -1024,12 +977,11 @@ class Slash(commands.Cog):
             current_channel_id=getattr(interaction.channel, "id", 0),
         )
         if target is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Pass a valid Discord message link or message ID (or right-click "
-                    "any message → **Apps → Save as Clip**).",
-                    ephemeral=True,
-                )
+            await _ephemeral(
+                interaction,
+                "Pass a valid Discord message link or message ID (or right-click "
+                "any message → **Apps → Save as Clip**).",
+            )
             return
         try:
             await interaction.response.defer(ephemeral=True)
@@ -1047,23 +999,12 @@ class Slash(commands.Cog):
                 overwrite=overwrite,
                 interaction=interaction,
             )
-        except (
-            ClipPermissionError,
-            ClipRateLimitError,
-            ClipStorageError,
-            MediaError,
-        ) as exc:
-            with contextlib.suppress(discord.HTTPException):
-                await interaction.followup.send(
-                    str(exc), ephemeral=True, allowed_mentions=ui.NONE
-                )
+        except _CLIP_ERRORS as exc:
+            await _followup_ephemeral(interaction, str(exc))
             return
-        with contextlib.suppress(discord.HTTPException):
-            await interaction.followup.send(
-                clips.format_saved_summary(clip, dedup_count=dedup),
-                ephemeral=True,
-                allowed_mentions=ui.NONE,
-            )
+        await _followup_ephemeral(
+            interaction, clips.format_saved_summary(clip, dedup_count=dedup)
+        )
 
     @clip_slash.command(name="list", description="List or search saved server clips.")
     @app_commands.describe(
@@ -1076,18 +1017,14 @@ class Slash(commands.Cog):
         query: str = "",
         sort: Literal["popular", "recent", "alpha"] = "popular",
     ) -> None:
-        clips = self.clips
+        clips = await self._require(
+            interaction,
+            self.clips,
+            "Use clips inside a server channel.",
+            guild_msg="Use clips inside a server channel.",
+            check_channel=True,
+        )
         if clips is None or interaction.guild is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Use clips inside a server channel.", ephemeral=True
-                )
-            return
-        if not can_post(interaction.channel):
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Capyslop isn't enabled in this channel.", ephemeral=True
-                )
             return
         card = clips.build_list_card(
             guild_id=interaction.guild.id,
@@ -1109,26 +1046,23 @@ class Slash(commands.Cog):
     async def slash_clip_info(
         self, interaction: discord.Interaction, name: str
     ) -> None:
-        clips = self.clips
+        clips = await self._require(
+            interaction,
+            self.clips,
+            "Use clips inside a server channel.",
+            guild_msg="Use clips inside a server channel.",
+        )
         if clips is None or interaction.guild is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Use clips inside a server channel.", ephemeral=True
-                )
             return
         clip = clips.store.get_clip(interaction.guild.id, name)
         if clip is None:
-            with contextlib.suppress(discord.HTTPException):
-                await interaction.response.send_message(
-                    f"No clip named `{name}` exists.", ephemeral=True
-                )
+            await _ephemeral(interaction, f"No clip named `{name}` exists.")
             return
         if clip.source_is_nsfw and not is_channel_nsfw(interaction.channel):
-            with contextlib.suppress(discord.HTTPException):
-                await interaction.response.send_message(
-                    "That clip is NSFW — view its info in an age-restricted channel.",
-                    ephemeral=True,
-                )
+            await _ephemeral(
+                interaction,
+                "That clip is NSFW — view its info in an age-restricted channel.",
+            )
             return
         with contextlib.suppress(discord.HTTPException):
             await interaction.response.send_message(
@@ -1139,12 +1073,13 @@ class Slash(commands.Cog):
 
     @clip_slash.command(name="stats", description="Show server clip storage and quota.")
     async def slash_clip_stats(self, interaction: discord.Interaction) -> None:
-        clips = self.clips
+        clips = await self._require(
+            interaction,
+            self.clips,
+            "Use clips inside a server channel.",
+            guild_msg="Use clips inside a server channel.",
+        )
         if clips is None or interaction.guild is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Use clips inside a server channel.", ephemeral=True
-                )
             return
         with contextlib.suppress(discord.HTTPException):
             await interaction.response.send_message(
@@ -1162,10 +1097,7 @@ class Slash(commands.Cog):
     )
     @app_commands.autocomplete(name=_clip_autocomplete)
     async def slash_clip_delete(
-        self,
-        interaction: discord.Interaction,
-        name: str,
-        reason: str = "",
+        self, interaction: discord.Interaction, name: str, reason: str = ""
     ) -> None:
         clips = self.clips
         if clips is None or interaction.guild is None:
@@ -1186,12 +1118,7 @@ class Slash(commands.Cog):
         query="Query, ID, sequence, trait formula, math expr, or !bang",
         source="Optional specific source (auto-routed by default)",
     )
-    @app_commands.choices(
-        source=[
-            app_commands.Choice(name=label[:100], value=val)
-            for label, val in SEARCH_SOURCE_CHOICES
-        ]
-    )
+    @app_commands.choices(source=_SEARCH_CHOICES)
     @app_commands.autocomplete(query=_search_autocomplete)
     async def slash_search(
         self,
@@ -1199,18 +1126,13 @@ class Slash(commands.Cog):
         query: str,
         source: app_commands.Choice[str] | None = None,
     ) -> None:
-        search = self.search
+        search = await self._require(
+            interaction,
+            self.search,
+            "Search is not enabled on this bot.",
+            check_channel=True,
+        )
         if search is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Search is not enabled on this bot.", ephemeral=True
-                )
-            return
-        if not can_post(interaction.channel):
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Capyslop isn't enabled in this channel.", ephemeral=True
-                )
             return
         try:
             await interaction.response.defer()
@@ -1223,13 +1145,7 @@ class Slash(commands.Cog):
             forced_source=forced,
             user_id=interaction.user.id,
         )
-        make_file = getattr(card, "make_initial_file", None)
-        initial_file = make_file() if callable(make_file) else None
-        send_kwargs: dict[str, Any] = {"view": card, "allowed_mentions": ui.NONE}
-        if isinstance(initial_file, discord.File):
-            send_kwargs["file"] = initial_file
-        with contextlib.suppress(discord.HTTPException):
-            await interaction.followup.send(**send_kwargs)
+        await _send_card_followup(interaction, card)
 
     async def _run_slash_math(
         self,
@@ -1242,18 +1158,13 @@ class Slash(commands.Cog):
         math_font: app_commands.Choice[str] | None,
         text_font: app_commands.Choice[str] | None,
     ) -> None:
-        search = self.search
+        search = await self._require(
+            interaction,
+            self.search,
+            "Math renderer is not enabled on this bot.",
+            check_channel=True,
+        )
         if search is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Math renderer is not enabled on this bot.", ephemeral=True
-                )
-            return
-        if not can_post(interaction.channel):
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Capyslop isn't enabled in this channel.", ephemeral=True
-                )
             return
         try:
             await interaction.response.defer()
@@ -1301,16 +1212,7 @@ class Slash(commands.Cog):
                     wait=True,
                 )
             elif out.card is not None:
-                make_file = getattr(out.card, "make_initial_file", None)
-                initial_file = make_file() if callable(make_file) else None
-                send_kwargs: dict[str, Any] = {
-                    "view": out.card,
-                    "allowed_mentions": ui.NONE,
-                    "wait": True,
-                }
-                if isinstance(initial_file, discord.File):
-                    send_kwargs["file"] = initial_file
-                sent_msg = await interaction.followup.send(**send_kwargs)
+                sent_msg = await _send_card_followup(interaction, out.card, wait=True)
         if out.trace is not None and sent_msg is not None:
             search.render_traces.bind_messages(out.trace, reply_message_id=sent_msg.id)
 
@@ -1326,18 +1228,9 @@ class Slash(commands.Cog):
         text_font="Optional prose font",
     )
     @app_commands.choices(
-        theme=[
-            app_commands.Choice(name=th.name[:100], value=th.key)
-            for th in MATH_THEMES.values()
-        ],
-        math_font=[
-            app_commands.Choice(name=f.label[:100], value=f.key)
-            for f in MATH_FONTS.values()
-        ],
-        text_font=[
-            app_commands.Choice(name=f.label[:100], value=f.key)
-            for f in TEXT_FONTS.values()
-        ],
+        theme=_MATH_THEME_CHOICES,
+        math_font=_MATH_FONT_CHOICES,
+        text_font=_TEXT_FONT_CHOICES,
     )
     async def slash_tex(
         self,
@@ -1370,18 +1263,9 @@ class Slash(commands.Cog):
         text_font="Optional prose font",
     )
     @app_commands.choices(
-        theme=[
-            app_commands.Choice(name=th.name[:100], value=th.key)
-            for th in MATH_THEMES.values()
-        ],
-        math_font=[
-            app_commands.Choice(name=f.label[:100], value=f.key)
-            for f in MATH_FONTS.values()
-        ],
-        text_font=[
-            app_commands.Choice(name=f.label[:100], value=f.key)
-            for f in TEXT_FONTS.values()
-        ],
+        theme=_MATH_THEME_CHOICES,
+        math_font=_MATH_FONT_CHOICES,
+        text_font=_TEXT_FONT_CHOICES,
     )
     async def slash_typst(
         self,
@@ -1414,12 +1298,7 @@ class Slash(commands.Cog):
         formula="Optional inline LaTeX/Typst snippet to debug-compile privately",
         visual="Open directly with visual bounding-box and overfull-rule overlay",
     )
-    @app_commands.choices(
-        mode=[
-            app_commands.Choice(name="LaTeX", value="latex"),
-            app_commands.Choice(name="Typst", value="typst"),
-        ]
-    )
+    @app_commands.choices(mode=_choices((("LaTeX", "latex"), ("Typst", "typst"))))
     async def slash_debug(
         self,
         interaction: discord.Interaction,
@@ -1428,20 +1307,17 @@ class Slash(commands.Cog):
         formula: str = "",
         visual: bool = False,
     ) -> None:
-        search = self.search
-        if search is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Math renderer is not enabled on this bot.", ephemeral=True
-                )
-            return
-        await search.open_debug_from_slash(
-            interaction,
-            target=target,
-            mode=mode.value if mode is not None else "",
-            formula=formula,
-            visual=visual,
+        search = await self._require(
+            interaction, self.search, "Math renderer is not enabled on this bot."
         )
+        if search is not None:
+            await search.open_debug_from_slash(
+                interaction,
+                target=target,
+                mode=mode.value if mode is not None else "",
+                formula=formula,
+                visual=visual,
+            )
 
     @commands.command(hidden=True, help="Sync Discord slash commands (owner only).")
     @commands.is_owner()

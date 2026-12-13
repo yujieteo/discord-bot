@@ -27,7 +27,7 @@ DEFAULT_STAGE_PORT = 8765
 HTML_PATH = Path(__file__).with_name("karaoke_stage.html")
 
 
-@dataclass
+@dataclass(slots=True)
 class KaraokeBeamSession:
     guild_id: int
     track_id: str

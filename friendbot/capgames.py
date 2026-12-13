@@ -42,7 +42,7 @@ def is_cancel_message(text: str) -> bool:
     return text.strip().casefold().strip("!.?") in CANCEL_WORDS
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Step:
     text: str
     done: bool

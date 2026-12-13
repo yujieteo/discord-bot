@@ -70,14 +70,14 @@ class ClipRateLimitError(Exception):
         super().__init__(message)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MessageTarget:
     guild_id: int
     channel_id: int
     message_id: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExtractedMediaSource:
     url: str
     original_filename: str
@@ -88,7 +88,7 @@ class ExtractedMediaSource:
     is_spoiler: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExtractedMessagePayload:
     content_text: str | None
     media_sources: tuple[ExtractedMediaSource, ...]

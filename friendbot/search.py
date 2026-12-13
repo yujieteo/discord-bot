@@ -145,7 +145,7 @@ STUDIO_SAMPLE_LATEX = (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MathRenderOutput:
     """Zero-chrome render output: bare PNG pages, config/debug view, or error text."""
 

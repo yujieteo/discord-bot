@@ -40,7 +40,7 @@ WATER = rgb(0x2A6F7F)
 FIGURE_LINE = rgb(0x8FA3C8)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Sky:
     day: str
     phase: float

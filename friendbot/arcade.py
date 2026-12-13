@@ -119,7 +119,7 @@ def pop_rows(rng: random.Random) -> list[str]:
     ]
 
 
-@dataclass
+@dataclass(slots=True)
 class DuckRace:
     names: list[str]
     picks: dict[int, int] = field(default_factory=dict)

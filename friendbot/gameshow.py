@@ -39,58 +39,18 @@ MEDAL_ICONS = ("🥇", "🥈", "🥉")
 MEDAL_NAMES = ("Gold", "Silver", "Bronze")
 THINK_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL)
 RECENT_HISTORY_SIZE = 50
-TRIVIA_STOPWORDS: frozenset[str] = frozenset(
-    {
-        "a",
-        "an",
-        "and",
-        "are",
-        "as",
-        "at",
-        "be",
-        "by",
-        "called",
-        "did",
-        "do",
-        "does",
-        "earth",
-        "for",
-        "from",
-        "has",
-        "have",
-        "how",
-        "in",
-        "is",
-        "it",
-        "its",
-        "known",
-        "largest",
-        "many",
-        "most",
-        "name",
-        "of",
-        "on",
-        "or",
-        "our",
-        "s",
-        "smallest",
-        "that",
-        "the",
-        "their",
-        "these",
-        "this",
-        "to",
-        "was",
-        "were",
-        "what",
-        "when",
-        "where",
-        "which",
-        "who",
-        "whose",
-        "with",
-        "world",
-    }
+
+
+def _wordset(block: str) -> frozenset[str]:
+    return frozenset(block.split())
+
+
+TRIVIA_STOPWORDS: frozenset[str] = _wordset(
+    """
+    a an and are as at be by called did do does earth for from has have how in
+    is it its known largest many most name of on or our s smallest that the
+    their these this to was were what when where which who whose with world
+    """
 )
 TRIVIA_CATEGORIES: tuple[str, ...] = (
     "weird animal biology",
@@ -176,7 +136,7 @@ def is_duplicate_trivia(
     return False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TriviaQuestion:
     question: str
     choices: tuple[str, str, str, str]

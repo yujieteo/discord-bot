@@ -374,6 +374,10 @@ class DifferentialOracleTests(unittest.TestCase):
         rng = random.Random(99)
         with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
             c_py = canvas.Canvas(160, 90, (20, 30, 40))
+            c_py.fade(0, 45, (15, 25, 45), (210, 140, 80))
+            c_py.window(10, 10, 150, 80)
+            c_py.fade(20, 85, (40, 80, 120), (10, 20, 35))
+            c_py.open()
             for _ in range(20):
                 col = (rng.randrange(256), rng.randrange(256), rng.randrange(256))
                 c_py.rect(
@@ -405,6 +409,10 @@ class DifferentialOracleTests(unittest.TestCase):
         rng = random.Random(99)
         with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
             c_fast = canvas.Canvas(160, 90, (20, 30, 40))
+            c_fast.fade(0, 45, (15, 25, 45), (210, 140, 80))
+            c_fast.window(10, 10, 150, 80)
+            c_fast.fade(20, 85, (40, 80, 120), (10, 20, 35))
+            c_fast.open()
             for _ in range(20):
                 col = (rng.randrange(256), rng.randrange(256), rng.randrange(256))
                 c_fast.rect(
@@ -468,6 +476,44 @@ class DifferentialOracleTests(unittest.TestCase):
         self.assertGreaterEqual(
             _snr_db([float(x) for x in ma], [float(x) for x in mb]), 50.0
         )
+
+    def test_karaoke_align_grid_exact_equivalence(self) -> None:
+        hop = 0.012
+        n = int(60.0 / hop)
+        lines = tuple(
+            karaoke_dsp.LyricLine(
+                text=f"line {i} sing",
+                start_sec=1.5 + i * 2.2,
+                end_sec=3.2 + i * 2.2,
+                words=(),
+            )
+            for i in range(20)
+        )
+        act = [0.02] * n
+        ons = [0.01] * n
+        for ln in lines:
+            s = int((ln.start_sec + 3.6) / hop)
+            e = int((ln.end_sec + 3.6) / hop)
+            for k in range(max(0, s), min(n, e)):
+                act[k] = 0.85
+            if 0 <= s < n:
+                ons[s] = 0.95
+        feats = karaoke_dsp.VocalFeatures(
+            rate=24000,
+            hop_sec=hop,
+            duration_sec=60.0,
+            rms=tuple(act),
+            activity=tuple(act),
+            onset=tuple(ons),
+            f0=karaoke_dsp.F0Contour(hop_sec=hop, hz=(0.0,) * n),
+        )
+        parsed = karaoke_dsp.ParsedLyrics(lines=lines, has_timestamps=True)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            _, off_py, str_py = karaoke_dsp.align_lyrics_to_vocal_stem(parsed, feats)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            _, off_c, str_c = karaoke_dsp.align_lyrics_to_vocal_stem(parsed, feats)
+        self.assertAlmostEqual(off_c, off_py, places=5)
+        self.assertAlmostEqual(str_c, str_py, places=5)
 
 
 class KokoroBinaryIpcTests(unittest.IsolatedAsyncioTestCase):

@@ -63,7 +63,7 @@ OUTER_QUOTES = "\"'*_`\u201c\u201d\u2018\u2019「」『』《》"
 EMOJI_KEEP = frozenset({"\u200d", "\ufe0f"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Ruling:
     winner: int
     reason: str

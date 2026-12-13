@@ -91,13 +91,13 @@ SUPER_COURT_USAGE = (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Judgement:
     verdict: str
     explanation: str
 
 
-@dataclass
+@dataclass(slots=True)
 class Case:
     channel: discord.abc.Messageable
     defence: asyncio.Future[str]

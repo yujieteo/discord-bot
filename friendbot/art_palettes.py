@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from friendbot.canvas import Colour, Dice, rgb
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Palette:
     name: str
     paper: Colour

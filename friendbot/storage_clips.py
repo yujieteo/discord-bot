@@ -8,7 +8,7 @@ import sqlite3
 import time
 import unicodedata
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from friendbot.storage_database import Database
 
@@ -24,36 +24,17 @@ MAX_CLIP_NAME_LEN = 32
 SOFT_DELETE_RETENTION_DAYS = 30
 ORPHAN_BLOB_GRACE_SECS = 3600
 
-RESERVED_CLIP_NAMES: frozenset[str] = frozenset(
-    {
-        "save",
-        "add",
-        "create",
-        "play",
-        "list",
-        "ls",
-        "search",
-        "find",
-        "info",
-        "show",
-        "alias",
-        "aliases",
-        "edit",
-        "rename",
-        "overwrite",
-        "delete",
-        "del",
-        "rm",
-        "remove",
-        "purge",
-        "restore",
-        "stats",
-        "quota",
-        "settings",
-        "config",
-        "audit",
-        "help",
-    }
+
+def _wordset(block: str) -> frozenset[str]:
+    return frozenset(block.split())
+
+
+RESERVED_CLIP_NAMES: frozenset[str] = _wordset(
+    """
+    save add create play list ls search find info show alias aliases edit rename
+    overwrite delete del rm remove purge restore stats quota settings config
+    audit help
+    """
 )
 
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -117,7 +98,7 @@ def _fts_quote(query: str) -> str:
     return f'"{escaped}"'
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GuildClipSettings:
     guild_id: int
     storage_quota_bytes: int = DEFAULT_STORAGE_QUOTA_BYTES
@@ -134,7 +115,7 @@ class GuildClipSettings:
     updated_at: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MediaBlobRecord:
     sha256: str
     storage_key: str
@@ -150,7 +131,7 @@ class MediaBlobRecord:
     updated_at: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NewClipAttachment:
     sha256: str
     storage_key: str
@@ -165,7 +146,7 @@ class NewClipAttachment:
     duration_ms: int | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClipAttachmentRecord:
     id: str
     clip_id: str
@@ -183,7 +164,7 @@ class ClipAttachmentRecord:
     duration_ms: int | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClipRecord:
     id: str
     guild_id: int
@@ -215,7 +196,7 @@ class ClipRecord:
         return sum(a.byte_size for a in self.attachments)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClipSearchHit:
     clip_id: str
     canonical_name: str
@@ -231,7 +212,7 @@ class ClipSearchHit:
     created_at: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GuildClipStats:
     guild_id: int
     active_clips: int
@@ -242,7 +223,7 @@ class GuildClipStats:
     settings: GuildClipSettings
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClipAuditRecord:
     id: int
     guild_id: int
@@ -311,57 +292,27 @@ class ClipStorage(Database):
     ) -> GuildClipSettings:
         ts = int(time.time()) if now is None else now
         current = self.get_clip_settings(guild_id)
-        updated = GuildClipSettings(
-            guild_id=guild_id,
-            storage_quota_bytes=(
-                current.storage_quota_bytes
-                if storage_quota_bytes is None
-                else storage_quota_bytes
-            ),
-            max_clips=current.max_clips if max_clips is None else max_clips,
-            max_file_bytes=(
-                current.max_file_bytes if max_file_bytes is None else max_file_bytes
-            ),
-            max_clip_bytes=(
-                current.max_clip_bytes if max_clip_bytes is None else max_clip_bytes
-            ),
-            allow_private_source=(
-                current.allow_private_source
-                if allow_private_source is None
-                else allow_private_source
-            ),
-            allow_nsfw_clips=(
-                current.allow_nsfw_clips
-                if allow_nsfw_clips is None
-                else allow_nsfw_clips
-            ),
-            creator_can_delete=(
-                current.creator_can_delete
-                if creator_can_delete is None
-                else creator_can_delete
-            ),
-            mod_role_ids=(
-                current.mod_role_ids if mod_role_ids is None else mod_role_ids
-            ),
-            user_cooldown_secs=(
-                current.user_cooldown_secs
-                if user_cooldown_secs is None
-                else user_cooldown_secs
-            ),
-            channel_burst_limit=(
-                current.channel_burst_limit
-                if channel_burst_limit is None
-                else channel_burst_limit
-            ),
-            mod_log_channel_id=(
-                current.mod_log_channel_id
-                if mod_log_channel_id is _UNSET
-                else (
-                    None if mod_log_channel_id is None else int(mod_log_channel_id)  # type: ignore[arg-type]
-                )
-            ),
-            updated_at=ts,
-        )
+        changes: dict[str, object] = {
+            k: v
+            for k, v in (
+                ("storage_quota_bytes", storage_quota_bytes),
+                ("max_clips", max_clips),
+                ("max_file_bytes", max_file_bytes),
+                ("max_clip_bytes", max_clip_bytes),
+                ("allow_private_source", allow_private_source),
+                ("allow_nsfw_clips", allow_nsfw_clips),
+                ("creator_can_delete", creator_can_delete),
+                ("mod_role_ids", mod_role_ids),
+                ("user_cooldown_secs", user_cooldown_secs),
+                ("channel_burst_limit", channel_burst_limit),
+            )
+            if v is not None
+        }
+        if mod_log_channel_id is not _UNSET:
+            changes["mod_log_channel_id"] = (
+                None if mod_log_channel_id is None else int(mod_log_channel_id)  # type: ignore[arg-type]
+            )
+        updated = replace(current, updated_at=ts, **changes)  # type: ignore[arg-type]
         with self.db:
             self.db.execute(
                 """
@@ -533,6 +484,55 @@ class ClipStorage(Database):
                 now,
             ),
         ).close()
+
+    def _insert_clip_name(
+        self,
+        guild_id: int,
+        clip_id: str,
+        normalized: str,
+        display: str,
+        *,
+        is_canonical: bool,
+        actor_user_id: int,
+        ts: int,
+    ) -> None:
+        self.db.execute(
+            """
+            INSERT INTO clip_names (
+                id, guild_id, clip_id, normalized_name, display_name,
+                is_canonical, created_by_user_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(uuid.uuid4()),
+                guild_id,
+                clip_id,
+                normalized,
+                display,
+                int(is_canonical),
+                actor_user_id,
+                ts,
+            ),
+        ).close()
+
+    def _decrement_blob_ref(self, sha256: str, ts: int) -> None:
+        self.db.execute(
+            """
+            UPDATE media_blobs
+            SET ref_count = MAX(0, ref_count - 1), updated_at = ?
+            WHERE sha256 = ?
+            """,
+            (ts, sha256),
+        ).close()
+
+    def _delete_clip_rows(self, clip_id: str) -> None:
+        for table, col in (
+            ("clips_fts", "clip_id"),
+            ("clip_names", "clip_id"),
+            ("clip_attachments", "clip_id"),
+            ("clips", "id"),
+        ):
+            self.db.execute(f"DELETE FROM {table} WHERE {col} = ?", (clip_id,)).close()
 
     def _sync_clip_fts(self, clip_id: str) -> None:
         self.db.execute("DELETE FROM clips_fts WHERE clip_id = ?", (clip_id,)).close()
@@ -866,14 +866,7 @@ class ClipStorage(Database):
                     "DELETE FROM clip_attachments WHERE clip_id = ?", (clip_id,)
                 ).close()
                 for (old_sha,) in prev_att_rows:
-                    self.db.execute(
-                        """
-                        UPDATE media_blobs
-                        SET ref_count = MAX(0, ref_count - 1), updated_at = ?
-                        WHERE sha256 = ?
-                        """,
-                        (ts, str(old_sha)),
-                    ).close()
+                    self._decrement_blob_ref(str(old_sha), ts)
                 self.db.execute(
                     """
                     UPDATE clips
@@ -936,23 +929,15 @@ class ClipStorage(Database):
                         ts,
                     ),
                 ).close()
-                self.db.execute(
-                    """
-                    INSERT INTO clip_names (
-                        id, guild_id, clip_id, normalized_name, display_name,
-                        is_canonical, created_by_user_id, created_at
-                    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-                    """,
-                    (
-                        str(uuid.uuid4()),
-                        guild_id,
-                        clip_id,
-                        normalized,
-                        display,
-                        actor_user_id,
-                        ts,
-                    ),
-                ).close()
+                self._insert_clip_name(
+                    guild_id,
+                    clip_id,
+                    normalized,
+                    display,
+                    is_canonical=True,
+                    actor_user_id=actor_user_id,
+                    ts=ts,
+                )
                 action = "save"
 
             for pos, att in enumerate(attachments):
@@ -984,23 +969,15 @@ class ClipStorage(Database):
                     (guild_id, a_norm),
                 ).fetchone()
                 if already is None:
-                    self.db.execute(
-                        """
-                        INSERT INTO clip_names (
-                            id, guild_id, clip_id, normalized_name, display_name,
-                            is_canonical, created_by_user_id, created_at
-                        ) VALUES (?, ?, ?, ?, ?, 0, ?, ?)
-                        """,
-                        (
-                            str(uuid.uuid4()),
-                            guild_id,
-                            clip_id,
-                            a_norm,
-                            a_disp,
-                            actor_user_id,
-                            ts,
-                        ),
-                    ).close()
+                    self._insert_clip_name(
+                        guild_id,
+                        clip_id,
+                        a_norm,
+                        a_disp,
+                        is_canonical=False,
+                        actor_user_id=actor_user_id,
+                        ts=ts,
+                    )
 
             self._sync_clip_fts(clip_id)
             self._write_clip_audit(
@@ -1055,30 +1032,22 @@ class ClipStorage(Database):
             matched_name: str | None = None,
             is_alias: bool = False,
         ) -> ClipSearchHit:
-            cid = str(r[0])
-            canonical = str(r[1])
             display = str(r[2])
             text = str(r[3] or "").strip().replace("\n", " ")
             preview = text[:80] + ("…" if len(text) > 80 else "") if text else ""
-            att_count = int(r[4])  # type: ignore[arg-type]
-            has_video = bool(r[5])
-            has_image = bool(r[6])
-            is_nsfw = bool(r[7])
-            uses = int(r[8])  # type: ignore[arg-type]
-            created = int(r[9])  # type: ignore[arg-type]
             return ClipSearchHit(
-                clip_id=cid,
-                canonical_name=canonical,
+                clip_id=str(r[0]),
+                canonical_name=str(r[1]),
                 display_name=display,
                 matched_name=matched_name or display,
                 is_alias=is_alias,
                 content_preview=preview,
-                attachment_count=att_count,
-                has_video=has_video,
-                has_image=has_image,
-                source_is_nsfw=is_nsfw,
-                use_count=uses,
-                created_at=created,
+                attachment_count=int(r[4]),  # type: ignore[arg-type]
+                has_video=bool(r[5]),
+                has_image=bool(r[6]),
+                source_is_nsfw=bool(r[7]),
+                use_count=int(r[8]),  # type: ignore[arg-type]
+                created_at=int(r[9]),  # type: ignore[arg-type]
             )
 
         base_select = """
@@ -1158,10 +1127,9 @@ class ClipStorage(Database):
             if len(hits) >= limit:
                 return hits
 
-        # 2. FTS5 trigram match across names & text content (requires >= 3 chars)
+        # 2. FTS5 trigram match (>= 3 chars) or short-needle LIKE fallback
         if len(needle) >= 3:
-            fts_rows = self.db.execute(
-                f"""
+            extra_sql = f"""
                 {base_select}
                 FROM clips_fts f
                 JOIN clips c ON c.id = f.clip_id
@@ -1169,33 +1137,21 @@ class ClipStorage(Database):
                   AND clips_fts MATCH ?
                 ORDER BY bm25(clips_fts), c.use_count DESC
                 LIMIT ?
-                """,
-                (guild_id, _fts_quote(needle), limit),
-            ).fetchall()
-            for r in fts_rows:
-                cid = str(r[0])
-                if cid in seen_ids:
-                    continue
-                seen_ids.add(cid)
-                hits.append(_row_to_hit(r))
-                if len(hits) >= limit:
-                    return hits
+            """
+            extra_params: tuple[object, ...] = (guild_id, _fts_quote(needle), limit)
         else:
-            text_rows = self.db.execute(
-                f"""
+            extra_sql = f"""
                 {base_select}
                 FROM clips c
                 WHERE c.guild_id = ? AND c.deleted_at IS NULL {nsfw_filter}
                   AND lower(coalesce(c.content_text, '')) LIKE ?
                 ORDER BY c.use_count DESC, c.canonical_name ASC
                 LIMIT ?
-                """,
-                (guild_id, like_sub, limit),
-            ).fetchall()
-            for r in text_rows:
-                cid = str(r[0])
-                if cid in seen_ids:
-                    continue
+            """
+            extra_params = (guild_id, like_sub, limit)
+        for r in self.db.execute(extra_sql, extra_params).fetchall():
+            cid = str(r[0])
+            if cid not in seen_ids:
                 seen_ids.add(cid)
                 hits.append(_row_to_hit(r))
                 if len(hits) >= limit:
@@ -1248,23 +1204,15 @@ class ClipStorage(Database):
             ).fetchone()
             if conflict is not None:
                 raise ClipConflictError(f"`{a_norm}` is already taken in this server.")
-            self.db.execute(
-                """
-                INSERT INTO clip_names (
-                    id, guild_id, clip_id, normalized_name, display_name,
-                    is_canonical, created_by_user_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, 0, ?, ?)
-                """,
-                (
-                    str(uuid.uuid4()),
-                    guild_id,
-                    clip.id,
-                    a_norm,
-                    a_disp,
-                    actor_user_id,
-                    ts,
-                ),
-            ).close()
+            self._insert_clip_name(
+                guild_id,
+                clip.id,
+                a_norm,
+                a_disp,
+                is_canonical=False,
+                actor_user_id=actor_user_id,
+                ts=ts,
+            )
             self._sync_clip_fts(clip.id)
             self._write_clip_audit(
                 guild_id=guild_id,
@@ -1369,23 +1317,15 @@ class ClipStorage(Database):
                     """,
                     (ts, clip.id),
                 ).close()
-            self.db.execute(
-                """
-                INSERT INTO clip_names (
-                    id, guild_id, clip_id, normalized_name, display_name,
-                    is_canonical, created_by_user_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-                """,
-                (
-                    str(uuid.uuid4()),
-                    guild_id,
-                    clip.id,
-                    new_norm,
-                    new_disp,
-                    actor_user_id,
-                    ts,
-                ),
-            ).close()
+            self._insert_clip_name(
+                guild_id,
+                clip.id,
+                new_norm,
+                new_disp,
+                is_canonical=True,
+                actor_user_id=actor_user_id,
+                ts=ts,
+            )
             self.db.execute(
                 """
                 UPDATE clips
@@ -1559,23 +1499,15 @@ class ClipStorage(Database):
                 """,
                 (actor_user_id, ts, clip_id),
             ).close()
-            self.db.execute(
-                """
-                INSERT INTO clip_names (
-                    id, guild_id, clip_id, normalized_name, display_name,
-                    is_canonical, created_by_user_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-                """,
-                (
-                    str(uuid.uuid4()),
-                    guild_id,
-                    clip_id,
-                    canonical,
-                    display,
-                    actor_user_id,
-                    ts,
-                ),
-            ).close()
+            self._insert_clip_name(
+                guild_id,
+                clip_id,
+                canonical,
+                display,
+                is_canonical=True,
+                actor_user_id=actor_user_id,
+                ts=ts,
+            )
             self._sync_clip_fts(clip_id)
             self._write_clip_audit(
                 guild_id=guild_id,
@@ -1621,26 +1553,10 @@ class ClipStorage(Database):
         ts = int(time.time()) if now is None else now
         keys_to_delete: list[str] = []
         with self.db:
-            self.db.execute(
-                "DELETE FROM clips_fts WHERE clip_id = ?", (clip.id,)
-            ).close()
-            self.db.execute(
-                "DELETE FROM clip_names WHERE clip_id = ?", (clip.id,)
-            ).close()
-            self.db.execute(
-                "DELETE FROM clip_attachments WHERE clip_id = ?", (clip.id,)
-            ).close()
-            self.db.execute("DELETE FROM clips WHERE id = ?", (clip.id,)).close()
+            self._delete_clip_rows(clip.id)
 
             for att in clip.attachments:
-                self.db.execute(
-                    """
-                    UPDATE media_blobs
-                    SET ref_count = MAX(0, ref_count - 1), updated_at = ?
-                    WHERE sha256 = ?
-                    """,
-                    (ts, att.blob_sha256),
-                ).close()
+                self._decrement_blob_ref(att.blob_sha256, ts)
                 if ban_media:
                     self.db.execute(
                         """
@@ -1718,25 +1634,9 @@ class ClipStorage(Database):
                     "SELECT blob_sha256 FROM clip_attachments WHERE clip_id = ?",
                     (clip_id,),
                 ).fetchall()
-                self.db.execute(
-                    "DELETE FROM clips_fts WHERE clip_id = ?", (clip_id,)
-                ).close()
-                self.db.execute(
-                    "DELETE FROM clip_names WHERE clip_id = ?", (clip_id,)
-                ).close()
-                self.db.execute(
-                    "DELETE FROM clip_attachments WHERE clip_id = ?", (clip_id,)
-                ).close()
-                self.db.execute("DELETE FROM clips WHERE id = ?", (clip_id,)).close()
+                self._delete_clip_rows(clip_id)
                 for (sha,) in att_rows:
-                    self.db.execute(
-                        """
-                        UPDATE media_blobs
-                        SET ref_count = MAX(0, ref_count - 1), updated_at = ?
-                        WHERE sha256 = ?
-                        """,
-                        (ts, str(sha)),
-                    ).close()
+                    self._decrement_blob_ref(str(sha), ts)
 
             orphan_rows = self.db.execute(
                 """

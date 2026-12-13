@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from friendbot.math_debug import (
+    DiagOrigin,
     EngineDiagnostic,
     FaultStage,
     RenderTrace,
@@ -67,154 +68,45 @@ ALLOWED_TYPST_PACKAGES: frozenset[str] = frozenset(
     }
 )
 
+
+def _wordset(block: str) -> frozenset[str]:
+    return frozenset(block.split())
+
+
 # Safe declarative LaTeX packages & preamble commands (zero-approval allowlist)
-SAFE_LATEX_PACKAGES: frozenset[str] = frozenset(
-    {
-        "amsmath",
-        "amssymb",
-        "amsfonts",
-        "amsthm",
-        "mathtools",
-        "stmaryrd",
-        "mathrsfs",
-        "dsfont",
-        "bm",
-        "cancel",
-        "tikz",
-        "tikz-cd",
-        "ebproof",
-        "bussproofs",
-        "xy",
-        "booktabs",
-        "enumitem",
-        "array",
-        "xcolor",
-        "varwidth",
-        "geometry",
-        "fontspec",
-        "unicode-math",
-        "inputenc",
-        "fontenc",
-        "lmodern",
-        "hyperref",
-        "cleveref",
-        "microtype",
-        "graphicx",
-        "setspace",
-        "parskip",
-    }
+SAFE_LATEX_PACKAGES: frozenset[str] = _wordset(
+    """
+    amsmath amssymb amsfonts amsthm mathtools stmaryrd mathrsfs dsfont bm cancel
+    tikz tikz-cd ebproof bussproofs xy booktabs enumitem array xcolor varwidth
+    geometry fontspec unicode-math inputenc fontenc lmodern hyperref cleveref
+    microtype graphicx setspace parskip
+    """
 )
 # Already loaded or ignored safely in our sandboxed XeLaTeX wrapper
-_PRELOADED_OR_IGNORED_PKGS: frozenset[str] = frozenset(
-    {
-        "amsmath",
-        "amssymb",
-        "amsfonts",
-        "amsthm",
-        "mathtools",
-        "stmaryrd",
-        "mathrsfs",
-        "dsfont",
-        "bm",
-        "cancel",
-        "tikz",
-        "tikz-cd",
-        "ebproof",
-        "bussproofs",
-        "xy",
-        "booktabs",
-        "enumitem",
-        "array",
-        "xcolor",
-        "varwidth",
-        "geometry",
-        "fontspec",
-        "unicode-math",
-        "inputenc",
-        "fontenc",
-        "lmodern",
-        "hyperref",
-        "cleveref",
-        "microtype",
-        "graphicx",
-        "setspace",
-        "parskip",
-    }
+_PRELOADED_OR_IGNORED_PKGS: frozenset[str] = SAFE_LATEX_PACKAGES
+SAFE_LATEX_PREAMBLE_CMDS: frozenset[str] = _wordset(
+    """
+    newcommand renewcommand providecommand DeclareMathOperator
+    DeclarePairedDelimiter DeclareMathAlphabet SetMathAlphabet newtheorem
+    theoremstyle numberwithin tikzset tikzcdset usetikzlibrary usepackage
+    colorlet definecolor setlength setcounter allowdisplaybreaks title author
+    date pagestyle thispagestyle hypersetup geometry linespread onehalfspacing
+    doublespacing singlespacing
+    """
 )
-SAFE_LATEX_PREAMBLE_CMDS: frozenset[str] = frozenset(
-    {
-        "newcommand",
-        "renewcommand",
-        "providecommand",
-        "DeclareMathOperator",
-        "DeclarePairedDelimiter",
-        "DeclareMathAlphabet",
-        "SetMathAlphabet",
-        "newtheorem",
-        "theoremstyle",
-        "numberwithin",
-        "tikzset",
-        "tikzcdset",
-        "usetikzlibrary",
-        "usepackage",
-        "colorlet",
-        "definecolor",
-        "setlength",
-        "setcounter",
-        "allowdisplaybreaks",
-        "title",
-        "author",
-        "date",
-        "pagestyle",
-        "thispagestyle",
-        "hypersetup",
-        "geometry",
-        "linespread",
-        "onehalfspacing",
-        "doublespacing",
-        "singlespacing",
-    }
+_SAFE_TIKZ_LIBS: frozenset[str] = _wordset(
+    """
+    arrows arrows.meta babel calc cd decorations decorations.markings
+    decorations.pathmorphing decorations.pathreplacing fit matrix patterns
+    positioning shapes shapes.geometric shapes.misc
+    """
 )
-_SAFE_TIKZ_LIBS: frozenset[str] = frozenset(
-    {
-        "arrows",
-        "arrows.meta",
-        "babel",
-        "calc",
-        "cd",
-        "decorations",
-        "decorations.markings",
-        "decorations.pathmorphing",
-        "decorations.pathreplacing",
-        "fit",
-        "matrix",
-        "patterns",
-        "positioning",
-        "shapes",
-        "shapes.geometric",
-        "shapes.misc",
-    }
-)
-_BENIGN_DROP_PREAMBLE_CMDS: frozenset[str] = frozenset(
-    {
-        "documentclass",
-        "title",
-        "author",
-        "date",
-        "pagestyle",
-        "thispagestyle",
-        "hypersetup",
-        "geometry",
-        "setmainfont",
-        "setmathfont",
-        "setsansfont",
-        "setmonofont",
-        "bibliographystyle",
-        "linespread",
-        "onehalfspacing",
-        "doublespacing",
-        "singlespacing",
-    }
+_BENIGN_DROP_PREAMBLE_CMDS: frozenset[str] = _wordset(
+    """
+    documentclass title author date pagestyle thispagestyle hypersetup geometry
+    setmainfont setmathfont setsansfont setmonofont bibliographystyle linespread
+    onehalfspacing doublespacing singlespacing
+    """
 )
 
 # Defense-in-depth input guards (real isolation is enforced by OS/engine sandbox!)
@@ -260,7 +152,7 @@ _MACRO_NAME_RE = re.compile(r"^\\?[A-Za-z]{1,24}$")
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:[A-Za-z0-9_-]+)?\s*\n(.*?)\n?\s*```\s*$", re.S)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RenderToolchain:
     typst_bin: str | None
     font_dir: str | None
@@ -271,7 +163,7 @@ class RenderToolchain:
     xelatex_version: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RenderResult:
     pages: tuple[bytes, ...]
     engine: str  # "Typst" | "Typst · MiTeX" | "XeLaTeX"
@@ -1275,18 +1167,29 @@ def _build_xelatex_doc(
 # ── Unified Compilation Pipelines ────────────────────────────────────────
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _CompileOutcome:
-    pages: tuple[bytes, ...]
-    page_dimensions: tuple[tuple[int, int], ...]
-    pdf_page_boxes: tuple[str, ...]
     diagnostics: tuple[EngineDiagnostic, ...]
     stages: tuple[StageTiming, ...]
-    redacted_log: str
-    argv: tuple[str, ...]
     dpi: int
+    pages: tuple[bytes, ...] = ()
+    page_dimensions: tuple[tuple[int, int], ...] = ()
+    pdf_page_boxes: tuple[str, ...] = ()
+    redacted_log: str = ""
+    argv: tuple[str, ...] = ()
     fault_stage: FaultStage = "none"
     error_message: str = ""
+
+
+def _err_diag(
+    origin: DiagOrigin,
+    code: str,
+    message: str,
+    hints: tuple[str, ...] = (),
+) -> EngineDiagnostic:
+    return EngineDiagnostic(
+        severity="error", origin=origin, code=code, message=message, hints=hints
+    )
 
 
 def _parse_pdfinfo_boxes(stdout: str) -> tuple[str, ...]:
@@ -1310,26 +1213,15 @@ async def _compile_typst_traced(
     stage_name: str = "typst",
 ) -> _CompileOutcome:
     if not toolchain.typst_bin:
+        msg = "Typst compiler is unavailable on this host."
         return _CompileOutcome(
-            pages=(),
-            page_dimensions=(),
-            pdf_page_boxes=(),
-            diagnostics=(
-                EngineDiagnostic(
-                    severity="error",
-                    origin="sandbox",
-                    code="toolchain-missing",
-                    message="Typst compiler is unavailable on this host.",
-                ),
-            ),
+            diagnostics=(_err_diag("sandbox", "toolchain-missing", msg),),
             stages=(
                 StageTiming(stage=stage_name, ms=0, ok=False, detail="missing binary"),
             ),
-            redacted_log="",
-            argv=(),
             dpi=ppi,
             fault_stage="compile",
-            error_message="Typst compiler is unavailable on this host.",
+            error_message=msg,
         )
 
     with tempfile.TemporaryDirectory(prefix="capy-typ-") as tmp:
@@ -1374,18 +1266,12 @@ async def _compile_typst_traced(
         if timed_out:
             msg = f"Compilation timed out (>{timeout_s:.1f}s limit — check for loops)."
             return _CompileOutcome(
-                pages=(),
-                page_dimensions=(),
-                pdf_page_boxes=(),
                 diagnostics=(
-                    EngineDiagnostic(
-                        severity="error",
-                        origin="sandbox",
-                        code="sandbox-timeout",
-                        message=msg,
-                        hints=(
-                            "Check for infinite recursion or unbounded layout loops.",
-                        ),
+                    _err_diag(
+                        "sandbox",
+                        "sandbox-timeout",
+                        msg,
+                        ("Check for infinite recursion or unbounded layout loops.",),
                     ),
                 ),
                 stages=(
@@ -1421,17 +1307,11 @@ async def _compile_typst_traced(
                     if sig_stage == "sandbox_oom"
                     else "Typst exceeded the sandbox CPU limit (SIGXCPU)."
                 )
-                extra_diag = EngineDiagnostic(
-                    severity="error",
-                    origin="sandbox",
-                    code=sig_stage.replace("_", "-"),
-                    message=msg,
-                )
                 return _CompileOutcome(
-                    pages=(),
-                    page_dimensions=(),
-                    pdf_page_boxes=(),
-                    diagnostics=(extra_diag, *diags),
+                    diagnostics=(
+                        _err_diag("sandbox", sig_stage.replace("_", "-"), msg),
+                        *diags,
+                    ),
                     stages=(
                         StageTiming(
                             stage=stage_name,
@@ -1453,14 +1333,7 @@ async def _compile_typst_traced(
                 fallback_msg = format_typst_error(
                     redacted_stderr, user_text, line_map.user_start
                 )
-                diags = (
-                    EngineDiagnostic(
-                        severity="error",
-                        origin="user",
-                        code="typst-error",
-                        message=fallback_msg,
-                    ),
-                )
+                diags = (_err_diag("user", "typst-error", fallback_msg),)
             errs = [d for d in diags if d.severity == "error"]
             fault: FaultStage = (
                 "preamble"
@@ -1468,9 +1341,6 @@ async def _compile_typst_traced(
                 else "compile"
             )
             return _CompileOutcome(
-                pages=(),
-                page_dimensions=(),
-                pdf_page_boxes=(),
                 diagnostics=diags,
                 stages=(
                     StageTiming(
@@ -1494,18 +1364,7 @@ async def _compile_typst_traced(
         if not png_files:
             msg = "Typst compiled with zero output pages."
             return _CompileOutcome(
-                pages=(),
-                page_dimensions=(),
-                pdf_page_boxes=(),
-                diagnostics=(
-                    *diags,
-                    EngineDiagnostic(
-                        severity="error",
-                        origin="rasterizer",
-                        code="empty-output",
-                        message=msg,
-                    ),
-                ),
+                diagnostics=(*diags, _err_diag("rasterizer", "empty-output", msg)),
                 stages=(
                     StageTiming(
                         stage=stage_name,
@@ -1530,17 +1389,10 @@ async def _compile_typst_traced(
                 checked.append(_check_png_bounds(raw_b))
             except MathRenderError as exc:
                 return _CompileOutcome(
-                    pages=(),
                     page_dimensions=dims,
-                    pdf_page_boxes=(),
                     diagnostics=(
                         *diags,
-                        EngineDiagnostic(
-                            severity="error",
-                            origin="rasterizer",
-                            code="canvas-bounds",
-                            message=str(exc),
-                        ),
+                        _err_diag("rasterizer", "canvas-bounds", str(exc)),
                     ),
                     stages=(
                         StageTiming(
@@ -1550,12 +1402,7 @@ async def _compile_typst_traced(
                             exit_code=0,
                             detail=f"{len(raw_pages)} page(s)",
                         ),
-                        StageTiming(
-                            stage="bounds",
-                            ms=0,
-                            ok=False,
-                            detail=str(exc),
-                        ),
+                        StageTiming(stage="bounds", ms=0, ok=False, detail=str(exc)),
                     ),
                     redacted_log=full_log,
                     argv=safe_argv,
@@ -1567,7 +1414,6 @@ async def _compile_typst_traced(
         return _CompileOutcome(
             pages=tuple(checked),
             page_dimensions=dims,
-            pdf_page_boxes=(),
             diagnostics=diags,
             stages=(
                 StageTiming(
@@ -1641,24 +1487,12 @@ async def _compile_xelatex_traced(
             tex_doc,
             line_map,
             _CompileOutcome(
-                pages=(),
-                page_dimensions=(),
-                pdf_page_boxes=(),
-                diagnostics=(
-                    EngineDiagnostic(
-                        severity="error",
-                        origin="sandbox",
-                        code="toolchain-missing",
-                        message=msg,
-                    ),
-                ),
+                diagnostics=(_err_diag("sandbox", "toolchain-missing", msg),),
                 stages=(
                     StageTiming(
                         stage="xelatex", ms=0, ok=False, detail="missing binary"
                     ),
                 ),
-                redacted_log="",
-                argv=(),
                 dpi=dpi,
                 fault_stage="compile",
                 error_message=msg,
@@ -1752,16 +1586,12 @@ async def _compile_xelatex_traced(
                     tex_doc,
                     line_map,
                     _CompileOutcome(
-                        pages=(),
-                        page_dimensions=(),
-                        pdf_page_boxes=(),
                         diagnostics=(
-                            EngineDiagnostic(
-                                severity="error",
-                                origin="sandbox",
-                                code="sandbox-timeout",
-                                message=msg,
-                                hints=("Check for infinite macro or TikZ loops.",),
+                            _err_diag(
+                                "sandbox",
+                                "sandbox-timeout",
+                                msg,
+                                ("Check for infinite macro or TikZ loops.",),
                             ),
                         ),
                         stages=tuple(stages),
@@ -1807,16 +1637,8 @@ async def _compile_xelatex_traced(
                         tex_doc,
                         line_map,
                         _CompileOutcome(
-                            pages=(),
-                            page_dimensions=(),
-                            pdf_page_boxes=(),
                             diagnostics=(
-                                EngineDiagnostic(
-                                    severity="error",
-                                    origin="sandbox",
-                                    code=sig_stage.replace("_", "-"),
-                                    message=msg,
-                                ),
+                                _err_diag("sandbox", sig_stage.replace("_", "-"), msg),
                                 *diags,
                             ),
                             stages=tuple(stages),
@@ -1845,15 +1667,7 @@ async def _compile_xelatex_traced(
                         line_map.user_start,
                         stderr=redacted_stderr,
                     )
-                    diags = (
-                        EngineDiagnostic(
-                            severity="error",
-                            origin="user",
-                            code="tex-error",
-                            message=fallback_msg,
-                        ),
-                        *diags,
-                    )
+                    diags = (_err_diag("user", "tex-error", fallback_msg), *diags)
                     errs = [diags[0]]
                 fault: FaultStage = (
                     "preamble"
@@ -1864,9 +1678,6 @@ async def _compile_xelatex_traced(
                     tex_doc,
                     line_map,
                     _CompileOutcome(
-                        pages=(),
-                        page_dimensions=(),
-                        pdf_page_boxes=(),
                         diagnostics=diags,
                         stages=tuple(stages),
                         redacted_log=combined_log,
@@ -1966,17 +1777,10 @@ async def _compile_xelatex_traced(
                 tex_doc,
                 line_map,
                 _CompileOutcome(
-                    pages=(),
-                    page_dimensions=(),
                     pdf_page_boxes=pdf_boxes,
                     diagnostics=(
                         *diags,
-                        EngineDiagnostic(
-                            severity="error",
-                            origin="rasterizer",
-                            code="rasterizer-error",
-                            message=msg,
-                        ),
+                        _err_diag("rasterizer", "rasterizer-error", msg),
                     ),
                     stages=tuple(stages),
                     redacted_log=combined_log,
@@ -2003,18 +1807,8 @@ async def _compile_xelatex_traced(
                 tex_doc,
                 line_map,
                 _CompileOutcome(
-                    pages=(),
-                    page_dimensions=(),
                     pdf_page_boxes=pdf_boxes,
-                    diagnostics=(
-                        *diags,
-                        EngineDiagnostic(
-                            severity="error",
-                            origin="rasterizer",
-                            code="empty-output",
-                            message=msg,
-                        ),
-                    ),
+                    diagnostics=(*diags, _err_diag("rasterizer", "empty-output", msg)),
                     stages=tuple(stages),
                     redacted_log=combined_log,
                     argv=safe_argv,
@@ -2038,17 +1832,11 @@ async def _compile_xelatex_traced(
                     tex_doc,
                     line_map,
                     _CompileOutcome(
-                        pages=(),
                         page_dimensions=dims,
                         pdf_page_boxes=pdf_boxes,
                         diagnostics=(
                             *diags,
-                            EngineDiagnostic(
-                                severity="error",
-                                origin="rasterizer",
-                                code="canvas-bounds",
-                                message=str(exc),
-                            ),
+                            _err_diag("rasterizer", "canvas-bounds", str(exc)),
                         ),
                         stages=tuple(stages),
                         redacted_log=combined_log,

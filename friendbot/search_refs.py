@@ -70,7 +70,7 @@ class ExtractionQualityError(Exception):
     """Raised when a PDF/text source fails math-glyph integrity checks."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RefUnit:
     unit_id: str
     book_id: str

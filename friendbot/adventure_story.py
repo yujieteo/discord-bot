@@ -16,7 +16,7 @@ type MoveRole = Literal["attack", "defense", "utility", "calm"]
 type OutcomeKind = Literal["harmonist", "breaker", "survivor", "drowned"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StoryboardSpec:
     """Declarative visual composition for a story scene or ending."""
 
@@ -27,7 +27,7 @@ class StoryboardSpec:
     accent_hex: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProseVariant:
     """Conditional story text appended when flag predicates hold."""
 
@@ -37,7 +37,7 @@ class ProseVariant:
     requires_none: frozenset[str] = frozenset()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StoryChoice:
     """A single authored option inside a story scene."""
 
@@ -55,7 +55,7 @@ class StoryChoice:
     emoji: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StoryScene:
     """An authored narrative beat or ending with storyboard art metadata."""
 
@@ -69,7 +69,7 @@ class StoryScene:
     ending: OutcomeKind | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MonsterIntent:
     """One telegraphed enemy turn action."""
 
@@ -84,7 +84,7 @@ class MonsterIntent:
     short_tag: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MonsterSpec:
     """Static definition of a combat encounter and its story branches."""
 
@@ -109,7 +109,7 @@ class MonsterSpec:
     attuned_mercy_reduction: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MoveSpec:
     """One tactical combat move button dealt from the shuffled draw bag."""
 

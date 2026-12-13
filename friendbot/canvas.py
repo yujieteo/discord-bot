@@ -82,22 +82,28 @@ def chunk(kind: bytes, data: bytes) -> bytes:
 
 def encode_png(width: int, height: int, pixels: bytes) -> bytes:
     stride = width * CHANNELS
-    raw = bytearray()
+    row_stride = stride + 1
+    raw = bytearray(height * row_stride)
+    mv = memoryview(pixels)
     for y in range(height):
-        raw.append(0)
-        raw += pixels[y * stride : (y + 1) * stride]
+        dst = y * row_stride + 1
+        src = y * stride
+        raw[dst : dst + stride] = mv[src : src + stride]
     head = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    data = zlib.compress(bytes(raw), PNG_LEVEL)
+    data = zlib.compress(raw, PNG_LEVEL)
     return PNG_HEAD + chunk(b"IHDR", head) + chunk(b"IDAT", data) + chunk(b"IEND", b"")
 
 
 class Canvas:
+    __slots__ = ("_rows_view", "clip", "height", "high", "rows", "wide", "width")
+
     def __init__(self, width: int, height: int, paper: Colour) -> None:
         self.width = width
         self.height = height
         self.wide = width * SCALE
         self.high = height * SCALE
         self.rows = bytearray(bytes(paper) * (self.wide * self.high))
+        self._rows_view = fast.canvas_u8_view(self.rows)
         self.clip = (0, 0, self.wide, self.high)
 
     def window(self, left: float, top: float, right: float, bottom: float) -> None:
@@ -132,7 +138,15 @@ class Canvas:
         x0, x1 = round(left * SCALE), round(right * SCALE)
         rows = self.lines(top, bottom)
         if rows and fast.canvas_fill_rect(
-            self.rows, self.wide, self.clip, x0, x1, rows.start, rows.stop, colour
+            self.rows,
+            self.wide,
+            self.clip,
+            x0,
+            x1,
+            rows.start,
+            rows.stop,
+            colour,
+            rows_view=self._rows_view,
         ):
             return
         ink = bytes(colour)
@@ -157,6 +171,7 @@ class Canvas:
             rows.start,
             rows.stop,
             colour,
+            rows_view=self._rows_view,
         ):
             return
         ink = bytes(colour)
@@ -196,6 +211,7 @@ class Canvas:
             rows.start,
             rows.stop,
             colour,
+            rows_view=self._rows_view,
         ):
             return
         ink = bytes(colour)
@@ -264,6 +280,17 @@ class Canvas:
 
     def fade(self, top: float, bottom: float, first: Colour, last: Colour) -> None:
         rows = self.lines(top, bottom)
+        if rows and fast.canvas_fill_fade(
+            self.rows,
+            self.wide,
+            self.clip,
+            rows.start,
+            rows.stop,
+            first,
+            last,
+            rows_view=self._rows_view,
+        ):
+            return
         count = max(1, len(rows) - 1)
         for n, y in enumerate(rows):
             self.span(y, 0, self.wide, bytes(mix(first, last, n / count)))

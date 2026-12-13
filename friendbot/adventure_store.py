@@ -44,136 +44,19 @@ RATE_MAX_LOCKOUT = 300.0
 
 _SEP_RE = re.compile(r"[\s\-_]+")
 
-PASSCODE_WORDS: tuple[str, ...] = (
-    "ALDER",
-    "AMBER",
-    "ASHEN",
-    "ASPEN",
-    "BARK",
-    "BASIN",
-    "BELL",
-    "BIRCH",
-    "BLOOM",
-    "BRAMBLE",
-    "BRIAR",
-    "BROOK",
-    "CAIRN",
-    "CAPY",
-    "CEDAR",
-    "CHIME",
-    "CINDER",
-    "CLAY",
-    "CLOVER",
-    "COPPER",
-    "COVE",
-    "CREEK",
-    "CREST",
-    "CROWN",
-    "DAWN",
-    "DELTA",
-    "DEW",
-    "DRIFT",
-    "DUSK",
-    "ECHO",
-    "ELDER",
-    "EMBER",
-    "FEN",
-    "FERN",
-    "FLINT",
-    "FOG",
-    "FORD",
-    "FORK",
-    "FROST",
-    "GALE",
-    "GLADE",
-    "GLEN",
-    "GLINT",
-    "GROVE",
-    "HARBOR",
-    "HEARTH",
-    "HEATH",
-    "HERON",
-    "HOLLOW",
-    "IVY",
-    "JADE",
-    "KILN",
-    "LAGOON",
-    "LANTERN",
-    "LARCH",
-    "LEDGE",
-    "LILY",
-    "LOAM",
-    "LOCK",
-    "MARSH",
-    "MEADOW",
-    "MILL",
-    "MIRE",
-    "MIST",
-    "MOON",
-    "MOSS",
-    "NAVE",
-    "NECTAR",
-    "OAK",
-    "OAR",
-    "OTTER",
-    "PEARL",
-    "PEAT",
-    "PEBBLE",
-    "PIER",
-    "PINE",
-    "PLUME",
-    "POND",
-    "QUARTZ",
-    "QUAY",
-    "RAIN",
-    "REED",
-    "RELIC",
-    "RIDGE",
-    "RILL",
-    "RIPPLE",
-    "RIVER",
-    "ROBIN",
-    "RUNE",
-    "RUSH",
-    "SAGE",
-    "SEDGE",
-    "SHALE",
-    "SHOAL",
-    "SHORE",
-    "SILVER",
-    "SLATE",
-    "SLUICE",
-    "SMOKE",
-    "SPARK",
-    "SPIRE",
-    "SPORE",
-    "SPRING",
-    "SPRUCE",
-    "STALK",
-    "STAR",
-    "STONE",
-    "STREAM",
-    "TARN",
-    "THORN",
-    "TIDE",
-    "TIMBER",
-    "TOLL",
-    "TORCH",
-    "VALE",
-    "VAULT",
-    "VERDANT",
-    "VINE",
-    "WARD",
-    "WATER",
-    "WEIR",
-    "WHEEL",
-    "WICK",
-    "WILLOW",
-    "WIND",
-    "WIRE",
-    "WOOD",
-    "WREN",
-)
+_PASSCODE_WORD_TEXT = """
+ALDER AMBER ASHEN ASPEN BARK BASIN BELL BIRCH BLOOM BRAMBLE BRIAR BROOK CAIRN
+CAPY CEDAR CHIME CINDER CLAY CLOVER COPPER COVE CREEK CREST CROWN DAWN DELTA
+DEW DRIFT DUSK ECHO ELDER EMBER FEN FERN FLINT FOG FORD FORK FROST GALE GLADE
+GLEN GLINT GROVE HARBOR HEARTH HEATH HERON HOLLOW IVY JADE KILN LAGOON LANTERN
+LARCH LEDGE LILY LOAM LOCK MARSH MEADOW MILL MIRE MIST MOON MOSS NAVE NECTAR
+OAK OAR OTTER PEARL PEAT PEBBLE PIER PINE PLUME POND QUARTZ QUAY RAIN REED
+RELIC RIDGE RILL RIPPLE RIVER ROBIN RUNE RUSH SAGE SEDGE SHALE SHOAL SHORE
+SILVER SLATE SLUICE SMOKE SPARK SPIRE SPORE SPRING SPRUCE STALK STAR STONE
+STREAM TARN THORN TIDE TIMBER TOLL TORCH VALE VAULT VERDANT VINE WARD WATER
+WEIR WHEEL WICK WILLOW WIND WIRE WOOD WREN
+"""
+PASSCODE_WORDS: tuple[str, ...] = tuple(_PASSCODE_WORD_TEXT.split())
 
 
 class AdventureStoreError(Exception):
@@ -204,7 +87,7 @@ class StaleSaveError(AdventureStoreError):
     """Raised when optimistic version or active lease_gen no longer matches."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AdventureSaveRecord:
     """Loaded metadata + deserialized state for one passcode-bound save slot."""
 

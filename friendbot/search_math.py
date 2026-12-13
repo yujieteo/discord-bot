@@ -29,452 +29,91 @@ from friendbot.speculate import (
 
 # ── Canonical Unicode TR#25 / unicode-math Symbol Tables ─────────────────
 
+
+def _words(block: str) -> tuple[str, ...]:
+    return tuple(block.split())
+
+
+def _pairs(block: str, sep: str = ":") -> dict[str, str]:
+    return dict(tok.split(sep, 1) for tok in block.split())
+
+
 TEX_SYMBOLS: dict[str, str] = {
-    # Greek lowercase
-    "alpha": "α",
-    "beta": "β",
-    "gamma": "γ",
-    "delta": "δ",
-    "epsilon": "ϵ",
-    "varepsilon": "ε",
-    "zeta": "ζ",
-    "eta": "η",
-    "theta": "θ",
-    "vartheta": "ϑ",
-    "iota": "ι",
-    "kappa": "κ",
-    "varkappa": "ϰ",
-    "lambda": "λ",
-    "mu": "μ",
-    "nu": "ν",
-    "xi": "ξ",
-    "omicron": "ο",
-    "pi": "π",
-    "varpi": "ϖ",
-    "rho": "ρ",
-    "varrho": "ϱ",
-    "sigma": "σ",
-    "varsigma": "ς",
-    "tau": "τ",
-    "upsilon": "υ",
-    "phi": "ϕ",
-    "varphi": "φ",
-    "chi": "χ",
-    "psi": "ψ",
-    "omega": "ω",
-    # Greek uppercase
-    "Gamma": "Γ",
-    "Delta": "Δ",
-    "Theta": "Θ",
-    "Lambda": "Λ",
-    "Xi": "Ξ",
-    "Pi": "Π",
-    "Sigma": "Σ",
-    "Upsilon": "Υ",
-    "Phi": "Φ",
-    "Psi": "Ψ",
-    "Omega": "Ω",
-    # Arrows
-    "to": "→",
-    "rightarrow": "→",
-    "longrightarrow": "⟶",
-    "leftarrow": "←",
-    "longleftarrow": "⟵",
-    "leftrightarrow": "↔",
-    "longleftrightarrow": "⟷",
-    "mapsto": "↦",
-    "longmapsto": "⟼",
-    "Rightarrow": "⇒",
-    "Longrightarrow": "⟹",
-    "Leftarrow": "⇐",
-    "Longleftarrow": "⟸",
-    "Leftrightarrow": "⇔",
-    "Longleftrightarrow": "⟺",
-    "implies": "⇒",
-    "impliedby": "⇐",
-    "iff": "⇔",
-    "hookrightarrow": "↪",
-    "hookleftarrow": "↩",
-    "twoheadrightarrow": "↠",
-    "twoheadleftarrow": "↞",
-    "rightarrowtail": "↣",
-    "rightharpoonup": "⇀",
-    "rightharpoondown": "⇁",
-    "rightrightarrows": "⇉",
-    "rightleftharpoons": "⇌",
-    "uparrow": "↑",
-    "downarrow": "↓",
-    "updownarrow": "↕",
-    "Uparrow": "⇑",
-    "Downarrow": "⇓",
-    "nearrow": "↗",
-    "searrow": "↘",
-    "swarrow": "↙",
-    "nwarrow": "↖",
-    "leadsto": "⇝",
-    "rightsquigarrow": "⇝",
-    "dashrightarrow": "⇢",
-    # Set theory & logic
-    "in": "∈",
-    "notin": "∉",
-    "ni": "∋",
-    "owns": "∋",
-    "subset": "⊂",
-    "subseteq": "⊆",
-    "subsetneq": "⊊",
-    "nsubseteq": "⊈",
-    "supset": "⊃",
-    "supseteq": "⊇",
-    "supsetneq": "⊋",
-    "cup": "∪",
-    "cap": "∩",
-    "bigcup": "⋃",
-    "bigcap": "⋂",
-    "sqcup": "⊔",
-    "sqcap": "⊓",
-    "bigsqcup": "⨆",
-    "uplus": "⊎",
-    "setminus": "∖",
-    "smallsetminus": "∖",
-    "emptyset": "∅",
-    "varnothing": "∅",
-    "forall": "∀",
-    "exists": "∃",
-    "nexists": "∄",
-    "neg": "¬",
-    "lnot": "¬",
-    "land": "∧",
-    "wedge": "∧",
-    "bigwedge": "⋀",
-    "lor": "∨",
-    "vee": "∨",
-    "bigvee": "⋁",
-    "top": "⊤",
-    "bot": "⊥",
-    "vdash": "⊢",
-    "nvdash": "⊬",
-    "models": "⊨",
-    "vDash": "⊨",
-    "nvDash": "⊭",
-    "Vdash": "⊩",
-    "therefore": "∴",
-    "because": "∵",
-    # Relations & order
-    "le": "≤",
-    "leq": "≤",
-    "leqslant": "⩽",
-    "ge": "≥",
-    "geq": "≥",
-    "geqslant": "⩾",
-    "ne": "≠",
-    "neq": "≠",
-    "equiv": "≡",
-    "not": "¬",
-    "approx": "≈",
-    "cong": "≅",
-    "simeq": "≃",
-    "sim": "∼",
-    "asymp": "≍",
-    "propto": "∝",
-    "ll": "≪",
-    "gg": "≫",
-    "prec": "≺",
-    "preceq": "⪯",
-    "succ": "≻",
-    "succeq": "⪰",
-    "triangleleft": "◁",
-    "trianglelefteq": "⊴",
-    "triangleright": "▷",
-    "trianglerighteq": "⊵",
-    "perp": "⊥",
-    "parallel": "∥",
-    "mid": "∣",
-    "nmid": "∤",
-    "divides": "∣",
-    "coloneqq": "≔",
-    "eqqcolon": "≕",
-    "triangleq": "≜",
-    "doteq": "≐",
-    "sqsubseteq": "⊑",
-    "sqsupseteq": "⊒",
-    # Binary operators & algebra
-    "times": "×",
-    "otimes": "⊗",
-    "bigotimes": "⨂",
-    "oplus": "⊕",
-    "bigoplus": "⨁",
-    "ominus": "⊖",
-    "odot": "⊙",
-    "bigodot": "⨀",
-    "oslash": "⊘",
-    "ltimes": "⋉",
-    "rtimes": "⋊",
-    "cdot": "·",
-    "cdots": "⋯",
-    "ldots": "…",
-    "dots": "…",
-    "vdots": "⋮",
-    "ddots": "⋱",
-    "pm": "±",
-    "mp": "∓",
-    "div": "÷",
-    "ast": "∗",
-    "star": "⋆",
-    "circ": "∘",
-    "bullet": "•",
-    "diamond": "◇",
-    "wr": "≀",
-    "amalg": "⨿",
-    "dagger": "†",
-    "ddagger": "‡",
-    # Big operators & calculus
-    "sum": "∑",
-    "prod": "∏",
-    "coprod": "∐",
-    "int": "∫",
-    "iint": "∬",
-    "iiint": "∭",
-    "oint": "∮",
-    "partial": "∂",
-    "nabla": "∇",
-    "infty": "∞",
-    "aleph": "ℵ",
-    "beth": "ℶ",
-    "ell": "ℓ",
-    "hbar": "ℏ",
-    "imath": "ı",
-    "jmath": "ȷ",
-    "wp": "℘",
-    "Re": "Re",
-    "Im": "Im",
-    "angle": "∠",
-    "measuredangle": "∡",
-    "triangle": "△",
-    "square": "□",
-    "Box": "□",
-    "blacksquare": "■",
-    "flat": "♭",
-    "natural": "♮",
-    "sharp": "♯",
-    "clubsuit": "♣",
-    "diamondsuit": "♢",
-    "heartsuit": "♡",
-    "spadesuit": "♠",
-    "checkmark": "✓",
-    "prime": "′",
-    "degree": "°",
-    # Delimiters
-    "langle": "⟨",
-    "rangle": "⟩",
-    "lceil": "⌈",
-    "rceil": "⌉",
-    "lfloor": "⌊",
-    "rfloor": "⌋",
-    "lbrace": "{",
-    "rbrace": "}",
-    "lvert": "|",
-    "rvert": "|",
-    "vert": "|",
-    "lVert": "‖",
-    "rVert": "‖",
-    "Vert": "‖",
-    "backslash": "\\",
-    # Standard math operators
-    "sin": "sin",
-    "cos": "cos",
-    "tan": "tan",
-    "cot": "cot",
-    "sec": "sec",
-    "csc": "csc",
-    "arcsin": "arcsin",
-    "arccos": "arccos",
-    "arctan": "arctan",
-    "sinh": "sinh",
-    "cosh": "cosh",
-    "tanh": "tanh",
-    "exp": "exp",
-    "log": "log",
-    "ln": "ln",
-    "det": "det",
-    "dim": "dim",
-    "ker": "ker",
-    "coker": "coker",
-    "im": "im",
-    "hom": "hom",
-    "Hom": "Hom",
-    "Ext": "Ext",
-    "Tor": "Tor",
-    "End": "End",
-    "Aut": "Aut",
-    "Gal": "Gal",
-    "Spec": "Spec",
-    "Proj": "Proj",
-    "Spv": "Spv",
-    "Ob": "Ob",
-    "Mor": "Mor",
-    "Id": "Id",
-    "id": "id",
-    "gcd": "gcd",
-    "lcm": "lcm",
-    "min": "min",
-    "max": "max",
-    "inf": "inf",
-    "sup": "sup",
-    "lim": "lim",
+    **_pairs(
+        r"""
+        alpha:α beta:β gamma:γ delta:δ epsilon:ϵ varepsilon:ε zeta:ζ eta:η theta:θ
+        vartheta:ϑ iota:ι kappa:κ varkappa:ϰ lambda:λ mu:μ nu:ν xi:ξ omicron:ο
+        pi:π varpi:ϖ rho:ρ varrho:ϱ sigma:σ varsigma:ς tau:τ upsilon:υ phi:ϕ
+        varphi:φ chi:χ psi:ψ omega:ω Gamma:Γ Delta:Δ Theta:Θ Lambda:Λ Xi:Ξ Pi:Π
+        Sigma:Σ Upsilon:Υ Phi:Φ Psi:Ψ Omega:Ω to:→ rightarrow:→ longrightarrow:⟶
+        leftarrow:← longleftarrow:⟵ leftrightarrow:↔ longleftrightarrow:⟷ mapsto:↦
+        longmapsto:⟼ Rightarrow:⇒ Longrightarrow:⟹ Leftarrow:⇐ Longleftarrow:⟸
+        Leftrightarrow:⇔ Longleftrightarrow:⟺ implies:⇒ impliedby:⇐ iff:⇔
+        hookrightarrow:↪ hookleftarrow:↩ twoheadrightarrow:↠ twoheadleftarrow:↞
+        rightarrowtail:↣ rightharpoonup:⇀ rightharpoondown:⇁ rightrightarrows:⇉
+        rightleftharpoons:⇌ uparrow:↑ downarrow:↓ updownarrow:↕ Uparrow:⇑
+        Downarrow:⇓ nearrow:↗ searrow:↘ swarrow:↙ nwarrow:↖ leadsto:⇝
+        rightsquigarrow:⇝ dashrightarrow:⇢ in:∈ notin:∉ ni:∋ owns:∋ subset:⊂
+        subseteq:⊆ subsetneq:⊊ nsubseteq:⊈ supset:⊃ supseteq:⊇ supsetneq:⊋ cup:∪
+        cap:∩ bigcup:⋃ bigcap:⋂ sqcup:⊔ sqcap:⊓ bigsqcup:⨆ uplus:⊎ setminus:∖
+        smallsetminus:∖ emptyset:∅ varnothing:∅ forall:∀ exists:∃ nexists:∄ neg:¬
+        lnot:¬ land:∧ wedge:∧ bigwedge:⋀ lor:∨ vee:∨ bigvee:⋁ top:⊤ bot:⊥ vdash:⊢
+        nvdash:⊬ models:⊨ vDash:⊨ nvDash:⊭ Vdash:⊩ therefore:∴ because:∵ le:≤
+        leq:≤ leqslant:⩽ ge:≥ geq:≥ geqslant:⩾ ne:≠ neq:≠ equiv:≡ not:¬ approx:≈
+        cong:≅ simeq:≃ sim:∼ asymp:≍ propto:∝ ll:≪ gg:≫ prec:≺ preceq:⪯ succ:≻
+        succeq:⪰ triangleleft:◁ trianglelefteq:⊴ triangleright:▷ trianglerighteq:⊵
+        perp:⊥ parallel:∥ mid:∣ nmid:∤ divides:∣ coloneqq:≔ eqqcolon:≕ triangleq:≜
+        doteq:≐ sqsubseteq:⊑ sqsupseteq:⊒ times:× otimes:⊗ bigotimes:⨂ oplus:⊕
+        bigoplus:⨁ ominus:⊖ odot:⊙ bigodot:⨀ oslash:⊘ ltimes:⋉ rtimes:⋊ cdot:·
+        cdots:⋯ ldots:… dots:… vdots:⋮ ddots:⋱ pm:± mp:∓ div:÷ ast:∗ star:⋆ circ:∘
+        bullet:• diamond:◇ wr:≀ amalg:⨿ dagger:† ddagger:‡ sum:∑ prod:∏ coprod:∐
+        int:∫ iint:∬ iiint:∭ oint:∮ partial:∂ nabla:∇ infty:∞ aleph:ℵ beth:ℶ ell:ℓ
+        hbar:ℏ imath:ı jmath:ȷ wp:℘ Re:Re Im:Im angle:∠ measuredangle:∡ triangle:△
+        square:□ Box:□ blacksquare:■ flat:♭ natural:♮ sharp:♯ clubsuit:♣
+        diamondsuit:♢ heartsuit:♡ spadesuit:♠ checkmark:✓ prime:′ degree:°
+        langle:⟨ rangle:⟩ lceil:⌈ rceil:⌉ lfloor:⌊ rfloor:⌋ lbrace:{ rbrace:}
+        lvert:| rvert:| vert:| lVert:‖ rVert:‖ Vert:‖ backslash:\ sin:sin cos:cos
+        tan:tan cot:cot sec:sec csc:csc arcsin:arcsin arccos:arccos arctan:arctan
+        sinh:sinh cosh:cosh tanh:tanh exp:exp log:log ln:ln det:det dim:dim
+        ker:ker coker:coker im:im hom:hom Hom:Hom Ext:Ext Tor:Tor End:End Aut:Aut
+        Gal:Gal Spec:Spec Proj:Proj Spv:Spv Ob:Ob Mor:Mor Id:Id id:id gcd:gcd
+        lcm:lcm min:min max:max inf:inf sup:sup lim:lim colim:colim
+        varprojlim:lim← varinjlim:lim→ arg:arg deg:deg sgn:sgn tr:tr rk:rk
+        rank:rank char:char ord:ord mod:mod bmod:mod pmod:mod QQ:ℚ ZZ:ℤ RR:ℝ CC:ℂ
+        NN:ℕ FF:𝔽 PP:ℙ AA:𝔸 OO:𝒪 EE:𝔼 HH:ℍ KK:𝕂 TT:𝕋 UU:𝒰 surjto:↠ injto:↪ dg:°
+        Zc:ℤ/ cycsum:∑_cyc cycprod:∏_cyc symsum:∑_sym symprod:∏_sym lforall:∀
+        lexists:∃ lif:→ liff:↔ entails:⊨ proves:⊢ False:⊥ True:⊤ uset:Set blank:–
+        eqv:≃ jdeq:≡ idfunc:id refl:refl type:Type ct:· prd:∏ sm:∑ cA:𝒜 cB:ℬ cC:𝒞
+        cD:𝒟 cE:ℰ cF:ℱ cG:𝒢 cH:ℋ cI:ℐ cJ:𝒥 cK:𝒦 cL:ℒ cM:ℳ cN:𝒩 cO:𝒪 cP:𝒫 cQ:𝒬 cR:ℛ
+        cS:𝒮 cT:𝒯 cU:𝒰 cV:𝒱 cW:𝒲 cX:𝒳 cY:𝒴 cZ:𝒵 fa:𝔞 fb:𝔟 fm:𝔪 fp:𝔭 fq:𝔮
+        """,
+        ":",
+    ),
     "limsup": "lim sup",
     "liminf": "lim inf",
-    "colim": "colim",
-    "varprojlim": "lim←",
-    "varinjlim": "lim→",
-    "arg": "arg",
-    "deg": "deg",
-    "sgn": "sgn",
-    "tr": "tr",
-    "rk": "rk",
-    "rank": "rank",
-    "char": "char",
-    "ord": "ord",
-    "mod": "mod",
-    "bmod": "mod",
-    "pmod": "mod",
-    # Corpus-specific shorthand macros (Napkin, Open Logic, HoTT, Gabber-Ramero)
-    "QQ": "ℚ",
-    "ZZ": "ℤ",
-    "RR": "ℝ",
-    "CC": "ℂ",
-    "NN": "ℕ",
-    "FF": "𝔽",
-    "PP": "ℙ",
-    "AA": "𝔸",
-    "OO": "𝒪",
-    "EE": "𝔼",
-    "HH": "ℍ",
-    "KK": "𝕂",
-    "TT": "𝕋",
-    "UU": "𝒰",
-    "surjto": "↠",
-    "injto": "↪",
-    "dg": "°",
-    "Zc": "ℤ/",
-    "cycsum": "∑_cyc",
-    "cycprod": "∏_cyc",
-    "symsum": "∑_sym",
-    "symprod": "∏_sym",
-    "lforall": "∀",
-    "lexists": "∃",
-    "lif": "→",
-    "liff": "↔",
-    "entails": "⊨",
-    "proves": "⊢",
-    "False": "⊥",
-    "True": "⊤",
-    "uset": "Set",
-    "blank": "–",
-    "eqv": "≃",
-    "jdeq": "≡",
-    "idfunc": "id",
-    "refl": "refl",
-    "type": "Type",
-    "ct": "·",
-    "prd": "∏",
-    "sm": "∑",
-    "cA": "𝒜",
-    "cB": "ℬ",
-    "cC": "𝒞",
-    "cD": "𝒟",
-    "cE": "ℰ",
-    "cF": "ℱ",
-    "cG": "𝒢",
-    "cH": "ℋ",
-    "cI": "ℐ",
-    "cJ": "𝒥",
-    "cK": "𝒦",
-    "cL": "ℒ",
-    "cM": "ℳ",
-    "cN": "𝒩",
-    "cO": "𝒪",
-    "cP": "𝒫",
-    "cQ": "𝒬",
-    "cR": "ℛ",
-    "cS": "𝒮",
-    "cT": "𝒯",
-    "cU": "𝒰",
-    "cV": "𝒱",
-    "cW": "𝒲",
-    "cX": "𝒳",
-    "cY": "𝒴",
-    "cZ": "𝒵",
-    "fa": "𝔞",
-    "fb": "𝔟",
-    "fm": "𝔪",
-    "fp": "𝔭",
-    "fq": "𝔮",
 }
 
 # Structural / layout macros whose arguments should be discarded silently
 _STRIP_1ARG_CMDS: frozenset[str] = frozenset(
-    {
-        "label",
-        "ollabel",
-        "index",
-        "tag",
-        "hspace",
-        "vspace",
-        "phantom",
-        "hphantom",
-        "vphantom",
-        "pageref",
-        "cite",
-        "citep",
-        "citet",
-        "footnote",
-        "color",
-        "textcolor",
-    }
+    _words(
+        """
+        cite citep citet color footnote hphantom hspace index label ollabel
+        pageref phantom tag textcolor vphantom vspace
+        """
+    )
 )
 # Cross-ref commands where dropping the raw key (e.g. \cref{sec:sip}) avoids leak
 _REF_CMDS: frozenset[str] = frozenset({"ref", "eqref", "cref", "Cref", "autoref"})
 # Sizing / delimiter modifiers that emit nothing on their own
 _IGNORE_NOARG_CMDS: frozenset[str] = frozenset(
-    {
-        "left",
-        "right",
-        "big",
-        "Big",
-        "bigg",
-        "Bigg",
-        "bigl",
-        "bigr",
-        "Bigl",
-        "Bigr",
-        "biggl",
-        "biggr",
-        "Biggl",
-        "Biggr",
-        "middle",
-        "displaystyle",
-        "textstyle",
-        "scriptstyle",
-        "scriptscriptstyle",
-        "limits",
-        "nolimits",
-        "notag",
-        "nonumber",
-        "allowbreak",
-        "centering",
-        "item",
-        "noindent",
-        "par",
-        "medskip",
-        "bigskip",
-        "smallskip",
-        "hfill",
-        "vfill",
-        "newline",
-        "protect",
-        "relax",
-        "mathstrut",
-    }
+    _words(
+        """
+        Big Bigg Biggl Biggr Bigl Bigr allowbreak big bigg biggl biggr bigl bigr
+        bigskip centering displaystyle hfill item left limits mathstrut medskip
+        middle newline noindent nolimits nonumber notag par protect relax right
+        scriptscriptstyle scriptstyle smallskip textstyle vfill
+        """
+    )
 )
 _SPACE_CMDS: dict[str, str] = {
     "quad": " ",
@@ -492,120 +131,27 @@ _SPACE_CMDS: dict[str, str] = {
 }
 
 # Unicode Mathematical Alphanumeric / Letterlike transforms (Discord-safe)
-_BB_MAP: dict[str, str] = {
-    "A": "𝔸",
-    "B": "𝔹",
-    "C": "ℂ",
-    "D": "𝔻",
-    "E": "𝔼",
-    "F": "𝔽",
-    "G": "𝔾",
-    "H": "ℍ",
-    "I": "𝕀",
-    "J": "𝕁",
-    "K": "𝕂",
-    "L": "𝕃",
-    "M": "𝕄",
-    "N": "ℕ",
-    "O": "𝕆",
-    "P": "ℙ",
-    "Q": "ℚ",
-    "R": "ℝ",
-    "S": "𝕊",
-    "T": "𝕋",
-    "U": "𝕌",
-    "V": "𝕍",
-    "W": "𝕎",
-    "X": "𝕏",
-    "Y": "𝕐",
-    "Z": "ℤ",
-    "k": "𝕜",
-    "0": "𝟘",
-    "1": "𝟙",
-    "2": "𝟚",
-}
-_CAL_MAP: dict[str, str] = {
-    "A": "𝒜",
-    "B": "ℬ",
-    "C": "𝒞",
-    "D": "𝒟",
-    "E": "ℰ",
-    "F": "ℱ",
-    "G": "𝒢",
-    "H": "ℋ",
-    "I": "ℐ",
-    "J": "𝒥",
-    "K": "𝒦",
-    "L": "ℒ",
-    "M": "ℳ",
-    "N": "𝒩",
-    "O": "𝒪",
-    "P": "𝒫",
-    "Q": "𝒬",
-    "R": "ℛ",
-    "S": "𝒮",
-    "T": "𝒯",
-    "U": "𝒰",
-    "V": "𝒱",
-    "W": "𝒲",
-    "X": "𝒳",
-    "Y": "𝒴",
-    "Z": "𝒵",
-}
-_FRAK_MAP: dict[str, str] = {
-    "A": "𝔄",
-    "B": "𝔅",
-    "C": "ℭ",
-    "D": "𝔇",
-    "E": "𝔈",
-    "F": "𝔉",
-    "G": "𝔊",
-    "H": "ℌ",
-    "I": "ℑ",
-    "J": "𝔍",
-    "K": "𝔎",
-    "L": "𝔏",
-    "M": "𝔐",
-    "N": "𝔑",
-    "O": "𝔒",
-    "P": "𝔓",
-    "Q": "𝔔",
-    "R": "ℜ",
-    "S": "𝔖",
-    "T": "𝔗",
-    "U": "𝔘",
-    "V": "𝔙",
-    "W": "𝔚",
-    "X": "𝔛",
-    "Y": "𝔜",
-    "Z": "ℨ",
-    "a": "𝔞",
-    "b": "𝔟",
-    "c": "𝔠",
-    "d": "𝔡",
-    "e": "𝔢",
-    "f": "𝔣",
-    "g": "𝔤",
-    "h": "𝔥",
-    "i": "𝔦",
-    "j": "𝔧",
-    "k": "𝔨",
-    "l": "𝔩",
-    "m": "𝔪",
-    "n": "𝔫",
-    "o": "𝔬",
-    "p": "𝔭",
-    "q": "𝔮",
-    "r": "𝔯",
-    "s": "𝔰",
-    "t": "𝔱",
-    "u": "𝔲",
-    "v": "𝔳",
-    "w": "𝔴",
-    "x": "𝔵",
-    "y": "𝔶",
-    "z": "𝔷",
-}
+_BB_MAP: dict[str, str] = dict(
+    zip(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZk012",
+        "𝔸𝔹ℂ𝔻𝔼𝔽𝔾ℍ𝕀𝕁𝕂𝕃𝕄ℕ𝕆ℙℚℝ𝕊𝕋𝕌𝕍𝕎𝕏𝕐ℤ𝕜𝟘𝟙𝟚",
+        strict=True,
+    )
+)
+_CAL_MAP: dict[str, str] = dict(
+    zip(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        "𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵",
+        strict=True,
+    )
+)
+_FRAK_MAP: dict[str, str] = dict(
+    zip(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+        "𝔄𝔅ℭ𝔇𝔈𝔉𝔊ℌℑ𝔍𝔎𝔏𝔐𝔑𝔒𝔓𝔔ℜ𝔖𝔗𝔘𝔙𝔚𝔛𝔜ℨ𝔞𝔟𝔠𝔡𝔢𝔣𝔤𝔥𝔦𝔧𝔨𝔩𝔪𝔫𝔬𝔭𝔮𝔯𝔰𝔱𝔲𝔳𝔴𝔵𝔶𝔷",
+        strict=True,
+    )
+)
 _BF_MAP: dict[str, str] = {
     **{chr(ord("A") + i): chr(0x1D400 + i) for i in range(26)},
     **{chr(ord("a") + i): chr(0x1D41A + i) for i in range(26)},
@@ -614,65 +160,20 @@ _BF_MAP: dict[str, str] = {
 
 # Strict verified Discord-font-safe superscript and subscript alphabets
 # (All-or-nothing: only convert if 100% of script chars are in the map)
-SUP_CHARS: dict[str, str] = {
-    "0": "⁰",
-    "1": "¹",
-    "2": "²",
-    "3": "³",
-    "4": "⁴",
-    "5": "⁵",
-    "6": "⁶",
-    "7": "⁷",
-    "8": "⁸",
-    "9": "⁹",
-    "+": "⁺",
-    "-": "⁻",
-    "=": "⁼",
-    "(": "⁽",
-    ")": "⁾",
-    "n": "ⁿ",
-    "i": "ⁱ",
-    "*": "∗",
-    "′": "′",
-    "°": "°",
-    "∘": "∘",
-    "T": "ᵀ",
-}
-SUB_CHARS: dict[str, str] = {
-    "0": "₀",
-    "1": "₁",
-    "2": "₂",
-    "3": "₃",
-    "4": "₄",
-    "5": "₅",
-    "6": "₆",
-    "7": "₇",
-    "8": "₈",
-    "9": "₉",
-    "+": "₊",
-    "-": "₋",
-    "=": "₌",
-    "(": "₍",
-    ")": "₎",
-    "a": "ₐ",
-    "e": "ₑ",
-    "h": "ₕ",
-    "i": "ᵢ",
-    "j": "ⱼ",
-    "k": "ₖ",
-    "l": "ₗ",
-    "m": "ₘ",
-    "n": "ₙ",
-    "o": "ₒ",
-    "p": "ₚ",
-    "r": "ᵣ",
-    "s": "ₛ",
-    "t": "ₜ",
-    "u": "ᵤ",
-    "v": "ᵥ",
-    "x": "ₓ",
-    "X": "ₓ",
-}
+SUP_CHARS: dict[str, str] = dict(
+    zip(
+        "0123456789+-=()ni*′°∘T",
+        "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ∗′°∘ᵀ",
+        strict=True,
+    )
+)
+SUB_CHARS: dict[str, str] = dict(
+    zip(
+        "0123456789+-=()aehijklmnoprstuvxX",
+        "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓₓ",
+        strict=True,
+    )
+)
 
 _ACCENT_COMBINING: dict[str, str] = {
     "bar": "\u0304",
@@ -724,54 +225,54 @@ _STYLE_CMDS: frozenset[str] = frozenset(
 # ── AST Nodes ────────────────────────────────────────────────────────────
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TextNode:
     text: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SymNode:
     cmd: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GroupNode:
     children: tuple[MathNode, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ScriptNode:
     base: MathNode
     sup: MathNode | None = None
     sub: MathNode | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FracNode:
     num: MathNode
     den: MathNode
     is_binom: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SqrtNode:
     radicand: MathNode
     index: MathNode | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StyleNode:
     style: str
     content: MathNode
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AccentNode:
     accent: str
     content: MathNode
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StackNode:
     cmd: str
     main: MathNode
@@ -779,7 +280,7 @@ class StackNode:
     under: MathNode | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EnvNode:
     name: str
     rows: tuple[tuple[tuple[MathNode, ...], ...], ...]
@@ -847,7 +348,7 @@ _TOK_RE = re.compile(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _Tok:
     kind: str  # cmd, esc, brace, script, amp, bracket, text
     val: str
@@ -1325,71 +826,12 @@ def render_node_unicode(node: MathNode) -> str:
 
 
 _BIN_REL_SYMS: frozenset[str] = frozenset(
-    {
-        "→",
-        "⟶",
-        "←",
-        "⟵",
-        "↔",
-        "⟷",
-        "↦",
-        "⟼",
-        "⇒",
-        "⟹",
-        "⇐",
-        "⟸",
-        "⇔",
-        "⟺",
-        "↪",
-        "↩",
-        "↠",
-        "↞",
-        "∈",
-        "∉",
-        "∋",
-        "⊂",
-        "⊆",
-        "⊊",
-        "⊈",
-        "⊃",
-        "⊇",
-        "⊋",
-        "∪",
-        "∩",
-        "∖",
-        "∧",
-        "∨",
-        "⊢",
-        "⊬",
-        "⊨",
-        "⊭",
-        "≤",
-        "⩽",
-        "≥",
-        "⩾",
-        "≠",
-        "≡",
-        "≈",
-        "≅",
-        "≃",
-        "∼",
-        "≺",
-        "⪯",
-        "≻",
-        "⪰",
-        "×",
-        "⊗",
-        "⊕",
-        "⊖",
-        "⊙",
-        "±",
-        "∓",
-        "÷",
-        "∣",
-        "∤",
-        "≔",
-        "≕",
-    }
+    _words(
+        """
+        ± × ÷ ← → ↔ ↞ ↠ ↦ ↩ ↪ ⇐ ⇒ ⇔ ∈ ∉ ∋ ∓ ∖ ∣ ∤ ∧ ∨ ∩ ∪ ∼ ≃ ≅ ≈ ≔ ≕ ≠ ≡ ≤ ≥ ≺ ≻
+        ⊂ ⊃ ⊆ ⊇ ⊈ ⊊ ⊋ ⊕ ⊖ ⊗ ⊙ ⊢ ⊨ ⊬ ⊭ ⟵ ⟶ ⟷ ⟸ ⟹ ⟺ ⟼ ⩽ ⩾ ⪯ ⪰
+        """
+    )
 )
 
 
@@ -1561,138 +1003,38 @@ def needs_typst_render(raw_text: str) -> bool:
 # ── Tier 2 Backend: AST -> Typst Math & Sandboxed Local PNG Compiler ─────
 
 _TYPST_SYMS: dict[str, str] = {
-    "alpha": "alpha",
-    "beta": "beta",
-    "gamma": "gamma",
-    "delta": "delta",
-    "epsilon": "epsilon",
-    "varepsilon": "epsilon.alt",
-    "zeta": "zeta",
-    "eta": "eta",
-    "theta": "theta",
-    "vartheta": "theta.alt",
-    "iota": "iota",
-    "kappa": "kappa",
-    "lambda": "lambda",
-    "mu": "mu",
-    "nu": "nu",
-    "xi": "xi",
-    "pi": "pi",
-    "rho": "rho",
-    "sigma": "sigma",
-    "tau": "tau",
-    "upsilon": "upsilon",
-    "phi": "phi",
-    "varphi": "phi.alt",
-    "chi": "chi",
-    "psi": "psi",
-    "omega": "omega",
-    "Gamma": "Gamma",
-    "Delta": "Delta",
-    "Theta": "Theta",
-    "Lambda": "Lambda",
-    "Xi": "Xi",
-    "Pi": "Pi",
-    "Sigma": "Sigma",
-    "Upsilon": "Upsilon",
-    "Phi": "Phi",
-    "Psi": "Psi",
-    "Omega": "Omega",
-    "to": "arrow.r",
-    "rightarrow": "arrow.r",
-    "longrightarrow": "arrow.r.long",
-    "leftarrow": "arrow.l",
-    "leftrightarrow": "arrow.l.r",
-    "mapsto": "arrow.r.bar",
-    "longmapsto": "arrow.r.long.bar",
-    "Rightarrow": "arrow.r.double",
-    "implies": "arrow.r.double",
-    "Leftarrow": "arrow.l.double",
-    "Leftrightarrow": "arrow.l.r.double",
-    "iff": "arrow.l.r.double",
-    "hookrightarrow": "arrow.r.hook",
-    "twoheadrightarrow": "arrow.r.twohead",
-    "surjto": "arrow.r.twohead",
-    "injto": "arrow.r.hook",
-    "in": "in",
-    "notin": "in.not",
-    "subset": "subset",
-    "subseteq": "subset.eq",
-    "supset": "supset",
-    "supseteq": "supset.eq",
-    "cup": "union",
-    "cap": "sect",
-    "bigcup": "union.big",
-    "bigcap": "sect.big",
-    "setminus": "without",
-    "emptyset": "emptyset",
-    "varnothing": "emptyset",
-    "forall": "forall",
-    "lforall": "forall",
-    "exists": "exists",
-    "lexists": "exists",
-    "neg": "not",
-    "lnot": "not",
-    "land": "and",
-    "wedge": "and",
-    "lor": "or",
-    "vee": "or",
-    "top": "top",
-    "bot": "bot",
-    "vdash": "tack.r",
-    "proves": "tack.r",
-    "models": "models",
-    "entails": "models",
-    "le": "<=",
-    "leq": "<=",
-    "leqslant": "<=",
-    "ge": ">=",
-    "geq": ">=",
-    "geqslant": ">=",
-    "ne": "!=",
-    "neq": "!=",
-    "equiv": "equiv",
-    "approx": "approx",
-    "cong": "tilde.equiv",
-    "simeq": "tilde.eq",
-    "sim": "tilde.op",
-    "times": "times",
-    "otimes": "times.circle",
-    "oplus": "plus.circle",
-    "cdot": "dot.op",
-    "cdots": "dots.c",
-    "ldots": "dots.h",
-    "dots": "dots.h",
-    "pm": "plus.minus",
-    "mp": "minus.plus",
-    "circ": "circle.tiny",
-    "bullet": "bullet",
-    "sum": "sum",
-    "prod": "product",
-    "coprod": "product.co",
-    "int": "integral",
-    "iint": "integral.double",
-    "oint": "integral.cont",
-    "partial": "diff",
-    "nabla": "nabla",
-    "infty": "infinity",
-    "langle": "angle.l",
-    "rangle": "angle.r",
-    "lceil": "ceil.l",
-    "rceil": "ceil.r",
-    "lfloor": "floor.l",
-    "rfloor": "floor.r",
+    **_pairs(
+        r"""
+        alpha|alpha beta|beta gamma|gamma delta|delta epsilon|epsilon
+        varepsilon|epsilon.alt zeta|zeta eta|eta theta|theta vartheta|theta.alt
+        iota|iota kappa|kappa lambda|lambda mu|mu nu|nu xi|xi pi|pi rho|rho
+        sigma|sigma tau|tau upsilon|upsilon phi|phi varphi|phi.alt chi|chi psi|psi
+        omega|omega Gamma|Gamma Delta|Delta Theta|Theta Lambda|Lambda Xi|Xi Pi|Pi
+        Sigma|Sigma Upsilon|Upsilon Phi|Phi Psi|Psi Omega|Omega to|arrow.r
+        rightarrow|arrow.r longrightarrow|arrow.r.long leftarrow|arrow.l
+        leftrightarrow|arrow.l.r mapsto|arrow.r.bar longmapsto|arrow.r.long.bar
+        Rightarrow|arrow.r.double implies|arrow.r.double Leftarrow|arrow.l.double
+        Leftrightarrow|arrow.l.r.double iff|arrow.l.r.double
+        hookrightarrow|arrow.r.hook twoheadrightarrow|arrow.r.twohead
+        surjto|arrow.r.twohead injto|arrow.r.hook in|in notin|in.not subset|subset
+        subseteq|subset.eq supset|supset supseteq|supset.eq cup|union cap|sect
+        bigcup|union.big bigcap|sect.big setminus|without emptyset|emptyset
+        varnothing|emptyset forall|forall lforall|forall exists|exists
+        lexists|exists neg|not lnot|not land|and wedge|and lor|or vee|or top|top
+        bot|bot vdash|tack.r proves|tack.r models|models entails|models le|<=
+        leq|<= leqslant|<= ge|>= geq|>= geqslant|>= ne|!= neq|!= equiv|equiv
+        approx|approx cong|tilde.equiv simeq|tilde.eq sim|tilde.op times|times
+        otimes|times.circle oplus|plus.circle cdot|dot.op cdots|dots.c
+        ldots|dots.h dots|dots.h pm|plus.minus mp|minus.plus circ|circle.tiny
+        bullet|bullet sum|sum prod|product coprod|product.co int|integral
+        iint|integral.double oint|integral.cont partial|diff nabla|nabla
+        infty|infinity langle|angle.l rangle|angle.r lceil|ceil.l rceil|ceil.r
+        lfloor|floor.l rfloor|floor.r QQ|bb(Q) ZZ|bb(Z) RR|bb(R) CC|bb(C) NN|bb(N)
+        FF|bb(F) PP|bb(P) AA|bb(A) OO|cal(O) UU|cal(U)
+        """,
+        "|",
+    ),
     "mid": "mid(|)",
-    "QQ": "bb(Q)",
-    "ZZ": "bb(Z)",
-    "RR": "bb(R)",
-    "CC": "bb(C)",
-    "NN": "bb(N)",
-    "FF": "bb(F)",
-    "PP": "bb(P)",
-    "AA": "bb(A)",
-    "OO": "cal(O)",
-    "UU": "cal(U)",
 }
 
 

@@ -19,7 +19,7 @@ DuelKind = Literal["win", "quiplash", "tie", "jinx", "judge", "silent"]
 _JINX_STRIP = re.compile(r"[^\w\s]+", re.UNICODE)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RoundSpec:
     round_num: int
     total_rounds: int
@@ -28,7 +28,7 @@ class RoundSpec:
     label: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DuelMatchup:
     matchup_id: int
     prompt: str
@@ -45,7 +45,7 @@ class DuelMatchup:
         return user_id not in (self.author_a, self.author_b)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DuelOutcome:
     matchup_id: int
     prompt: str
@@ -62,7 +62,7 @@ class DuelOutcome:
     sweep_bonus: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LastLashEntry:
     author_id: int
     answer: str
@@ -75,7 +75,7 @@ class LastLashEntry:
     is_jinx: bool
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LastLashOutcome:
     prompt: str
     entries: tuple[LastLashEntry, ...]

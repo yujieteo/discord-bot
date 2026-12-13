@@ -9,7 +9,7 @@ SCENE_TEXT_MAX = 100
 SCENE_FALLBACK = "Capy seats both gifts at a very formal picnic."
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SceneGift:
     id: int
     user: int
@@ -17,7 +17,7 @@ class SceneGift:
     at: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Scene:
     id: int
     first: SceneGift
@@ -25,7 +25,7 @@ class Scene:
     story: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Remix:
     gift: SceneGift
     story: str = ""

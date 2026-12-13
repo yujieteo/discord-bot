@@ -111,7 +111,7 @@ _BAD_YT_TERMS = (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LrcCandidate:
     """A specific studio recording returned by LRCLIB with optional synced lyrics."""
 
@@ -172,7 +172,7 @@ class PCM48AudioSource(discord.AudioSource):
         self._offset = len(self._pcm)
 
 
-@dataclass
+@dataclass(slots=True)
 class KaraokeArgs:
     query: str
     text_only: bool = False
@@ -652,7 +652,7 @@ async def encode_pcm48_to_ogg(pcm48: bytes) -> bytes:
     return stdout
 
 
-@dataclass
+@dataclass(slots=True)
 class QueuedKaraokeTrack:
     title: str
     requester: str
@@ -663,7 +663,7 @@ class QueuedKaraokeTrack:
     channel: discord.abc.Messageable | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class GuildKaraokeState:
     guild_id: int
     track_id: str

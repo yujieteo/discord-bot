@@ -26,14 +26,14 @@ MAX_WAVEFORM = 256
 VOICE_MESSAGE_FLAG = 8192
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Clip:
     data: bytes
     duration: float
     waveform: bytes
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Part:
     narrator: bool
     text: str

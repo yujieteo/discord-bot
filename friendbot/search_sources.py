@@ -16,7 +16,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable, Coroutine
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -269,7 +269,7 @@ class NSFWRequiredError(SearchError):
     """Raised when an NSFW-only source (like !ud) is invoked in an SFW channel."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SearchHit:
     source_id: str
     source_label: str
@@ -285,7 +285,7 @@ class SearchHit:
     raw_math: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SearchResponse:
     parsed: ParsedQuery
     hits: tuple[SearchHit, ...]
@@ -295,7 +295,7 @@ class SearchResponse:
     notice: str | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class CircuitBreakerState:
     failures: int = 0
     open_until: float = 0.0
@@ -534,7 +534,7 @@ def fuse_hits(
     return (diverse + overflow)[:12]
 
 
-@dataclass
+@dataclass(slots=True)
 class UniversalSearchEngine:
     """Federated free universal search engine (Tier A local FTS5 + Tier B APIs)."""
 
@@ -2398,29 +2398,12 @@ class UniversalSearchEngine:
             local_hits.extend(self._search_tier_a_local(q, source_id="oeis", limit=4))
             if not local_hits or parsed.explicit_source == "oeis":
                 live_tasks["oeis"] = self._search_oeis_live(q)
-        elif mod == "lmfdb":
-            preferred.add("lmfdb")
-            live_tasks["lmfdb"] = self._search_lmfdb(q)
         elif mod == "stacks":
             preferred.add("stacks")
-            local_stacks = self._search_tier_a_local(q, source_id="stacks", limit=4)
             has_rich_stacks = False
-            for hit in local_stacks:
+            for hit in self._search_tier_a_local(q, source_id="stacks", limit=4):
                 if hit.snippet.startswith("Stacks Project Tag "):
-                    local_hits.append(
-                        SearchHit(
-                            source_id=hit.source_id,
-                            source_label=hit.source_label,
-                            title=hit.title,
-                            url=hit.url,
-                            snippet=hit.snippet,
-                            match_tier=3,
-                            raw_score=0.25,
-                            attribution=hit.attribution,
-                            latency_ms=hit.latency_ms,
-                            cached=hit.cached,
-                        )
-                    )
+                    local_hits.append(replace(hit, match_tier=3, raw_score=0.25))
                 else:
                     has_rich_stacks = True
                     local_hits.append(hit)
@@ -2436,16 +2419,6 @@ class UniversalSearchEngine:
         elif mod in REF_BOOK_IDS:
             preferred.add(mod)
             local_hits.extend(self._search_ref_local(q, book_id=mod, limit=6))
-        elif mod == "mathoverflow":
-            preferred.add("mathoverflow")
-            live_tasks["mathoverflow"] = self._search_stackexchange(
-                q, site="mathoverflow", source_id="mathoverflow"
-            )
-        elif mod == "mathse":
-            preferred.add("mathse")
-            live_tasks["mathse"] = self._search_stackexchange(
-                q, site="math", source_id="mathse"
-            )
         elif mod == "nlab":
             preferred.add("nlab")
             local_nlab = self._search_tier_a_local(q, source_id="nlab", limit=6)
@@ -2460,23 +2433,11 @@ class UniversalSearchEngine:
                 ):
                     has_rich_local = True
                 for hit in local_nlab:
-                    if hit.snippet.startswith("nLab page:"):
-                        local_hits.append(
-                            SearchHit(
-                                source_id=hit.source_id,
-                                source_label=hit.source_label,
-                                title=hit.title,
-                                url=hit.url,
-                                snippet=hit.snippet,
-                                match_tier=3,
-                                raw_score=0.2,
-                                attribution=hit.attribution,
-                                latency_ms=hit.latency_ms,
-                                cached=hit.cached,
-                            )
-                        )
-                    else:
-                        local_hits.append(hit)
+                    local_hits.append(
+                        replace(hit, match_tier=3, raw_score=0.2)
+                        if hit.snippet.startswith("nLab page:")
+                        else hit
+                    )
             if not has_rich_local:
                 live_tasks["nlab"] = self._search_nlab_live(
                     q, candidate_slug=best_slug, allow_site_search=True
@@ -2486,34 +2447,38 @@ class UniversalSearchEngine:
             local_hits.extend(self._search_tier_a_local(q, source_id=mod, limit=6))
             if not local_hits and parsed.explicit_source is None:
                 live_tasks["wikipedia"] = self._search_wikipedia(q)
-        elif mod == "loogle":
-            preferred.add("loogle")
-            live_tasks["loogle"] = self._search_loogle(q)
-        elif mod == "arxiv":
-            preferred.add("arxiv")
-            live_tasks["arxiv"] = self._search_arxiv(q, exact_id=parsed.normalized_id)
-        elif mod == "zbmath":
-            preferred.add("zbmath")
-            live_tasks["zbmath"] = self._search_zbmath(q)
-        elif mod == "dlmf":
-            preferred.add("dlmf")
-            live_tasks["dlmf"] = self._search_dlmf(q)
-        elif mod == "groupnames":
-            preferred.add("groupnames")
-            live_tasks["groupnames"] = self._search_groupnames(q)
-            if parsed.explicit_source is None:
+        elif (
+            direct_route := {
+                "lmfdb": (lambda: self._search_lmfdb(q), False),
+                "mathoverflow": (
+                    lambda: self._search_stackexchange(
+                        q, site="mathoverflow", source_id="mathoverflow"
+                    ),
+                    False,
+                ),
+                "mathse": (
+                    lambda: self._search_stackexchange(
+                        q, site="math", source_id="mathse"
+                    ),
+                    False,
+                ),
+                "loogle": (lambda: self._search_loogle(q), False),
+                "arxiv": (
+                    lambda: self._search_arxiv(q, exact_id=parsed.normalized_id),
+                    False,
+                ),
+                "zbmath": (lambda: self._search_zbmath(q), False),
+                "dlmf": (lambda: self._search_dlmf(q), False),
+                "groupnames": (lambda: self._search_groupnames(q), True),
+                "wikipedia": (lambda: self._search_wikipedia(q), False),
+                "wiktionary": (lambda: self._search_wiktionary(q), True),
+                "wikidata": (lambda: self._search_wikidata(q), False),
+            }.get(mod)
+        ) is not None:
+            preferred.add(mod)
+            live_tasks[mod] = direct_route[0]()
+            if direct_route[1] and parsed.explicit_source is None:
                 live_tasks["wikipedia"] = self._search_wikipedia(q)
-        elif mod == "wikipedia":
-            preferred.add("wikipedia")
-            live_tasks["wikipedia"] = self._search_wikipedia(q)
-        elif mod == "wiktionary":
-            preferred.add("wiktionary")
-            live_tasks["wiktionary"] = self._search_wiktionary(q)
-            if parsed.explicit_source is None:
-                live_tasks["wikipedia"] = self._search_wikipedia(q)
-        elif mod == "wikidata":
-            preferred.add("wikidata")
-            live_tasks["wikidata"] = self._search_wikidata(q)
         else:
             # Federated natural-language / ambiguous query:
             # Tier A local FTS5 sweep (<20ms) + anti-dilution ref_units + Tier B (no UD)

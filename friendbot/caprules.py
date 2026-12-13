@@ -154,7 +154,7 @@ COMBO_SECONDS = 2 * 60
 COMBO_MULTIPLIERS = (1.0, 1.5, 2.0, 3.0)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Combo:
     step: int
     last: int | None

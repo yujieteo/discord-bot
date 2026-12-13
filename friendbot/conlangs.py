@@ -38,38 +38,19 @@ _HEADER_LINE = re.compile(
     re.IGNORECASE,
 )
 
+
+def _words(block: str) -> tuple[str, ...]:
+    return tuple(block.split())
+
+
 # Canonical Klingon verb prefixes (longest-first for deterministic matching)
 KLINGON_VERB_PREFIXES: tuple[str, ...] = tuple(
     sorted(
-        (
-            "jI",
-            "bI",
-            "ma",
-            "Su",
-            "vI",
-            "Da",
-            "wI",
-            "bo",
-            "lu",
-            "qa",
-            "Sa",
-            "cho",
-            "ju",
-            "che",
-            "tu",
-            "mu",
-            "Du",
-            "nI",
-            "nu",
-            "lI",
-            "pI",
-            "re",
-            "yI",
-            "tI",
-            "pe",
-            "HI",
-            "gho",
-            "DI",
+        _words(
+            """
+            cho che gho jI bI ma Su vI Da wI bo lu qa Sa ju tu mu Du nI nu lI pI
+            re yI tI pe HI DI
+            """
         ),
         key=len,
         reverse=True,
@@ -78,522 +59,153 @@ KLINGON_VERB_PREFIXES: tuple[str, ...] = tuple(
 
 # Canonical Klingon verb suffix slots (Type 1 -> Type 9) from Okrand's TKD
 KLINGON_VERB_SUFFIX_TYPE: dict[str, int] = {
-    # Type 1: Oneself / each other
-    "chuq": 1,
-    "'egh": 1,
-    # Type 2: Volition / predisposition
-    "nIS": 2,
-    "qang": 2,
-    "rup": 2,
-    "beH": 2,
-    "vIp": 2,
-    # Type 3: Change
-    "choH": 3,
-    "qa'": 3,
-    # Type 4: Cause
-    "moH": 4,
-    # Type 5: Indefinite subject / ability
-    "lu'": 5,
-    "laH": 5,
-    # Type 6: Qualification
-    "chu'": 6,
-    "bej": 6,
-    "ba'": 6,
-    "law'": 6,
-    # Type 7: Aspect
-    "pu'": 7,
-    "ta'": 7,
-    "taH": 7,
-    "lI'": 7,
-    # Type 8: Honorific
-    "neS": 8,
-    # Type 9: Syntactic markers
-    "'a'": 9,
-    "chugh": 9,
-    "DI'": 9,
-    "mo'": 9,
-    "meH": 9,
-    "bogh": 9,
-    "wI'": 9,
-    "ghach": 9,
-    "jaj": 9,
-    "pa'": 9,
-    "vIS": 9,
+    suf: slot
+    for slot, sufs in (
+        (1, "chuq 'egh"),
+        (2, "nIS qang rup beH vIp"),
+        (3, "choH qa'"),
+        (4, "moH"),
+        (5, "lu' laH"),
+        (6, "chu' bej ba' law'"),
+        (7, "pu' ta' taH lI'"),
+        (8, "neS"),
+        (9, "'a' chugh DI' mo' meH bogh wI' ghach jaj pa' vIS"),
+    )
+    for suf in sufs.split()
 }
 KLINGON_VERB_ROVERS: frozenset[str] = frozenset({"be'", "Qo'", "Ha'", "qu'"})
 _ALL_KLINGON_VERB_SUFFIXES: tuple[str, ...] = tuple(
-    sorted(
-        (*KLINGON_VERB_SUFFIX_TYPE.keys(), *KLINGON_VERB_ROVERS),
-        key=len,
-        reverse=True,
-    )
+    sorted((*KLINGON_VERB_SUFFIX_TYPE, *KLINGON_VERB_ROVERS), key=len, reverse=True)
 )
 
 # Common English irregular lemmas & synonyms for better lexicon RAG recall
 _EN_LEMMAS: dict[str, str] = {
-    "am": "be",
-    "are": "be",
-    "is": "be",
-    "was": "be",
-    "were": "be",
-    "men": "man",
-    "women": "woman",
-    "died": "die",
-    "dying": "die",
-    "fought": "fight",
-    "spoke": "speak",
-    "spoken": "speak",
-    "speaking": "speak",
-    "said": "say",
-    "told": "tell",
-    "saw": "see",
-    "seen": "see",
-    "seeing": "see",
-    "heard": "hear",
-    "knew": "know",
-    "known": "know",
-    "understood": "understand",
-    "ate": "eat",
-    "eaten": "eat",
-    "drank": "drink",
-    "slept": "sleep",
-    "went": "go",
-    "going": "go",
-    "came": "come",
-    "coming": "come",
-    "thought": "think",
-    "won": "win",
-    "hi": "hello",
-    "hey": "hello",
-    "greetings": "hello",
-    "bye": "goodbye",
-    "farewell": "goodbye",
-    "thanks": "thank",
-    "thx": "thank",
-    "awesome": "good",
-    "great": "good",
-    "my": "I",
-    "your": "you",
-    "our": "we",
-    "their": "they",
-    "don't": "not",
-    "dont": "not",
-    "cannot": "not",
-    "can't": "not",
+    form: lemma
+    for lemma, forms in (
+        ("be", "am are is was were"),
+        ("man", "men"),
+        ("woman", "women"),
+        ("die", "died dying"),
+        ("fight", "fought"),
+        ("speak", "spoke spoken speaking"),
+        ("say", "said"),
+        ("tell", "told"),
+        ("see", "saw seen seeing"),
+        ("hear", "heard"),
+        ("know", "knew known"),
+        ("understand", "understood"),
+        ("eat", "ate eaten"),
+        ("drink", "drank"),
+        ("sleep", "slept"),
+        ("go", "went going"),
+        ("come", "came coming"),
+        ("think", "thought"),
+        ("win", "won"),
+        ("hello", "hi hey greetings"),
+        ("goodbye", "bye farewell"),
+        ("thank", "thanks thx"),
+        ("good", "awesome great"),
+        ("I", "my"),
+        ("you", "your"),
+        ("we", "our"),
+        ("they", "their"),
+        ("not", "don't dont cannot can't"),
+    )
+    for form in forms.split()
 }
 
-# Distinctive conlang words for high-precision auto-detection (avoiding common English)
+# Distinctive conlang words for auto-detection (avoiding common English)
 _DETECTION_MARKERS: dict[str, frozenset[str]] = {
-    "klingon": frozenset(
-        {
-            "tlhingan",
-            "nuqneh",
-            "qapla'",
-            "batlh",
-            "suvwi'",
-            "dajatlh'a'",
-            "heghlu'meh",
-            "jajvam",
-            "jiyajbe'",
-            "qamusha'",
-            "qatlho'",
-            "nuqdaq",
-            "puchpa''e'",
-            "petaq",
-            "todsah",
-            "hija'",
-            "ghobe'",
-            "majqa'",
-            "bipiv'a'",
-            "jipiv",
-            "dahjaj",
-            "wa'les",
-            "wa'hu'",
-            "tlhutlh",
-            "parha'",
-            "musha'",
-            "targh",
-            "bortas",
-            "jupwi'",
-            "qatlh",
-            "chay'",
-            "nadev",
-        }
-    ),
-    "high_valyrian": frozenset(
-        {
-            "valar",
-            "morghulis",
-            "dohaeris",
-            "valyrio",
-            "udrir",
-            "dracarys",
-            "rytsas",
-            "kirimvose",
-            "zaldrīzes",
-            "zaldrizes",
-            "valonqar",
-            "ñuha",
-            "aōha",
-            "kessa",
-            "daor",
-            "jorrāelatan",
-            "jorraelatan",
-            "gīda",
-            "bantis",
-            "tubis",
-            "raqiros",
-            "qrinuntys",
-            "dārys",
-            "darys",
-            "dāria",
-            "riña",
-            "vȳs",
-            "āeksio",
-            "mīsio",
-            "syz",
-            "būzdari",
-            "iksos",
-            "nyke",
-            "ao",
-            "ziry",
-            "īlon",
-            "jima",
-            "kostilus",
-            "geros",
-            "ilas",
-        }
-    ),
-    "dothraki": frozenset(
-        {
-            "athchomar",
-            "chomakaan",
-            "m'athchomaroon",
+    lang: frozenset(words.split())
+    for lang, words in (
+        (
+            "klingon",
+            """
+            batlh bipiv'a' bortas chay' dahjaj dajatlh'a' ghobe' heghlu'meh hija'
+            jajvam jipiv jiyajbe' jupwi' majqa' musha' nadev nuqdaq nuqneh parha'
+            petaq puchpa''e' qamusha' qapla' qatlh qatlho' suvwi' targh tlhingan
+            tlhutlh todsah wa'hu' wa'les
+            """,
+        ),
+        (
+            "high_valyrian",
+            """
+            ao aōha bantis būzdari daor darys dohaeris dracarys dāria dārys geros
+            gīda iksos ilas jima jorraelatan jorrāelatan kessa kirimvose kostilus
+            morghulis mīsio nyke qrinuntys raqiros riña rytsas syz tubis udrir
+            valar valonqar valyrio vȳs zaldrizes zaldrīzes ziry ñuha āeksio īlon
+            """,
+        ),
+        (
             "dothraki",
-            "dothrae",
-            "khal",
-            "khaleesi",
-            "khalasar",
-            "shierak",
-            "qiya",
-            "atthirari",
-            "zhey",
-            "fonas",
-            "cheka",
-            "san",
-            "athchomari",
-            "yeraan",
-            "hrazef",
-            "vezhven",
-            "anha",
-            "yer",
-            "me",
-            "kisha",
-            "yeri",
-            "vos",
-            "sek",
-            "vosecchi",
-            "maegi",
-            "arakh",
-            "vaes",
-            "dothrak",
-            "vorsa",
-            "eveth",
-            "zilas",
-            "jalan",
-            "anni",
-            "k'athjilari",
-            "chek",
-            "hash",
-            "lekh",
-        }
-    ),
-    "quenya": frozenset(
-        {
+            """
+            anha anni arakh athchomar athchomari atthirari chek cheka chomakaan
+            dothrae dothrak dothraki eveth fonas hash hrazef jalan k'athjilari
+            khal khalasar khaleesi kisha lekh m'athchomaroon maegi me qiya san sek
+            shierak vaes vezhven vorsa vos vosecchi yer yeraan yeri zhey zilas
+            """,
+        ),
+        (
             "quenya",
-            "elen",
-            "síla",
-            "sila",
-            "lúmenn'",
-            "lúmenn",
-            "omentielvo",
-            "namárië",
-            "namarie",
-            "utúlien",
-            "utulien",
-            "aurë",
-            "aure",
-            "entuva",
-            "hantalë",
-            "hantale",
-            "laurië",
-            "laurie",
-            "lantar",
-            "lassi",
-            "máre",
-            "mára",
-            "eldar",
-            "elda",
-            "meldo",
-            "melin",
-            "calma",
-            "anár",
-            "isil",
-            "nén",
-            "nár",
-            "lómë",
-            "andúne",
-            "vanya",
-            "alassë",
-            "quen",
-            "quetë",
-            "tië",
-            "aiyá",
-            "aiya",
-        }
-    ),
-    "sindarin": frozenset(
-        {
+            """
+            aiya aiyá alassë andúne anár aure aurë calma elda eldar elen entuva
+            hantale hantalë isil lantar lassi laurie laurië lómë lúmenn lúmenn'
+            meldo melin mára máre namarie namárië nár nén omentielvo quen quenya
+            quetë sila síla tië utulien utúlien vanya
+            """,
+        ),
+        (
             "sindarin",
-            "govannen",
-            "pedo",
-            "mellon",
-            "minno",
-            "suilad",
-            "hannon",
-            "novaer",
-            "cuio",
-            "vae",
-            "edhel",
-            "galadh",
-            "ithil",
-            "anor",
-            "guren",
-            "daro",
-            "im",
-            "le",
-            "melin",
-            "dagnir",
-            "naur",
-            "nen",
-            "gûl",
-            "morgul",
-            "estel",
-            "amdir",
-            "gwaith",
-            "calad",
-            "morn",
-            "bain",
-            "beleg",
-            "aran",
-            "bâr",
-            "hîr",
-            "tinúviel",
-            "elbereth",
-            "gilthoniel",
-        }
-    ),
-    "navi": frozenset(
-        {
-            "kaltxì",
-            "kaltxi",
-            "oel",
-            "ngati",
-            "kameie",
-            "irayo",
-            "eywa",
-            "ngahu",
-            "rutxe",
-            "kìyevame",
-            "kiyevame",
-            "tsmukan",
-            "tsmuke",
-            "na'vi",
-            "lì'fya",
-            "srane",
-            "kehe",
-            "nìprrte'",
-            "skxawng",
-            "toruk",
-            "makto",
-            "ikran",
-            "txon",
-            "trr",
-            "tìyawr",
-            "yawne",
-            "tsun",
-            "kame",
-            "oeng",
-            "ayoeng",
-            "aynga",
-            "zola'u",
-            "nìprrte",
-            "oe",
-            "nga",
-            "po",
-            "pxim",
-            "txo",
-            "kxetse",
-        }
-    ),
-    "belter": frozenset(
-        {
-            "beltalowda",
-            "beratna",
-            "sésata",
-            "sesata",
-            "bosmang",
-            "kopeng",
-            "oyedeng",
-            "pashang",
-            "inyalowda",
-            "welwala",
-            "milowda",
-            "xalte",
-            "xélixup",
-            "xelixup",
-            "koyo",
-            "sasa",
-            "sa-sa",
-            "tenye",
-            "chesh",
-            "taki",
-            "yam",
-            "seng",
-            "im",
-            "ta",
-            "keting",
-            "to",
-            "mi",
-            "mang",
-            "gut",
-            "beret",
-            "lang",
-            "belta",
-            "setara",
-            "tili",
-            "go",
-            "owkwa",
-            "fong",
-            "du",
-            "bist",
-            "mosh",
-        }
-    ),
-    "lojban": frozenset(
-        {
-            "coi",
-            "co'o",
-            "rodo",
-            "prami",
-            "klama",
-            "tavla",
-            "djuno",
-            "ki'e",
-            "je'e",
-            "go'i",
-            "na'e",
+            """
+            amdir anor aran bain beleg bâr calad cuio dagnir daro edhel elbereth
+            estel galadh gilthoniel govannen guren gwaith gûl hannon hîr im ithil
+            le melin mellon minno morgul morn naur nen novaer pedo sindarin suilad
+            tinúviel vae
+            """,
+        ),
+        (
+            "navi",
+            """
+            aynga ayoeng eywa ikran irayo kaltxi kaltxì kame kameie kehe kiyevame
+            kxetse kìyevame lì'fya makto na'vi nga ngahu ngati nìprrte nìprrte' oe
+            oel oeng po pxim rutxe skxawng srane toruk trr tsmukan tsmuke tsun txo
+            txon tìyawr yawne zola'u
+            """,
+        ),
+        (
+            "belter",
+            """
+            belta beltalowda beratna beret bist bosmang chesh du fong go gut im
+            inyalowda keting kopeng koyo lang mang mi milowda mosh owkwa oyedeng
+            pashang sa-sa sasa seng sesata setara sésata ta taki tenye tili to
+            welwala xalte xelixup xélixup yam
+            """,
+        ),
+        (
             "lojban",
-            ".lojban.",
-            "bridi",
-            "valsi",
-            "gleki",
-            "citka",
-            "pinxe",
-            "sipna",
-            "pendo",
-            "bradi",
-            "xamgu",
-            "xlali",
-            "barda",
-            "cmalu",
-            "viska",
-            "tirna",
-            "jimpe",
-            "djica",
-            "nelci",
-            "xebni",
-            "jmive",
-            "morsi",
-            "damba",
-            "jinga",
-            "pensi",
-            "xu",
-            "ma",
-            "mo",
-            "cu",
-            "lo",
-            "le",
-            "se",
-            "te",
-            "ve",
-            "xe",
-            "pu",
-            "ca",
-            "ba",
-            "na",
-            "je",
-            "gi'e",
-            "mi",
-            "do",
-            "ti",
-            "ta",
-            "tu",
-        }
-    ),
+            """
+            .lojban. ba barda bradi bridi ca citka cmalu co'o coi cu damba djica
+            djuno do gi'e gleki go'i je je'e jimpe jinga jmive ki'e klama le lo
+            lojban ma mi mo morsi na na'e nelci pendo pensi pinxe prami pu rodo se
+            sipna ta tavla te ti tirna tu valsi ve viska xamgu xe xebni xlali xu
+            """,
+        ),
+    )
 }
 
-# Short/ambiguous words that must not trigger auto-detection alone
+# Short / English-overlapping tokens requiring >=2 hits or distinctive companion
 _WEAK_TOKENS: frozenset[str] = frozenset(
-    {
-        "me",
-        "no",
-        "to",
-        "go",
-        "mi",
-        "do",
-        "ma",
-        "ta",
-        "tu",
-        "ti",
-        "le",
-        "lo",
-        "se",
-        "te",
-        "ve",
-        "pu",
-        "ca",
-        "ba",
-        "na",
-        "im",
-        "ao",
-        "po",
-        "oe",
-        "du",
-        "san",
-        "yam",
-        "gut",
-        "lang",
-        "hash",
-        "check",
-        "chek",
-        "sasa",
-        "taki",
-        "bain",
-        "morn",
-        "nen",
-        "aran",
-        "coi",
-        "xu",
-        "cu",
-        "je",
-        "mo",
-        "koyo",
-    }
+    _words(
+        """
+        ao aran ba bain ca check chek coi cu do du go gut hash im je koyo lang le
+        lo ma me mi mo morn na nen no oe po pu san sasa se ta taki te ti to tu ve
+        xu yam
+        """
+    )
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LexiconEntry:
     word: str
     pos: str
@@ -601,14 +213,14 @@ class LexiconEntry:
     meta: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CorpusPair:
     src: str
     dst: str
     gloss: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ConlangSpec:
     key: str
     name: str
@@ -623,7 +235,7 @@ class ConlangSpec:
     corpus: tuple[CorpusPair, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ConlangTranslation:
     text: str
     gloss: str = ""
@@ -632,7 +244,7 @@ class ConlangTranslation:
     validation_warnings: tuple[str, ...] = ()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class KlingonValidation:
     valid: bool
     errors: tuple[str, ...]

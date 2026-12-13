@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from friendbot.continuity import ProjectEvent
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GiftAward:
     event: CapyEvent
     judgement: GiftJudgement

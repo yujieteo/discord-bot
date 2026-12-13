@@ -12,77 +12,14 @@ CALLBACK_COOLDOWN = 10 * 60
 CALLBACK_HISTORY = 5
 type ProjectEvent = Literal["gift", "wish", "museum"]
 type ProjectStatus = Literal["active", "completed", "stopped"]
-STOP_WORDS = frozenset(
-    [
-        "a",
-        "about",
-        "again",
-        "all",
-        "and",
-        "any",
-        "are",
-        "been",
-        "can",
-        "capy",
-        "capybara",
-        "did",
-        "do",
-        "does",
-        "for",
-        "from",
-        "gave",
-        "gift",
-        "gifts",
-        "had",
-        "has",
-        "have",
-        "here",
-        "how",
-        "i",
-        "in",
-        "is",
-        "it",
-        "just",
-        "know",
-        "like",
-        "me",
-        "my",
-        "of",
-        "on",
-        "one",
-        "our",
-        "please",
-        "recall",
-        "remember",
-        "remembered",
-        "say",
-        "some",
-        "tell",
-        "that",
-        "the",
-        "their",
-        "them",
-        "then",
-        "there",
-        "these",
-        "they",
-        "this",
-        "those",
-        "to",
-        "was",
-        "we",
-        "were",
-        "what",
-        "when",
-        "which",
-        "who",
-        "will",
-        "with",
-        "would",
-        "you",
-        "your",
-    ]
-)
+_STOP_WORD_TEXT = """
+a about again all and any are been can capy capybara did do does for from gave
+gift gifts had has have here how i in is it just know like me my of on one our
+please recall remember remembered say some tell that the their them then there
+these they this those to was we were what when which who will with would you
+your
+"""
+STOP_WORDS = frozenset(_STOP_WORD_TEXT.split())
 UNAVAILABLE_MEMORY = (
     "No saved memory evidence is supplied on this turn. Do not claim to remember "
     "an event or invent personal history. If asked, say you cannot verify it "
@@ -96,7 +33,7 @@ MISSING_MEMORY = (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MemoryFact:
     key: str
     kind: str
@@ -105,7 +42,7 @@ class MemoryFact:
     score: int | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Callback:
     key: str
     at: int
@@ -119,7 +56,7 @@ class MemoryStore(Protocol):
     def recent_callbacks(self, guild: int, user: int) -> list[Callback]: ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProjectDefinition:
     title: str
     goal: str
@@ -149,7 +86,7 @@ PROJECTS = {
 }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Project:
     persona: str
     status: ProjectStatus

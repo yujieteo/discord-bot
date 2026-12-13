@@ -37,7 +37,7 @@ LINE_PROMPT = (
 )
 
 
-@dataclass
+@dataclass(slots=True)
 class Round:
     prompt: str
     answers: dict[int, str] = field(default_factory=dict)

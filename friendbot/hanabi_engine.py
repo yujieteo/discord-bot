@@ -63,7 +63,7 @@ def bit_index(bit: CardMask) -> int:
     return bit.bit_length() - 1
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Seat:
     name: str
     user_id: int | None = None
@@ -73,21 +73,21 @@ class Seat:
         return self.user_id is None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Rules:
     use_signal: bool = True
     number_play: bool = False
     remember_colour: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Material:
     tops: tuple[int, ...]  # highest still-reachable rank (0..5) per suit
     loss: tuple[int, ...]  # length-25 point ceiling lost if last copy of CardId dies
     ceiling: int  # sum(tops): maximum score still achievable
 
 
-@dataclass
+@dataclass(slots=True)
 class Board:
     """Mutable Hanabi table state.
 
@@ -500,7 +500,7 @@ def _format_percent(prob: float) -> str:
     return f"{100.0 * prob:.0f}%" if prob * 100 >= 10 else f"{100.0 * prob:.1f}%"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SlotRisk:
     prob: float
     max_loss: int
@@ -509,7 +509,7 @@ class SlotRisk:
     label: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SlotInfo:
     slot: Slot
     known_suit: int | None
@@ -524,7 +524,7 @@ class SlotInfo:
     risk: SlotRisk
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CluePreview:
     move: ClueMove
     touched: tuple[Slot, ...]
@@ -536,13 +536,13 @@ class CluePreview:
     saves_critical: bool
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Advice:
     move: Move
     reason: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TurnRecord:
     turn: int
     seat: SeatIndex
@@ -557,7 +557,7 @@ class TurnRecord:
     regained_clue: bool = False
 
 
-@dataclass
+@dataclass(slots=True)
 class HanabiState:
     """Full game state pairing the table board with per-slot card knowledge."""
 
@@ -827,7 +827,7 @@ def _already_ready_mask(
     return already_ready
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TurnContext:
     """Derived per-turn view of HanabiState shared across memory_move helpers."""
 
@@ -889,7 +889,7 @@ class TurnContext:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _SeatClueContext:
     """Per-target-seat state reused across every candidate clue to that seat."""
 
@@ -900,7 +900,7 @@ class _SeatClueContext:
     already_ready: CardMask
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _ClueSummary:
     """Tactical effects of a candidate clue used to select its explanation."""
 

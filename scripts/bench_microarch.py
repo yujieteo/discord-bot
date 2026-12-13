@@ -390,6 +390,97 @@ def bench_all() -> dict[str, object]:
         "speedup_x": round(art_py / max(0.001, art_c), 1),
     }
 
+    # 13d. O(N + G*L) prefix-sum karaoke forced-alignment grid (120 s, 40 lines)
+    k_hop = 0.012
+    k_n = int(120.0 / k_hop)
+    k_lines = tuple(
+        karaoke_dsp.LyricLine(
+            text=f"line {i} singing now",
+            start_sec=2.0 + i * 2.4,
+            end_sec=3.9 + i * 2.4,
+            words=(),
+        )
+        for i in range(40)
+    )
+    k_act = [0.02] * k_n
+    k_ons = [0.01] * k_n
+    for ln in k_lines:
+        s_i = int((ln.start_sec + 4.8) / k_hop)
+        e_i = int((ln.end_sec + 4.8) / k_hop)
+        for idx_k in range(max(0, s_i), min(k_n, e_i)):
+            k_act[idx_k] = 0.85
+        if 0 <= s_i < k_n:
+            k_ons[s_i] = 0.95
+    k_feats = karaoke_dsp.VocalFeatures(
+        rate=24000,
+        hop_sec=k_hop,
+        duration_sec=120.0,
+        rms=tuple(k_act),
+        activity=tuple(k_act),
+        onset=tuple(k_ons),
+        f0=karaoke_dsp.F0Contour(hop_sec=k_hop, hz=(0.0,) * k_n),
+    )
+    k_parsed = karaoke_dsp.ParsedLyrics(lines=k_lines, has_timestamps=True)
+    os.environ["CAPYSLOP_FAST"] = "0"
+    ka_py = _median_ms(
+        lambda: karaoke_dsp.align_lyrics_to_vocal_stem(k_parsed, k_feats), repeats=2
+    )
+    os.environ["CAPYSLOP_FAST"] = "1"
+    ka_c = _median_ms(
+        lambda: karaoke_dsp.align_lyrics_to_vocal_stem(k_parsed, k_feats), repeats=7
+    )
+    kernels["karaoke_align_120s_40_lines"] = {
+        "python_ms": round(ka_py, 3),
+        "native_ms": round(ka_c, 3),
+        "speedup_x": round(ka_py / max(0.001, ka_c), 1),
+    }
+
+    # 13e. Autotune word segmentation windowed RMS (3 s @ 24 kHz, 10 words)
+    seg_rate = 24000
+    seg_n = seg_rate * 3
+    seg_samps = array(
+        "f",
+        (
+            0.4
+            * math.sin(2.0 * math.pi * 180.0 * i / seg_rate)
+            * (0.2 + 0.8 * (math.sin(2.0 * math.pi * 3.0 * i / seg_rate) > 0.0))
+            for i in range(seg_n)
+        ),
+    )
+    os.environ["CAPYSLOP_FAST"] = "1"
+    seg_f0s, seg_hop = autotune.estimate_f0_track(seg_samps, seg_rate)
+    seg_words = [
+        "never",
+        "gonna",
+        "give",
+        "you",
+        "up",
+        "never",
+        "gonna",
+        "let",
+        "you",
+        "down",
+    ]
+    os.environ["CAPYSLOP_FAST"] = "0"
+    sw_py = _median_ms(
+        lambda: autotune.segment_spoken_words(
+            seg_samps, seg_rate, seg_words, f0s=seg_f0s, hop=seg_hop
+        ),
+        repeats=5,
+    )
+    os.environ["CAPYSLOP_FAST"] = "1"
+    sw_c = _median_ms(
+        lambda: autotune.segment_spoken_words(
+            seg_samps, seg_rate, seg_words, f0s=seg_f0s, hop=seg_hop
+        ),
+        repeats=15,
+    )
+    kernels["autotune_segment_words_3s"] = {
+        "python_ms": round(sw_py, 3),
+        "native_ms": round(sw_c, 3),
+        "speedup_x": round(sw_py / max(0.001, sw_c), 1),
+    }
+
     # 14. Kokoro IPC serialization: JSON+base64 vs zero-copy binary frame (300 KB WAV)
     wav_300k = bytes(range(256)) * 1200
 

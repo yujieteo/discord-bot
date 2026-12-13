@@ -10,7 +10,7 @@ STYLE_VERSION = "v3"
 MAX_RENDER_INPUT_LEN = 65_536
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MathTheme:
     key: str
     name: str
@@ -25,7 +25,7 @@ class MathTheme:
     default_text_font: str = "inter"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FontChoice:
     key: str
     label: str
@@ -38,7 +38,7 @@ class FontChoice:
         return self.xelatex_family or self.typst_family
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MathStyle:
     theme: MathTheme
     math_font: FontChoice
@@ -144,303 +144,228 @@ TEXT_FONTS: dict[str, FontChoice] = {
 # ── 18 Curated Programming (Codex) & Editorial Colour Schemes ────────────
 # Every palette is calibrated to APCA |Lc(ink, bg)| >= 75 and |Lc(muted, bg)| >= 55.
 
-MATH_THEMES: dict[str, MathTheme] = {
-    "slate": MathTheme(
-        key="slate",
-        name="Discord Slate",
-        group="Editorial",
-        is_dark=True,
-        bg="#1e1f22",
-        border="#383a40",
-        ink="#f2f3f5",
-        muted="#b5bac1",
-        accent="#8093ff",
-        default_math_font="stix",
-        default_text_font="inter",
+# key | name | group(E/P) | dark | bg border ink muted accent | math_font text_font
+_THEME_ROWS: tuple[tuple[str, str, str, bool, str, str, str], ...] = (
+    (
+        "slate",
+        "Discord Slate",
+        "Editorial",
+        True,
+        "#1e1f22 #383a40 #f2f3f5 #b5bac1 #8093ff",
+        "stix",
+        "inter",
     ),
-    "nord": MathTheme(
-        key="nord",
-        name="Nord",
-        group="Programming",
-        is_dark=True,
-        bg="#2e3440",
-        border="#4c566a",
-        ink="#eceff4",
-        muted="#b8c3d4",
-        accent="#88c0d0",
-        default_math_font="fira",
-        default_text_font="inter",
+    (
+        "nord",
+        "Nord",
+        "Programming",
+        True,
+        "#2e3440 #4c566a #eceff4 #b8c3d4 #88c0d0",
+        "fira",
+        "inter",
     ),
-    "catppuccin": MathTheme(
-        key="catppuccin",
-        name="Catppuccin Mocha",
-        group="Programming",
-        is_dark=True,
-        bg="#1e1e2e",
-        border="#45475a",
-        ink="#cdd6f4",
-        muted="#a6adc8",
-        accent="#89b4fa",
-        default_math_font="stix",
-        default_text_font="inter",
+    (
+        "catppuccin",
+        "Catppuccin Mocha",
+        "Programming",
+        True,
+        "#1e1e2e #45475a #cdd6f4 #a6adc8 #89b4fa",
+        "stix",
+        "inter",
     ),
-    "everforest": MathTheme(
-        key="everforest",
-        name="Everforest Dark",
-        group="Programming",
-        is_dark=True,
-        bg="#2d353b",
-        border="#4f585e",
-        ink="#e4dac2",
-        muted="#b8c0b4",
-        accent="#a7c080",
-        default_math_font="libertinus",
-        default_text_font="libertinus",
+    (
+        "everforest",
+        "Everforest Dark",
+        "Programming",
+        True,
+        "#2d353b #4f585e #e4dac2 #b8c0b4 #a7c080",
+        "libertinus",
+        "libertinus",
     ),
-    "gruvbox": MathTheme(
-        key="gruvbox",
-        name="Gruvbox Dark",
-        group="Programming",
-        is_dark=True,
-        bg="#282828",
-        border="#504945",
-        ink="#ebdbb2",
-        muted="#c5b89a",
-        accent="#fabd2f",
-        default_math_font="stix",
-        default_text_font="plex-serif",
+    (
+        "gruvbox",
+        "Gruvbox Dark",
+        "Programming",
+        True,
+        "#282828 #504945 #ebdbb2 #c5b89a #fabd2f",
+        "stix",
+        "plex-serif",
     ),
-    "tokyo-night": MathTheme(
-        key="tokyo-night",
-        name="Tokyo Night",
-        group="Programming",
-        is_dark=True,
-        bg="#1a1b26",
-        border="#3b4261",
-        ink="#d5defa",
-        muted="#abb7df",
-        accent="#7aa2f7",
-        default_math_font="plex",
-        default_text_font="plex",
+    (
+        "tokyo-night",
+        "Tokyo Night",
+        "Programming",
+        True,
+        "#1a1b26 #3b4261 #d5defa #abb7df #7aa2f7",
+        "plex",
+        "plex",
     ),
-    "rose-pine": MathTheme(
-        key="rose-pine",
-        name="Rosé Pine",
-        group="Programming",
-        is_dark=True,
-        bg="#191724",
-        border="#403d52",
-        ink="#e0def4",
-        muted="#b6b1cf",
-        accent="#ebbcba",
-        default_math_font="libertinus",
-        default_text_font="garamond",
+    (
+        "rose-pine",
+        "Rosé Pine",
+        "Programming",
+        True,
+        "#191724 #403d52 #e0def4 #b6b1cf #ebbcba",
+        "libertinus",
+        "garamond",
     ),
-    "dracula": MathTheme(
-        key="dracula",
-        name="Dracula",
-        group="Programming",
-        is_dark=True,
-        bg="#282a36",
-        border="#44475a",
-        ink="#f8f8f2",
-        muted="#b6c2e2",
-        accent="#bd93f9",
-        default_math_font="fira",
-        default_text_font="inter",
+    (
+        "dracula",
+        "Dracula",
+        "Programming",
+        True,
+        "#282a36 #44475a #f8f8f2 #b6c2e2 #bd93f9",
+        "fira",
+        "inter",
     ),
-    "solarized-dark": MathTheme(
-        key="solarized-dark",
-        name="Solarized Dark",
-        group="Programming",
-        is_dark=True,
-        bg="#002b36",
-        border="#24535f",
-        ink="#eee8d5",
-        muted="#a9b7b7",
-        accent="#2aa198",
-        default_math_font="newcm",
-        default_text_font="newcm",
+    (
+        "solarized-dark",
+        "Solarized Dark",
+        "Programming",
+        True,
+        "#002b36 #24535f #eee8d5 #a9b7b7 #2aa198",
+        "newcm",
+        "newcm",
     ),
-    "kanagawa": MathTheme(
-        key="kanagawa",
-        name="Kanagawa Wave",
-        group="Programming",
-        is_dark=True,
-        bg="#1f1f28",
-        border="#3b3b4f",
-        ink="#dcd7ba",
-        muted="#bfb9a6",
-        accent="#7e9cd8",
-        default_math_font="libertinus",
-        default_text_font="plex-serif",
+    (
+        "kanagawa",
+        "Kanagawa Wave",
+        "Programming",
+        True,
+        "#1f1f28 #3b3b4f #dcd7ba #bfb9a6 #7e9cd8",
+        "libertinus",
+        "plex-serif",
     ),
-    "monokai": MathTheme(
-        key="monokai",
-        name="Monokai",
-        group="Programming",
-        is_dark=True,
-        bg="#272822",
-        border="#49483e",
-        ink="#f8f8f2",
-        muted="#bfbdb0",
-        accent="#a6e22e",
-        default_math_font="plex",
-        default_text_font="jetbrains",
+    (
+        "monokai",
+        "Monokai",
+        "Programming",
+        True,
+        "#272822 #49483e #f8f8f2 #bfbdb0 #a6e22e",
+        "plex",
+        "jetbrains",
     ),
-    "night-owl": MathTheme(
-        key="night-owl",
-        name="Night Owl",
-        group="Programming",
-        is_dark=True,
-        bg="#011627",
-        border="#1d3b53",
-        ink="#d6deeb",
-        muted="#9db2c7",
-        accent="#82aaff",
-        default_math_font="fira",
-        default_text_font="inter",
+    (
+        "night-owl",
+        "Night Owl",
+        "Programming",
+        True,
+        "#011627 #1d3b53 #d6deeb #9db2c7 #82aaff",
+        "fira",
+        "inter",
     ),
-    "linear": MathTheme(
-        key="linear",
-        name="Linear Obsidian",
-        group="Editorial",
-        is_dark=True,
-        bg="#14151a",
-        border="#2c2e38",
-        ink="#f4f5f8",
-        muted="#a6abbd",
-        accent="#7c86f5",
-        default_math_font="plex",
-        default_text_font="inter",
+    (
+        "linear",
+        "Linear Obsidian",
+        "Editorial",
+        True,
+        "#14151a #2c2e38 #f4f5f8 #a6abbd #7c86f5",
+        "plex",
+        "inter",
     ),
-    "chalkboard": MathTheme(
-        key="chalkboard",
-        name="Chalkboard",
-        group="Editorial",
-        is_dark=True,
-        bg="#1b2a22",
-        border="#354f40",
-        ink="#f4f1e8",
-        muted="#b7c9bc",
-        accent="#a8d5a2",
-        default_math_font="newcm",
-        default_text_font="garamond",
+    (
+        "chalkboard",
+        "Chalkboard",
+        "Editorial",
+        True,
+        "#1b2a22 #354f40 #f4f1e8 #b7c9bc #a8d5a2",
+        "newcm",
+        "garamond",
     ),
-    "paper": MathTheme(
-        key="paper",
-        name="Warm Paper",
-        group="Editorial",
-        is_dark=False,
-        bg="#fdfdfc",
-        border="#e2e1dc",
-        ink="#21201c",
-        muted="#585751",
-        accent="#0d74ce",
-        default_math_font="stix",
-        default_text_font="inter",
+    (
+        "paper",
+        "Warm Paper",
+        "Editorial",
+        False,
+        "#fdfdfc #e2e1dc #21201c #585751 #0d74ce",
+        "stix",
+        "inter",
     ),
-    "catppuccin-latte": MathTheme(
-        key="catppuccin-latte",
-        name="Catppuccin Latte",
-        group="Programming",
-        is_dark=False,
-        bg="#eff1f5",
-        border="#ccd0da",
-        ink="#2b2e42",
-        muted="#575b75",
-        accent="#1e66f5",
-        default_math_font="stix",
-        default_text_font="inter",
+    (
+        "catppuccin-latte",
+        "Catppuccin Latte",
+        "Programming",
+        False,
+        "#eff1f5 #ccd0da #2b2e42 #575b75 #1e66f5",
+        "stix",
+        "inter",
     ),
-    "everforest-light": MathTheme(
-        key="everforest-light",
-        name="Everforest Light",
-        group="Programming",
-        is_dark=False,
-        bg="#fdf6e3",
-        border="#dfd8c2",
-        ink="#344046",
-        muted="#59666d",
-        accent="#5c7a29",
-        default_math_font="libertinus",
-        default_text_font="libertinus",
+    (
+        "everforest-light",
+        "Everforest Light",
+        "Programming",
+        False,
+        "#fdf6e3 #dfd8c2 #344046 #59666d #5c7a29",
+        "libertinus",
+        "libertinus",
     ),
-    "rose-pine-dawn": MathTheme(
-        key="rose-pine-dawn",
-        name="Rosé Pine Dawn",
-        group="Programming",
-        is_dark=False,
-        bg="#faf4ed",
-        border="#dfdad9",
-        ink="#373352",
-        muted="#625e7a",
-        accent="#b4637a",
-        default_math_font="libertinus",
-        default_text_font="garamond",
+    (
+        "rose-pine-dawn",
+        "Rosé Pine Dawn",
+        "Programming",
+        False,
+        "#faf4ed #dfdad9 #373352 #625e7a #b4637a",
+        "libertinus",
+        "garamond",
     ),
-}
+)
 
-THEME_ALIASES: dict[str, str] = {
-    "default": "slate",
-    "dark": "slate",
-    "discord": "slate",
-    "cat": "catppuccin",
-    "mocha": "catppuccin",
-    "catppuccin-mocha": "catppuccin",
-    "latte": "catppuccin-latte",
-    "ef": "everforest",
-    "everforest-dark": "everforest",
-    "ef-light": "everforest-light",
-    "gruv": "gruvbox",
-    "gruvbox-dark": "gruvbox",
-    "tn": "tokyo-night",
-    "tokyo": "tokyo-night",
-    "tokyonight": "tokyo-night",
-    "rp": "rose-pine",
-    "rose": "rose-pine",
-    "rosepine": "rose-pine",
-    "dawn": "rose-pine-dawn",
-    "drac": "dracula",
-    "sol": "solarized-dark",
-    "solarized": "solarized-dark",
-    "kana": "kanagawa",
-    "mono": "monokai",
-    "owl": "night-owl",
-    "nightowl": "night-owl",
-    "chalk": "chalkboard",
-    "light": "paper",
-    "ivory": "paper",
-    "notion": "paper",
-}
 
-MATH_FONT_ALIASES: dict[str, str] = {
-    "cm": "newcm",
-    "cmr": "newcm",
-    "latex": "newcm",
-    "computer-modern": "newcm",
-    "stix2": "stix",
-    "stix-two": "stix",
-    "lib": "libertinus",
-    "fira-math": "fira",
-    "sans": "fira",
-    "ibm": "plex",
-    "plex-math": "plex",
-    "beamer": "newcm-sans",
-}
+def _make_theme(
+    row: tuple[str, str, str, bool, str, str, str],
+) -> tuple[str, MathTheme]:
+    k, name, grp, dark, cols, mf, tf = row
+    bg, border, ink, muted, accent = cols.split()
+    return k, MathTheme(k, name, grp, dark, bg, border, ink, muted, accent, mf, tf)
 
-TEXT_FONT_ALIASES: dict[str, str] = {
-    "cm": "newcm",
-    "latex": "newcm",
-    "stix2": "stix",
-    "lib": "libertinus",
-    "eb-garamond": "garamond",
-    "ibm": "plex",
-    "plex-sans": "plex",
-    "jb": "jetbrains",
-    "mono": "jetbrains",
-    "code": "jetbrains",
-}
+
+MATH_THEMES: dict[str, MathTheme] = dict(_make_theme(row) for row in _THEME_ROWS)
+
+
+def _alias_map(groups: dict[str, str]) -> dict[str, str]:
+    return {a: canon for canon, aliases in groups.items() for a in aliases.split()}
+
+
+THEME_ALIASES: dict[str, str] = _alias_map(
+    {
+        "slate": "default dark discord",
+        "catppuccin": "cat mocha catppuccin-mocha",
+        "catppuccin-latte": "latte",
+        "everforest": "ef everforest-dark",
+        "everforest-light": "ef-light",
+        "gruvbox": "gruv gruvbox-dark",
+        "tokyo-night": "tn tokyo tokyonight",
+        "rose-pine": "rp rose rosepine",
+        "rose-pine-dawn": "dawn",
+        "dracula": "drac",
+        "solarized-dark": "sol solarized",
+        "kanagawa": "kana",
+        "monokai": "mono",
+        "night-owl": "owl nightowl",
+        "chalkboard": "chalk",
+        "paper": "light ivory notion",
+    }
+)
+MATH_FONT_ALIASES: dict[str, str] = _alias_map(
+    {
+        "newcm": "cm cmr latex computer-modern",
+        "stix": "stix2 stix-two",
+        "libertinus": "lib",
+        "fira": "fira-math sans",
+        "plex": "ibm plex-math",
+        "newcm-sans": "beamer",
+    }
+)
+TEXT_FONT_ALIASES: dict[str, str] = _alias_map(
+    {
+        "newcm": "cm latex",
+        "stix": "stix2",
+        "libertinus": "lib",
+        "garamond": "eb-garamond",
+        "plex": "ibm plex-sans",
+        "jetbrains": "jb mono code",
+    }
+)
 
 
 def resolve_theme(name: str | None) -> MathTheme:

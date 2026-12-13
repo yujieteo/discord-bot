@@ -21,7 +21,7 @@ WYR_TAKE_PATTERN = re.compile(r"^\W*TAKE\W*:\s*(.+)$", re.IGNORECASE | re.MULTIL
 RANK_PATTERN = re.compile(r"\b(\d+)\b")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BotContestant:
     bot_id: int
     persona_key: str

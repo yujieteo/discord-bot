@@ -85,7 +85,7 @@ _OPUS_GET_VBR_CONSTRAINT = 4021
 _OPUS_GET_SIGNAL = 4025
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MixerClockSnapshot:
     music_frames: int
     monotonic_ms: float
@@ -95,7 +95,7 @@ class MixerClockSnapshot:
     karaoke_muted: bool
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _KaraokeClip:
     clip_id: int
     start_frame: int
@@ -526,6 +526,32 @@ class VoiceMixer(discord.AudioSource):
             old, old_done, async_cleanup=old is not None and _is_blocking_source(old)
         )
 
+    def _reset_music_state_locked(
+        self,
+        *,
+        arm_fade_tail: bool = False,
+        clear_karaoke: bool = False,
+    ) -> None:
+        if arm_fade_tail and (
+            abs(self._last_music_l) > 64.0 or abs(self._last_music_r) > 64.0
+        ):
+            self._music_fade_tail = (self._last_music_l, self._last_music_r)
+        if arm_fade_tail:
+            self._last_music_l = 0.0
+            self._last_music_r = 0.0
+        self._music = None
+        self._music_done = None
+        self._music_paused = False
+        self._music_is_opus = False
+        self._music_passthrough_eligible = False
+        self._in_opus_passthrough = False
+        self._opus_decoder = None
+        self._opus_decoder_primed = False
+        self._opus_history.clear()
+        if clear_karaoke:
+            self._karaoke_clips.clear()
+            self._karaoke_mode = False
+
     def stop_speech_if(self, expected: discord.AudioSource) -> bool:
         old: discord.AudioSource | None = None
         old_done: Callable[[], object] | None = None
@@ -553,21 +579,7 @@ class VoiceMixer(discord.AudioSource):
             if self._music is None:
                 return False
             old, old_done = self._music, self._music_done
-            if abs(self._last_music_l) > 64.0 or abs(self._last_music_r) > 64.0:
-                self._music_fade_tail = (self._last_music_l, self._last_music_r)
-            self._last_music_l = 0.0
-            self._last_music_r = 0.0
-            self._music = None
-            self._music_done = None
-            self._music_paused = False
-            self._music_is_opus = False
-            self._music_passthrough_eligible = False
-            self._in_opus_passthrough = False
-            self._opus_decoder = None
-            self._opus_decoder_primed = False
-            self._opus_history.clear()
-            self._karaoke_clips.clear()
-            self._karaoke_mode = False
+            self._reset_music_state_locked(arm_fade_tail=True, clear_karaoke=True)
             cb = self._clock_callback
             if cb is not None:
                 snap = self._snapshot_locked()
@@ -586,19 +598,7 @@ class VoiceMixer(discord.AudioSource):
             if self._music is not expected:
                 return False
             old, old_done = self._music, self._music_done
-            if abs(self._last_music_l) > 64.0 or abs(self._last_music_r) > 64.0:
-                self._music_fade_tail = (self._last_music_l, self._last_music_r)
-            self._last_music_l = 0.0
-            self._last_music_r = 0.0
-            self._music = None
-            self._music_done = None
-            self._music_paused = False
-            self._music_is_opus = False
-            self._music_passthrough_eligible = False
-            self._in_opus_passthrough = False
-            self._opus_decoder = None
-            self._opus_decoder_primed = False
-            self._opus_history.clear()
+            self._reset_music_state_locked(arm_fade_tail=True)
         _cleanup_async(
             old, old_done, async_cleanup=old is not None and _is_blocking_source(old)
         )
@@ -1362,18 +1362,8 @@ class VoiceMixer(discord.AudioSource):
         with self._lock:
             if self._music is not expected:
                 return
-            self._music = None
             done = self._music_done
-            self._music_done = None
-            self._music_paused = False
-            self._music_is_opus = False
-            self._music_passthrough_eligible = False
-            self._in_opus_passthrough = False
-            self._opus_decoder = None
-            self._opus_decoder_primed = False
-            self._opus_history.clear()
-            self._karaoke_clips.clear()
-            self._karaoke_mode = False
+            self._reset_music_state_locked(clear_karaoke=True)
             cb = self._clock_callback
             if cb is not None:
                 snap = self._snapshot_locked()

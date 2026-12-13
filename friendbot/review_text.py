@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from friendbot.ask_text import CAPY_ETHOS, COSY_FUNNY
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Verdict:
     grade: str
     why: str

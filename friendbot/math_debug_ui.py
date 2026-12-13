@@ -59,7 +59,7 @@ _FAULT_LABELS: dict[str, str] = {
 }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ParsedDebugTarget:
     render_id: str | None = None
     channel_id: int | None = None

@@ -55,7 +55,7 @@ ORANGE = rgb(0xF28C28)
 LEAF = rgb(0x4F8A4B)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Flag:
     nation: str
     motto: str

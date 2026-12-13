@@ -38,7 +38,7 @@ _UNIT_SECONDS: dict[str, int] = {
 }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ParsedPurge:
     seconds: int
     label: str
@@ -46,7 +46,7 @@ class ParsedPurge:
     bot_only: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PurgeCounts:
     bot_deleted: int = 0
     tester_deleted: int = 0

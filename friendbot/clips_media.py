@@ -131,14 +131,14 @@ class MediaDownloadError(MediaError):
     """Raised when an upstream media download fails."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SniffedMedia:
     mime_type: str
     width: int | None = None
     height: int | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class IngestedBlob:
     sha256: str
     storage_key: str

@@ -31,7 +31,7 @@ from friendbot.karaoke_phonetics import (
 from friendbot.speculate import SpeculativeGovernor, default_governor
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class IndexedTrack:
     """Metadata + lyrics payload stored in the local phonetic search index."""
 
@@ -55,7 +55,7 @@ class IndexedTrack:
         return self.synced_lyrics or self.plain_lyrics
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SearchHit:
     """Ranked search match with score breakdown and match provenance."""
 
@@ -65,7 +65,7 @@ class SearchHit:
     snippet: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SearchSnapshot:
     """Versioned search result snapshot emitted during optimistic two-phase search."""
 
@@ -77,7 +77,7 @@ class SearchSnapshot:
     source: str  # "local" | "merged"
 
 
-@dataclass
+@dataclass(slots=True)
 class _CompactRecord:
     track: IndexedTrack
     raw_folded: str

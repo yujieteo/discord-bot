@@ -4,21 +4,21 @@ from dataclasses import dataclass
 from friendbot.storage_database import Database
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VoiceIntro:
     text: str
     use_super: bool = False
     filter_name: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VoicePrefs:
     voice_key: str = ""
     filter_name: str = ""
     super_default: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VoiceStat:
     preset_key: str
     plays: int
@@ -33,7 +33,7 @@ class VoiceStat:
         return max(0.0, (self.plays - self.skips) / self.plays)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SavedMusicSession:
     guild_id: int
     voice_channel_id: int

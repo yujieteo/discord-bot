@@ -64,7 +64,7 @@ _F_MAJOR_PCS = frozenset({5, 7, 9, 10, 0, 2, 4})
 _G_MAJOR_PCS = frozenset({7, 9, 11, 0, 2, 4, 6})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NoteEvent:
     """Single melodic note (or rest when ``midi == 0``) measured in beats."""
 
@@ -72,7 +72,7 @@ class NoteEvent:
     beats: float
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WordSlot:
     """One spoken/sung word mapped onto its exact sequence of syllable notes."""
 
@@ -84,7 +84,7 @@ class WordSlot:
         return sum(n.beats for n in self.notes)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ParodyPhrase:
     """One bar-anchored lyrical phrase with exact word-to-note timing."""
 
@@ -105,7 +105,7 @@ class ParodyPhrase:
         return " ".join(w.text for w in self.words)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ChordBar:
     """Harmonic accompaniment span in beats."""
 
@@ -116,7 +116,7 @@ class ChordBar:
     bass_alt_midi: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ParodySong:
     """Complete musical score and metadata for one Capy parody song."""
 
@@ -150,2965 +150,1163 @@ class ParodySong:
         return "\n".join(f"> {line}" for line in lines)
 
 
-def _n(midi: int, beats: float) -> NoteEvent:
-    return NoteEvent(midi=midi, beats=beats)
+_MAJOR_SCALES: dict[str, frozenset[int]] = {
+    "C Major": _C_MAJOR_PCS,
+    "D Major": _D_MAJOR_PCS,
+    "F Major": _F_MAJOR_PCS,
+    "G Major": _G_MAJOR_PCS,
+}
+
+# Shared 24-voicing harmonic palette: name -> (chord_midi, bass_midi, bass_alt_midi)
+_CHORDS: dict[str, tuple[tuple[int, ...], int, int]] = {
+    "F": ((53, 57, 60), 41, 48),
+    "C": ((48, 52, 55), 36, 43),
+    "G": ((55, 59, 62), 43, 50),
+    "Ch": ((48, 52, 55), 48, 43),
+    "D": ((50, 54, 57), 38, 45),
+    "C7": ((48, 52, 55, 58), 36, 43),
+    "Dh": ((50, 54, 57), 50, 45),
+    "G7": ((47, 50, 53, 55), 43, 38),
+    "Bb": ((46, 50, 53), 34, 41),
+    "Gl": ((55, 59, 62), 43, 38),
+    "A7": ((45, 49, 52, 55), 33, 40),
+    "D7": ((50, 54, 57, 60), 50, 45),
+    "G8": ((55, 59, 62, 67), 43, 50),
+    "Ginv": ((47, 50, 55), 43, 38),
+    "C8": ((48, 52, 55, 60), 36, 43),
+    "F8": ((53, 57, 60, 65), 41, 48),
+    "D8": ((50, 54, 57, 62), 38, 45),
+    "Em": ((52, 55, 59), 40, 47),
+    "Bm": ((47, 50, 54), 35, 42),
+    "Am": ((45, 48, 52), 33, 40),
+    "Dm": ((50, 53, 57), 38, 45),
+    "Cinv": ((52, 55, 60), 40, 43),
+    "Fp": ((53, 57, 60), 41, 41),
+    "Gp": ((47, 50, 55), 43, 43),
+}
 
 
-def _w(text: str, *notes: tuple[int, float]) -> WordSlot:
-    return WordSlot(text=text, notes=tuple(_n(m, b) for m, b in notes))
+def _parse_score(
+    score: str,
+) -> tuple[tuple[ChordBar, ...], tuple[ParodyPhrase, ...], tuple[str, ...]]:
+    """Compile a lead-sheet block into frozen ChordBars, Phrases, and lyrics."""
+    chord_tokens: list[str] = []
+    phrases: list[ParodyPhrase] = []
+    studio_lyrics: list[str] = []
+    cur_start: float | None = None
+    cur_display: list[str] = []
+    cur_words: list[str] = []
+    section = ""
 
-
-# ---------------------------------------------------------------------------
-# 1. Capyslop Clubhouse — D Major (parody of Mickey Mouse Clubhouse Theme)
-#    Reference: https://www.youtube.com/watch?v=57oU-xqiXek
-#    D Major: D=62, E=64, F#=66, G=67, A=69, B=71, C#=73, D5=74
-# ---------------------------------------------------------------------------
-_CLUBHOUSE_SPELLING_WORDS: tuple[WordSlot, ...] = (
-    _w("C", (62, 0.5)),
-    _w("A", (64, 0.5)),
-    _w("P", (66, 0.5)),
-    _w("Y", (69, 0.75)),
-    _w("S", (71, 0.5)),
-    _w("L", (69, 0.5)),
-    _w("O", (67, 0.5)),
-    _w("P", (66, 0.75)),
-    _w("Capyslop", (64, 0.5), (66, 0.5), (62, 1.5)),
-)
-
-CLUBHOUSE_SONG = ParodySong(
-    key="clubhouse",
-    title="Capyslop Clubhouse",
-    subtitle="Mickey Mouse Clubhouse Theme parody",
-    original_ref="https://www.youtube.com/watch?v=57oU-xqiXek",
-    aliases=("mickey", "club", "capyslop", "mmch"),
-    key_name="D Major",
-    scale_pcs=_D_MAJOR_PCS,
-    bpm=126.0,
-    total_beats=46.0,
-    groove="pop",
-    chords=(
-        # Intro vamp (4 beats)
-        ChordBar(0.0, 4.0, (50, 54, 57), 38, 45),
-        # Magic words (beats 4..12): D -> A -> D
-        ChordBar(4.0, 4.0, (50, 54, 57), 38, 45),
-        ChordBar(8.0, 2.0, (45, 49, 52, 55), 33, 40),
-        ChordBar(10.0, 2.0, (50, 54, 57), 38, 45),
-        # Spelling hook 1 (beats 12..20): D -> G -> A -> D
-        ChordBar(12.0, 2.0, (50, 54, 57), 38, 45),
-        ChordBar(14.0, 2.0, (55, 59, 62), 43, 38),
-        ChordBar(16.0, 2.0, (45, 49, 52, 55), 33, 40),
-        ChordBar(18.0, 2.0, (50, 54, 57), 38, 45),
-        # Chorus 1 (beats 20..28): G -> D -> A -> D
-        ChordBar(20.0, 2.0, (55, 59, 62), 43, 38),
-        ChordBar(22.0, 2.0, (50, 54, 57), 38, 45),
-        ChordBar(24.0, 2.0, (45, 49, 52, 55), 33, 40),
-        ChordBar(26.0, 2.0, (50, 54, 57), 38, 45),
-        # Chorus 2 (beats 28..36): G -> D -> A -> D
-        ChordBar(28.0, 2.0, (55, 59, 62), 43, 38),
-        ChordBar(30.0, 2.0, (50, 54, 57), 38, 45),
-        ChordBar(32.0, 2.0, (45, 49, 52, 55), 33, 40),
-        ChordBar(34.0, 2.0, (50, 54, 57), 38, 45),
-        # Outro spelling reprise (beats 36..46): D -> G -> A -> D
-        ChordBar(36.0, 2.0, (50, 54, 57), 38, 45),
-        ChordBar(38.0, 2.0, (55, 59, 62), 43, 38),
-        ChordBar(40.0, 2.0, (45, 49, 52, 55), 33, 40),
-        ChordBar(42.0, 4.0, (50, 54, 57, 62), 38, 45),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Cappa", (69, 0.75), (66, 0.75)),
-                _w("Sloppa", (69, 0.75), (66, 0.75)),
-                _w("Capyslop", (66, 0.75), (64, 0.75), (62, 1.5)),
-            ),
-            display_line="Cappa, Sloppa, Capyslop!",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=_CLUBHOUSE_SPELLING_WORDS,
-            display_line="C-A-P-Y, S-L-O-P, Capyslop!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("It's", (62, 0.5)),
-                _w("the", (64, 0.5)),
-                _w("Capyslop", (67, 0.5), (71, 0.5), (69, 0.5)),
-                _w("Clubhouse", (66, 0.5), (62, 1.0)),
-            ),
-            display_line="It's the Capyslop Clubhouse!",
-        ),
-        ParodyPhrase(
-            start_beat=24.0,
-            words=(
-                _w("Join", (64, 0.5)),
-                _w("the", (66, 0.5)),
-                _w("call", (67, 0.75)),
-                _w("it's", (64, 0.25)),
-                _w("fun", (66, 0.5)),
-                _w("inside", (64, 0.5), (62, 1.0)),
-            ),
-            display_line="Join the call, it's fun inside!",
-        ),
-        ParodyPhrase(
-            start_beat=28.0,
-            words=(
-                _w("It's", (62, 0.5)),
-                _w("the", (64, 0.5)),
-                _w("Capyslop", (67, 0.5), (71, 0.5), (69, 0.5)),
-                _w("Clubhouse", (66, 0.5), (62, 1.0)),
-            ),
-            display_line="It's the Capyslop Clubhouse!",
-        ),
-        ParodyPhrase(
-            start_beat=32.0,
-            words=(
-                _w("Come", (64, 0.5)),
-                _w("play", (66, 0.5)),
-                _w("Capyslop", (67, 0.5), (69, 0.5), (67, 0.5)),
-                _w("tonight", (66, 0.5), (62, 1.0)),
-            ),
-            display_line="Come play Capyslop tonight!",
-        ),
-        ParodyPhrase(
-            start_beat=36.0,
-            words=_CLUBHOUSE_SPELLING_WORDS,
-            display_line="C-A-P-Y, S-L-O-P, Capyslop!",
-        ),
-    ),
-    hype_cta="Come inside the Capyslop Clubhouse — hop in VC and play!",
-    emoji="🏠",
-    studio_lyrics=(
-        "Hey everybody! It's me, Capyslop! Wanna come inside my Clubhouse?",
-        "Cappa, Sloppa, Capyslop! • C-A-P-Y, S-L-O-P! (That's me!)",
-        "It's the Capyslop Clubhouse — come inside, it's fun inside!",
-        "Roll call: Grandpa, Pip, Mabel, Pebble, Karen & Capyslop!",
-        "Hop in voice, come play tonight!",
-    ),
-)
-
-# ---------------------------------------------------------------------------
-# 2. Barney "I Love You" (Capy Edition) — C Major (tune: This Old Man)
-#    C Major: C4=60, D4=62, E4=64, F4=65, G4=67, A4=69, B4=71
-# ---------------------------------------------------------------------------
-ILOVEYOU_SONG = ParodySong(
-    key="iloveyou",
-    title="I Love You (Capy Edition)",
-    subtitle='Barney "I Love You" parody',
-    original_ref='Barney & Friends — "I Love You" (This Old Man)',
-    aliases=("ily", "love", "barney-love", "barneylove"),
-    key_name="C Major",
-    scale_pcs=_C_MAJOR_PCS,
-    bpm=108.0,
-    total_beats=38.0,
-    groove="sway",
-    chords=(
-        # Intro (4 beats): C
-        ChordBar(0.0, 4.0, (48, 52, 55), 36, 43),
-        # Bar 1-2 (beats 4..12): C -> C
-        ChordBar(4.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(8.0, 4.0, (48, 52, 55), 36, 43),
-        # Bar 3-4 (beats 12..20): F -> C/E -> G7
-        ChordBar(12.0, 2.0, (53, 57, 60), 41, 48),
-        ChordBar(14.0, 2.0, (52, 55, 60), 40, 43),
-        ChordBar(16.0, 4.0, (47, 50, 53, 55), 43, 38),
-        # Bar 5-6 (beats 20..28): C -> C -> F -> G
-        ChordBar(20.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(24.0, 2.0, (48, 52, 55), 36, 43),
-        ChordBar(26.0, 1.0, (53, 57, 60), 41, 41),
-        ChordBar(27.0, 1.0, (47, 50, 55), 43, 43),
-        # Bar 7-8 + resolve (beats 28..38): G7 -> G7 -> C
-        ChordBar(28.0, 4.0, (47, 50, 53, 55), 43, 38),
-        ChordBar(32.0, 2.0, (47, 50, 53, 55), 43, 38),
-        ChordBar(34.0, 4.0, (48, 52, 55, 60), 36, 43),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("I", (67, 1.0)),
-                _w("love", (64, 1.0)),
-                _w("you", (67, 2.0)),
-                _w("capy", (67, 1.0), (64, 1.0)),
-                _w("too", (67, 2.0)),
-            ),
-            display_line="I love you, capy too,",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=(
-                _w("We're", (69, 1.0)),
-                _w("a", (67, 1.0)),
-                _w("capy", (65, 1.0), (64, 1.0)),
-                _w("family", (62, 1.0), (64, 1.0), (65, 2.0)),
-            ),
-            display_line="We're a capy family,",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("With", (64, 0.5)),
-                _w("a", (65, 0.5)),
-                _w("great", (67, 1.0)),
-                _w("big", (60, 1.0)),
-                _w("boop", (60, 1.0)),
-                _w("and", (60, 0.5)),
-                _w("an", (60, 0.5)),
-                _w("orange", (60, 0.5), (62, 0.5)),
-                _w("just", (64, 0.5)),
-                _w("for", (65, 0.5)),
-                _w("you", (67, 1.0)),
-            ),
-            display_line="With a great big boop and an orange just for you,",
-        ),
-        ParodyPhrase(
-            start_beat=28.0,
-            words=(
-                _w("Won't", (67, 1.0)),
-                _w("you", (62, 1.0)),
-                _w("love", (62, 1.0)),
-                _w("this", (65, 1.0)),
-                _w("capy", (64, 1.0), (62, 1.0)),
-                _w("too", (60, 2.0)),
-            ),
-            display_line="Won't you love this capy too!",
-        ),
-    ),
-    hype_cta="Warm pond vibes — come hang out with the capy family in VC!",
-    emoji="💜",
-    studio_lyrics=(
-        "I love Capy, Capy loves me — we're a warm pond family,",
-        "With a great big boop and an orange just for you,",
-        "Capy loves you, you love me — best pond friends like friends should be,",
-        "With a cozy soak and a melon just for you, won't you love this Capy too!",
-    ),
-)
-
-# ---------------------------------------------------------------------------
-# 3. Barney Theme Song (Capy Edition) — F Major (tune: Yankee Doodle)
-#    F Major: A3=57, Bb3=58, C4=60, D4=62, E4=64, F4=65, G4=67, A4=69, Bb4=70
-# ---------------------------------------------------------------------------
-BARNEY_THEME_SONG = ParodySong(
-    key="barney",
-    title="Barney Theme (Capy Edition)",
-    subtitle="Barney Theme Song parody",
-    original_ref="Barney & Friends Theme Song (Yankee Doodle)",
-    aliases=("barney-theme", "theme", "dinosaur", "dino"),
-    key_name="F Major",
-    scale_pcs=_F_MAJOR_PCS,
-    bpm=114.0,
-    total_beats=38.0,
-    groove="march",
-    chords=(
-        # Intro march (4 beats): F
-        ChordBar(0.0, 4.0, (53, 57, 60), 41, 48),
-        # Bar 1 (beats 4..8): F -> C7
-        ChordBar(4.0, 2.0, (53, 57, 60), 41, 48),
-        ChordBar(6.0, 2.0, (48, 52, 55, 58), 36, 43),
-        # Bar 2 (beats 8..12): F -> C7
-        ChordBar(8.0, 2.0, (53, 57, 60), 41, 48),
-        ChordBar(10.0, 2.0, (48, 52, 55, 58), 36, 43),
-        # Bar 3 (beats 12..16): F -> Bb
-        ChordBar(12.0, 2.0, (53, 57, 60), 41, 48),
-        ChordBar(14.0, 2.0, (46, 50, 53), 34, 41),
-        # Bar 4 (beats 16..20): C7 -> F
-        ChordBar(16.0, 2.0, (48, 52, 55, 58), 36, 43),
-        ChordBar(18.0, 2.0, (53, 57, 60), 41, 48),
-        # Bar 5 (beats 20..24): Bb
-        ChordBar(20.0, 4.0, (46, 50, 53), 34, 41),
-        # Bar 6 (beats 24..28): F
-        ChordBar(24.0, 4.0, (53, 57, 60), 41, 48),
-        # Bar 7 (beats 28..32): Bb
-        ChordBar(28.0, 4.0, (46, 50, 53), 34, 41),
-        # Bar 8 + resolve (beats 32..38): C7 -> F
-        ChordBar(32.0, 2.0, (48, 52, 55, 58), 36, 43),
-        ChordBar(34.0, 4.0, (53, 57, 60, 65), 41, 48),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Capy", (65, 0.5), (65, 0.5)),
-                _w("is", (67, 0.5)),
-                _w("a", (69, 0.5)),
-                _w("water", (65, 0.5), (69, 0.5)),
-                _w("pig", (67, 0.5)),
-                _w("from", (60, 0.5)),
-                _w("our", (65, 0.5)),
-                _w(
-                    "imagination",
-                    (65, 0.5),
-                    (67, 0.5),
-                    (69, 0.5),
-                    (65, 1.0),
-                    (64, 0.5),
+    def flush_phrase() -> None:
+        nonlocal cur_start
+        if cur_start is None:
+            return
+        slots = tuple(
+            WordSlot(
+                text=text,
+                notes=tuple(
+                    NoteEvent(int(m), float(b))
+                    for item in notes_s.split(",")
+                    for m, b in (item.split("/"),)
                 ),
-            ),
-            display_line="Capy is a water pig from our imagination,",
-        ),
-        ParodyPhrase(
-            start_beat=11.5,
-            words=(
-                _w("And", (60, 0.5)),
-                _w("when", (65, 0.5)),
-                _w("he's", (65, 0.5)),
-                _w("chill", (67, 0.5)),
-                _w("he's", (69, 0.5)),
-                _w("what", (70, 0.5)),
-                _w("we", (69, 0.5)),
-                _w("call", (67, 0.5)),
-                _w("a", (65, 0.5)),
-                _w("capyslop", (64, 0.5), (60, 0.5), (62, 0.5)),
-                _w("sensation", (64, 0.5), (65, 1.0), (65, 1.0)),
-            ),
-            display_line="And when he's chill he's what we call a capyslop sensation!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("Capy", (62, 0.75), (64, 0.25)),
-                _w("comes", (62, 0.5)),
-                _w("to", (60, 0.5)),
-                _w("play", (62, 0.5)),
-                _w("with", (64, 0.5)),
-                _w("us", (65, 1.0)),
-                _w("whenever", (60, 0.5), (62, 0.5), (60, 0.5)),
-                _w("we", (58, 0.5)),
-                _w("may", (57, 0.5)),
-                _w("need", (60, 0.5)),
-                _w("him", (60, 1.0)),
-            ),
-            display_line="Capy comes to play with us whenever we may need him,",
-        ),
-        ParodyPhrase(
-            start_beat=28.0,
-            words=(
-                _w("Capy", (62, 0.75), (64, 0.25)),
-                _w("can", (62, 0.5)),
-                _w("be", (60, 0.5)),
-                _w("your", (62, 0.5)),
-                _w("friend", (64, 0.5)),
-                _w("too", (65, 0.5)),
-                _w("if", (62, 0.5)),
-                _w("you", (60, 0.5)),
-                _w("just", (65, 0.5)),
-                _w("play", (64, 0.5)),
-                _w("capyslop", (67, 0.5), (65, 1.0), (65, 1.0)),
-            ),
-            display_line="Capy can be your friend too if you just play capyslop!",
-        ),
-    ),
-    hype_cta="A capyslop sensation — jump in VC and play with Capy!",
-    emoji="🦕",
-    studio_lyrics=(
-        "Capy is a water pig from our imagination — a Capyslop sensation!",
-        "Capy's friends are big and small, they hop in voice to hang out,",
-        "Capy shows us lots of games, Wordles, art, and cozy Discord chatter!",
-        "Capy comes to play with us whenever we may need him — come and feed him!",
-    ),
+            )
+            for tok in " ".join(cur_words).split()
+            for text, notes_s in (tok.rsplit(":", 1),)
+        )
+        phrases.append(ParodyPhrase(cur_start, slots, " ".join(cur_display)))
+        cur_start = None
+        cur_display.clear()
+        cur_words.clear()
+
+    for raw_line in score.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("chords:"):
+            section = "chords"
+            chord_tokens.extend(line[7:].split())
+        elif line.startswith("@"):
+            flush_phrase()
+            section = "display"
+            beat_s, _, rest = line[1:].partition(" ")
+            cur_start = float(beat_s)
+            if rest:
+                cur_display.append(rest.strip())
+        elif line.startswith("notes:"):
+            section = "notes"
+            cur_words.append(line[6:].strip())
+        elif line.startswith(">"):
+            flush_phrase()
+            section = "lyric"
+            studio_lyrics.append(line[1:].strip())
+        elif section == "chords":
+            chord_tokens.extend(line.split())
+        elif section == "display":
+            cur_display.append(line)
+        elif section == "notes":
+            cur_words.append(line)
+        elif section == "lyric" and studio_lyrics:
+            studio_lyrics[-1] = f"{studio_lyrics[-1]} {line}"
+    flush_phrase()
+
+    bars: list[ChordBar] = []
+    beat = 0.0
+    for tok in chord_tokens:
+        name, dur_s = tok.split("*")
+        dur = float(dur_s)
+        midi, bass, alt = _CHORDS[name]
+        bars.append(ChordBar(beat, dur, midi, bass, alt))
+        beat += dur
+    return tuple(bars), tuple(phrases), tuple(studio_lyrics)
+
+
+def _song(
+    key: str,
+    title: str,
+    subtitle: str,
+    original_ref: str,
+    aliases: tuple[str, ...],
+    key_name: str,
+    bpm: float,
+    total_beats: float,
+    groove: GrooveKind,
+    emoji: str,
+    hype_cta: str,
+    score: str,
+) -> ParodySong:
+    chords, phrases, studio_lyrics = _parse_score(score)
+    return ParodySong(
+        key=key,
+        title=title,
+        subtitle=subtitle,
+        original_ref=original_ref,
+        aliases=aliases,
+        key_name=key_name,
+        scale_pcs=_MAJOR_SCALES[key_name],
+        bpm=bpm,
+        total_beats=total_beats,
+        groove=groove,
+        chords=chords,
+        phrases=phrases,
+        hype_cta=hype_cta,
+        emoji=emoji,
+        studio_lyrics=studio_lyrics,
+    )
+
+
+CLUBHOUSE_SONG = _song(
+    "clubhouse",
+    "Capyslop Clubhouse",
+    "Mickey Mouse Clubhouse Theme parody",
+    "https://www.youtube.com/watch?v=57oU-xqiXek",
+    ("mickey", "club", "capyslop", "mmch"),
+    "D Major",
+    126.0,
+    46.0,
+    "pop",
+    "🏠",
+    "Come inside the Capyslop Clubhouse — hop in VC and play!",
+    """
+    chords: D*4 D*4 A7*2 D*2 D*2 Gl*2 A7*2 D*2 Gl*2 D*2 A7*2 D*2 Gl*2 D*2 A7*2 D*2
+      D*2 Gl*2 A7*2 D8*4
+    @4 Cappa, Sloppa, Capyslop!
+    notes: Cappa:69/.75,66/.75 Sloppa:69/.75,66/.75 Capyslop:66/.75,64/.75,62/1.5
+    @12 C-A-P-Y, S-L-O-P, Capyslop!
+    notes: C:62/.5 A:64/.5 P:66/.5 Y:69/.75 S:71/.5 L:69/.5 O:67/.5 P:66/.75
+      Capyslop:64/.5,66/.5,62/1.5
+    @20 It's the Capyslop Clubhouse!
+    notes: It's:62/.5 the:64/.5 Capyslop:67/.5,71/.5,69/.5 Clubhouse:66/.5,62/1
+    @24 Join the call, it's fun inside!
+    notes: Join:64/.5 the:66/.5 call:67/.75 it's:64/.25 fun:66/.5 inside:64/.5,62/1
+    @28 It's the Capyslop Clubhouse!
+    notes: It's:62/.5 the:64/.5 Capyslop:67/.5,71/.5,69/.5 Clubhouse:66/.5,62/1
+    @32 Come play Capyslop tonight!
+    notes: Come:64/.5 play:66/.5 Capyslop:67/.5,69/.5,67/.5 tonight:66/.5,62/1
+    @36 C-A-P-Y, S-L-O-P, Capyslop!
+    notes: C:62/.5 A:64/.5 P:66/.5 Y:69/.75 S:71/.5 L:69/.5 O:67/.5 P:66/.75
+      Capyslop:64/.5,66/.5,62/1.5
+    > Hey everybody! It's me, Capyslop! Wanna come inside my Clubhouse?
+    > Cappa, Sloppa, Capyslop! • C-A-P-Y, S-L-O-P! (That's me!)
+    > It's the Capyslop Clubhouse — come inside, it's fun inside!
+    > Roll call: Grandpa, Pip, Mabel, Pebble, Karen & Capyslop!
+    > Hop in voice, come play tonight!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 4. Capyslop Pondpants — G Major (SpongeBob SquarePants Theme / Blow the Man Down)
-#    G Major: D4=62, E4=64, F#4=66, G4=67, A4=69, B4=71, C5=72, D5=74
-# ---------------------------------------------------------------------------
-SPONGEBOB_SONG = ParodySong(
-    key="spongebob",
-    title="Capyslop Pondpants",
-    subtitle="SpongeBob SquarePants Theme parody",
-    original_ref="SpongeBob SquarePants Theme Song (Blow the Man Down)",
-    aliases=("sponge", "squarepants", "pondpants", "pineapple"),
-    key_name="G Major",
-    scale_pcs=_G_MAJOR_PCS,
-    bpm=118.0,
-    total_beats=46.0,
-    groove="march",
-    chords=(
-        # Shanty intro stomp (4 beats): G
-        ChordBar(0.0, 4.0, (55, 59, 62), 43, 50),
-        # Line 1 + shout (beats 4..14): G -> D7 -> G
-        ChordBar(4.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(8.0, 2.5, (50, 54, 57, 60), 50, 45),
-        ChordBar(10.5, 3.5, (55, 59, 62), 43, 50),
-        # Line 2 + shout (beats 14..23.5): G -> D7 -> D7
-        ChordBar(14.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(18.0, 5.5, (50, 54, 57, 60), 50, 45),
-        # Line 3 + shout (beats 23.5..34): G -> C -> D7 -> G
-        ChordBar(23.5, 3.5, (55, 59, 62), 43, 50),
-        ChordBar(27.0, 3.0, (50, 54, 57, 60), 50, 45),
-        ChordBar(30.0, 4.0, (55, 59, 62), 43, 50),
-        # Line 4 + finale shout (beats 34..46): G -> C -> D7 -> G
-        ChordBar(34.0, 3.0, (55, 59, 62), 43, 50),
-        ChordBar(37.0, 2.0, (48, 52, 55), 48, 43),
-        ChordBar(39.0, 1.5, (50, 54, 57, 60), 50, 45),
-        ChordBar(40.5, 5.5, (55, 59, 62, 67), 43, 50),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Who", (62, 0.5)),
-                _w("soaks", (67, 0.75)),
-                _w("in", (69, 0.25)),
-                _w("a", (71, 0.5)),
-                _w("hot", (67, 0.5)),
-                _w("spring", (64, 0.5)),
-                _w("right", (67, 0.5)),
-                _w("under", (69, 0.5), (66, 0.5)),
-                _w("the", (62, 0.5)),
-                _w("tree", (67, 1.5)),
-            ),
-            display_line="Who soaks in a hot spring right under the tree?",
-        ),
-        ParodyPhrase(
-            start_beat=10.5,
-            words=(
-                _w("Capyslop", (71, 0.5), (69, 0.5), (67, 0.5)),
-                _w("Pondpants", (69, 0.75), (67, 1.25)),
-            ),
-            display_line="Capyslop Pondpants!",
-        ),
-        ParodyPhrase(
-            start_beat=14.0,
-            words=(
-                _w("Round", (62, 0.5)),
-                _w("and", (67, 0.5)),
-                _w("brown", (69, 0.5)),
-                _w("and", (71, 0.5)),
-                _w("sleepy", (69, 0.5), (67, 0.5)),
-                _w("is", (66, 0.5)),
-                _w("he", (62, 1.5)),
-            ),
-            display_line="Round and brown and sleepy is he!",
-        ),
-        ParodyPhrase(
-            start_beat=19.5,
-            words=(
-                _w("Capyslop", (69, 0.5), (67, 0.5), (66, 0.5)),
-                _w("Pondpants", (67, 0.75), (62, 1.25)),
-            ),
-            display_line="Capyslop Pondpants!",
-        ),
-        ParodyPhrase(
-            start_beat=23.5,
-            words=(
-                _w("If", (62, 0.5)),
-                _w("cozy", (67, 0.5), (69, 0.5)),
-                _w("pond", (71, 0.5)),
-                _w("nonsense", (71, 0.5), (69, 0.5)),
-                _w("be", (67, 0.5)),
-                _w("something", (69, 0.5), (66, 0.5)),
-                _w("you", (62, 0.5)),
-                _w("wish", (67, 1.5)),
-            ),
-            display_line="If cozy pond nonsense be something you wish!",
-        ),
-        ParodyPhrase(
-            start_beat=30.0,
-            words=(
-                _w("Capyslop", (71, 0.5), (69, 0.5), (67, 0.5)),
-                _w("Pondpants", (69, 0.75), (67, 1.25)),
-            ),
-            display_line="Capyslop Pondpants!",
-        ),
-        ParodyPhrase(
-            start_beat=34.0,
-            words=(
-                _w("Then", (62, 0.5)),
-                _w("hop", (67, 0.5)),
-                _w("in", (69, 0.5)),
-                _w("the", (71, 0.5)),
-                _w("voice", (72, 0.5)),
-                _w("chat", (71, 0.5)),
-                _w("and", (69, 0.5)),
-                _w("flop", (67, 0.5)),
-                _w("like", (66, 0.5)),
-                _w("a", (69, 0.5)),
-                _w("fish", (67, 1.5)),
-            ),
-            display_line="Then hop in the voice chat and flop like a fish!",
-        ),
-        ParodyPhrase(
-            start_beat=40.5,
-            words=(
-                _w("Capyslop", (71, 0.5), (69, 0.5), (67, 0.5)),
-                _w("Pondpants", (74, 0.75), (67, 1.25)),
-            ),
-            display_line="Capyslop Pondpants!",
-        ),
-    ),
-    hype_cta="Aye-aye, Grandpa — drop anchor in VC with Capyslop Pondpants!",
-    emoji="🧽",
-    studio_lyrics=(
-        "Are ya ready, chat?! (Aye-aye, Grandpa!) "
-        "I can't hear you! (AYE-AYE, GRANDPA!)",
-        "Who soaks in a hot spring right under the tree? CAPYSLOP PONDPANTS!",
-        "Round and brown and sleepy is he! CAPYSLOP PONDPANTS!",
-        "If cozy pond nonsense be something you wish — "
-        "hop in the voice chat and flop like a fish!",
-        "Capyslop Pondpants! Capyslop Pondpants! Capyslop... PONDPANTS!",
-    ),
+ILOVEYOU_SONG = _song(
+    "iloveyou",
+    "I Love You (Capy Edition)",
+    'Barney "I Love You" parody',
+    'Barney & Friends — "I Love You" (This Old Man)',
+    ("ily", "love", "barney-love", "barneylove"),
+    "C Major",
+    108.0,
+    38.0,
+    "sway",
+    "💜",
+    "Warm pond vibes — come hang out with the capy family in VC!",
+    """
+    chords: C*4 C*4 C*4 F*2 Cinv*2 G7*4 C*4 C*2 Fp*1 Gp*1 G7*4 G7*2 C8*4
+    @4 I love you, capy too,
+    notes: I:67/1 love:64/1 you:67/2 capy:67/1,64/1 too:67/2
+    @12 We're a capy family,
+    notes: We're:69/1 a:67/1 capy:65/1,64/1 family:62/1,64/1,65/2
+    @20 With a great big boop and an orange just for you,
+    notes: With:64/.5 a:65/.5 great:67/1 big:60/1 boop:60/1 and:60/.5 an:60/.5
+      orange:60/.5,62/.5 just:64/.5 for:65/.5 you:67/1
+    @28 Won't you love this capy too!
+    notes: Won't:67/1 you:62/1 love:62/1 this:65/1 capy:64/1,62/1 too:60/2
+    > I love Capy, Capy loves me — we're a warm pond family,
+    > With a great big boop and an orange just for you,
+    > Capy loves you, you love me — best pond friends like friends should be,
+    > With a cozy soak and a melon just for you, won't you love this Capy too!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 5. Capy Shark — G Major (Baby Shark parody)
-#    G Major: D4=62, E4=64, F#4=66, G4=67
-# ---------------------------------------------------------------------------
-BABYSHARK_SONG = ParodySong(
-    key="babyshark",
-    title="Capy Shark",
-    subtitle="Baby Shark parody",
-    original_ref="Baby Shark (Campfire / Pinkfong tune)",
-    aliases=("shark", "doodoo", "capyshark", "baby-shark"),
-    key_name="G Major",
-    scale_pcs=_G_MAJOR_PCS,
-    bpm=116.0,
-    total_beats=38.0,
-    groove="pop",
-    chords=(
-        # Intro bounce (4 beats): G
-        ChordBar(0.0, 4.0, (55, 59, 62), 43, 50),
-        # Verse 1 (beats 4..12): G -> C
-        ChordBar(4.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(8.0, 4.0, (48, 52, 55), 48, 43),
-        # Verse 2 (beats 12..20): Em -> D
-        ChordBar(12.0, 4.0, (52, 55, 59), 40, 47),
-        ChordBar(16.0, 4.0, (50, 54, 57), 50, 45),
-        # Verse 3 (beats 20..28): G -> C
-        ChordBar(20.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(24.0, 4.0, (48, 52, 55), 48, 43),
-        # Finale (beats 28..38): Em -> D -> G
-        ChordBar(28.0, 3.0, (52, 55, 59), 40, 47),
-        ChordBar(31.0, 3.0, (50, 54, 57), 50, 45),
-        ChordBar(34.0, 4.0, (55, 59, 62, 67), 43, 50),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Pebble", (62, 0.5), (64, 0.5)),
-                _w("Capy", (67, 0.5), (67, 0.5)),
-                _w("doo", (67, 0.5)),
-                _w("doo", (67, 0.5)),
-                _w("doo", (67, 0.5)),
-                _w("doo", (67, 0.5)),
-                _w("doo", (67, 0.5)),
-                _w("doo", (67, 1.5)),
-            ),
-            display_line="Pebble Capy, doo-doo, doo-doo, doo-doo!",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=(
-                _w("Mabel", (62, 0.5), (64, 0.5)),
-                _w("Capy", (67, 0.5), (67, 0.5)),
-                _w("doo", (67, 0.5)),
-                _w("doo", (67, 0.5)),
-                _w("doo", (67, 0.5)),
-                _w("doo", (67, 0.5)),
-                _w("doo", (67, 0.5)),
-                _w("doo", (67, 1.5)),
-            ),
-            display_line="Mabel Capy, doo-doo, doo-doo, doo-doo!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("Grandpa", (62, 0.5), (64, 0.5)),
-                _w("Capy", (67, 0.5), (67, 0.5)),
-                _w("doo", (67, 0.5)),
-                _w("doo", (67, 0.5)),
-                _w("doo", (67, 0.5)),
-                _w("doo", (67, 0.5)),
-                _w("doo", (67, 0.5)),
-                _w("doo", (67, 1.5)),
-            ),
-            display_line="Grandpa Capy, doo-doo, doo-doo, doo-doo!",
-        ),
-        ParodyPhrase(
-            start_beat=28.0,
-            words=(
-                _w("Capyslop", (62, 0.5), (64, 0.5), (67, 0.5)),
-                _w("in", (67, 0.5)),
-                _w("voice", (67, 0.5)),
-                _w("chat", (67, 0.5)),
-                _w("boop", (67, 0.5)),
-                _w("that", (67, 0.5)),
-                _w("nose", (66, 0.5)),
-                _w("now", (67, 1.5)),
-            ),
-            display_line="Capyslop in voice chat, boop that nose now!",
-        ),
-    ),
-    hype_cta="Doo-doo doo-doo — swim into VC with the Capy family!",
-    emoji="🦈",
-    studio_lyrics=(
-        "Pebble Capy, doo-doo, doo-doo, doo-doo! (Eep, eep!)",
-        "Mabel Capy, doo-doo, doo-doo, doo-doo! • "
-        "Pip the Maker, doo-doo, doo-doo, doo-doo!",
-        "Karen Inspector, doo-doo, doo-doo, doo-doo! • "
-        "Grandpa Capy, doo-doo, doo-doo, doo-doo!",
-        "Let's go soak! Boop the nose! Capyslop in voice chat — that's the end!",
-    ),
+BARNEY_THEME_SONG = _song(
+    "barney",
+    "Barney Theme (Capy Edition)",
+    "Barney Theme Song parody",
+    "Barney & Friends Theme Song (Yankee Doodle)",
+    ("barney-theme", "theme", "dinosaur", "dino"),
+    "F Major",
+    114.0,
+    38.0,
+    "march",
+    "🦕",
+    "A capyslop sensation — jump in VC and play with Capy!",
+    """
+    chords: F*4 F*2 C7*2 F*2 C7*2 F*2 Bb*2 C7*2 F*2 Bb*4 F*4 Bb*4 C7*2 F8*4
+    @4 Capy is a water pig from our imagination,
+    notes: Capy:65/.5,65/.5 is:67/.5 a:69/.5 water:65/.5,69/.5 pig:67/.5 from:60/.5
+      our:65/.5 imagination:65/.5,67/.5,69/.5,65/1,64/.5
+    @11.5 And when he's chill he's what we call a capyslop sensation!
+    notes: And:60/.5 when:65/.5 he's:65/.5 chill:67/.5 he's:69/.5 what:70/.5
+      we:69/.5 call:67/.5 a:65/.5 capyslop:64/.5,60/.5,62/.5
+      sensation:64/.5,65/1,65/1
+    @20 Capy comes to play with us whenever we may need him,
+    notes: Capy:62/.75,64/.25 comes:62/.5 to:60/.5 play:62/.5 with:64/.5 us:65/1
+      whenever:60/.5,62/.5,60/.5 we:58/.5 may:57/.5 need:60/.5 him:60/1
+    @28 Capy can be your friend too if you just play capyslop!
+    notes: Capy:62/.75,64/.25 can:62/.5 be:60/.5 your:62/.5 friend:64/.5 too:65/.5
+      if:62/.5 you:60/.5 just:65/.5 play:64/.5 capyslop:67/.5,65/1,65/1
+    > Capy is a water pig from our imagination — a Capyslop sensation!
+    > Capy's friends are big and small, they hop in voice to hang out,
+    > Capy shows us lots of games, Wordles, art, and cozy Discord chatter!
+    > Capy comes to play with us whenever we may need him — come and feed him!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 6. The Capys in the Pond — F Major (The Wheels on the Bus parody)
-#    F Major: C4=60, D4=62, E4=64, F4=65, G4=67, A4=69, Bb4=70, C5=72
-# ---------------------------------------------------------------------------
-WHEELS_SONG = ParodySong(
-    key="wheels",
-    title="The Capys in the Pond",
-    subtitle="The Wheels on the Bus parody",
-    original_ref="The Wheels on the Bus",
-    aliases=("bus", "wheelsonthebus", "pond-bus"),
-    key_name="F Major",
-    scale_pcs=_F_MAJOR_PCS,
-    bpm=112.0,
-    total_beats=38.0,
-    groove="march",
-    chords=(
-        # Intro (4 beats): F
-        ChordBar(0.0, 4.0, (53, 57, 60), 41, 48),
-        # Phrase 1 (beats 4..12): F -> C7
-        ChordBar(4.0, 6.0, (53, 57, 60), 41, 48),
-        ChordBar(10.0, 2.0, (48, 52, 55, 58), 36, 43),
-        # Phrase 2 (beats 12..20): C7 -> F
-        ChordBar(12.0, 4.0, (48, 52, 55, 58), 36, 43),
-        ChordBar(16.0, 4.0, (53, 57, 60), 41, 48),
-        # Phrase 3 (beats 20..28): F -> C7
-        ChordBar(20.0, 6.0, (53, 57, 60), 41, 48),
-        ChordBar(26.0, 2.0, (48, 52, 55, 58), 36, 43),
-        # Phrase 4 + resolve (beats 28..38): C7 -> F
-        ChordBar(28.0, 4.0, (48, 52, 55, 58), 36, 43),
-        ChordBar(32.0, 6.0, (53, 57, 60, 65), 41, 48),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("The", (60, 0.5)),
-                _w("capys", (65, 0.5), (65, 0.5)),
-                _w("in", (65, 0.5)),
-                _w("the", (69, 0.5)),
-                _w("pond", (72, 0.5)),
-                _w("go", (69, 0.5)),
-                _w("splash", (65, 1.0)),
-                _w("splash", (67, 1.0)),
-                _w("splash", (64, 1.5)),
-            ),
-            display_line="The capys in the pond go splash, splash, splash,",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=(
-                _w("Splash", (67, 1.0)),
-                _w("splash", (64, 1.0)),
-                _w("splash", (60, 1.0)),
-                _w("splash", (69, 1.0)),
-                _w("splash", (67, 1.0)),
-                _w("splash", (65, 1.0)),
-            ),
-            display_line="Splash, splash, splash! Splash, splash, splash!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("The", (60, 0.5)),
-                _w("orange", (65, 0.5), (65, 0.5)),
-                _w("on", (65, 0.5)),
-                _w("his", (69, 0.5)),
-                _w("head", (72, 0.5)),
-                _w("goes", (69, 0.5)),
-                _w("bob", (65, 1.0)),
-                _w("bob", (67, 1.0)),
-                _w("bob", (64, 1.5)),
-            ),
-            display_line="The orange on his head goes bob, bob, bob,",
-        ),
-        ParodyPhrase(
-            start_beat=28.0,
-            words=(
-                _w("All", (67, 1.0)),
-                _w("through", (64, 1.0)),
-                _w("the", (60, 1.0)),
-                _w("voice", (69, 1.0)),
-                _w("chat", (65, 2.0)),
-            ),
-            display_line="All through the voice chat!",
-        ),
-    ),
-    hype_cta="Splash, splash, splash — climb aboard the Capyslop pond bus!",
-    emoji="🚌",
-    studio_lyrics=(
-        "The capys in the pond go splash, splash, splash — all through the voice chat!",
-        "The orange on his head goes bob, bob, bob — never gonna drop!",
-        "Pip's brass gears go clank, clank, clank • "
-        "Pebble's tiny paws go eep, eep, eep!",
-        "Karen with her clipboard goes check, check, check • "
-        "Grandpa in the tub goes zzz, zzz, zzz!",
-    ),
+SPONGEBOB_SONG = _song(
+    "spongebob",
+    "Capyslop Pondpants",
+    "SpongeBob SquarePants Theme parody",
+    "SpongeBob SquarePants Theme Song (Blow the Man Down)",
+    ("sponge", "squarepants", "pondpants", "pineapple"),
+    "G Major",
+    118.0,
+    46.0,
+    "march",
+    "🧽",
+    "Aye-aye, Grandpa — drop anchor in VC with Capyslop Pondpants!",
+    """
+    chords: G*4 G*4 D7*2.5 G*3.5 G*4 D7*5.5 G*3.5 D7*3 G*4 G*3 Ch*2 D7*1.5 G8*5.5
+    @4 Who soaks in a hot spring right under the tree?
+    notes: Who:62/.5 soaks:67/.75 in:69/.25 a:71/.5 hot:67/.5 spring:64/.5
+      right:67/.5 under:69/.5,66/.5 the:62/.5 tree:67/1.5
+    @10.5 Capyslop Pondpants!
+    notes: Capyslop:71/.5,69/.5,67/.5 Pondpants:69/.75,67/1.25
+    @14 Round and brown and sleepy is he!
+    notes: Round:62/.5 and:67/.5 brown:69/.5 and:71/.5 sleepy:69/.5,67/.5 is:66/.5
+      he:62/1.5
+    @19.5 Capyslop Pondpants!
+    notes: Capyslop:69/.5,67/.5,66/.5 Pondpants:67/.75,62/1.25
+    @23.5 If cozy pond nonsense be something you wish!
+    notes: If:62/.5 cozy:67/.5,69/.5 pond:71/.5 nonsense:71/.5,69/.5 be:67/.5
+      something:69/.5,66/.5 you:62/.5 wish:67/1.5
+    @30 Capyslop Pondpants!
+    notes: Capyslop:71/.5,69/.5,67/.5 Pondpants:69/.75,67/1.25
+    @34 Then hop in the voice chat and flop like a fish!
+    notes: Then:62/.5 hop:67/.5 in:69/.5 the:71/.5 voice:72/.5 chat:71/.5 and:69/.5
+      flop:67/.5 like:66/.5 a:69/.5 fish:67/1.5
+    @40.5 Capyslop Pondpants!
+    notes: Capyslop:71/.5,69/.5,67/.5 Pondpants:74/.75,67/1.25
+    > Are ya ready, chat?! (Aye-aye, Grandpa!) I can't hear you! (AYE-AYE, GRANDPA!)
+    > Who soaks in a hot spring right under the tree? CAPYSLOP PONDPANTS!
+    > Round and brown and sleepy is he! CAPYSLOP PONDPANTS!
+    > If cozy pond nonsense be something you wish — hop in the voice chat and flop
+      like a fish!
+    > Capyslop Pondpants! Capyslop Pondpants! Capyslop... PONDPANTS!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 7. Pip the Capy — C Major (Bob the Builder Theme Song parody)
-#    C Major: C4=60, D4=62, E4=64, F4=65, G4=67, A4=69, B4=71
-# ---------------------------------------------------------------------------
-BOB_SONG = ParodySong(
-    key="bob",
-    title="Pip the Capy",
-    subtitle="Bob the Builder Theme parody",
-    original_ref="Bob the Builder — Can We Fix It?",
-    aliases=("builder", "pip", "canwefixit", "bobthebuilder"),
-    key_name="C Major",
-    scale_pcs=_C_MAJOR_PCS,
-    bpm=128.0,
-    total_beats=40.0,
-    groove="pop",
-    chords=(
-        # Intro brass stomp (4 beats): C
-        ChordBar(0.0, 4.0, (48, 52, 55), 36, 43),
-        # Call 1 (beats 4..10): C -> F -> G7
-        ChordBar(4.0, 2.0, (48, 52, 55), 36, 43),
-        ChordBar(6.0, 2.0, (53, 57, 60), 41, 48),
-        ChordBar(8.0, 2.0, (47, 50, 53, 55), 43, 38),
-        # Response 1 (beats 10..16): C -> G7 -> C
-        ChordBar(10.0, 2.0, (48, 52, 55), 36, 43),
-        ChordBar(12.0, 2.0, (47, 50, 53, 55), 43, 38),
-        ChordBar(14.0, 2.0, (48, 52, 55), 36, 43),
-        # Roll call (beats 16..24): F -> C -> G7
-        ChordBar(16.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(20.0, 4.0, (47, 50, 53, 55), 43, 38),
-        # Bridge (beats 24..32): C -> F -> G7 -> C
-        ChordBar(24.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(28.0, 4.0, (53, 57, 60), 41, 48),
-        # Outro cheer (beats 32..40): G7 -> C
-        ChordBar(32.0, 4.0, (47, 50, 53, 55), 43, 38),
-        ChordBar(36.0, 4.0, (48, 52, 55, 60), 36, 43),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Pip", (67, 0.5)),
-                _w("the", (64, 0.5)),
-                _w("Capy", (60, 0.75), (62, 0.75)),
-                _w("can", (64, 0.5)),
-                _w("we", (65, 0.5)),
-                _w("build", (67, 0.75)),
-                _w("it", (64, 1.25)),
-            ),
-            display_line="Pip the Capy — can we build it?",
-        ),
-        ParodyPhrase(
-            start_beat=10.0,
-            words=(
-                _w("Pip", (67, 0.5)),
-                _w("the", (64, 0.5)),
-                _w("Capy", (60, 0.75), (62, 0.75)),
-                _w("yes", (64, 0.5)),
-                _w("we", (62, 0.5)),
-                _w("can", (60, 1.5)),
-            ),
-            display_line="Pip the Capy — yes we can!",
-        ),
-        ParodyPhrase(
-            start_beat=16.0,
-            words=(
-                _w("Grandpa", (65, 0.5), (67, 0.5)),
-                _w("Mabel", (69, 0.5), (67, 0.5)),
-                _w("Pebble", (65, 0.5), (64, 0.5)),
-                _w("Karen", (62, 0.5), (64, 0.5)),
-                _w("too", (67, 2.0)),
-            ),
-            display_line="Grandpa, Mabel, Pebble, Karen too!",
-        ),
-        ParodyPhrase(
-            start_beat=24.0,
-            words=(
-                _w("Hop", (64, 0.5)),
-                _w("in", (65, 0.5)),
-                _w("voice", (67, 0.5)),
-                _w("chat", (69, 0.5)),
-                _w("with", (67, 0.5)),
-                _w("the", (65, 0.5)),
-                _w("capy", (64, 0.5), (62, 0.5)),
-                _w("crew", (60, 2.0)),
-            ),
-            display_line="Hop in voice chat with the capy crew!",
-        ),
-        ParodyPhrase(
-            start_beat=32.0,
-            words=(
-                _w("Capyslop", (67, 0.5), (69, 0.5), (67, 0.5)),
-                _w("crew", (64, 1.0)),
-                _w("yes", (62, 0.5)),
-                _w("we", (64, 0.5)),
-                _w("can", (60, 2.0)),
-            ),
-            display_line="Capyslop crew — yes we can!",
-        ),
-    ),
-    hype_cta="Can we build a cozier pond? Yes we can — hop in VC!",
-    emoji="🔧",
-    studio_lyrics=(
-        "Pip the Capy! Can we build it? Pip the Capy! YES WE CAN!",
-        "Grandpa, Mabel, Pebble, Karen too — building hot tubs with the Capyslop crew!",
-        "Brass goggles gleaming and a soggy sketch pad, "
-        "tinkering contraptions till the pond's super rad!",
-        "Pip the Capy! Can we fix it? Pip the Capy! YES WE CAN!",
-    ),
+BABYSHARK_SONG = _song(
+    "babyshark",
+    "Capy Shark",
+    "Baby Shark parody",
+    "Baby Shark (Campfire / Pinkfong tune)",
+    ("shark", "doodoo", "capyshark", "baby-shark"),
+    "G Major",
+    116.0,
+    38.0,
+    "pop",
+    "🦈",
+    "Doo-doo doo-doo — swim into VC with the Capy family!",
+    """
+    chords: G*4 G*4 Ch*4 Em*4 Dh*4 G*4 Ch*4 Em*3 Dh*3 G8*4
+    @4 Pebble Capy, doo-doo, doo-doo, doo-doo!
+    notes: Pebble:62/.5,64/.5 Capy:67/.5,67/.5 doo:67/.5 doo:67/.5 doo:67/.5
+      doo:67/.5 doo:67/.5 doo:67/1.5
+    @12 Mabel Capy, doo-doo, doo-doo, doo-doo!
+    notes: Mabel:62/.5,64/.5 Capy:67/.5,67/.5 doo:67/.5 doo:67/.5 doo:67/.5
+      doo:67/.5 doo:67/.5 doo:67/1.5
+    @20 Grandpa Capy, doo-doo, doo-doo, doo-doo!
+    notes: Grandpa:62/.5,64/.5 Capy:67/.5,67/.5 doo:67/.5 doo:67/.5 doo:67/.5
+      doo:67/.5 doo:67/.5 doo:67/1.5
+    @28 Capyslop in voice chat, boop that nose now!
+    notes: Capyslop:62/.5,64/.5,67/.5 in:67/.5 voice:67/.5 chat:67/.5 boop:67/.5
+      that:67/.5 nose:66/.5 now:67/1.5
+    > Pebble Capy, doo-doo, doo-doo, doo-doo! (Eep, eep!)
+    > Mabel Capy, doo-doo, doo-doo, doo-doo! • Pip the Maker, doo-doo, doo-doo,
+      doo-doo!
+    > Karen Inspector, doo-doo, doo-doo, doo-doo! • Grandpa Capy, doo-doo, doo-doo,
+      doo-doo!
+    > Let's go soak! Boop the nose! Capyslop in voice chat — that's the end!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 8. Old Capyslop Had a Pond — G Major (Old MacDonald Had a Farm parody)
-#    G Major: D4=62, E4=64, F#4=66, G4=67, A4=69, B4=71
-# ---------------------------------------------------------------------------
-OLDMACDONALD_SONG = ParodySong(
-    key="oldmacdonald",
-    title="Old Capyslop Had a Pond",
-    subtitle="Old MacDonald Had a Farm parody",
-    original_ref="Old MacDonald Had a Farm",
-    aliases=("macdonald", "farm", "eieio", "old-macdonald"),
-    key_name="G Major",
-    scale_pcs=_G_MAJOR_PCS,
-    bpm=116.0,
-    total_beats=38.0,
-    groove="march",
-    chords=(
-        # Intro banjo stomp (4 beats): G
-        ChordBar(0.0, 4.0, (55, 59, 62), 43, 50),
-        # Phrase 1 (beats 4..12): G -> C -> G -> D7 -> G
-        ChordBar(4.0, 2.0, (55, 59, 62), 43, 50),
-        ChordBar(6.0, 2.0, (48, 52, 55), 48, 43),
-        ChordBar(8.0, 2.0, (50, 54, 57, 60), 50, 45),
-        ChordBar(10.0, 2.0, (55, 59, 62), 43, 50),
-        # Phrase 2 (beats 12..20): G -> C -> D7 -> G
-        ChordBar(12.0, 2.0, (55, 59, 62), 43, 50),
-        ChordBar(14.0, 2.0, (48, 52, 55), 48, 43),
-        ChordBar(16.0, 2.0, (50, 54, 57, 60), 50, 45),
-        ChordBar(18.0, 2.0, (55, 59, 62), 43, 50),
-        # Phrase 3 (beats 20..28): G
-        ChordBar(20.0, 8.0, (55, 59, 62), 43, 50),
-        # Phrase 4 + resolve (beats 28..38): G -> C -> D7 -> G
-        ChordBar(28.0, 2.0, (55, 59, 62), 43, 50),
-        ChordBar(30.0, 2.0, (48, 52, 55), 48, 43),
-        ChordBar(32.0, 2.0, (50, 54, 57, 60), 50, 45),
-        ChordBar(34.0, 4.0, (55, 59, 62, 67), 43, 50),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Old", (67, 0.5)),
-                _w("Capyslop", (67, 0.5), (67, 0.5), (62, 0.5)),
-                _w("had", (64, 0.5)),
-                _w("a", (64, 0.5)),
-                _w("pond", (62, 1.0)),
-                _w("E", (71, 0.5)),
-                _w("I", (71, 0.5)),
-                _w("E", (69, 0.5)),
-                _w("I", (69, 0.5)),
-                _w("O", (67, 1.5)),
-            ),
-            display_line="Old Capyslop had a pond, E-I-E-I-O!",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=(
-                _w("And", (62, 0.5)),
-                _w("in", (67, 0.5)),
-                _w("that", (67, 0.5)),
-                _w("pond", (67, 0.5)),
-                _w("he", (62, 0.5)),
-                _w("had", (64, 0.5)),
-                _w("some", (64, 0.5)),
-                _w("slop", (62, 1.0)),
-                _w("E", (71, 0.5)),
-                _w("I", (71, 0.5)),
-                _w("E", (69, 0.5)),
-                _w("I", (69, 0.5)),
-                _w("O", (67, 1.0)),
-            ),
-            display_line="And in that pond he had some slop, E-I-E-I-O!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("With", (62, 0.5)),
-                _w("a", (62, 0.5)),
-                _w("boop", (67, 0.5)),
-                _w("boop", (67, 0.5)),
-                _w("here", (67, 1.0)),
-                _w("and", (62, 0.5)),
-                _w("a", (62, 0.5)),
-                _w("splash", (67, 0.5)),
-                _w("splash", (67, 0.5)),
-                _w("there", (67, 1.0)),
-            ),
-            display_line="With a boop-boop here and a splash-splash there!",
-        ),
-        ParodyPhrase(
-            start_beat=28.0,
-            words=(
-                _w("Old", (67, 0.5)),
-                _w("Capyslop", (67, 0.5), (67, 0.5), (62, 0.5)),
-                _w("had", (64, 0.5)),
-                _w("a", (64, 0.5)),
-                _w("pond", (62, 1.0)),
-                _w("E", (71, 0.5)),
-                _w("I", (71, 0.5)),
-                _w("E", (69, 0.5)),
-                _w("I", (69, 0.5)),
-                _w("O", (67, 1.5)),
-            ),
-            display_line="Old Capyslop had a pond, E-I-E-I-O!",
-        ),
-    ),
-    hype_cta="E-I-E-I-O — come visit Old Capyslop's pond in VC!",
-    emoji="🌾",
-    studio_lyrics=(
-        "Old Capyslop had a pond, E-I-E-I-O! "
-        "And in that pond he had some slop, E-I-E-I-O!",
-        "With a boop-boop here and a splash-splash there, "
-        "here a boop, there a splash, orange in the air!",
-        "And in that pond he had a Pebble (eep-eep!), "
-        "a Pip (clank-clank!), and Karen (hmph-hmph!)",
-        "Old Capyslop had a pond, E-I-E-I-O — hop in voice and say hello!",
-    ),
+WHEELS_SONG = _song(
+    "wheels",
+    "The Capys in the Pond",
+    "The Wheels on the Bus parody",
+    "The Wheels on the Bus",
+    ("bus", "wheelsonthebus", "pond-bus"),
+    "F Major",
+    112.0,
+    38.0,
+    "march",
+    "🚌",
+    "Splash, splash, splash — climb aboard the Capyslop pond bus!",
+    """
+    chords: F*4 F*6 C7*2 C7*4 F*4 F*6 C7*2 C7*4 F8*6
+    @4 The capys in the pond go splash, splash, splash,
+    notes: The:60/.5 capys:65/.5,65/.5 in:65/.5 the:69/.5 pond:72/.5 go:69/.5
+      splash:65/1 splash:67/1 splash:64/1.5
+    @12 Splash, splash, splash! Splash, splash, splash!
+    notes: Splash:67/1 splash:64/1 splash:60/1 splash:69/1 splash:67/1 splash:65/1
+    @20 The orange on his head goes bob, bob, bob,
+    notes: The:60/.5 orange:65/.5,65/.5 on:65/.5 his:69/.5 head:72/.5 goes:69/.5
+      bob:65/1 bob:67/1 bob:64/1.5
+    @28 All through the voice chat!
+    notes: All:67/1 through:64/1 the:60/1 voice:69/1 chat:65/2
+    > The capys in the pond go splash, splash, splash — all through the voice chat!
+    > The orange on his head goes bob, bob, bob — never gonna drop!
+    > Pip's brass gears go clank, clank, clank • Pebble's tiny paws go eep, eep,
+      eep!
+    > Karen with her clipboard goes check, check, check • Grandpa in the tub goes
+      zzz, zzz, zzz!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 9. 104 Days of Capy Vacation — D Major (Phineas and Ferb Theme parody)
-#    D Major: D4=62, E4=64, F#4=66, G4=67, A4=69, B4=71, C#5=73, D5=74
-# ---------------------------------------------------------------------------
-PHINEAS_SONG = ParodySong(
-    key="phineas",
-    title="104 Days of Capy Vacation",
-    subtitle="Phineas and Ferb Theme parody",
-    original_ref="Phineas and Ferb — Today Is Gonna Be a Great Day",
-    aliases=("ferb", "summer", "104days", "vacation"),
-    key_name="D Major",
-    scale_pcs=_D_MAJOR_PCS,
-    bpm=156.0,
-    total_beats=48.0,
-    groove="pop",
-    chords=(
-        # Driving pop-punk intro (4 beats): D
-        ChordBar(0.0, 4.0, (50, 54, 57), 38, 45),
-        # Line 1 (beats 4..14): D -> G -> A
-        ChordBar(4.0, 4.0, (50, 54, 57), 38, 45),
-        ChordBar(8.0, 3.0, (55, 59, 62), 43, 38),
-        ChordBar(11.0, 3.0, (45, 49, 52, 55), 33, 40),
-        # Line 2 (beats 14..24): D -> Bm -> G -> A
-        ChordBar(14.0, 4.0, (50, 54, 57), 38, 45),
-        ChordBar(18.0, 3.0, (47, 50, 54), 35, 42),
-        ChordBar(21.0, 3.0, (55, 59, 62), 43, 38),
-        # Line 3 ("Like maybe!"): D -> G -> A
-        ChordBar(24.0, 4.0, (45, 49, 52, 55), 33, 40),
-        ChordBar(28.0, 4.0, (50, 54, 57), 38, 45),
-        ChordBar(32.0, 4.0, (55, 59, 62), 43, 38),
-        # Finale (beats 36..48): A -> G -> D
-        ChordBar(36.0, 4.0, (45, 49, 52, 55), 33, 40),
-        ChordBar(40.0, 4.0, (55, 59, 62), 43, 38),
-        ChordBar(44.0, 4.0, (50, 54, 57, 62), 38, 45),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("There's", (62, 0.5)),
-                _w("a", (64, 0.5)),
-                _w("hundred", (66, 0.5), (67, 0.5)),
-                _w("and", (69, 0.5)),
-                _w("four", (69, 0.5)),
-                _w("days", (71, 0.5)),
-                _w("of", (69, 0.5)),
-                _w("capy", (67, 0.5), (66, 0.5)),
-                _w("vacation", (64, 0.5), (66, 0.5), (62, 1.5)),
-            ),
-            display_line="There's a hundred and four days of capy vacation,",
-        ),
-        ParodyPhrase(
-            start_beat=14.0,
-            words=(
-                _w("And", (62, 0.5)),
-                _w("work", (66, 0.5)),
-                _w("comes", (67, 0.5)),
-                _w("along", (69, 0.5), (71, 0.5)),
-                _w("just", (69, 0.5)),
-                _w("to", (67, 0.5)),
-                _w("end", (66, 0.75)),
-                _w("it", (64, 1.25)),
-            ),
-            display_line="And work comes along just to end it,",
-        ),
-        ParodyPhrase(
-            start_beat=24.0,
-            words=(
-                _w("Like", (69, 0.75)),
-                _w("maybe", (71, 0.75), (74, 1.5)),
-                _w("building", (71, 0.5), (69, 0.5)),
-                _w("a", (67, 0.5)),
-                _w("hot", (66, 0.5)),
-                _w("tub", (67, 1.0)),
-                _w("or", (64, 0.5)),
-                _w("booping", (66, 0.5), (67, 0.5)),
-                _w("a", (69, 0.5)),
-                _w("nose", (66, 1.5)),
-            ),
-            display_line="Like maybe building a hot tub or booping a nose!",
-        ),
-        ParodyPhrase(
-            start_beat=36.0,
-            words=(
-                _w("Stick", (64, 0.5)),
-                _w("with", (66, 0.5)),
-                _w("Capyslop", (67, 0.5), (69, 0.5), (71, 0.5)),
-                _w("we're", (69, 0.5)),
-                _w("gonna", (67, 0.5), (66, 0.5)),
-                _w("soak", (64, 0.5)),
-                _w("it", (66, 0.5)),
-                _w("all", (62, 2.0)),
-            ),
-            display_line="Stick with Capyslop, we're gonna soak it all!",
-        ),
-    ),
-    hype_cta="Karen, Pip and Capyslop are making a title sequence — hop in VC!",
-    emoji="🚀",
-    studio_lyrics=(
-        "There's a hundred and four days of capy vacation, "
-        "and chores come along just to end it!",
-        "Like maybe building a hot tub, or juggling an orange, "
-        "or climbing up Grandpa's big chair!",
-        "Finding a pebble that doesn't exist, or giving a melon a glare!",
-        "So stick with us 'cause Pip and Capyslop are gonna soak it all! (GRANDPA!)",
-    ),
+BOB_SONG = _song(
+    "bob",
+    "Pip the Capy",
+    "Bob the Builder Theme parody",
+    "Bob the Builder — Can We Fix It?",
+    ("builder", "pip", "canwefixit", "bobthebuilder"),
+    "C Major",
+    128.0,
+    40.0,
+    "pop",
+    "🔧",
+    "Can we build a cozier pond? Yes we can — hop in VC!",
+    """
+    chords: C*4 C*2 F*2 G7*2 C*2 G7*2 C*2 F*4 G7*4 C*4 F*4 G7*4 C8*4
+    @4 Pip the Capy — can we build it?
+    notes: Pip:67/.5 the:64/.5 Capy:60/.75,62/.75 can:64/.5 we:65/.5 build:67/.75
+      it:64/1.25
+    @10 Pip the Capy — yes we can!
+    notes: Pip:67/.5 the:64/.5 Capy:60/.75,62/.75 yes:64/.5 we:62/.5 can:60/1.5
+    @16 Grandpa, Mabel, Pebble, Karen too!
+    notes: Grandpa:65/.5,67/.5 Mabel:69/.5,67/.5 Pebble:65/.5,64/.5
+      Karen:62/.5,64/.5 too:67/2
+    @24 Hop in voice chat with the capy crew!
+    notes: Hop:64/.5 in:65/.5 voice:67/.5 chat:69/.5 with:67/.5 the:65/.5
+      capy:64/.5,62/.5 crew:60/2
+    @32 Capyslop crew — yes we can!
+    notes: Capyslop:67/.5,69/.5,67/.5 crew:64/1 yes:62/.5 we:64/.5 can:60/2
+    > Pip the Capy! Can we build it? Pip the Capy! YES WE CAN!
+    > Grandpa, Mabel, Pebble, Karen too — building hot tubs with the Capyslop crew!
+    > Brass goggles gleaming and a soggy sketch pad, tinkering contraptions till the
+      pond's super rad!
+    > Pip the Capy! Can we fix it? Pip the Capy! YES WE CAN!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 10. Gotta Boop 'Em All — C Major (Pokemon Theme Song parody)
-#     C Major: C4=60, D4=62, E4=64, F4=65, G4=67, A4=69, B4=71, C5=72
-# ---------------------------------------------------------------------------
-POKEMON_SONG = ParodySong(
-    key="pokemon",
-    title="Gotta Boop 'Em All",
-    subtitle="Pokémon Theme Song parody",
-    original_ref="Pokémon Theme (Gotta Catch 'Em All)",
-    aliases=("poke", "boopemall", "gottacatch", "pikachu"),
-    key_name="C Major",
-    scale_pcs=_C_MAJOR_PCS,
-    bpm=144.0,
-    total_beats=44.0,
-    groove="pop",
-    chords=(
-        # Anthem rock intro (4 beats): Am
-        ChordBar(0.0, 4.0, (45, 48, 52), 33, 40),
-        # Verse 1 (beats 4..14): Am -> G -> F -> G
-        ChordBar(4.0, 4.0, (45, 48, 52), 33, 40),
-        ChordBar(8.0, 3.0, (47, 50, 55), 43, 38),
-        ChordBar(11.0, 3.0, (53, 57, 60), 41, 48),
-        # Pre-chorus (beats 14..24): F -> G -> Am -> G
-        ChordBar(14.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(18.0, 3.0, (47, 50, 55), 43, 38),
-        ChordBar(21.0, 3.0, (45, 48, 52), 33, 40),
-        # Chorus (beats 24..34): C -> G -> Am -> F
-        ChordBar(24.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(28.0, 3.0, (47, 50, 55), 43, 38),
-        ChordBar(31.0, 3.0, (53, 57, 60), 41, 48),
-        # Finale (beats 34..44): F -> G -> C
-        ChordBar(34.0, 3.0, (53, 57, 60), 41, 48),
-        ChordBar(37.0, 3.0, (47, 50, 55), 43, 38),
-        ChordBar(40.0, 4.0, (48, 52, 55, 60), 36, 43),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("I", (64, 0.5)),
-                _w("wanna", (64, 0.5), (64, 0.5)),
-                _w("be", (64, 0.5)),
-                _w("the", (64, 0.5)),
-                _w("very", (62, 0.5), (60, 0.5)),
-                _w("chill", (64, 1.5)),
-                _w("like", (60, 0.5)),
-                _w("no", (62, 0.5)),
-                _w("pig", (64, 0.5)),
-                _w("ever", (65, 0.5), (64, 0.5)),
-                _w("was", (62, 1.5)),
-            ),
-            display_line="I wanna be the very chill, like no pig ever was,",
-        ),
-        ParodyPhrase(
-            start_beat=14.0,
-            words=(
-                _w("To", (65, 0.5)),
-                _w("boop", (67, 0.5)),
-                _w("them", (69, 0.5)),
-                _w("is", (67, 0.5)),
-                _w("my", (65, 0.5)),
-                _w("real", (64, 0.75)),
-                _w("test", (62, 1.25)),
-                _w("to", (64, 0.5)),
-                _w("soak", (65, 0.5)),
-                _w("them", (67, 0.5)),
-                _w("is", (64, 0.5)),
-                _w("my", (62, 0.5)),
-                _w("cause", (60, 1.5)),
-            ),
-            display_line="To boop them is my real test, to soak them is my cause!",
-        ),
-        ParodyPhrase(
-            start_beat=24.0,
-            words=(
-                _w("Capyslop", (67, 0.75), (69, 0.75), (72, 1.5)),
-                _w("gotta", (69, 0.5), (67, 0.5)),
-                _w("boop", (64, 0.5)),
-                _w("em", (65, 0.5)),
-                _w("all", (67, 2.0)),
-            ),
-            display_line="Capyslop! Gotta boop 'em all!",
-        ),
-        ParodyPhrase(
-            start_beat=34.0,
-            words=(
-                _w("It's", (65, 0.5)),
-                _w("you", (67, 0.5)),
-                _w("and", (69, 0.5)),
-                _w("me", (67, 1.0)),
-                _w("in", (65, 0.5)),
-                _w("the", (64, 0.5)),
-                _w("pond", (62, 0.5)),
-                _w("with", (64, 0.5)),
-                _w("Capyslop", (67, 0.5), (69, 0.5), (72, 2.0)),
-            ),
-            display_line="It's you and me in the pond with Capyslop!",
-        ),
-    ),
-    hype_cta="I choose you, Capyslop — jump in VC and boop 'em all!",
-    emoji="⚡",
-    studio_lyrics=(
-        "I wanna be the very chill, like no pig ever was — "
-        "to boop them is my real test, to soak them is my cause!",
-        "I will wander through the pond, searching far and wide — "
-        "every orange on my head, the warmth that is inside!",
-        "CAPYSLOP! Gotta boop 'em all! It's you and me, in the voice chat destiny!",
-        "CAPYSLOP! Oh, you're my best friend in a warm spring we defend — "
-        "gotta boop 'em all!",
-    ),
+OLDMACDONALD_SONG = _song(
+    "oldmacdonald",
+    "Old Capyslop Had a Pond",
+    "Old MacDonald Had a Farm parody",
+    "Old MacDonald Had a Farm",
+    ("macdonald", "farm", "eieio", "old-macdonald"),
+    "G Major",
+    116.0,
+    38.0,
+    "march",
+    "🌾",
+    "E-I-E-I-O — come visit Old Capyslop's pond in VC!",
+    """
+    chords: G*4 G*2 Ch*2 D7*2 G*2 G*2 Ch*2 D7*2 G*2 G*8 G*2 Ch*2 D7*2 G8*4
+    @4 Old Capyslop had a pond, E-I-E-I-O!
+    notes: Old:67/.5 Capyslop:67/.5,67/.5,62/.5 had:64/.5 a:64/.5 pond:62/1 E:71/.5
+      I:71/.5 E:69/.5 I:69/.5 O:67/1.5
+    @12 And in that pond he had some slop, E-I-E-I-O!
+    notes: And:62/.5 in:67/.5 that:67/.5 pond:67/.5 he:62/.5 had:64/.5 some:64/.5
+      slop:62/1 E:71/.5 I:71/.5 E:69/.5 I:69/.5 O:67/1
+    @20 With a boop-boop here and a splash-splash there!
+    notes: With:62/.5 a:62/.5 boop:67/.5 boop:67/.5 here:67/1 and:62/.5 a:62/.5
+      splash:67/.5 splash:67/.5 there:67/1
+    @28 Old Capyslop had a pond, E-I-E-I-O!
+    notes: Old:67/.5 Capyslop:67/.5,67/.5,62/.5 had:64/.5 a:64/.5 pond:62/1 E:71/.5
+      I:71/.5 E:69/.5 I:69/.5 O:67/1.5
+    > Old Capyslop had a pond, E-I-E-I-O! And in that pond he had some slop,
+      E-I-E-I-O!
+    > With a boop-boop here and a splash-splash there, here a boop, there a splash,
+      orange in the air!
+    > And in that pond he had a Pebble (eep-eep!), a Pip (clank-clank!), and Karen
+      (hmph-hmph!)
+    > Old Capyslop had a pond, E-I-E-I-O — hop in voice and say hello!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 11. Capy the Explorer — G Major (Dora the Explorer Theme parody)
-#     G Major: D4=62, E4=64, F#4=66, G4=67, A4=69, B4=71, C5=72, D5=74
-# ---------------------------------------------------------------------------
-DORA_SONG = ParodySong(
-    key="dora",
-    title="Capy the Explorer",
-    subtitle="Dora the Explorer Theme parody",
-    original_ref="Dora the Explorer Theme Song",
-    aliases=("explorer", "backpack", "swiper", "doratheexplorer"),
-    key_name="G Major",
-    scale_pcs=_G_MAJOR_PCS,
-    bpm=124.0,
-    total_beats=40.0,
-    groove="pop",
-    chords=(
-        # Latin-pop percussion intro (4 beats): G
-        ChordBar(0.0, 4.0, (55, 59, 62), 43, 50),
-        # Chant 1 (beats 4..12): G -> C -> D
-        ChordBar(4.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(8.0, 2.0, (48, 52, 55), 48, 43),
-        ChordBar(10.0, 2.0, (50, 54, 57), 50, 45),
-        # Title hook (beats 12..20): G -> C -> D -> G
-        ChordBar(12.0, 2.0, (55, 59, 62), 43, 50),
-        ChordBar(14.0, 2.0, (48, 52, 55), 48, 43),
-        ChordBar(16.0, 2.0, (50, 54, 57), 50, 45),
-        ChordBar(18.0, 2.0, (55, 59, 62), 43, 50),
-        # Crew line (beats 20..30): C -> G -> D
-        ChordBar(20.0, 4.0, (48, 52, 55), 48, 43),
-        ChordBar(24.0, 3.0, (55, 59, 62), 43, 50),
-        ChordBar(27.0, 3.0, (50, 54, 57), 50, 45),
-        # Outro cheer (beats 30..40): C -> D -> G
-        ChordBar(30.0, 3.0, (48, 52, 55), 48, 43),
-        ChordBar(33.0, 3.0, (50, 54, 57), 50, 45),
-        ChordBar(36.0, 4.0, (55, 59, 62, 67), 43, 50),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Ca", (67, 0.5)),
-                _w("Ca", (67, 0.5)),
-                _w("Ca", (69, 0.5)),
-                _w("Ca", (71, 0.5)),
-                _w("Capyslop", (74, 0.5), (71, 0.5), (67, 1.5)),
-                _w("Ca", (67, 0.5)),
-                _w("Ca", (69, 0.5)),
-                _w("Capyslop", (71, 0.5), (69, 0.5), (67, 1.0)),
-            ),
-            display_line="Ca-Ca-Ca-Ca-Capyslop! Ca-Ca-Capyslop!",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=(
-                _w("Capy", (71, 0.75), (69, 0.75)),
-                _w("Capy", (67, 0.75), (64, 0.75)),
-                _w("Capy", (67, 0.5), (69, 0.5)),
-                _w("the", (71, 0.5)),
-                _w("Explorer", (72, 0.5), (71, 0.5), (67, 1.5)),
-            ),
-            display_line="Capy! Capy! Capy the Explorer!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("Mabel's", (64, 0.5), (67, 0.5)),
-                _w("satchel", (69, 0.5), (67, 0.5)),
-                _w("packed", (71, 0.5)),
-                _w("with", (69, 0.5)),
-                _w("melons", (67, 0.5), (64, 0.5)),
-                _w("come", (67, 0.5)),
-                _w("on", (69, 0.5)),
-                _w("vamanos", (71, 0.5), (69, 0.5), (66, 1.5)),
-            ),
-            display_line="Mabel's satchel packed with melons — come on, vamanos!",
-        ),
-        ParodyPhrase(
-            start_beat=30.0,
-            words=(
-                _w("Everybody", (67, 0.5), (69, 0.5), (71, 0.5), (69, 0.5)),
-                _w("let's", (67, 0.5)),
-                _w("go", (69, 1.0)),
-                _w("in", (66, 0.5)),
-                _w("the", (67, 0.5)),
-                _w("pond", (71, 0.5)),
-                _w("with", (69, 0.5)),
-                _w("Capyslop", (67, 0.5), (69, 0.5), (67, 1.5)),
-            ),
-            display_line="Everybody let's go in the pond with Capyslop!",
-        ),
-    ),
-    hype_cta="Come on, vamanos — grab Mabel's satchel and hop in VC!",
-    emoji="🎒",
-    studio_lyrics=(
-        "Ca-Ca-Ca-Ca-Capyslop! Capy! Capy! Capy the Explorer!",
-        "Mabel's satchel packed with melons, Pip's got gadgets, "
-        "Pebble's ready — come on, vamanos!",
-        "Everybody let's go! Come on let's get to it, I know that we can soak it!",
-        "Where are we going? (THE HOT SPRING!) Say it louder! (CAPYSLOP!)",
-    ),
+PHINEAS_SONG = _song(
+    "phineas",
+    "104 Days of Capy Vacation",
+    "Phineas and Ferb Theme parody",
+    "Phineas and Ferb — Today Is Gonna Be a Great Day",
+    ("ferb", "summer", "104days", "vacation"),
+    "D Major",
+    156.0,
+    48.0,
+    "pop",
+    "🚀",
+    "Karen, Pip and Capyslop are making a title sequence — hop in VC!",
+    """
+    chords: D*4 D*4 Gl*3 A7*3 D*4 Bm*3 Gl*3 A7*4 D*4 Gl*4 A7*4 Gl*4 D8*4
+    @4 There's a hundred and four days of capy vacation,
+    notes: There's:62/.5 a:64/.5 hundred:66/.5,67/.5 and:69/.5 four:69/.5 days:71/.5
+      of:69/.5 capy:67/.5,66/.5 vacation:64/.5,66/.5,62/1.5
+    @14 And work comes along just to end it,
+    notes: And:62/.5 work:66/.5 comes:67/.5 along:69/.5,71/.5 just:69/.5 to:67/.5
+      end:66/.75 it:64/1.25
+    @24 Like maybe building a hot tub or booping a nose!
+    notes: Like:69/.75 maybe:71/.75,74/1.5 building:71/.5,69/.5 a:67/.5 hot:66/.5
+      tub:67/1 or:64/.5 booping:66/.5,67/.5 a:69/.5 nose:66/1.5
+    @36 Stick with Capyslop, we're gonna soak it all!
+    notes: Stick:64/.5 with:66/.5 Capyslop:67/.5,69/.5,71/.5 we're:69/.5
+      gonna:67/.5,66/.5 soak:64/.5 it:66/.5 all:62/2
+    > There's a hundred and four days of capy vacation, and chores come along just
+      to end it!
+    > Like maybe building a hot tub, or juggling an orange, or climbing up Grandpa's
+      big chair!
+    > Finding a pebble that doesn't exist, or giving a melon a glare!
+    > So stick with us 'cause Pip and Capyslop are gonna soak it all! (GRANDPA!)
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 12. Let It Soak — F Major (Frozen "Let It Go" parody)
-#     F Major: C4=60, D4=62, E4=64, F4=65, G4=67, A4=69, Bb4=70, C5=72
-# ---------------------------------------------------------------------------
-LETITGO_SONG = ParodySong(
-    key="letitgo",
-    title="Let It Soak",
-    subtitle='Frozen "Let It Go" parody',
-    original_ref='Frozen — "Let It Go"',
-    aliases=("frozen", "elsa", "letitsoak", "let-it-go"),
-    key_name="F Major",
-    scale_pcs=_F_MAJOR_PCS,
-    bpm=132.0,
-    total_beats=44.0,
-    groove="sway",
-    chords=(
-        # Sparkling piano intro (4 beats): F
-        ChordBar(0.0, 4.0, (53, 57, 60), 41, 48),
-        # Chorus 1 (beats 4..14): F -> C -> Dm -> Bb
-        ChordBar(4.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(8.0, 3.0, (48, 52, 55), 36, 43),
-        ChordBar(11.0, 3.0, (50, 53, 57), 38, 45),
-        # Chorus 2 (beats 14..24): Bb -> F -> C
-        ChordBar(14.0, 4.0, (46, 50, 53), 34, 41),
-        ChordBar(18.0, 3.0, (53, 57, 60), 41, 48),
-        ChordBar(21.0, 3.0, (48, 52, 55), 36, 43),
-        # Soaring line (beats 24..34): Dm -> Bb -> C
-        ChordBar(24.0, 4.0, (50, 53, 57), 38, 45),
-        ChordBar(28.0, 3.0, (46, 50, 53), 34, 41),
-        ChordBar(31.0, 3.0, (48, 52, 55), 36, 43),
-        # Big finale (beats 34..44): Bb -> C -> F
-        ChordBar(34.0, 3.0, (46, 50, 53), 34, 41),
-        ChordBar(37.0, 3.0, (48, 52, 55), 36, 43),
-        ChordBar(40.0, 4.0, (53, 57, 60, 65), 41, 48),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Let", (65, 0.75)),
-                _w("it", (67, 0.75)),
-                _w("soak", (69, 2.0)),
-                _w("let", (65, 0.75)),
-                _w("it", (67, 0.75)),
-                _w("soak", (72, 2.5)),
-            ),
-            display_line="Let it soak, let it soak!",
-        ),
-        ParodyPhrase(
-            start_beat=14.0,
-            words=(
-                _w("Can't", (69, 0.75)),
-                _w("hold", (67, 0.75)),
-                _w("this", (65, 0.5)),
-                _w("capy", (67, 0.75), (69, 0.75)),
-                _w("back", (70, 1.0)),
-                _w("anymore", (69, 0.75), (67, 0.75), (65, 2.0)),
-            ),
-            display_line="Can't hold this capy back anymore!",
-        ),
-        ParodyPhrase(
-            start_beat=24.0,
-            words=(
-                _w("Let", (65, 0.75)),
-                _w("it", (67, 0.75)),
-                _w("soak", (72, 2.0)),
-                _w("balance", (70, 0.75), (69, 0.75)),
-                _w("that", (67, 0.5)),
-                _w("orange", (65, 0.75), (67, 0.75)),
-                _w("by", (69, 0.5)),
-                _w("the", (67, 0.5)),
-                _w("shore", (65, 1.5)),
-            ),
-            display_line="Let it soak — balance that orange by the shore!",
-        ),
-        ParodyPhrase(
-            start_beat=34.0,
-            words=(
-                _w("The", (62, 0.5)),
-                _w("warm", (65, 0.75)),
-                _w("pond", (67, 0.75)),
-                _w("never", (69, 0.5), (70, 0.5)),
-                _w("bothered", (69, 0.75), (67, 0.75)),
-                _w("Capyslop", (65, 0.5), (64, 0.5), (62, 0.5)),
-                _w("anyway", (64, 0.5), (65, 1.5), (65, 1.0)),
-            ),
-            display_line="The warm pond never bothered Capyslop anyway!",
-        ),
-    ),
-    hype_cta="The warm pond never bothered Capyslop anyway — belt it out in VC!",
-    emoji="❄️",
-    studio_lyrics=(
-        "Let it soak, let it soak! Can't hold this capy back anymore!",
-        "Let it soak, let it soak! Balance that orange and chill by the shore!",
-        "I don't care what Karen's clipboard's going to say — let the bubbles rage on!",
-        "The warm pond never bothered Capyslop anyway!",
-    ),
+POKEMON_SONG = _song(
+    "pokemon",
+    "Gotta Boop 'Em All",
+    "Pokémon Theme Song parody",
+    "Pokémon Theme (Gotta Catch 'Em All)",
+    ("poke", "boopemall", "gottacatch", "pikachu"),
+    "C Major",
+    144.0,
+    44.0,
+    "pop",
+    "⚡",
+    "I choose you, Capyslop — jump in VC and boop 'em all!",
+    """
+    chords: Am*4 Am*4 Ginv*3 F*3 F*4 Ginv*3 Am*3 C*4 Ginv*3 F*3 F*3 Ginv*3 C8*4
+    @4 I wanna be the very chill, like no pig ever was,
+    notes: I:64/.5 wanna:64/.5,64/.5 be:64/.5 the:64/.5 very:62/.5,60/.5
+      chill:64/1.5 like:60/.5 no:62/.5 pig:64/.5 ever:65/.5,64/.5 was:62/1.5
+    @14 To boop them is my real test, to soak them is my cause!
+    notes: To:65/.5 boop:67/.5 them:69/.5 is:67/.5 my:65/.5 real:64/.75 test:62/1.25
+      to:64/.5 soak:65/.5 them:67/.5 is:64/.5 my:62/.5 cause:60/1.5
+    @24 Capyslop! Gotta boop 'em all!
+    notes: Capyslop:67/.75,69/.75,72/1.5 gotta:69/.5,67/.5 boop:64/.5 em:65/.5
+      all:67/2
+    @34 It's you and me in the pond with Capyslop!
+    notes: It's:65/.5 you:67/.5 and:69/.5 me:67/1 in:65/.5 the:64/.5 pond:62/.5
+      with:64/.5 Capyslop:67/.5,69/.5,72/2
+    > I wanna be the very chill, like no pig ever was — to boop them is my real
+      test, to soak them is my cause!
+    > I will wander through the pond, searching far and wide — every orange on my
+      head, the warmth that is inside!
+    > CAPYSLOP! Gotta boop 'em all! It's you and me, in the voice chat destiny!
+    > CAPYSLOP! Oh, you're my best friend in a warm spring we defend — gotta boop
+      'em all!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 13. Twinkle, Twinkle, Capyslop — C Major (Twinkle, Twinkle, Little Star)
-#     C Major: C4=60, D4=62, E4=64, F4=65, G4=67, A4=69
-# ---------------------------------------------------------------------------
-TWINKLE_SONG = ParodySong(
-    key="twinkle",
-    title="Twinkle, Twinkle, Capyslop",
-    subtitle="Twinkle, Twinkle, Little Star parody",
-    original_ref="Twinkle, Twinkle, Little Star",
-    aliases=("star", "lullaby", "twinklestar", "bedtime"),
-    key_name="C Major",
-    scale_pcs=_C_MAJOR_PCS,
-    bpm=102.0,
-    total_beats=38.0,
-    groove="sway",
-    chords=(
-        # Music-box intro (4 beats): C
-        ChordBar(0.0, 4.0, (48, 52, 55), 36, 43),
-        # Line 1 (beats 4..12): C -> F -> C
-        ChordBar(4.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(8.0, 2.0, (53, 57, 60), 41, 48),
-        ChordBar(10.0, 2.0, (48, 52, 55), 36, 43),
-        # Line 2 (beats 12..20): F -> C -> G7 -> C
-        ChordBar(12.0, 2.0, (53, 57, 60), 41, 48),
-        ChordBar(14.0, 2.0, (48, 52, 55), 36, 43),
-        ChordBar(16.0, 2.0, (47, 50, 53, 55), 43, 38),
-        ChordBar(18.0, 2.0, (48, 52, 55), 36, 43),
-        # Line 3 (beats 20..28): C -> F -> C -> G7
-        ChordBar(20.0, 2.0, (48, 52, 55), 36, 43),
-        ChordBar(22.0, 2.0, (53, 57, 60), 41, 48),
-        ChordBar(24.0, 2.0, (48, 52, 55), 36, 43),
-        ChordBar(26.0, 2.0, (47, 50, 53, 55), 43, 38),
-        # Reprise + resolve (beats 28..38): C -> F -> G7 -> C
-        ChordBar(28.0, 2.0, (48, 52, 55), 36, 43),
-        ChordBar(30.0, 2.0, (53, 57, 60), 41, 48),
-        ChordBar(32.0, 2.0, (47, 50, 53, 55), 43, 38),
-        ChordBar(34.0, 4.0, (48, 52, 55, 60), 36, 43),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Twinkle", (60, 1.0), (60, 1.0)),
-                _w("twinkle", (67, 1.0), (67, 1.0)),
-                _w("Capyslop", (69, 1.0), (69, 1.0), (67, 2.0)),
-            ),
-            display_line="Twinkle, twinkle, Capyslop,",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=(
-                _w("With", (65, 1.0)),
-                _w("an", (65, 1.0)),
-                _w("orange", (64, 1.0), (64, 1.0)),
-                _w("right", (62, 1.0)),
-                _w("on", (62, 1.0)),
-                _w("top", (60, 2.0)),
-            ),
-            display_line="With an orange right on top!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("Soaking", (67, 1.0), (67, 1.0)),
-                _w("warm", (65, 1.0)),
-                _w("inside", (65, 1.0), (64, 1.0)),
-                _w("the", (64, 1.0)),
-                _w("stream", (62, 2.0)),
-            ),
-            display_line="Soaking warm inside the stream,",
-        ),
-        ParodyPhrase(
-            start_beat=28.0,
-            words=(
-                _w("Floating", (60, 1.0), (60, 1.0)),
-                _w("in", (67, 1.0)),
-                _w("a", (67, 1.0)),
-                _w("melon", (69, 1.0), (69, 1.0)),
-                _w("dream", (60, 2.0)),
-            ),
-            display_line="Floating in a melon dream!",
-        ),
-    ),
-    hype_cta="Cozy bedtime pond vibes — drift into VC with Capyslop!",
-    emoji="⭐",
-    studio_lyrics=(
-        "Twinkle, twinkle, Capyslop — with an orange right on top!",
-        "Soaking warm inside the stream, floating in a melon dream!",
-        "Grandpa snores and Pebble peeps, Mabel's shiny button sleeps,",
-        "Twinkle, twinkle, Capyslop — please don't let the citrus drop!",
-    ),
+DORA_SONG = _song(
+    "dora",
+    "Capy the Explorer",
+    "Dora the Explorer Theme parody",
+    "Dora the Explorer Theme Song",
+    ("explorer", "backpack", "swiper", "doratheexplorer"),
+    "G Major",
+    124.0,
+    40.0,
+    "pop",
+    "🎒",
+    "Come on, vamanos — grab Mabel's satchel and hop in VC!",
+    """
+    chords: G*4 G*4 Ch*2 Dh*2 G*2 Ch*2 Dh*2 G*2 Ch*4 G*3 Dh*3 Ch*3 Dh*3 G8*4
+    @4 Ca-Ca-Ca-Ca-Capyslop! Ca-Ca-Capyslop!
+    notes: Ca:67/.5 Ca:67/.5 Ca:69/.5 Ca:71/.5 Capyslop:74/.5,71/.5,67/1.5 Ca:67/.5
+      Ca:69/.5 Capyslop:71/.5,69/.5,67/1
+    @12 Capy! Capy! Capy the Explorer!
+    notes: Capy:71/.75,69/.75 Capy:67/.75,64/.75 Capy:67/.5,69/.5 the:71/.5
+      Explorer:72/.5,71/.5,67/1.5
+    @20 Mabel's satchel packed with melons — come on, vamanos!
+    notes: Mabel's:64/.5,67/.5 satchel:69/.5,67/.5 packed:71/.5 with:69/.5
+      melons:67/.5,64/.5 come:67/.5 on:69/.5 vamanos:71/.5,69/.5,66/1.5
+    @30 Everybody let's go in the pond with Capyslop!
+    notes: Everybody:67/.5,69/.5,71/.5,69/.5 let's:67/.5 go:69/1 in:66/.5 the:67/.5
+      pond:71/.5 with:69/.5 Capyslop:67/.5,69/.5,67/1.5
+    > Ca-Ca-Ca-Ca-Capyslop! Capy! Capy! Capy the Explorer!
+    > Mabel's satchel packed with melons, Pip's got gadgets, Pebble's ready — come
+      on, vamanos!
+    > Everybody let's go! Come on let's get to it, I know that we can soak it!
+    > Where are we going? (THE HOT SPRING!) Say it louder! (CAPYSLOP!)
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 14. Capy Patrol — G Major (PAW Patrol Theme Song parody)
-#     G Major: D4=62, E4=64, F#4=66, G4=67, A4=69, B4=71, C5=72, D5=74
-# ---------------------------------------------------------------------------
-PAWPATROL_SONG = ParodySong(
-    key="pawpatrol",
-    title="Capy Patrol",
-    subtitle="PAW Patrol Theme parody",
-    original_ref="PAW Patrol Theme Song",
-    aliases=("paw", "patrol", "capypatrol", "paw-patrol"),
-    key_name="G Major",
-    scale_pcs=_G_MAJOR_PCS,
-    bpm=148.0,
-    total_beats=44.0,
-    groove="pop",
-    chords=(
-        ChordBar(0.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(4.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(8.0, 4.0, (48, 52, 55), 48, 43),
-        ChordBar(12.0, 4.0, (50, 54, 57), 50, 45),
-        ChordBar(16.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(20.0, 4.0, (48, 52, 55), 48, 43),
-        ChordBar(24.0, 4.0, (52, 55, 59), 40, 47),
-        ChordBar(28.0, 4.0, (50, 54, 57), 50, 45),
-        ChordBar(32.0, 4.0, (48, 52, 55), 48, 43),
-        ChordBar(36.0, 4.0, (50, 54, 57), 50, 45),
-        ChordBar(40.0, 4.0, (55, 59, 62, 67), 43, 50),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Capy", (67, 0.5), (69, 0.5)),
-                _w("Patrol", (71, 0.5), (74, 1.0)),
-                _w("Capy", (67, 0.5), (69, 0.5)),
-                _w("Patrol", (71, 0.5), (74, 1.0)),
-                _w("we'll", (72, 0.5)),
-                _w("be", (71, 0.5)),
-                _w("there", (69, 0.5)),
-                _w("on", (67, 0.5)),
-                _w("the", (69, 0.5)),
-                _w("double", (71, 0.5), (67, 1.0)),
-            ),
-            display_line="Capy Patrol, Capy Patrol, we'll be there on the double!",
-        ),
-        ParodyPhrase(
-            start_beat=14.0,
-            words=(
-                _w("No", (67, 0.5)),
-                _w("pond's", (69, 0.5)),
-                _w("too", (71, 0.5)),
-                _w("big", (74, 1.0)),
-                _w("no", (72, 0.5)),
-                _w("pig's", (71, 0.5)),
-                _w("too", (69, 0.5)),
-                _w("small", (67, 1.5)),
-            ),
-            display_line="No pond's too big, no pig's too small!",
-        ),
-        ParodyPhrase(
-            start_beat=22.0,
-            words=(
-                _w("Grandpa", (64, 0.5), (67, 0.5)),
-                _w("Pip", (69, 0.5)),
-                _w("Mabel", (71, 0.5), (69, 0.5)),
-                _w("Pebble", (67, 0.5), (66, 0.5)),
-                _w("Karen", (67, 0.5), (69, 0.5)),
-                _w("too", (71, 1.5)),
-            ),
-            display_line="Grandpa, Pip, Mabel, Pebble, Karen too!",
-        ),
-        ParodyPhrase(
-            start_beat=32.0,
-            words=(
-                _w("Capyslop", (67, 0.5), (69, 0.5), (71, 0.5)),
-                _w("Patrol", (74, 0.75), (71, 0.75)),
-                _w("we're", (69, 0.5)),
-                _w("on", (67, 0.5)),
-                _w("a", (69, 0.5)),
-                _w("roll", (67, 2.0)),
-            ),
-            display_line="Capyslop Patrol, we're on a roll!",
-        ),
-    ),
-    hype_cta="No pond's too big, no pig's too small — roll into VC!",
-    emoji="🐾",
-    studio_lyrics=(
-        "Capy Patrol, Capy Patrol, we'll be there on the double!",
-        "Whenever there's a chilly tub right in the voice chat — "
-        "Grandpa and his capy crew will splash in and fix that!",
-        "Pip, Mabel, Pebble, Karen, Capyslop too — "
-        "no pond's too big, no pig's too small!",
-        "Capy Patrol, we're on a roll!",
-    ),
+LETITGO_SONG = _song(
+    "letitgo",
+    "Let It Soak",
+    'Frozen "Let It Go" parody',
+    'Frozen — "Let It Go"',
+    ("frozen", "elsa", "letitsoak", "let-it-go"),
+    "F Major",
+    132.0,
+    44.0,
+    "sway",
+    "❄️",
+    "The warm pond never bothered Capyslop anyway — belt it out in VC!",
+    """
+    chords: F*4 F*4 C*3 Dm*3 Bb*4 F*3 C*3 Dm*4 Bb*3 C*3 Bb*3 C*3 F8*4
+    @4 Let it soak, let it soak!
+    notes: Let:65/.75 it:67/.75 soak:69/2 let:65/.75 it:67/.75 soak:72/2.5
+    @14 Can't hold this capy back anymore!
+    notes: Can't:69/.75 hold:67/.75 this:65/.5 capy:67/.75,69/.75 back:70/1
+      anymore:69/.75,67/.75,65/2
+    @24 Let it soak — balance that orange by the shore!
+    notes: Let:65/.75 it:67/.75 soak:72/2 balance:70/.75,69/.75 that:67/.5
+      orange:65/.75,67/.75 by:69/.5 the:67/.5 shore:65/1.5
+    @34 The warm pond never bothered Capyslop anyway!
+    notes: The:62/.5 warm:65/.75 pond:67/.75 never:69/.5,70/.5
+      bothered:69/.75,67/.75 Capyslop:65/.5,64/.5,62/.5 anyway:64/.5,65/1.5,65/1
+    > Let it soak, let it soak! Can't hold this capy back anymore!
+    > Let it soak, let it soak! Balance that orange and chill by the shore!
+    > I don't care what Karen's clipboard's going to say — let the bubbles rage on!
+    > The warm pond never bothered Capyslop anyway!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 15. Capy the Pond Engine — F Major (Thomas & Friends Roll Call parody)
-#     F Major: C4=60, D4=62, E4=64, F4=65, G4=67, A4=69, Bb4=70, C5=72
-# ---------------------------------------------------------------------------
-THOMAS_SONG = ParodySong(
-    key="thomas",
-    title="Capy the Pond Engine",
-    subtitle="Thomas & Friends Roll Call parody",
-    original_ref="Thomas & Friends — Engine Roll Call",
-    aliases=("train", "engine", "choochoo", "thomasandfriends"),
-    key_name="F Major",
-    scale_pcs=_F_MAJOR_PCS,
-    bpm=130.0,
-    total_beats=42.0,
-    groove="march",
-    chords=(
-        ChordBar(0.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(4.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(8.0, 4.0, (46, 50, 53), 34, 41),
-        ChordBar(12.0, 4.0, (48, 52, 55, 58), 36, 43),
-        ChordBar(16.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(20.0, 4.0, (46, 50, 53), 34, 41),
-        ChordBar(24.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(28.0, 4.0, (48, 52, 55, 58), 36, 43),
-        ChordBar(32.0, 4.0, (46, 50, 53), 34, 41),
-        ChordBar(36.0, 6.0, (53, 57, 60, 65), 41, 48),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("They're", (60, 0.5)),
-                _w("two", (65, 0.5)),
-                _w("they're", (65, 0.5)),
-                _w("four", (67, 0.5)),
-                _w("they're", (67, 0.5)),
-                _w("six", (69, 0.5)),
-                _w("they're", (69, 0.5)),
-                _w("eight", (70, 1.5)),
-            ),
-            display_line="They're two, they're four, they're six, they're eight,",
-        ),
-        ParodyPhrase(
-            start_beat=11.0,
-            words=(
-                _w("Soaking", (69, 0.5), (67, 0.5)),
-                _w("hot", (65, 0.5)),
-                _w("tubs", (64, 0.5)),
-                _w("feeling", (67, 0.5), (69, 0.5)),
-                _w("great", (65, 2.0)),
-            ),
-            display_line="Soaking hot tubs, feeling great!",
-        ),
-        ParodyPhrase(
-            start_beat=18.0,
-            words=(
-                _w("Orange", (65, 0.5), (67, 0.5)),
-                _w("and", (69, 0.5)),
-                _w("melon", (70, 0.5), (69, 0.5)),
-                _w("steam", (67, 0.5)),
-                _w("and", (65, 0.5)),
-                _w("chat", (69, 1.5)),
-            ),
-            display_line="Orange and melon, steam and chat,",
-        ),
-        ParodyPhrase(
-            start_beat=28.0,
-            words=(
-                _w("Round", (67, 0.5)),
-                _w("and", (65, 0.5)),
-                _w("chill", (64, 0.5)),
-                _w("and", (62, 0.5)),
-                _w("cozy", (65, 0.5), (67, 0.5)),
-                _w("too", (69, 1.0)),
-                _w("Capyslop", (72, 0.5), (69, 0.5), (65, 2.0)),
-            ),
-            display_line="Round and chill and cozy too — Capyslop!",
-        ),
-    ),
-    hype_cta="All aboard the Capyslop express — toot-toot into VC!",
-    emoji="🚂",
-    studio_lyrics=(
-        "They're two, they're four, they're six, they're eight — "
-        "soaking hot tubs, feeling great!",
-        "Orange and melon, steam and chat — "
-        "all with different snacks to grab!",
-        "Grandpa's the wise one, Pip makes the steam, "
-        "Mabel keeps stones shining clean!",
-        "Pebble squeaks and Karen checks the crew — "
-        "Capyslop and his friends, toot-toot!",
-    ),
+TWINKLE_SONG = _song(
+    "twinkle",
+    "Twinkle, Twinkle, Capyslop",
+    "Twinkle, Twinkle, Little Star parody",
+    "Twinkle, Twinkle, Little Star",
+    ("star", "lullaby", "twinklestar", "bedtime"),
+    "C Major",
+    102.0,
+    38.0,
+    "sway",
+    "⭐",
+    "Cozy bedtime pond vibes — drift into VC with Capyslop!",
+    """
+    chords: C*4 C*4 F*2 C*2 F*2 C*2 G7*2 C*2 C*2 F*2 C*2 G7*2 C*2 F*2 G7*2 C8*4
+    @4 Twinkle, twinkle, Capyslop,
+    notes: Twinkle:60/1,60/1 twinkle:67/1,67/1 Capyslop:69/1,69/1,67/2
+    @12 With an orange right on top!
+    notes: With:65/1 an:65/1 orange:64/1,64/1 right:62/1 on:62/1 top:60/2
+    @20 Soaking warm inside the stream,
+    notes: Soaking:67/1,67/1 warm:65/1 inside:65/1,64/1 the:64/1 stream:62/2
+    @28 Floating in a melon dream!
+    notes: Floating:60/1,60/1 in:67/1 a:67/1 melon:69/1,69/1 dream:60/2
+    > Twinkle, twinkle, Capyslop — with an orange right on top!
+    > Soaking warm inside the stream, floating in a melon dream!
+    > Grandpa snores and Pebble peeps, Mabel's shiny button sleeps,
+    > Twinkle, twinkle, Capyslop — please don't let the citrus drop!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 16. Capy! (Pond Dance) — C Major (Bluey Theme Song parody)
-#     C Major: C4=60, D4=62, E4=64, F4=65, G4=67, A4=69, B4=71, C5=72
-# ---------------------------------------------------------------------------
-BLUEY_SONG = ParodySong(
-    key="bluey",
-    title="Capy! (Pond Dance)",
-    subtitle="Bluey Theme Song parody",
-    original_ref="Bluey Theme Song (Freeze Dance)",
-    aliases=("dance", "freeze", "heeler", "bluey-theme"),
-    key_name="C Major",
-    scale_pcs=_C_MAJOR_PCS,
-    bpm=128.0,
-    total_beats=40.0,
-    groove="pop",
-    chords=(
-        ChordBar(0.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(4.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(8.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(12.0, 4.0, (47, 50, 55), 43, 38),
-        ChordBar(16.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(20.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(24.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(28.0, 4.0, (47, 50, 55), 43, 38),
-        ChordBar(32.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(36.0, 4.0, (48, 52, 55, 60), 36, 43),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Grandpa", (67, 0.75), (64, 1.25)),
-                _w("Karen", (69, 0.75), (65, 1.25)),
-            ),
-            display_line="Grandpa! ... Karen!",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=(
-                _w("Mabel", (67, 0.75), (64, 1.25)),
-                _w("Pip", (72, 2.0)),
-            ),
-            display_line="Mabel! ... Pip!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("Pebble", (69, 0.75), (67, 1.25)),
-                _w("Orange", (64, 0.75), (67, 1.25)),
-            ),
-            display_line="Pebble! ... Orange!",
-        ),
-        ParodyPhrase(
-            start_beat=30.0,
-            words=(
-                _w("Capyslop", (67, 0.75), (69, 0.75), (72, 2.5)),
-            ),
-            display_line="CAPYSLOP!",
-        ),
-    ),
-    hype_cta="Freeze! Don't move until you hop into VC with Capyslop!",
-    emoji="🟦",
-    studio_lyrics=(
-        "GRANDPA! ... KAREN! ... MABEL! ... PIP!",
-        "PEBBLE! ... ORANGE! ... MELON!",
-        "CAPYSLOP!",
-    ),
+PAWPATROL_SONG = _song(
+    "pawpatrol",
+    "Capy Patrol",
+    "PAW Patrol Theme parody",
+    "PAW Patrol Theme Song",
+    ("paw", "patrol", "capypatrol", "paw-patrol"),
+    "G Major",
+    148.0,
+    44.0,
+    "pop",
+    "🐾",
+    "No pond's too big, no pig's too small — roll into VC!",
+    """
+    chords: G*4 G*4 Ch*4 Dh*4 G*4 Ch*4 Em*4 Dh*4 Ch*4 Dh*4 G8*4
+    @4 Capy Patrol, Capy Patrol, we'll be there on the double!
+    notes: Capy:67/.5,69/.5 Patrol:71/.5,74/1 Capy:67/.5,69/.5 Patrol:71/.5,74/1
+      we'll:72/.5 be:71/.5 there:69/.5 on:67/.5 the:69/.5 double:71/.5,67/1
+    @14 No pond's too big, no pig's too small!
+    notes: No:67/.5 pond's:69/.5 too:71/.5 big:74/1 no:72/.5 pig's:71/.5 too:69/.5
+      small:67/1.5
+    @22 Grandpa, Pip, Mabel, Pebble, Karen too!
+    notes: Grandpa:64/.5,67/.5 Pip:69/.5 Mabel:71/.5,69/.5 Pebble:67/.5,66/.5
+      Karen:67/.5,69/.5 too:71/1.5
+    @32 Capyslop Patrol, we're on a roll!
+    notes: Capyslop:67/.5,69/.5,71/.5 Patrol:74/.75,71/.75 we're:69/.5 on:67/.5
+      a:69/.5 roll:67/2
+    > Capy Patrol, Capy Patrol, we'll be there on the double!
+    > Whenever there's a chilly tub right in the voice chat — Grandpa and his capy
+      crew will splash in and fix that!
+    > Pip, Mabel, Pebble, Karen, Capyslop too — no pond's too big, no pig's too
+      small!
+    > Capy Patrol, we're on a roll!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 17. Capyslop the Water Pig — G Major (Peppa Pig / Muddy Puddles parody)
-#     G Major: D4=62, E4=64, F#4=66, G4=67, A4=69, B4=71, C5=72, D5=74
-# ---------------------------------------------------------------------------
-PEPPA_SONG = ParodySong(
-    key="peppa",
-    title="Capyslop the Water Pig",
-    subtitle="Peppa Pig Theme parody",
-    original_ref="Peppa Pig Theme & Muddy Puddles",
-    aliases=("pig", "puddles", "peppapig", "waterpig"),
-    key_name="G Major",
-    scale_pcs=_G_MAJOR_PCS,
-    bpm=122.0,
-    total_beats=40.0,
-    groove="march",
-    chords=(
-        ChordBar(0.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(4.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(8.0, 4.0, (48, 52, 55), 48, 43),
-        ChordBar(12.0, 4.0, (50, 54, 57), 50, 45),
-        ChordBar(16.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(20.0, 4.0, (48, 52, 55), 48, 43),
-        ChordBar(24.0, 4.0, (50, 54, 57), 50, 45),
-        ChordBar(28.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(32.0, 4.0, (50, 54, 57), 50, 45),
-        ChordBar(36.0, 4.0, (55, 59, 62, 67), 43, 50),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("I'm", (67, 0.5)),
-                _w("Capyslop", (71, 0.5), (69, 0.5), (67, 0.5)),
-                _w("the", (64, 0.5)),
-                _w("water", (67, 0.5), (69, 0.5)),
-                _w("pig", (71, 1.5)),
-            ),
-            display_line="I'm Capyslop the water pig!",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=(
-                _w("This", (69, 0.5)),
-                _w("is", (67, 0.5)),
-                _w("little", (66, 0.5), (64, 0.5)),
-                _w("Pebble", (62, 0.75), (67, 1.25)),
-                _w("and", (69, 0.5)),
-                _w("Grandpa", (71, 0.5), (67, 1.0)),
-            ),
-            display_line="This is little Pebble and Grandpa!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("Jumping", (67, 0.5), (69, 0.5)),
-                _w("up", (71, 0.5)),
-                _w("and", (69, 0.5)),
-                _w("down", (67, 0.5)),
-                _w("in", (64, 0.5)),
-                _w("warm", (67, 0.5)),
-                _w("hot", (69, 0.5)),
-                _w("springs", (71, 1.5)),
-            ),
-            display_line="Jumping up and down in warm hot springs!",
-        ),
-        ParodyPhrase(
-            start_beat=30.0,
-            words=(
-                _w("Everyone", (71, 0.5), (69, 0.5), (67, 0.5)),
-                _w("loves", (69, 0.5)),
-                _w("soaking", (67, 0.5), (66, 0.5)),
-                _w("in", (64, 0.5)),
-                _w("Capyslop", (67, 0.5), (69, 0.5), (67, 1.5)),
-            ),
-            display_line="Everyone loves soaking in Capyslop!",
-        ),
-    ),
-    hype_cta="Put on your orange and jump in warm hot springs in VC!",
-    emoji="🐷",
-    studio_lyrics=(
-        "Hello! I'm Capyslop the water pig! This is little Pebble, "
-        "this is Mabel, this is Pip, and this is Grandpa!",
-        "Jumping up and down in warm hot springs — splash, splash, splash!",
-        "If you jump in warm hot springs, you must wear an orange on your head!",
-        "Everyone loves jumping up and down in Capyslop's pond!",
-    ),
+THOMAS_SONG = _song(
+    "thomas",
+    "Capy the Pond Engine",
+    "Thomas & Friends Roll Call parody",
+    "Thomas & Friends — Engine Roll Call",
+    ("train", "engine", "choochoo", "thomasandfriends"),
+    "F Major",
+    130.0,
+    42.0,
+    "march",
+    "🚂",
+    "All aboard the Capyslop express — toot-toot into VC!",
+    """
+    chords: F*4 F*4 Bb*4 C7*4 F*4 Bb*4 F*4 C7*4 Bb*4 F8*6
+    @4 They're two, they're four, they're six, they're eight,
+    notes: They're:60/.5 two:65/.5 they're:65/.5 four:67/.5 they're:67/.5 six:69/.5
+      they're:69/.5 eight:70/1.5
+    @11 Soaking hot tubs, feeling great!
+    notes: Soaking:69/.5,67/.5 hot:65/.5 tubs:64/.5 feeling:67/.5,69/.5 great:65/2
+    @18 Orange and melon, steam and chat,
+    notes: Orange:65/.5,67/.5 and:69/.5 melon:70/.5,69/.5 steam:67/.5 and:65/.5
+      chat:69/1.5
+    @28 Round and chill and cozy too — Capyslop!
+    notes: Round:67/.5 and:65/.5 chill:64/.5 and:62/.5 cozy:65/.5,67/.5 too:69/1
+      Capyslop:72/.5,69/.5,65/2
+    > They're two, they're four, they're six, they're eight — soaking hot tubs,
+      feeling great!
+    > Orange and melon, steam and chat — all with different snacks to grab!
+    > Grandpa's the wise one, Pip makes the steam, Mabel keeps stones shining clean!
+    > Pebble squeaks and Karen checks the crew — Capyslop and his friends,
+      toot-toot!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 18. Row, Row, Row Your Tub — C Major (Row, Row, Row Your Boat parody)
-#     C Major: C4=60, D4=62, E4=64, F4=65, G4=67, C5=72
-# ---------------------------------------------------------------------------
-ROWBOAT_SONG = ParodySong(
-    key="rowboat",
-    title="Row, Row, Row Your Tub",
-    subtitle="Row, Row, Row Your Boat parody",
-    original_ref="Row, Row, Row Your Boat",
-    aliases=("row", "boat", "tub", "rowyourboat"),
-    key_name="C Major",
-    scale_pcs=_C_MAJOR_PCS,
-    bpm=118.0,
-    total_beats=38.0,
-    groove="sway",
-    chords=(
-        ChordBar(0.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(4.0, 8.0, (48, 52, 55), 36, 43),
-        ChordBar(12.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(16.0, 4.0, (47, 50, 53, 55), 43, 38),
-        ChordBar(20.0, 8.0, (48, 52, 55), 36, 43),
-        ChordBar(28.0, 4.0, (47, 50, 53, 55), 43, 38),
-        ChordBar(32.0, 6.0, (48, 52, 55, 60), 36, 43),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Row", (60, 1.5)),
-                _w("row", (60, 1.5)),
-                _w("row", (60, 1.0)),
-                _w("your", (62, 0.5)),
-                _w("tub", (64, 1.5)),
-            ),
-            display_line="Row, row, row your tub,",
-        ),
-        ParodyPhrase(
-            start_beat=11.0,
-            words=(
-                _w("Gently", (64, 1.0), (62, 0.5)),
-                _w("down", (64, 1.0)),
-                _w("the", (65, 0.5)),
-                _w("stream", (67, 2.5)),
-            ),
-            display_line="Gently down the stream!",
-        ),
-        ParodyPhrase(
-            start_beat=18.0,
-            words=(
-                _w("Merrily", (72, 0.5), (72, 0.5), (72, 0.5)),
-                _w("merrily", (67, 0.5), (67, 0.5), (67, 0.5)),
-                _w("Capyslop", (64, 0.5), (64, 0.5), (64, 0.5)),
-                _w("floating", (60, 0.75), (60, 0.75)),
-            ),
-            display_line="Merrily, merrily, Capyslop floating,",
-        ),
-        ParodyPhrase(
-            start_beat=26.0,
-            words=(
-                _w("Life", (67, 1.0)),
-                _w("is", (65, 0.5)),
-                _w("a", (64, 0.5)),
-                _w("melon", (62, 1.0), (64, 0.5)),
-                _w("dream", (60, 2.5)),
-            ),
-            display_line="Life is a melon dream!",
-        ),
-    ),
-    hype_cta="Merrily, merrily — float down the voice chat stream!",
-    emoji="🚣",
-    studio_lyrics=(
-        "Row, row, row your tub, gently down the stream!",
-        "Merrily, merrily, merrily, merrily, life is a melon dream!",
-        "Row, row, row your tub, right past Grandpa's dock — "
-        "if you see a Capyslop, don't forget to boop!",
-        "Row, row, row your tub, into the voice chat stream!",
-    ),
+BLUEY_SONG = _song(
+    "bluey",
+    "Capy! (Pond Dance)",
+    "Bluey Theme Song parody",
+    "Bluey Theme Song (Freeze Dance)",
+    ("dance", "freeze", "heeler", "bluey-theme"),
+    "C Major",
+    128.0,
+    40.0,
+    "pop",
+    "🟦",
+    "Freeze! Don't move until you hop into VC with Capyslop!",
+    """
+    chords: C*4 F*4 C*4 Ginv*4 C*4 F*4 C*4 Ginv*4 F*4 C8*4
+    @4 Grandpa! ... Karen!
+    notes: Grandpa:67/.75,64/1.25 Karen:69/.75,65/1.25
+    @12 Mabel! ... Pip!
+    notes: Mabel:67/.75,64/1.25 Pip:72/2
+    @20 Pebble! ... Orange!
+    notes: Pebble:69/.75,67/1.25 Orange:64/.75,67/1.25
+    @30 CAPYSLOP!
+    notes: Capyslop:67/.75,69/.75,72/2.5
+    > GRANDPA! ... KAREN! ... MABEL! ... PIP!
+    > PEBBLE! ... ORANGE! ... MELON!
+    > CAPYSLOP!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 19. If You're Capy and You Know It — F Major (If You're Happy and You Know It)
-#     F Major: C4=60, D4=62, E4=64, F4=65, G4=67, A4=69, Bb4=70
-# ---------------------------------------------------------------------------
-HAPPY_SONG = ParodySong(
-    key="happy",
-    title="If You're Capy and You Know It",
-    subtitle="If You're Happy and You Know It parody",
-    original_ref="If You're Happy and You Know It",
-    aliases=("clap", "knowit", "capyhappy", "boopnose"),
-    key_name="F Major",
-    scale_pcs=_F_MAJOR_PCS,
-    bpm=120.0,
-    total_beats=40.0,
-    groove="march",
-    chords=(
-        ChordBar(0.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(4.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(8.0, 4.0, (48, 52, 55, 58), 36, 43),
-        ChordBar(12.0, 4.0, (48, 52, 55, 58), 36, 43),
-        ChordBar(16.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(20.0, 4.0, (46, 50, 53), 34, 41),
-        ChordBar(24.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(28.0, 4.0, (48, 52, 55, 58), 36, 43),
-        ChordBar(32.0, 8.0, (53, 57, 60, 65), 41, 48),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("If", (60, 0.5)),
-                _w("you're", (60, 0.5)),
-                _w("capy", (65, 0.5), (65, 0.5)),
-                _w("and", (65, 0.5)),
-                _w("you", (65, 0.5)),
-                _w("know", (65, 0.5)),
-                _w("it", (65, 0.5)),
-                _w("boop", (64, 0.5)),
-                _w("your", (65, 0.5)),
-                _w("nose", (67, 1.5)),
-            ),
-            display_line="If you're capy and you know it, boop your nose!",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=(
-                _w("If", (60, 0.5)),
-                _w("you're", (60, 0.5)),
-                _w("capy", (67, 0.5), (67, 0.5)),
-                _w("and", (67, 0.5)),
-                _w("you", (67, 0.5)),
-                _w("know", (67, 0.5)),
-                _w("it", (67, 0.5)),
-                _w("splash", (65, 0.5)),
-                _w("the", (67, 0.5)),
-                _w("pond", (69, 1.5)),
-            ),
-            display_line="If you're capy and you know it, splash the pond!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("If", (69, 0.5)),
-                _w("you're", (69, 0.5)),
-                _w("capy", (70, 0.5), (70, 0.5)),
-                _w("and", (70, 0.5)),
-                _w("you", (70, 0.5)),
-                _w("know", (62, 0.5)),
-                _w("it", (62, 0.5)),
-                _w("then", (70, 0.5)),
-                _w("your", (70, 0.5)),
-                _w("orange", (69, 0.5), (67, 0.5)),
-                _w("will", (65, 0.5)),
-                _w("show", (69, 0.5)),
-                _w("it", (65, 1.0)),
-            ),
-            display_line=(
-                "If you're capy and you know it, then your orange will show it,"
-            ),
-        ),
-        ParodyPhrase(
-            start_beat=30.0,
-            words=(
-                _w("Hop", (67, 0.5)),
-                _w("in", (67, 0.5)),
-                _w("voice", (67, 0.5)),
-                _w("chat", (67, 0.5)),
-                _w("and", (65, 0.5)),
-                _w("shout", (64, 0.5)),
-                _w("Capyslop", (67, 0.5), (65, 1.0), (65, 1.5)),
-            ),
-            display_line="Hop in voice chat and shout Capyslop!",
-        ),
-    ),
-    hype_cta="Boop, boop! Splash, splash! Hop in VC and clap along!",
-    emoji="👏",
-    studio_lyrics=(
-        "If you're capy and you know it, boop your nose! Boop, boop!",
-        "If you're capy and you know it, splash the pond! Splash, splash!",
-        "If you're capy and you know it, balance an orange on your head — "
-        "and shout CAPYSLOP!",
-        "If you're capy and you know it, do all three: boop, splash, CAPYSLOP!",
-    ),
+PEPPA_SONG = _song(
+    "peppa",
+    "Capyslop the Water Pig",
+    "Peppa Pig Theme parody",
+    "Peppa Pig Theme & Muddy Puddles",
+    ("pig", "puddles", "peppapig", "waterpig"),
+    "G Major",
+    122.0,
+    40.0,
+    "march",
+    "🐷",
+    "Put on your orange and jump in warm hot springs in VC!",
+    """
+    chords: G*4 G*4 Ch*4 Dh*4 G*4 Ch*4 Dh*4 G*4 Dh*4 G8*4
+    @4 I'm Capyslop the water pig!
+    notes: I'm:67/.5 Capyslop:71/.5,69/.5,67/.5 the:64/.5 water:67/.5,69/.5
+      pig:71/1.5
+    @12 This is little Pebble and Grandpa!
+    notes: This:69/.5 is:67/.5 little:66/.5,64/.5 Pebble:62/.75,67/1.25 and:69/.5
+      Grandpa:71/.5,67/1
+    @20 Jumping up and down in warm hot springs!
+    notes: Jumping:67/.5,69/.5 up:71/.5 and:69/.5 down:67/.5 in:64/.5 warm:67/.5
+      hot:69/.5 springs:71/1.5
+    @30 Everyone loves soaking in Capyslop!
+    notes: Everyone:71/.5,69/.5,67/.5 loves:69/.5 soaking:67/.5,66/.5 in:64/.5
+      Capyslop:67/.5,69/.5,67/1.5
+    > Hello! I'm Capyslop the water pig! This is little Pebble, this is Mabel, this
+      is Pip, and this is Grandpa!
+    > Jumping up and down in warm hot springs — splash, splash, splash!
+    > If you jump in warm hot springs, you must wear an orange on your head!
+    > Everyone loves jumping up and down in Capyslop's pond!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 20. C-A-P-Y-O — D Major (BINGO parody)
-#     D Major: A3=57, D4=62, E4=64, F#4=66, G4=67, A4=69, B4=71
-# ---------------------------------------------------------------------------
-BINGO_SONG = ParodySong(
-    key="bingo",
-    title="C-A-P-Y-O",
-    subtitle="BINGO parody",
-    original_ref="B-I-N-G-O (Traditional)",
-    aliases=("capyo", "b-i-n-g-o", "spell", "clapsong"),
-    key_name="D Major",
-    scale_pcs=_D_MAJOR_PCS,
-    bpm=124.0,
-    total_beats=40.0,
-    groove="march",
-    chords=(
-        ChordBar(0.0, 4.0, (50, 54, 57), 38, 45),
-        ChordBar(4.0, 4.0, (50, 54, 57), 38, 45),
-        ChordBar(8.0, 4.0, (55, 59, 62), 43, 38),
-        ChordBar(12.0, 4.0, (50, 54, 57), 38, 45),
-        ChordBar(16.0, 4.0, (55, 59, 62), 43, 38),
-        ChordBar(20.0, 4.0, (45, 49, 52, 55), 33, 40),
-        ChordBar(24.0, 4.0, (50, 54, 57), 38, 45),
-        ChordBar(28.0, 4.0, (55, 59, 62), 43, 38),
-        ChordBar(32.0, 4.0, (45, 49, 52, 55), 33, 40),
-        ChordBar(36.0, 4.0, (50, 54, 57, 62), 38, 45),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("There", (57, 0.5)),
-                _w("was", (62, 0.5)),
-                _w("a", (62, 0.5)),
-                _w("pond", (62, 0.5)),
-                _w("that", (57, 0.5)),
-                _w("had", (59, 0.5)),
-                _w("a", (59, 0.5)),
-                _w("pig", (57, 1.0)),
-                _w("and", (62, 0.5)),
-                _w("Capy", (66, 0.5), (66, 0.5)),
-                _w("was", (64, 0.5)),
-                _w("his", (64, 0.5)),
-                _w("name-o", (62, 0.75), (62, 1.25)),
-            ),
-            display_line="There was a pond that had a pig, and Capy was his name-o!",
-        ),
-        ParodyPhrase(
-            start_beat=14.0,
-            words=(
-                _w("C", (66, 1.0)),
-                _w("A", (66, 1.0)),
-                _w("P", (67, 0.5)),
-                _w("Y", (67, 0.5)),
-                _w("O", (67, 1.5)),
-            ),
-            display_line="C-A-P-Y-O!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("C", (64, 1.0)),
-                _w("A", (64, 1.0)),
-                _w("P", (66, 0.5)),
-                _w("Y", (66, 0.5)),
-                _w("O", (66, 1.5)),
-            ),
-            display_line="C-A-P-Y-O!",
-        ),
-        ParodyPhrase(
-            start_beat=28.0,
-            words=(
-                _w("And", (64, 0.5)),
-                _w("Capyslop", (66, 0.5), (67, 0.5), (69, 0.5)),
-                _w("was", (67, 0.5)),
-                _w("his", (66, 0.5)),
-                _w("name-o", (64, 1.0), (62, 2.0)),
-            ),
-            display_line="And Capyslop was his name-o!",
-        ),
-    ),
-    hype_cta="Clap along to C-A-P-Y-O — hop in VC!",
-    emoji="🥁",
-    studio_lyrics=(
-        "There was a pond that had a pig, and Capy was his name-o!",
-        "C-A-P-Y-O! C-A-P-Y-O! C-A-P-Y-O! And Capy was his name-o!",
-        "(Clap)-A-P-Y-O! (Clap-clap)-P-Y-O! (Clap-clap-clap)-Y-O!",
-        "And Capyslop was his name-o!",
-    ),
+ROWBOAT_SONG = _song(
+    "rowboat",
+    "Row, Row, Row Your Tub",
+    "Row, Row, Row Your Boat parody",
+    "Row, Row, Row Your Boat",
+    ("row", "boat", "tub", "rowyourboat"),
+    "C Major",
+    118.0,
+    38.0,
+    "sway",
+    "🚣",
+    "Merrily, merrily — float down the voice chat stream!",
+    """
+    chords: C*4 C*8 C*4 G7*4 C*8 G7*4 C8*6
+    @4 Row, row, row your tub,
+    notes: Row:60/1.5 row:60/1.5 row:60/1 your:62/.5 tub:64/1.5
+    @11 Gently down the stream!
+    notes: Gently:64/1,62/.5 down:64/1 the:65/.5 stream:67/2.5
+    @18 Merrily, merrily, Capyslop floating,
+    notes: Merrily:72/.5,72/.5,72/.5 merrily:67/.5,67/.5,67/.5
+      Capyslop:64/.5,64/.5,64/.5 floating:60/.75,60/.75
+    @26 Life is a melon dream!
+    notes: Life:67/1 is:65/.5 a:64/.5 melon:62/1,64/.5 dream:60/2.5
+    > Row, row, row your tub, gently down the stream!
+    > Merrily, merrily, merrily, merrily, life is a melon dream!
+    > Row, row, row your tub, right past Grandpa's dock — if you see a Capyslop,
+      don't forget to boop!
+    > Row, row, row your tub, into the voice chat stream!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 21. Capyslop, Where Are You? — G Major (Scooby-Doo Theme parody)
-# ---------------------------------------------------------------------------
-SCOOBY_SONG = ParodySong(
-    key="scooby",
-    title="Capyslop, Where Are You?",
-    subtitle="Scooby-Doo Theme parody",
-    original_ref="Scooby-Doo, Where Are You!",
-    aliases=("scoob", "scoobydoo", "mystery", "capysnack"),
-    key_name="G Major",
-    scale_pcs=_G_MAJOR_PCS,
-    bpm=142.0,
-    total_beats=44.0,
-    groove="pop",
-    chords=(
-        ChordBar(0.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(4.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(8.0, 4.0, (48, 52, 55), 48, 43),
-        ChordBar(12.0, 4.0, (50, 54, 57), 50, 45),
-        ChordBar(16.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(20.0, 4.0, (48, 52, 55), 48, 43),
-        ChordBar(24.0, 4.0, (52, 55, 59), 40, 47),
-        ChordBar(28.0, 4.0, (50, 54, 57), 50, 45),
-        ChordBar(32.0, 4.0, (48, 52, 55), 48, 43),
-        ChordBar(36.0, 8.0, (55, 59, 62, 67), 43, 50),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Capyslop", (67, 0.5), (69, 0.5), (71, 1.0)),
-                _w("where", (74, 0.75)),
-                _w("are", (71, 0.75)),
-                _w("you", (67, 1.5)),
-            ),
-            display_line="Capyslop, where are you?",
-        ),
-        ParodyPhrase(
-            start_beat=11.0,
-            words=(
-                _w("We", (64, 0.5)),
-                _w("got", (67, 0.5)),
-                _w("some", (69, 0.5)),
-                _w("soaking", (71, 0.5), (69, 0.5)),
-                _w("to", (67, 0.5)),
-                _w("do", (66, 0.75)),
-                _w("now", (67, 1.25)),
-            ),
-            display_line="We got some soaking to do now!",
-        ),
-        ParodyPhrase(
-            start_beat=19.0,
-            words=(
-                _w("Come", (67, 0.5)),
-                _w("on", (69, 0.5)),
-                _w("Capyslop", (71, 0.5), (72, 0.5), (71, 0.5)),
-                _w("I", (69, 0.5)),
-                _w("see", (67, 0.75)),
-                _w("you", (64, 1.25)),
-            ),
-            display_line="Come on Capyslop, I see you,",
-        ),
-        ParodyPhrase(
-            start_beat=28.0,
-            words=(
-                _w("You'll", (67, 0.5)),
-                _w("get", (69, 0.5)),
-                _w("a", (71, 0.5)),
-                _w("melon", (74, 0.5), (71, 0.5)),
-                _w("capy", (69, 0.5), (67, 0.5)),
-                _w("snack", (67, 2.0)),
-            ),
-            display_line="You'll get a melon capy snack!",
-        ),
-    ),
-    hype_cta="Would you hop in VC for a Capy Snack? Zoinks!",
-    emoji="🐕",
-    studio_lyrics=(
-        "Capyslop, where are you? We got some soaking to do now!",
-        "Come on Capyslop, I see you, pretending you got a shiver — "
-        "but you're not fooling me 'cause I can see that orange on your nose!",
-        "Grandpa, Pip, Mabel, Pebble, Karen are right behind you!",
-        "If you hop right in voice chat, you'll get a melon Capy Snack!",
-    ),
+HAPPY_SONG = _song(
+    "happy",
+    "If You're Capy and You Know It",
+    "If You're Happy and You Know It parody",
+    "If You're Happy and You Know It",
+    ("clap", "knowit", "capyhappy", "boopnose"),
+    "F Major",
+    120.0,
+    40.0,
+    "march",
+    "👏",
+    "Boop, boop! Splash, splash! Hop in VC and clap along!",
+    """
+    chords: F*4 F*4 C7*4 C7*4 F*4 Bb*4 F*4 C7*4 F8*8
+    @4 If you're capy and you know it, boop your nose!
+    notes: If:60/.5 you're:60/.5 capy:65/.5,65/.5 and:65/.5 you:65/.5 know:65/.5
+      it:65/.5 boop:64/.5 your:65/.5 nose:67/1.5
+    @12 If you're capy and you know it, splash the pond!
+    notes: If:60/.5 you're:60/.5 capy:67/.5,67/.5 and:67/.5 you:67/.5 know:67/.5
+      it:67/.5 splash:65/.5 the:67/.5 pond:69/1.5
+    @20 If you're capy and you know it, then your orange will show it,
+    notes: If:69/.5 you're:69/.5 capy:70/.5,70/.5 and:70/.5 you:70/.5 know:62/.5
+      it:62/.5 then:70/.5 your:70/.5 orange:69/.5,67/.5 will:65/.5 show:69/.5
+      it:65/1
+    @30 Hop in voice chat and shout Capyslop!
+    notes: Hop:67/.5 in:67/.5 voice:67/.5 chat:67/.5 and:65/.5 shout:64/.5
+      Capyslop:67/.5,65/1,65/1.5
+    > If you're capy and you know it, boop your nose! Boop, boop!
+    > If you're capy and you know it, splash the pond! Splash, splash!
+    > If you're capy and you know it, balance an orange on your head — and shout
+      CAPYSLOP!
+    > If you're capy and you know it, do all three: boop, splash, CAPYSLOP!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 22. When There's Slop — D Major (Teen Titans Theme parody)
-# ---------------------------------------------------------------------------
-TEENTITANS_SONG = ParodySong(
-    key="teentitans",
-    title="When There's Slop",
-    subtitle="Teen Titans Theme parody",
-    original_ref="Teen Titans Theme Song",
-    aliases=("titans", "teen", "teentitan", "whotocall"),
-    key_name="D Major",
-    scale_pcs=_D_MAJOR_PCS,
-    bpm=152.0,
-    total_beats=44.0,
-    groove="pop",
-    chords=(
-        ChordBar(0.0, 4.0, (50, 54, 57), 38, 45),
-        ChordBar(4.0, 4.0, (50, 54, 57), 38, 45),
-        ChordBar(8.0, 4.0, (47, 50, 54), 35, 42),
-        ChordBar(12.0, 4.0, (55, 59, 62), 43, 38),
-        ChordBar(16.0, 4.0, (45, 49, 52, 55), 33, 40),
-        ChordBar(20.0, 4.0, (50, 54, 57), 38, 45),
-        ChordBar(24.0, 4.0, (47, 50, 54), 35, 42),
-        ChordBar(28.0, 4.0, (55, 59, 62), 43, 38),
-        ChordBar(32.0, 4.0, (45, 49, 52, 55), 33, 40),
-        ChordBar(36.0, 8.0, (50, 54, 57, 62), 38, 45),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("When", (62, 0.5)),
-                _w("there's", (64, 0.5)),
-                _w("slop", (66, 0.5)),
-                _w("you", (67, 0.5)),
-                _w("know", (69, 0.5)),
-                _w("who", (69, 0.5)),
-                _w("to", (71, 0.5)),
-                _w("call", (74, 1.5)),
-            ),
-            display_line="When there's slop, you know who to call — CAPYSLOP!",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=(
-                _w("From", (67, 0.5)),
-                _w("their", (69, 0.5)),
-                _w("pond", (71, 0.5)),
-                _w("they", (69, 0.5)),
-                _w("can", (67, 0.5)),
-                _w("see", (66, 0.5)),
-                _w("it", (64, 0.5)),
-                _w("all", (69, 1.5)),
-            ),
-            display_line="From their pond they can see it all — CAPYSLOP!",
-        ),
-        ParodyPhrase(
-            start_beat=22.0,
-            words=(
-                _w("You", (66, 0.5)),
-                _w("can", (67, 0.5)),
-                _w("rest", (69, 0.5)),
-                _w("knowing", (71, 0.5), (69, 0.5)),
-                _w("they", (67, 0.5)),
-                _w("got", (66, 0.5)),
-                _w("your", (64, 0.5)),
-                _w("back", (62, 1.5)),
-            ),
-            display_line="You can rest knowing they got your back!",
-        ),
-        ParodyPhrase(
-            start_beat=32.0,
-            words=(
-                _w("Capyslop", (69, 0.5), (71, 0.5), (74, 1.0)),
-                _w("let's", (71, 0.5)),
-                _w("go", (62, 2.0)),
-            ),
-            display_line="CAPYSLOP! LET'S GO!",
-        ),
-    ),
-    hype_cta="One, two, three, four — Capyslop, GO into VC!",
-    emoji="💥",
-    studio_lyrics=(
-        "When there's slop you know who to call — CAPYSLOP!",
-        "From their pond they can see it all — CAPYSLOP!",
-        "When there's boredom on the attack, "
-        "you can rest knowing they got your back!",
-        "One, two, three, four — CAPYSLOP! GO!",
-    ),
+BINGO_SONG = _song(
+    "bingo",
+    "C-A-P-Y-O",
+    "BINGO parody",
+    "B-I-N-G-O (Traditional)",
+    ("capyo", "b-i-n-g-o", "spell", "clapsong"),
+    "D Major",
+    124.0,
+    40.0,
+    "march",
+    "🥁",
+    "Clap along to C-A-P-Y-O — hop in VC!",
+    """
+    chords: D*4 D*4 Gl*4 D*4 Gl*4 A7*4 D*4 Gl*4 A7*4 D8*4
+    @4 There was a pond that had a pig, and Capy was his name-o!
+    notes: There:57/.5 was:62/.5 a:62/.5 pond:62/.5 that:57/.5 had:59/.5 a:59/.5
+      pig:57/1 and:62/.5 Capy:66/.5,66/.5 was:64/.5 his:64/.5 name-o:62/.75,62/1.25
+    @14 C-A-P-Y-O!
+    notes: C:66/1 A:66/1 P:67/.5 Y:67/.5 O:67/1.5
+    @20 C-A-P-Y-O!
+    notes: C:64/1 A:64/1 P:66/.5 Y:66/.5 O:66/1.5
+    @28 And Capyslop was his name-o!
+    notes: And:64/.5 Capyslop:66/.5,67/.5,69/.5 was:67/.5 his:66/.5 name-o:64/1,62/2
+    > There was a pond that had a pig, and Capy was his name-o!
+    > C-A-P-Y-O! C-A-P-Y-O! C-A-P-Y-O! And Capy was his name-o!
+    > (Clap)-A-P-Y-O! (Clap-clap)-P-Y-O! (Clap-clap-clap)-Y-O!
+    > And Capyslop was his name-o!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 23. What a Wonderful Kind of Pond — C Major (Arthur Theme parody)
-# ---------------------------------------------------------------------------
-ARTHUR_SONG = ParodySong(
-    key="arthur",
-    title="What a Wonderful Kind of Pond",
-    subtitle="Arthur Theme parody",
-    original_ref="Arthur — Believe in Yourself",
-    aliases=("hey", "wonderful", "believe", "arthur-theme"),
-    key_name="C Major",
-    scale_pcs=_C_MAJOR_PCS,
-    bpm=114.0,
-    total_beats=40.0,
-    groove="sway",
-    chords=(
-        ChordBar(0.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(4.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(8.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(12.0, 4.0, (47, 50, 55), 43, 38),
-        ChordBar(16.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(20.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(24.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(28.0, 4.0, (47, 50, 55), 43, 38),
-        ChordBar(32.0, 8.0, (48, 52, 55, 60), 36, 43),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("And", (60, 0.5)),
-                _w("I", (64, 0.5)),
-                _w("say", (67, 0.5)),
-                _w("hey", (72, 1.5)),
-                _w("what", (69, 0.5)),
-                _w("a", (67, 0.5)),
-                _w("wonderful", (69, 0.5), (67, 0.5), (64, 0.5)),
-                _w("pond", (65, 1.5)),
-            ),
-            display_line="And I say HEY! What a wonderful kind of pond!",
-        ),
-        ParodyPhrase(
-            start_beat=13.0,
-            words=(
-                _w("Where", (62, 0.5)),
-                _w("we", (64, 0.5)),
-                _w("can", (65, 0.5)),
-                _w("learn", (67, 0.5)),
-                _w("to", (64, 0.5)),
-                _w("soak", (67, 0.75)),
-                _w("and", (65, 0.5)),
-                _w("play", (64, 1.25)),
-            ),
-            display_line="Where we can learn to soak and play,",
-        ),
-        ParodyPhrase(
-            start_beat=21.0,
-            words=(
-                _w("And", (60, 0.5)),
-                _w("get", (64, 0.5)),
-                _w("along", (67, 0.5), (69, 0.5)),
-                _w("with", (67, 0.5)),
-                _w("Capyslop", (65, 0.5), (64, 0.5), (62, 1.5)),
-            ),
-            display_line="And get along with Capyslop!",
-        ),
-        ParodyPhrase(
-            start_beat=29.0,
-            words=(
-                _w("Listen", (64, 0.5), (65, 0.5)),
-                _w("to", (67, 0.5)),
-                _w("the", (69, 0.5)),
-                _w("rhythm", (67, 0.5), (64, 0.5)),
-                _w("of", (62, 0.5)),
-                _w("the", (64, 0.5)),
-                _w("pond", (60, 2.0)),
-            ),
-            display_line="Listen to the rhythm of the pond!",
-        ),
-    ),
-    hype_cta="And I say HEY — what a wonderful kind of VC!",
-    emoji="👓",
-    studio_lyrics=(
-        "Every day when you're walking down the stream, "
-        "every capy that you meet has an orange gleam!",
-        "And I say HEY! What a wonderful kind of pond — "
-        "where we can learn to soak and play and get along with each other!",
-        "You gotta listen to your Grandpa, listen to the splash, "
-        "listen to the rhythm of the warm hot spring!",
-        "What a wonderful kind of pond — Capyslop!",
-    ),
+SCOOBY_SONG = _song(
+    "scooby",
+    "Capyslop, Where Are You?",
+    "Scooby-Doo Theme parody",
+    "Scooby-Doo, Where Are You!",
+    ("scoob", "scoobydoo", "mystery", "capysnack"),
+    "G Major",
+    142.0,
+    44.0,
+    "pop",
+    "🐕",
+    "Would you hop in VC for a Capy Snack? Zoinks!",
+    """
+    chords: G*4 G*4 Ch*4 Dh*4 G*4 Ch*4 Em*4 Dh*4 Ch*4 G8*8
+    @4 Capyslop, where are you?
+    notes: Capyslop:67/.5,69/.5,71/1 where:74/.75 are:71/.75 you:67/1.5
+    @11 We got some soaking to do now!
+    notes: We:64/.5 got:67/.5 some:69/.5 soaking:71/.5,69/.5 to:67/.5 do:66/.75
+      now:67/1.25
+    @19 Come on Capyslop, I see you,
+    notes: Come:67/.5 on:69/.5 Capyslop:71/.5,72/.5,71/.5 I:69/.5 see:67/.75
+      you:64/1.25
+    @28 You'll get a melon capy snack!
+    notes: You'll:67/.5 get:69/.5 a:71/.5 melon:74/.5,71/.5 capy:69/.5,67/.5
+      snack:67/2
+    > Capyslop, where are you? We got some soaking to do now!
+    > Come on Capyslop, I see you, pretending you got a shiver — but you're not
+      fooling me 'cause I can see that orange on your nose!
+    > Grandpa, Pip, Mabel, Pebble, Karen are right behind you!
+    > If you hop right in voice chat, you'll get a melon Capy Snack!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 24. Pip the Science Pig — F Major (Bill Nye the Science Guy Theme parody)
-# ---------------------------------------------------------------------------
-BILLNYE_SONG = ParodySong(
-    key="billnye",
-    title="Pip the Science Pig",
-    subtitle="Bill Nye the Science Guy Theme parody",
-    original_ref="Bill Nye the Science Guy Theme",
-    aliases=("science", "nye", "pipscience", "bill-nye"),
-    key_name="F Major",
-    scale_pcs=_F_MAJOR_PCS,
-    bpm=134.0,
-    total_beats=40.0,
-    groove="pop",
-    chords=(
-        ChordBar(0.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(4.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(8.0, 4.0, (46, 50, 53), 34, 41),
-        ChordBar(12.0, 4.0, (48, 52, 55, 58), 36, 43),
-        ChordBar(16.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(20.0, 4.0, (46, 50, 53), 34, 41),
-        ChordBar(24.0, 4.0, (48, 52, 55, 58), 36, 43),
-        ChordBar(28.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(32.0, 8.0, (53, 57, 60, 65), 41, 48),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Pip", (65, 0.5)),
-                _w("the", (65, 0.5)),
-                _w("Science", (69, 0.5), (67, 0.5)),
-                _w("Pig", (65, 1.5)),
-                _w("Pip", (65, 0.5)),
-                _w("the", (65, 0.5)),
-                _w("Science", (69, 0.5), (67, 0.5)),
-                _w("Pig", (65, 1.5)),
-            ),
-            display_line="Pip the Science Pig! Pip the Science Pig!",
-        ),
-        ParodyPhrase(
-            start_beat=13.0,
-            words=(
-                _w("Pip", (65, 0.75)),
-                _w("Pip", (67, 0.75)),
-                _w("Pip", (69, 0.75)),
-                _w("Pip", (70, 0.75)),
-                _w("Pip", (69, 0.75)),
-                _w("Pip", (65, 1.25)),
-            ),
-            display_line="PIP! PIP! PIP! PIP! PIP! PIP!",
-        ),
-        ParodyPhrase(
-            start_beat=21.0,
-            words=(
-                _w("Warm", (65, 0.75)),
-                _w("water", (67, 0.5), (69, 0.5)),
-                _w("rules", (70, 1.5)),
-                _w("Capyslop", (69, 0.5), (67, 0.5), (65, 1.5)),
-            ),
-            display_line="Warm water rules — Capyslop!",
-        ),
-        ParodyPhrase(
-            start_beat=30.0,
-            words=(
-                _w("Pip", (65, 0.5)),
-                _w("the", (65, 0.5)),
-                _w("Science", (69, 0.5), (67, 0.5)),
-                _w("Pig", (65, 2.0)),
-            ),
-            display_line="Pip the Science Pig!",
-        ),
-    ),
-    hype_cta="Warm water rules — run experiments in VC with Pip!",
-    emoji="🧪",
-    studio_lyrics=(
-        "Pip the Science Pig! Pip the Science Pig! PIP! PIP! PIP! PIP! PIP! PIP!",
-        "Warm water rules! Buoyancy is a property of oranges!",
-        "Brass goggles on, soggy notebook out — Capyslop science is what it's about!",
-        "PIP! PIP! PIP! PIP! Pip the Science Pig!",
-    ),
+TEENTITANS_SONG = _song(
+    "teentitans",
+    "When There's Slop",
+    "Teen Titans Theme parody",
+    "Teen Titans Theme Song",
+    ("titans", "teen", "teentitan", "whotocall"),
+    "D Major",
+    152.0,
+    44.0,
+    "pop",
+    "💥",
+    "One, two, three, four — Capyslop, GO into VC!",
+    """
+    chords: D*4 D*4 Bm*4 Gl*4 A7*4 D*4 Bm*4 Gl*4 A7*4 D8*8
+    @4 When there's slop, you know who to call — CAPYSLOP!
+    notes: When:62/.5 there's:64/.5 slop:66/.5 you:67/.5 know:69/.5 who:69/.5
+      to:71/.5 call:74/1.5
+    @12 From their pond they can see it all — CAPYSLOP!
+    notes: From:67/.5 their:69/.5 pond:71/.5 they:69/.5 can:67/.5 see:66/.5 it:64/.5
+      all:69/1.5
+    @22 You can rest knowing they got your back!
+    notes: You:66/.5 can:67/.5 rest:69/.5 knowing:71/.5,69/.5 they:67/.5 got:66/.5
+      your:64/.5 back:62/1.5
+    @32 CAPYSLOP! LET'S GO!
+    notes: Capyslop:69/.5,71/.5,74/1 let's:71/.5 go:62/2
+    > When there's slop you know who to call — CAPYSLOP!
+    > From their pond they can see it all — CAPYSLOP!
+    > When there's boredom on the attack, you can rest knowing they got your back!
+    > One, two, three, four — CAPYSLOP! GO!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 25. Hakuna Capybara — F Major (Hakuna Matata parody)
-# ---------------------------------------------------------------------------
-HAKUNA_SONG = ParodySong(
-    key="hakuna",
-    title="Hakuna Capybara",
-    subtitle="Hakuna Matata parody",
-    original_ref="The Lion King — Hakuna Matata",
-    aliases=("matata", "lionking", "noworries", "capybara"),
-    key_name="F Major",
-    scale_pcs=_F_MAJOR_PCS,
-    bpm=126.0,
-    total_beats=42.0,
-    groove="pop",
-    chords=(
-        ChordBar(0.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(4.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(8.0, 4.0, (46, 50, 53), 34, 41),
-        ChordBar(12.0, 4.0, (48, 52, 55, 58), 36, 43),
-        ChordBar(16.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(20.0, 4.0, (46, 50, 53), 34, 41),
-        ChordBar(24.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(28.0, 4.0, (48, 52, 55, 58), 36, 43),
-        ChordBar(32.0, 10.0, (53, 57, 60, 65), 41, 48),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Hakuna", (60, 0.5), (65, 0.5), (69, 0.5)),
-                _w("Capybara", (67, 0.5), (65, 0.5), (67, 0.5), (69, 1.5)),
-            ),
-            display_line="Hakuna Capybara!",
-        ),
-        ParodyPhrase(
-            start_beat=10.0,
-            words=(
-                _w("What", (65, 0.5)),
-                _w("a", (67, 0.5)),
-                _w("wonderful", (69, 0.5), (70, 0.5), (69, 0.5)),
-                _w("phrase", (67, 1.5)),
-            ),
-            display_line="What a wonderful phrase!",
-        ),
-        ParodyPhrase(
-            start_beat=18.0,
-            words=(
-                _w("It", (65, 0.5)),
-                _w("means", (67, 0.5)),
-                _w("no", (69, 0.5)),
-                _w("worries", (70, 0.75), (69, 0.75)),
-                _w("for", (67, 0.5)),
-                _w("the", (65, 0.5)),
-                _w("rest", (67, 0.5)),
-                _w("of", (69, 0.5)),
-                _w("your", (67, 0.5)),
-                _w("days", (65, 1.5)),
-            ),
-            display_line="It means no worries for the rest of your days!",
-        ),
-        ParodyPhrase(
-            start_beat=28.0,
-            words=(
-                _w("It's", (60, 0.5)),
-                _w("our", (62, 0.5)),
-                _w("Capyslop", (65, 0.5), (67, 0.5), (69, 0.5)),
-                _w("philosophy", (70, 0.5), (69, 0.5), (67, 0.5), (65, 2.0)),
-            ),
-            display_line="It's our Capyslop philosophy — Hakuna Capybara!",
-        ),
-    ),
-    hype_cta="No worries for the rest of your days — soak in VC!",
-    emoji="🦁",
-    studio_lyrics=(
-        "Hakuna Capybara! Best soak of your days! "
-        "Hakuna Capybara! Warm hot-spring craze!",
-        "Drop all your stress in the bubbly warm stream — "
-        "just float with an orange and live the pond dream!",
-        "Grandpa naps, Pebble peeps, melons floating in the stream!",
-        "Hakuna Capybara! Capyslop!",
-    ),
+ARTHUR_SONG = _song(
+    "arthur",
+    "What a Wonderful Kind of Pond",
+    "Arthur Theme parody",
+    "Arthur — Believe in Yourself",
+    ("hey", "wonderful", "believe", "arthur-theme"),
+    "C Major",
+    114.0,
+    40.0,
+    "sway",
+    "👓",
+    "And I say HEY — what a wonderful kind of VC!",
+    """
+    chords: C*4 C*4 F*4 Ginv*4 C*4 F*4 C*4 Ginv*4 C8*8
+    @4 And I say HEY! What a wonderful kind of pond!
+    notes: And:60/.5 I:64/.5 say:67/.5 hey:72/1.5 what:69/.5 a:67/.5
+      wonderful:69/.5,67/.5,64/.5 pond:65/1.5
+    @13 Where we can learn to soak and play,
+    notes: Where:62/.5 we:64/.5 can:65/.5 learn:67/.5 to:64/.5 soak:67/.75 and:65/.5
+      play:64/1.25
+    @21 And get along with Capyslop!
+    notes: And:60/.5 get:64/.5 along:67/.5,69/.5 with:67/.5
+      Capyslop:65/.5,64/.5,62/1.5
+    @29 Listen to the rhythm of the pond!
+    notes: Listen:64/.5,65/.5 to:67/.5 the:69/.5 rhythm:67/.5,64/.5 of:62/.5
+      the:64/.5 pond:60/2
+    > Every day when you're walking down the stream, every capy that you meet has an
+      orange gleam!
+    > And I say HEY! What a wonderful kind of pond — where we can learn to soak and
+      play and get along with each other!
+    > You gotta listen to your Grandpa, listen to the splash, listen to the rhythm
+      of the warm hot spring!
+    > What a wonderful kind of pond — Capyslop!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 26. Capyslop Time — G Major (Adventure Time Theme parody)
-# ---------------------------------------------------------------------------
-ADVENTURETIME_SONG = ParodySong(
-    key="adventuretime",
-    title="Capyslop Time",
-    subtitle="Adventure Time Theme parody",
-    original_ref="Adventure Time Theme Song",
-    aliases=("adventure", "capytime", "grabfriends", "advtime"),
-    key_name="G Major",
-    scale_pcs=_G_MAJOR_PCS,
-    bpm=126.0,
-    total_beats=38.0,
-    groove="pop",
-    chords=(
-        ChordBar(0.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(4.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(8.0, 4.0, (50, 54, 57), 50, 45),
-        ChordBar(12.0, 4.0, (48, 52, 55), 48, 43),
-        ChordBar(16.0, 4.0, (50, 54, 57), 50, 45),
-        ChordBar(20.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(24.0, 4.0, (48, 52, 55), 48, 43),
-        ChordBar(28.0, 4.0, (50, 54, 57), 50, 45),
-        ChordBar(32.0, 6.0, (55, 59, 62, 67), 43, 50),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Capyslop", (67, 0.5), (69, 0.5), (71, 0.5)),
-                _w("Time", (74, 1.0)),
-                _w("come", (71, 0.5)),
-                _w("on", (69, 0.5)),
-                _w("grab", (67, 0.5)),
-                _w("your", (69, 0.5)),
-                _w("friends", (66, 1.5)),
-            ),
-            display_line="Capyslop Time, come on grab your friends!",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=(
-                _w("We'll", (64, 0.5)),
-                _w("soak", (67, 0.5)),
-                _w("to", (69, 0.5)),
-                _w("very", (71, 0.5), (69, 0.5)),
-                _w("cozy", (67, 0.5), (64, 0.5)),
-                _w("ponds", (66, 1.5)),
-            ),
-            display_line="We'll soak to very cozy ponds!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("With", (67, 0.5)),
-                _w("Pebble", (69, 0.5), (71, 0.5)),
-                _w("the", (69, 0.5)),
-                _w("Baby", (67, 0.5), (64, 0.5)),
-                _w("and", (67, 0.5)),
-                _w("Grandpa", (69, 0.5), (71, 0.5)),
-                _w("the", (69, 0.5)),
-                _w("Elder", (67, 0.5), (66, 1.0)),
-            ),
-            display_line="With Pebble the Baby and Grandpa the Elder,",
-        ),
-        ParodyPhrase(
-            start_beat=28.0,
-            words=(
-                _w("The", (64, 0.5)),
-                _w("fun", (67, 0.5)),
-                _w("will", (69, 0.5)),
-                _w("never", (71, 0.5), (69, 0.5)),
-                _w("end", (66, 1.0)),
-                _w("Capyslop", (67, 0.5), (69, 0.5), (71, 0.5)),
-                _w("Time", (67, 1.5)),
-            ),
-            display_line="The fun will never end — it's Capyslop Time!",
-        ),
-    ),
-    hype_cta="Come on grab your friends — it's Capyslop Time in VC!",
-    emoji="⚔️",
-    studio_lyrics=(
-        "Capyslop Time, come on grab your friends — we'll soak to very cozy ponds!",
-        "With Pebble the Baby and Grandpa the Elder, "
-        "the fun will never end, it's Capyslop Time!",
-        "Pip builds a raft, Mabel brings the stones, Karen checks the stream!",
-        "Grab an orange, hop in voice — it's Capyslop Time!",
-    ),
+BILLNYE_SONG = _song(
+    "billnye",
+    "Pip the Science Pig",
+    "Bill Nye the Science Guy Theme parody",
+    "Bill Nye the Science Guy Theme",
+    ("science", "nye", "pipscience", "bill-nye"),
+    "F Major",
+    134.0,
+    40.0,
+    "pop",
+    "🧪",
+    "Warm water rules — run experiments in VC with Pip!",
+    """
+    chords: F*4 F*4 Bb*4 C7*4 F*4 Bb*4 C7*4 F*4 F8*8
+    @4 Pip the Science Pig! Pip the Science Pig!
+    notes: Pip:65/.5 the:65/.5 Science:69/.5,67/.5 Pig:65/1.5 Pip:65/.5 the:65/.5
+      Science:69/.5,67/.5 Pig:65/1.5
+    @13 PIP! PIP! PIP! PIP! PIP! PIP!
+    notes: Pip:65/.75 Pip:67/.75 Pip:69/.75 Pip:70/.75 Pip:69/.75 Pip:65/1.25
+    @21 Warm water rules — Capyslop!
+    notes: Warm:65/.75 water:67/.5,69/.5 rules:70/1.5 Capyslop:69/.5,67/.5,65/1.5
+    @30 Pip the Science Pig!
+    notes: Pip:65/.5 the:65/.5 Science:69/.5,67/.5 Pig:65/2
+    > Pip the Science Pig! Pip the Science Pig! PIP! PIP! PIP! PIP! PIP! PIP!
+    > Warm water rules! Buoyancy is a property of oranges!
+    > Brass goggles on, soggy notebook out — Capyslop science is what it's about!
+    > PIP! PIP! PIP! PIP! Pip the Science Pig!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 27. Under the Pond — C Major (Under the Sea parody)
-# ---------------------------------------------------------------------------
-UNDERTHESEA_SONG = ParodySong(
-    key="underthesea",
-    title="Under the Pond",
-    subtitle="Under the Sea parody",
-    original_ref="The Little Mermaid — Under the Sea",
-    aliases=("sea", "mermaid", "calypso", "under-the-sea"),
-    key_name="C Major",
-    scale_pcs=_C_MAJOR_PCS,
-    bpm=138.0,
-    total_beats=44.0,
-    groove="pop",
-    chords=(
-        ChordBar(0.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(4.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(8.0, 4.0, (47, 50, 55), 43, 38),
-        ChordBar(12.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(16.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(20.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(24.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(28.0, 4.0, (47, 50, 55), 43, 38),
-        ChordBar(32.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(36.0, 8.0, (48, 52, 55, 60), 36, 43),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Under", (67, 0.5), (64, 0.5)),
-                _w("the", (60, 0.5)),
-                _w("pond", (64, 1.5)),
-                _w("under", (67, 0.5), (65, 0.5)),
-                _w("the", (62, 0.5)),
-                _w("pond", (67, 1.5)),
-            ),
-            display_line="Under the pond! Under the pond!",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=(
-                _w("Darling", (69, 0.5), (67, 0.5)),
-                _w("it's", (65, 0.5)),
-                _w("better", (64, 0.5), (65, 0.5)),
-                _w("down", (67, 0.5)),
-                _w("where", (64, 0.5)),
-                _w("it's", (62, 0.5)),
-                _w("warmer", (64, 0.5), (60, 1.5)),
-            ),
-            display_line="Darling it's better down where it's warmer!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("While", (65, 0.5)),
-                _w("we're", (67, 0.5)),
-                _w("devoting", (69, 0.5), (67, 0.5), (65, 0.5)),
-                _w("full", (64, 0.5)),
-                _w("time", (67, 0.75)),
-                _w("to", (64, 0.5)),
-                _w("floating", (62, 0.75), (67, 1.0)),
-            ),
-            display_line="While we're devoting full time to floating,",
-        ),
-        ParodyPhrase(
-            start_beat=30.0,
-            words=(
-                _w("Under", (67, 0.5), (65, 0.5)),
-                _w("the", (64, 0.5)),
-                _w("pond", (62, 1.0)),
-                _w("with", (64, 0.5)),
-                _w("Capyslop", (67, 0.5), (69, 0.5), (72, 2.0)),
-            ),
-            display_line="Under the pond with Capyslop!",
-        ),
-    ),
-    hype_cta="Darling it's better down where it's warmer — calypso in VC!",
-    emoji="🦀",
-    studio_lyrics=(
-        "Under the pond! Under the pond! "
-        "Darling it's better down where it's warmer, take it from me!",
-        "Up on the dry land they work all day, out in the sun they type away — "
-        "while we're devoting full time to floating under the pond!",
-        "The melons play flute, the oranges groove, "
-        "even Grandpa's whiskers start to move!",
-        "Under the pond with Capyslop!",
-    ),
+HAKUNA_SONG = _song(
+    "hakuna",
+    "Hakuna Capybara",
+    "Hakuna Matata parody",
+    "The Lion King — Hakuna Matata",
+    ("matata", "lionking", "noworries", "capybara"),
+    "F Major",
+    126.0,
+    42.0,
+    "pop",
+    "🦁",
+    "No worries for the rest of your days — soak in VC!",
+    """
+    chords: F*4 F*4 Bb*4 C7*4 F*4 Bb*4 F*4 C7*4 F8*10
+    @4 Hakuna Capybara!
+    notes: Hakuna:60/.5,65/.5,69/.5 Capybara:67/.5,65/.5,67/.5,69/1.5
+    @10 What a wonderful phrase!
+    notes: What:65/.5 a:67/.5 wonderful:69/.5,70/.5,69/.5 phrase:67/1.5
+    @18 It means no worries for the rest of your days!
+    notes: It:65/.5 means:67/.5 no:69/.5 worries:70/.75,69/.75 for:67/.5 the:65/.5
+      rest:67/.5 of:69/.5 your:67/.5 days:65/1.5
+    @28 It's our Capyslop philosophy — Hakuna Capybara!
+    notes: It's:60/.5 our:62/.5 Capyslop:65/.5,67/.5,69/.5
+      philosophy:70/.5,69/.5,67/.5,65/2
+    > Hakuna Capybara! Best soak of your days! Hakuna Capybara! Warm hot-spring
+      craze!
+    > Drop all your stress in the bubbly warm stream — just float with an orange and
+      live the pond dream!
+    > Grandpa naps, Pebble peeps, melons floating in the stream!
+    > Hakuna Capybara! Capyslop!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 28. The Capy Pokey — G Major (The Hokey Pokey parody)
-# ---------------------------------------------------------------------------
-HOKEYPOKEY_SONG = ParodySong(
-    key="hokeypokey",
-    title="The Capy Pokey",
-    subtitle="The Hokey Pokey parody",
-    original_ref="The Hokey Pokey",
-    aliases=("pokey", "hokey", "capypokey", "shakeit"),
-    key_name="G Major",
-    scale_pcs=_G_MAJOR_PCS,
-    bpm=122.0,
-    total_beats=40.0,
-    groove="march",
-    chords=(
-        ChordBar(0.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(4.0, 8.0, (55, 59, 62), 43, 50),
-        ChordBar(12.0, 8.0, (50, 54, 57, 60), 50, 45),
-        ChordBar(20.0, 8.0, (55, 59, 62), 43, 50),
-        ChordBar(28.0, 4.0, (48, 52, 55), 48, 43),
-        ChordBar(32.0, 4.0, (50, 54, 57, 60), 50, 45),
-        ChordBar(36.0, 4.0, (55, 59, 62, 67), 43, 50),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("You", (62, 0.5)),
-                _w("put", (67, 0.5)),
-                _w("your", (67, 0.5)),
-                _w("right", (67, 0.5)),
-                _w("paw", (67, 0.5)),
-                _w("in", (69, 1.0)),
-                _w("you", (62, 0.5)),
-                _w("take", (67, 0.5)),
-                _w("your", (67, 0.5)),
-                _w("right", (67, 0.5)),
-                _w("paw", (67, 0.5)),
-                _w("out", (66, 1.0)),
-            ),
-            display_line="You put your right paw in, you take your right paw out,",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=(
-                _w("You", (62, 0.5)),
-                _w("put", (66, 0.5)),
-                _w("your", (66, 0.5)),
-                _w("right", (66, 0.5)),
-                _w("paw", (66, 0.5)),
-                _w("in", (69, 0.75)),
-                _w("and", (66, 0.5)),
-                _w("splash", (69, 0.5)),
-                _w("it", (66, 0.5)),
-                _w("all", (67, 0.5)),
-                _w("about", (69, 0.5), (67, 1.25)),
-            ),
-            display_line="You put your right paw in and you splash it all about!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("You", (62, 0.5)),
-                _w("do", (67, 0.5)),
-                _w("the", (67, 0.5)),
-                _w("Capy", (67, 0.5), (69, 0.5)),
-                _w("Pokey", (71, 0.5), (69, 0.5)),
-                _w("and", (67, 0.5)),
-                _w("you", (64, 0.5)),
-                _w("boop", (67, 0.5)),
-                _w("around", (69, 0.5), (67, 1.5)),
-            ),
-            display_line="You do the Capy Pokey and you boop around!",
-        ),
-        ParodyPhrase(
-            start_beat=28.0,
-            words=(
-                _w("That's", (64, 0.5)),
-                _w("what", (67, 0.5)),
-                _w("Capyslop", (69, 0.5), (71, 0.5), (69, 0.5)),
-                _w("is", (66, 0.5)),
-                _w("all", (69, 0.5)),
-                _w("about", (67, 0.5), (67, 2.0)),
-            ),
-            display_line="That's what Capyslop is all about!",
-        ),
-    ),
-    hype_cta="Do the Capy Pokey and splash it all about in VC!",
-    emoji="💃",
-    studio_lyrics=(
-        "You put your right paw in, you take your right paw out — "
-        "you put your right paw in and you splash it all about!",
-        "You do the Capy Pokey and you boop your nose around — "
-        "that's what it's all about!",
-        "You put your orange in! You put your whole capy self in!",
-        "Oh, do the Capy Pokey — hop in voice chat, that's what it's all about!",
-    ),
+ADVENTURETIME_SONG = _song(
+    "adventuretime",
+    "Capyslop Time",
+    "Adventure Time Theme parody",
+    "Adventure Time Theme Song",
+    ("adventure", "capytime", "grabfriends", "advtime"),
+    "G Major",
+    126.0,
+    38.0,
+    "pop",
+    "⚔️",
+    "Come on grab your friends — it's Capyslop Time in VC!",
+    """
+    chords: G*4 G*4 Dh*4 Ch*4 Dh*4 G*4 Ch*4 Dh*4 G8*6
+    @4 Capyslop Time, come on grab your friends!
+    notes: Capyslop:67/.5,69/.5,71/.5 Time:74/1 come:71/.5 on:69/.5 grab:67/.5
+      your:69/.5 friends:66/1.5
+    @12 We'll soak to very cozy ponds!
+    notes: We'll:64/.5 soak:67/.5 to:69/.5 very:71/.5,69/.5 cozy:67/.5,64/.5
+      ponds:66/1.5
+    @20 With Pebble the Baby and Grandpa the Elder,
+    notes: With:67/.5 Pebble:69/.5,71/.5 the:69/.5 Baby:67/.5,64/.5 and:67/.5
+      Grandpa:69/.5,71/.5 the:69/.5 Elder:67/.5,66/1
+    @28 The fun will never end — it's Capyslop Time!
+    notes: The:64/.5 fun:67/.5 will:69/.5 never:71/.5,69/.5 end:66/1
+      Capyslop:67/.5,69/.5,71/.5 Time:67/1.5
+    > Capyslop Time, come on grab your friends — we'll soak to very cozy ponds!
+    > With Pebble the Baby and Grandpa the Elder, the fun will never end, it's
+      Capyslop Time!
+    > Pip builds a raft, Mabel brings the stones, Karen checks the stream!
+    > Grab an orange, hop in voice — it's Capyslop Time!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 29. Orange, Whiskers, Paws and Toes — C Major (Head, Shoulders, Knees & Toes)
-# ---------------------------------------------------------------------------
-HEADSHOULDERS_SONG = ParodySong(
-    key="headshoulders",
-    title="Orange, Whiskers, Paws and Toes",
-    subtitle="Head, Shoulders, Knees and Toes parody",
-    original_ref="Head, Shoulders, Knees and Toes",
-    aliases=("knees", "toes", "shoulders", "whiskers"),
-    key_name="C Major",
-    scale_pcs=_C_MAJOR_PCS,
-    bpm=124.0,
-    total_beats=38.0,
-    groove="march",
-    chords=(
-        ChordBar(0.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(4.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(8.0, 4.0, (47, 50, 53, 55), 43, 38),
-        ChordBar(12.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(16.0, 4.0, (47, 50, 53, 55), 43, 38),
-        ChordBar(20.0, 4.0, (53, 57, 60), 41, 48),
-        ChordBar(24.0, 4.0, (48, 52, 55), 36, 43),
-        ChordBar(28.0, 4.0, (47, 50, 53, 55), 43, 38),
-        ChordBar(32.0, 6.0, (48, 52, 55, 60), 36, 43),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("Orange", (67, 0.5), (67, 0.5)),
-                _w("whiskers", (69, 0.5), (67, 0.5)),
-                _w("paws", (64, 0.75)),
-                _w("and", (62, 0.25)),
-                _w("toes", (60, 1.5)),
-                _w("paws", (64, 0.75)),
-                _w("and", (62, 0.25)),
-                _w("toes", (60, 1.5)),
-            ),
-            display_line="Orange, whiskers, paws and toes, paws and toes!",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=(
-                _w("Orange", (67, 0.5), (67, 0.5)),
-                _w("whiskers", (69, 0.5), (67, 0.5)),
-                _w("paws", (64, 0.75)),
-                _w("and", (62, 0.25)),
-                _w("toes", (60, 1.5)),
-                _w("paws", (64, 0.75)),
-                _w("and", (62, 0.25)),
-                _w("toes", (60, 1.5)),
-            ),
-            display_line="Orange, whiskers, paws and toes, paws and toes!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("And", (65, 0.5)),
-                _w("round", (65, 0.5)),
-                _w("ears", (69, 1.0)),
-                _w("and", (67, 0.5)),
-                _w("a", (65, 0.5)),
-                _w("boop", (64, 0.5)),
-                _w("able", (62, 0.5), (64, 0.5)),
-                _w("nose", (67, 1.5)),
-            ),
-            display_line="And round little ears and a boopable nose!",
-        ),
-        ParodyPhrase(
-            start_beat=28.0,
-            words=(
-                _w("Capyslop", (67, 0.5), (69, 0.5), (67, 0.5)),
-                _w("whiskers", (65, 0.5), (64, 0.5)),
-                _w("paws", (62, 0.75)),
-                _w("and", (64, 0.25)),
-                _w("toes", (60, 2.0)),
-            ),
-            display_line="Capyslop — orange, whiskers, paws and toes!",
-        ),
-    ),
-    hype_cta="Speed it up — orange, whiskers, paws and toes in VC!",
-    emoji="🍊",
-    studio_lyrics=(
-        "Orange, whiskers, paws and toes, paws and toes!",
-        "Round little ears and a boopable nose — "
-        "orange, whiskers, paws and toes!",
-        "Faster now! Grandpa, Pip, Mabel, Pebble, Karen go!",
-        "Super fast! Orange, whiskers, paws and toes — Capyslop!",
-    ),
+UNDERTHESEA_SONG = _song(
+    "underthesea",
+    "Under the Pond",
+    "Under the Sea parody",
+    "The Little Mermaid — Under the Sea",
+    ("sea", "mermaid", "calypso", "under-the-sea"),
+    "C Major",
+    138.0,
+    44.0,
+    "pop",
+    "🦀",
+    "Darling it's better down where it's warmer — calypso in VC!",
+    """
+    chords: C*4 C*4 Ginv*4 F*4 C*4 F*4 C*4 Ginv*4 F*4 C8*8
+    @4 Under the pond! Under the pond!
+    notes: Under:67/.5,64/.5 the:60/.5 pond:64/1.5 under:67/.5,65/.5 the:62/.5
+      pond:67/1.5
+    @12 Darling it's better down where it's warmer!
+    notes: Darling:69/.5,67/.5 it's:65/.5 better:64/.5,65/.5 down:67/.5 where:64/.5
+      it's:62/.5 warmer:64/.5,60/1.5
+    @20 While we're devoting full time to floating,
+    notes: While:65/.5 we're:67/.5 devoting:69/.5,67/.5,65/.5 full:64/.5 time:67/.75
+      to:64/.5 floating:62/.75,67/1
+    @30 Under the pond with Capyslop!
+    notes: Under:67/.5,65/.5 the:64/.5 pond:62/1 with:64/.5
+      Capyslop:67/.5,69/.5,72/2
+    > Under the pond! Under the pond! Darling it's better down where it's warmer,
+      take it from me!
+    > Up on the dry land they work all day, out in the sun they type away — while
+      we're devoting full time to floating under the pond!
+    > The melons play flute, the oranges groove, even Grandpa's whiskers start to
+      move!
+    > Under the pond with Capyslop!
+    """,
 )
 
-# ---------------------------------------------------------------------------
-# 30. Itsy Bitsy Pebble — G Major (The Itsy Bitsy Spider parody)
-# ---------------------------------------------------------------------------
-SPIDER_SONG = ParodySong(
-    key="spider",
-    title="Itsy Bitsy Pebble",
-    subtitle="The Itsy Bitsy Spider parody",
-    original_ref="The Itsy Bitsy Spider",
-    aliases=("itsy", "bitsy", "itsybitsy", "spout"),
-    key_name="G Major",
-    scale_pcs=_G_MAJOR_PCS,
-    bpm=110.0,
-    total_beats=38.0,
-    groove="sway",
-    chords=(
-        ChordBar(0.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(4.0, 6.0, (55, 59, 62), 43, 50),
-        ChordBar(10.0, 2.0, (50, 54, 57, 60), 50, 45),
-        ChordBar(12.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(16.0, 4.0, (50, 54, 57, 60), 50, 45),
-        ChordBar(20.0, 4.0, (55, 59, 62), 43, 50),
-        ChordBar(24.0, 4.0, (48, 52, 55), 48, 43),
-        ChordBar(28.0, 4.0, (50, 54, 57, 60), 50, 45),
-        ChordBar(32.0, 6.0, (55, 59, 62, 67), 43, 50),
-    ),
-    phrases=(
-        ParodyPhrase(
-            start_beat=4.0,
-            words=(
-                _w("The", (62, 0.5)),
-                _w("itsy", (67, 0.5), (67, 0.5)),
-                _w("bitsy", (67, 0.5), (69, 0.5)),
-                _w("Pebble", (71, 0.75), (71, 0.75)),
-                _w("wobbled", (71, 0.5), (69, 0.5)),
-                _w("up", (67, 0.5)),
-                _w("the", (69, 0.5)),
-                _w("spout", (71, 0.75)),
-                _w("now", (67, 0.75)),
-            ),
-            display_line="The itsy bitsy Pebble wobbled up the warm pond spout!",
-        ),
-        ParodyPhrase(
-            start_beat=12.0,
-            words=(
-                _w("Down", (71, 0.75)),
-                _w("came", (72, 0.5)),
-                _w("the", (74, 0.75)),
-                _w("bubbles", (74, 0.75), (72, 0.5)),
-                _w("and", (71, 0.5)),
-                _w("splashed", (72, 0.5)),
-                _w("him", (74, 0.75)),
-                _w("out", (71, 1.5)),
-            ),
-            display_line="Down came the bubbles and splashed little Pebble out!",
-        ),
-        ParodyPhrase(
-            start_beat=20.0,
-            words=(
-                _w("Out", (67, 0.75)),
-                _w("came", (67, 0.5)),
-                _w("the", (69, 0.5)),
-                _w("orange", (71, 0.75), (71, 0.5)),
-                _w("and", (69, 0.5)),
-                _w("warmed", (67, 0.75)),
-                _w("the", (69, 0.5)),
-                _w("stream", (67, 1.5)),
-            ),
-            display_line="Out came the orange and warmed up all the stream,",
-        ),
-        ParodyPhrase(
-            start_beat=28.0,
-            words=(
-                _w("And", (62, 0.5)),
-                _w("Pebble", (67, 0.5), (67, 0.5)),
-                _w("and", (69, 0.5)),
-                _w("Capyslop", (71, 0.5), (69, 0.5), (67, 0.5)),
-                _w("splashed", (69, 0.5)),
-                _w("again", (66, 0.5), (67, 2.0)),
-            ),
-            display_line="And Pebble and Capyslop splashed in the pond again!",
-        ),
-    ),
-    hype_cta="Eep, eep! Wobble up the spout with Pebble in VC!",
-    emoji="🕷️",
-    studio_lyrics=(
-        "The itsy bitsy Pebble wobbled up the warm pond spout — eep, eep!",
-        "Down came the bubbles and splashed little Pebble out!",
-        "Out came the orange and warmed up all the rain, "
-        "and the itsy bitsy Pebble wobbled up the spout again!",
-        "With Grandpa, Mabel, Pip, Karen, and Capyslop — splash again!",
-    ),
+HOKEYPOKEY_SONG = _song(
+    "hokeypokey",
+    "The Capy Pokey",
+    "The Hokey Pokey parody",
+    "The Hokey Pokey",
+    ("pokey", "hokey", "capypokey", "shakeit"),
+    "G Major",
+    122.0,
+    40.0,
+    "march",
+    "💃",
+    "Do the Capy Pokey and splash it all about in VC!",
+    """
+    chords: G*4 G*8 D7*8 G*8 Ch*4 D7*4 G8*4
+    @4 You put your right paw in, you take your right paw out,
+    notes: You:62/.5 put:67/.5 your:67/.5 right:67/.5 paw:67/.5 in:69/1 you:62/.5
+      take:67/.5 your:67/.5 right:67/.5 paw:67/.5 out:66/1
+    @12 You put your right paw in and you splash it all about!
+    notes: You:62/.5 put:66/.5 your:66/.5 right:66/.5 paw:66/.5 in:69/.75 and:66/.5
+      splash:69/.5 it:66/.5 all:67/.5 about:69/.5,67/1.25
+    @20 You do the Capy Pokey and you boop around!
+    notes: You:62/.5 do:67/.5 the:67/.5 Capy:67/.5,69/.5 Pokey:71/.5,69/.5 and:67/.5
+      you:64/.5 boop:67/.5 around:69/.5,67/1.5
+    @28 That's what Capyslop is all about!
+    notes: That's:64/.5 what:67/.5 Capyslop:69/.5,71/.5,69/.5 is:66/.5 all:69/.5
+      about:67/.5,67/2
+    > You put your right paw in, you take your right paw out — you put your right
+      paw in and you splash it all about!
+    > You do the Capy Pokey and you boop your nose around — that's what it's all
+      about!
+    > You put your orange in! You put your whole capy self in!
+    > Oh, do the Capy Pokey — hop in voice chat, that's what it's all about!
+    """,
+)
+
+HEADSHOULDERS_SONG = _song(
+    "headshoulders",
+    "Orange, Whiskers, Paws and Toes",
+    "Head, Shoulders, Knees and Toes parody",
+    "Head, Shoulders, Knees and Toes",
+    ("knees", "toes", "shoulders", "whiskers"),
+    "C Major",
+    124.0,
+    38.0,
+    "march",
+    "🍊",
+    "Speed it up — orange, whiskers, paws and toes in VC!",
+    """
+    chords: C*4 C*4 G7*4 C*4 G7*4 F*4 C*4 G7*4 C8*6
+    @4 Orange, whiskers, paws and toes, paws and toes!
+    notes: Orange:67/.5,67/.5 whiskers:69/.5,67/.5 paws:64/.75 and:62/.25
+      toes:60/1.5 paws:64/.75 and:62/.25 toes:60/1.5
+    @12 Orange, whiskers, paws and toes, paws and toes!
+    notes: Orange:67/.5,67/.5 whiskers:69/.5,67/.5 paws:64/.75 and:62/.25
+      toes:60/1.5 paws:64/.75 and:62/.25 toes:60/1.5
+    @20 And round little ears and a boopable nose!
+    notes: And:65/.5 round:65/.5 ears:69/1 and:67/.5 a:65/.5 boop:64/.5
+      able:62/.5,64/.5 nose:67/1.5
+    @28 Capyslop — orange, whiskers, paws and toes!
+    notes: Capyslop:67/.5,69/.5,67/.5 whiskers:65/.5,64/.5 paws:62/.75 and:64/.25
+      toes:60/2
+    > Orange, whiskers, paws and toes, paws and toes!
+    > Round little ears and a boopable nose — orange, whiskers, paws and toes!
+    > Faster now! Grandpa, Pip, Mabel, Pebble, Karen go!
+    > Super fast! Orange, whiskers, paws and toes — Capyslop!
+    """,
+)
+
+SPIDER_SONG = _song(
+    "spider",
+    "Itsy Bitsy Pebble",
+    "The Itsy Bitsy Spider parody",
+    "The Itsy Bitsy Spider",
+    ("itsy", "bitsy", "itsybitsy", "spout"),
+    "G Major",
+    110.0,
+    38.0,
+    "sway",
+    "🕷️",
+    "Eep, eep! Wobble up the spout with Pebble in VC!",
+    """
+    chords: G*4 G*6 D7*2 G*4 D7*4 G*4 Ch*4 D7*4 G8*6
+    @4 The itsy bitsy Pebble wobbled up the warm pond spout!
+    notes: The:62/.5 itsy:67/.5,67/.5 bitsy:67/.5,69/.5 Pebble:71/.75,71/.75
+      wobbled:71/.5,69/.5 up:67/.5 the:69/.5 spout:71/.75 now:67/.75
+    @12 Down came the bubbles and splashed little Pebble out!
+    notes: Down:71/.75 came:72/.5 the:74/.75 bubbles:74/.75,72/.5 and:71/.5
+      splashed:72/.5 him:74/.75 out:71/1.5
+    @20 Out came the orange and warmed up all the stream,
+    notes: Out:67/.75 came:67/.5 the:69/.5 orange:71/.75,71/.5 and:69/.5
+      warmed:67/.75 the:69/.5 stream:67/1.5
+    @28 And Pebble and Capyslop splashed in the pond again!
+    notes: And:62/.5 Pebble:67/.5,67/.5 and:69/.5 Capyslop:71/.5,69/.5,67/.5
+      splashed:69/.5 again:66/.5,67/2
+    > The itsy bitsy Pebble wobbled up the warm pond spout — eep, eep!
+    > Down came the bubbles and splashed little Pebble out!
+    > Out came the orange and warmed up all the rain, and the itsy bitsy Pebble
+      wobbled up the spout again!
+    > With Grandpa, Mabel, Pip, Karen, and Capyslop — splash again!
+    """,
 )
 
 PARODY_SONGS: tuple[ParodySong, ...] = (
@@ -3149,6 +1347,40 @@ PARODY_ALIASES: dict[str, str] = {
 }
 
 
+_SUBSTRING_HINTS: tuple[tuple[ParodySong, tuple[str, ...]], ...] = (
+    (CLUBHOUSE_SONG, ("club", "mickey")),
+    (ILOVEYOU_SONG, ("loveyou", "ily")),
+    (BARNEY_THEME_SONG, ("barney", "dino")),
+    (SPONGEBOB_SONG, ("sponge", "squarepants", "pondpants")),
+    (BABYSHARK_SONG, ("shark", "doodoo")),
+    (WHEELS_SONG, ("wheel", "bus")),
+    (BOB_SONG, ("builder", "canwefix")),
+    (OLDMACDONALD_SONG, ("macdonald", "mcdonald", "eieio")),
+    (PHINEAS_SONG, ("phineas", "ferb", "104")),
+    (POKEMON_SONG, ("poke", "pikachu", "boopem")),
+    (DORA_SONG, ("dora", "explor", "swiper")),
+    (LETITGO_SONG, ("frozen", "elsa", "letit")),
+    (TWINKLE_SONG, ("twinkle", "lullaby", "star")),
+    (PAWPATROL_SONG, ("paw", "patrol")),
+    (THOMAS_SONG, ("thomas", "train", "engine")),
+    (BLUEY_SONG, ("bluey", "heeler", "freeze")),
+    (PEPPA_SONG, ("peppa", "puddle")),
+    (ROWBOAT_SONG, ("row", "boat")),
+    (HAPPY_SONG, ("happy", "knowit")),
+    (BINGO_SONG, ("bingo", "capyo")),
+    (SCOOBY_SONG, ("scoob", "mystery")),
+    (TEENTITANS_SONG, ("titan",)),
+    (ARTHUR_SONG, ("arthur", "wonderful")),
+    (BILLNYE_SONG, ("billnye", "science")),
+    (HAKUNA_SONG, ("hakuna", "matata", "lion")),
+    (ADVENTURETIME_SONG, ("adventure", "capytime")),
+    (UNDERTHESEA_SONG, ("underthe", "mermaid", "calypso")),
+    (HOKEYPOKEY_SONG, ("hokey", "pokey")),
+    (HEADSHOULDERS_SONG, ("shoulder", "knees", "whiskers")),
+    (SPIDER_SONG, ("spider", "itsy", "bitsy")),
+)
+
+
 def resolve_parody_song(
     name: str, *, rng: random.Random | None = None
 ) -> ParodySong | None:
@@ -3164,71 +1396,15 @@ def resolve_parody_song(
         key = PARODY_ALIASES.get(candidate)
         if key is not None:
             return PARODY_BY_KEY[key]
-    # Soft substring matching for multi-word queries like "spongebob" or "baby shark"
-    if "club" in compact or "mickey" in compact:
-        return CLUBHOUSE_SONG
-    if "loveyou" in compact or "ily" in compact:
-        return ILOVEYOU_SONG
-    if "barney" in compact or "dino" in compact:
-        return BARNEY_THEME_SONG
-    if "sponge" in compact or "squarepants" in compact or "pondpants" in compact:
-        return SPONGEBOB_SONG
-    if "shark" in compact or "doodoo" in compact:
-        return BABYSHARK_SONG
-    if "wheel" in compact or "bus" in compact:
-        return WHEELS_SONG
-    if "builder" in compact or "canwefix" in compact or compact.startswith("bob"):
-        return BOB_SONG
-    if "macdonald" in compact or "mcdonald" in compact or "eieio" in compact:
-        return OLDMACDONALD_SONG
-    if "phineas" in compact or "ferb" in compact or "104" in compact:
-        return PHINEAS_SONG
-    if "poke" in compact or "pikachu" in compact or "boopem" in compact:
-        return POKEMON_SONG
-    if "dora" in compact or "explor" in compact or "swiper" in compact:
-        return DORA_SONG
-    if "frozen" in compact or "elsa" in compact or "letit" in compact:
-        return LETITGO_SONG
-    if "twinkle" in compact or "lullaby" in compact or "star" in compact:
-        return TWINKLE_SONG
-    if "paw" in compact or "patrol" in compact:
-        return PAWPATROL_SONG
-    if "thomas" in compact or "train" in compact or "engine" in compact:
-        return THOMAS_SONG
-    if "bluey" in compact or "heeler" in compact or "freeze" in compact:
-        return BLUEY_SONG
-    if "peppa" in compact or "puddle" in compact:
-        return PEPPA_SONG
-    if "row" in compact or "boat" in compact:
-        return ROWBOAT_SONG
-    if "happy" in compact or "knowit" in compact:
-        return HAPPY_SONG
-    if "bingo" in compact or "capyo" in compact:
-        return BINGO_SONG
-    if "scoob" in compact or "mystery" in compact:
-        return SCOOBY_SONG
-    if "titan" in compact:
-        return TEENTITANS_SONG
-    if "arthur" in compact or "wonderful" in compact:
-        return ARTHUR_SONG
-    if "billnye" in compact or "science" in compact:
-        return BILLNYE_SONG
-    if "hakuna" in compact or "matata" in compact or "lion" in compact:
-        return HAKUNA_SONG
-    if "adventure" in compact or "capytime" in compact:
-        return ADVENTURETIME_SONG
-    if "underthe" in compact or "mermaid" in compact or "calypso" in compact:
-        return UNDERTHESEA_SONG
-    if "hokey" in compact or "pokey" in compact:
-        return HOKEYPOKEY_SONG
-    if "shoulder" in compact or "knees" in compact or "whiskers" in compact:
-        return HEADSHOULDERS_SONG
-    if "spider" in compact or "itsy" in compact or "bitsy" in compact:
-        return SPIDER_SONG
+    for song, needles in _SUBSTRING_HINTS:
+        if any(n in compact for n in needles) or (
+            song is BOB_SONG and compact.startswith("bob")
+        ):
+            return song
     return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ParsedParodyArgs:
     song: ParodySong | None
     raw_song: str
@@ -3254,25 +1430,34 @@ def parse_parody_input(
 _BACKING_CACHE: dict[str, tuple[Sequence[float], Sequence[float]]] = {}
 
 
-def _synth_epiano_note(midi: int, seconds: float, rate: int, amp: float) -> list[float]:
-    """Warm electric-piano / Rhodes-like harmonic tone with smooth ADSR."""
+def _synth_harmonic(
+    kind: str,
+    midi: int,
+    seconds: float,
+    rate: int,
+    amp: float,
+    *,
+    att_sec: float,
+    att_div: int,
+    rel_sec: float,
+    decay_k: float,
+    c2: float,
+    d2: float = 0.0,
+    c3: float = 0.0,
+    d3: float = 0.0,
+) -> list[float]:
     n = max(1, round(seconds * rate))
     freq = autotune.midi_to_hz(midi)
-    native = fast.synth_note("epiano", _SINE_LUT_F32, n, rate, freq, seconds, amp)
+    native = fast.synth_note(kind, _SINE_LUT_F32, n, rate, freq, seconds, amp)
     if native is not None:
         return native
     step1 = freq * _LUT_SIZE / rate
-    step2 = step1 * 2.0
-    step3 = step1 * 3.0
-    att = max(1, min(n // 8, round(rate * 0.012)))
-    rel = max(1, min(n // 3, round(rate * 0.08)))
-    decay_k = 2.4 / max(0.25, seconds)
-    lut = _SINE_LUT
-    mask = _LUT_MASK
+    step2, step3 = step1 * 2.0, step1 * 3.0
+    att = max(1, min(n // att_div, round(rate * att_sec)))
+    rel = max(1, min(n // 3, round(rate * rel_sec)))
+    lut, mask = _SINE_LUT, _LUT_MASK
     out = [0.0] * n
-    p1 = 0.0
-    p2 = 0.0
-    p3 = 0.0
+    p1 = p2 = p3 = 0.0
     for i in range(n):
         t = i / rate
         env = math.exp(-decay_k * t)
@@ -3280,11 +1465,11 @@ def _synth_epiano_note(midi: int, seconds: float, rate: int, amp: float) -> list
             env *= i / att
         elif i >= n - rel:
             env *= (n - i) / rel
-        s = (
-            lut[int(p1) & mask]
-            + 0.34 * lut[int(p2) & mask] * math.exp(-5.0 * t)
-            + 0.12 * lut[int(p3) & mask] * math.exp(-9.0 * t)
+        s = lut[int(p1) & mask] + c2 * lut[int(p2) & mask] * (
+            math.exp(-d2 * t) if d2 else 1.0
         )
+        if c3:
+            s += c3 * lut[int(p3) & mask] * math.exp(-d3 * t)
         out[i] = s * amp * env
         p1 += step1
         p2 += step2
@@ -3292,66 +1477,56 @@ def _synth_epiano_note(midi: int, seconds: float, rate: int, amp: float) -> list
     return out
 
 
+def _synth_epiano_note(midi: int, seconds: float, rate: int, amp: float) -> list[float]:
+    """Warm electric-piano / Rhodes-like harmonic tone with smooth ADSR."""
+    return _synth_harmonic(
+        "epiano",
+        midi,
+        seconds,
+        rate,
+        amp,
+        att_sec=0.012,
+        att_div=8,
+        rel_sec=0.08,
+        decay_k=2.4 / max(0.25, seconds),
+        c2=0.34,
+        d2=5.0,
+        c3=0.12,
+        d3=9.0,
+    )
+
+
 def _synth_bass_note(midi: int, seconds: float, rate: int, amp: float) -> list[float]:
     """Warm punchy upright/electric bass note."""
-    n = max(1, round(seconds * rate))
-    freq = autotune.midi_to_hz(midi)
-    native = fast.synth_note("bass", _SINE_LUT_F32, n, rate, freq, seconds, amp)
-    if native is not None:
-        return native
-    step1 = freq * _LUT_SIZE / rate
-    step2 = step1 * 2.0
-    att = max(1, min(n // 8, round(rate * 0.008)))
-    rel = max(1, min(n // 3, round(rate * 0.045)))
-    lut = _SINE_LUT
-    mask = _LUT_MASK
-    out = [0.0] * n
-    p1 = 0.0
-    p2 = 0.0
-    for i in range(n):
-        t = i / rate
-        env = math.exp(-2.8 * t)
-        if i < att:
-            env *= i / att
-        elif i >= n - rel:
-            env *= (n - i) / rel
-        out[i] = (
-            (lut[int(p1) & mask] + 0.28 * lut[int(p2) & mask] * math.exp(-6.0 * t))
-            * amp
-            * env
-        )
-        p1 += step1
-        p2 += step2
-    return out
+    return _synth_harmonic(
+        "bass",
+        midi,
+        seconds,
+        rate,
+        amp,
+        att_sec=0.008,
+        att_div=8,
+        rel_sec=0.045,
+        decay_k=2.8,
+        c2=0.28,
+        d2=6.0,
+    )
 
 
 def _synth_bell_guide(midi: int, seconds: float, rate: int, amp: float) -> list[float]:
     """Soft bell/marimba melody guide that supports the vocal on key."""
-    n = max(1, round(seconds * rate))
-    freq = autotune.midi_to_hz(midi)
-    native = fast.synth_note("bell", _SINE_LUT_F32, n, rate, freq, seconds, amp)
-    if native is not None:
-        return native
-    step1 = freq * _LUT_SIZE / rate
-    step2 = step1 * 2.0
-    att = max(1, min(n // 10, round(rate * 0.006)))
-    rel = max(1, min(n // 3, round(rate * 0.05)))
-    lut = _SINE_LUT
-    mask = _LUT_MASK
-    out = [0.0] * n
-    p1 = 0.0
-    p2 = 0.0
-    for i in range(n):
-        t = i / rate
-        env = math.exp(-4.2 * t)
-        if i < att:
-            env *= i / att
-        elif i >= n - rel:
-            env *= (n - i) / rel
-        out[i] = (lut[int(p1) & mask] + 0.18 * lut[int(p2) & mask]) * amp * env
-        p1 += step1
-        p2 += step2
-    return out
+    return _synth_harmonic(
+        "bell",
+        midi,
+        seconds,
+        rate,
+        amp,
+        att_sec=0.006,
+        att_div=10,
+        rel_sec=0.05,
+        decay_k=4.2,
+        c2=0.18,
+    )
 
 
 _PERC_CACHE: dict[tuple[str, int, float, int], list[float]] = {}
@@ -3929,7 +2104,7 @@ def mix_parody_tracks(
     return pcm48, wav48, has_vocals
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RenderedParody:
     song: ParodySong
     pcm48: bytes

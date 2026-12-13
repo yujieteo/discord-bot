@@ -75,14 +75,14 @@ TILE_MAP: dict[str, str] = {
 EMOJI_BY_DIGIT: dict[str, str] = {"0": "⬛", "1": "🟨", "2": "🟩"}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BayesBelief:
     log_l: dict[AdversaryHypothesis, float]
     turns: int = 0
     games: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TreeMeta:
     file: str
     dict_id: str
@@ -99,7 +99,7 @@ class TreeMeta:
     p4: float | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DictionaryMeta:
     dict_id: str
     label: str
@@ -108,7 +108,7 @@ class DictionaryMeta:
     note: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SubtreeStats:
     words: int
     total: int
@@ -119,7 +119,7 @@ class SubtreeStats:
     worst_patterns: frozenset[str]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LiveSuggestion:
     guess: str
     entropy: float
@@ -129,7 +129,7 @@ class LiveSuggestion:
     in_candidates: bool
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _RankedCandidate:
     guess: str
     entropy: float

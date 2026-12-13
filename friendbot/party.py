@@ -44,7 +44,7 @@ WYR_PROMPT = (
 )
 
 
-@dataclass
+@dataclass(slots=True)
 class Poll:
     options: tuple[str, str]
     votes: dict[int, int] = field(default_factory=dict)
@@ -58,7 +58,7 @@ class Poll:
         return [self.names[user] for user, vote in self.votes.items() if vote == pick]
 
 
-@dataclass
+@dataclass(slots=True)
 class Race:
     players: tuple[int, int]
     names: dict[int, str]

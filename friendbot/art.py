@@ -27,7 +27,7 @@ Painted = tuple[bytes, str]
 log = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Frame:
     key: str
     maker: Callable[[], Painted]

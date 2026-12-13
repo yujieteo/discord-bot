@@ -20,7 +20,7 @@ MAX_GAME_ANSWERS = 10
 DREAM_MUSEUM = 3
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GiftJudgement:
     score: int
     food: bool
@@ -29,7 +29,7 @@ class GiftJudgement:
     used_super: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GiftResult:
     frames: list[str]
     change: int = 0
@@ -40,7 +40,7 @@ class GiftResult:
     used_super: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Snapshot:
     hp: int
     max_hp: int

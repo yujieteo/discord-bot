@@ -46,7 +46,7 @@ SEMITONES_FROM_C: dict[str, int] = {
 }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SingStyle:
     key: str
     label: str
@@ -945,12 +945,14 @@ def segment_spoken_words(
     win = max(64, round(rate * 0.024))
     n_frames = max(1, (n - 1) // hop + 1)
 
-    rms: list[float] = []
-    for i in range(n_frames):
-        s0 = i * hop
-        s1 = min(n, s0 + win)
-        seg = samples[s0:s1]
-        rms.append(math.sqrt(sum(v * v for v in seg) / max(1, len(seg))))
+    rms = fast.frame_rms(samples, hop, win, n_frames)
+    if rms is None:
+        rms = []
+        for i in range(n_frames):
+            s0 = i * hop
+            s1 = min(n, s0 + win)
+            seg = samples[s0:s1]
+            rms.append(math.sqrt(sum(v * v for v in seg) / max(1, len(seg))))
 
     peak_rms = max(rms) if rms else 0.0
     if peak_rms < 1e-4:

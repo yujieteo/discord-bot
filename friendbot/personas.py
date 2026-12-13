@@ -3,7 +3,7 @@ import re
 from dataclasses import dataclass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Voice:
     name: str
     pitch: float
@@ -13,7 +13,7 @@ class Voice:
     delivery_cue: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Persona:
     key: str
     label: str

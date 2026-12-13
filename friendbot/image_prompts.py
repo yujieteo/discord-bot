@@ -40,66 +40,15 @@ ENHANCED_PREFIX = re.compile(
 )
 
 
-BLOCKED_WORDS = (
-    "sex",
-    "sexy",
-    "sexual",
-    "sexually",
-    "porn",
-    "porno",
-    "pornographic",
-    "nsfw",
-    "nude",
-    "nudes",
-    "nudity",
-    "topless",
-    "boob",
-    "boobs",
-    "tits",
-    "titty",
-    "titties",
-    "nipple",
-    "nipples",
-    "penis",
-    "dick",
-    "vagina",
-    "pussy",
-    "genital",
-    "genitals",
-    "genitalia",
-    "cum",
-    "orgasm",
-    "erotic",
-    "erection",
-    "hentai",
-    "blowjob",
-    "handjob",
-    "fetish",
-    "bdsm",
-    "rape",
-    "rapist",
-    "gore",
-    "gory",
-    "decapitate",
-    "decapitated",
-    "decapitation",
-    "behead",
-    "beheaded",
-    "dismember",
-    "dismembered",
-    "mutilate",
-    "mutilated",
-    "mutilation",
-    "disembowel",
-    "disemboweled",
-    "entrails",
-    "intestines",
-    "viscera",
-    "severed",
-    "cadaver",
-    "gutted",
-    "mangled",
-)
+_BLOCKED_WORD_TEXT = """
+sex sexy sexual sexually porn porno pornographic nsfw nude nudes nudity topless
+boob boobs tits titty titties nipple nipples penis dick vagina pussy genital
+genitals genitalia cum orgasm erotic erection hentai blowjob handjob fetish
+bdsm rape rapist gore gory decapitate decapitated decapitation behead beheaded
+dismember dismembered mutilate mutilated mutilation disembowel disemboweled
+entrails intestines viscera severed cadaver gutted mangled
+"""
+BLOCKED_WORDS = tuple(_BLOCKED_WORD_TEXT.split())
 
 
 BLOCKED = re.compile(r"\b(?:" + "|".join(BLOCKED_WORDS) + r")\b")

@@ -288,7 +288,7 @@ class CasError(Exception):
     """Raised when a CAS expression is unsafe, invalid, or exceeds resource limits."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CasResult:
     op: str
     input_expr: str

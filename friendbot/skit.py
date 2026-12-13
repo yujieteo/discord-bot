@@ -37,7 +37,7 @@ MAX_LINE_CHARS = 180
 MAX_TOPIC_DISPLAY = 120
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SkitLine:
     persona_key: str
     speaker: str

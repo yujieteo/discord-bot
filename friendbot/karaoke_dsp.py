@@ -32,7 +32,7 @@ VOCAL_ANALYSIS_RATE = 24000
 BACKING_RATE = 48000
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WordTiming:
     text: str
     start_sec: float
@@ -61,7 +61,7 @@ class WordTiming:
         return out
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LyricLine:
     text: str
     start_sec: float
@@ -90,7 +90,7 @@ class LyricLine:
         return out
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class F0Contour:
     hop_sec: float
     hz: tuple[float, ...]
@@ -126,13 +126,13 @@ class F0Contour:
         return voiced[len(voiced) // 2]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ParsedLyrics:
     lines: tuple[LyricLine, ...]
     has_timestamps: bool
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VocalFeatures:
     rate: int
     duration_sec: float
@@ -143,7 +143,7 @@ class VocalFeatures:
     f0: F0Contour
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class KaraokeTrackAnalysis:
     duration_sec: float
     vocal_stem_wav: bytes
@@ -1283,40 +1283,53 @@ def align_lyrics_to_vocal_stem(
             )
         return tuple(aligned_plain), 0.0, 1.0
 
-    # LRC prior: evaluate zero-offset baseline first so already-synced studio LRC
-    # is never hijacked by loud instrumental/synth intros.
-    zero_score, zero_act = _score_alignment(parsed.lines, features, 0.0, 1.0)
+    # LRC prior: zero-offset baseline + coarse/fine 2D grid (O(N+G*L) C11 fast path)
     search_bound = min(max_offset_sec, max(6.0, dur * 0.6))
-    best_offset = 0.0
-    best_stretch = 1.0
-    best_score = zero_score
-    best_act = zero_act
-
-    # Coarse offset sweep (40 ms step)
     step_coarse = 0.04
-    n_steps = round((2.0 * search_bound) / step_coarse)
-    for k in range(n_steps + 1):
-        off = -search_bound + k * step_coarse
-        sc, mean_a = _score_alignment(parsed.lines, features, off, 1.0)
-        if sc > best_score:
-            best_score = sc
-            best_offset = off
-            best_act = mean_a
+    native_align = fast.karaoke_align_grid(
+        features.activity,
+        features.onset,
+        features.hop_sec,
+        [ln.start_sec for ln in parsed.lines],
+        [ln.end_sec for ln in parsed.lines],
+        search_bound,
+        step_coarse,
+    )
+    if native_align is not None:
+        (
+            best_offset,
+            best_stretch,
+            best_score,
+            best_act,
+            zero_score,
+            zero_act,
+        ) = native_align
+    else:
+        zero_score, zero_act = _score_alignment(parsed.lines, features, 0.0, 1.0)
+        best_offset, best_stretch = 0.0, 1.0
+        best_score, best_act = zero_score, zero_act
 
-    # Fine 2D refinement around best offset (12 ms step, stretch in [0.96, 1.04])
-    base_off = best_offset
-    for stretch_idx in range(-8, 9):
-        stretch = 1.0 + stretch_idx * 0.005
-        for delta_idx in range(-8, 9):
-            off = base_off + delta_idx * features.hop_sec
-            sc, mean_a = _score_alignment(parsed.lines, features, off, stretch)
-            # Gentle regularization toward stretch=1.0 to avoid overfitting short clips
-            sc -= 0.08 * abs(stretch - 1.0)
+        n_steps = round((2.0 * search_bound) / step_coarse)
+        for k in range(n_steps + 1):
+            off = -search_bound + k * step_coarse
+            sc, mean_a = _score_alignment(parsed.lines, features, off, 1.0)
             if sc > best_score:
-                best_score = sc
-                best_offset = off
-                best_stretch = stretch
-                best_act = mean_a
+                best_score, best_offset, best_act = sc, off, mean_a
+
+        base_off = best_offset
+        for stretch_idx in range(-8, 9):
+            stretch = 1.0 + stretch_idx * 0.005
+            for delta_idx in range(-8, 9):
+                off = base_off + delta_idx * features.hop_sec
+                sc, mean_a = _score_alignment(parsed.lines, features, off, stretch)
+                sc -= 0.08 * abs(stretch - 1.0)
+                if sc > best_score:
+                    best_score, best_offset, best_stretch, best_act = (
+                        sc,
+                        off,
+                        stretch,
+                        mean_a,
+                    )
 
     # Keep synced LRC anchored at 0 unless a shifted offset shows decisive evidence
     # of real misalignment (e.g., a quiet/silent video intro where offset=0 misses).

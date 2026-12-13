@@ -33,7 +33,7 @@ from friendbot.karaoke_phonetics import (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TokenSpan:
     """One aligned token binding surface script, reading, romaji, and timing."""
 
@@ -102,7 +102,7 @@ class TokenSpan:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LyricPhraseSpan:
     """One timed phonological phrase (lyric line) inside a KaraokeDocument."""
 
@@ -154,7 +154,7 @@ class LyricPhraseSpan:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PinnedOverride:
     """A human- or acoustics-pinned reading override anchored to a token span."""
 
@@ -169,7 +169,7 @@ class PinnedOverride:
     source: str = "user"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EditOp:
     """Declarative edit operation supporting coalescing/batching."""
 
@@ -183,7 +183,7 @@ class EditOp:
     propagate_fold: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EditPatch:
     """Result of an incremental edit or coalesced edit batch."""
 
@@ -194,7 +194,7 @@ class EditPatch:
     summary: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _DocSnapshot:
     phrases: tuple[LyricPhraseSpan, ...]
     pinned_overrides: dict[str, PinnedOverride]

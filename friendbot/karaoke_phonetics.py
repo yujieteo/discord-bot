@@ -29,7 +29,7 @@ from dataclasses import dataclass
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadingCandidate:
     """One plausible sung pronunciation for a token span."""
 
@@ -40,7 +40,7 @@ class ReadingCandidate:
     note: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AnalyzedToken:
     """Span-aligned morphological & phonological analysis of one token."""
 
@@ -60,7 +60,7 @@ class AnalyzedToken:
         return len(self.alternatives) > 1
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AnalyzedPhrase:
     """Phonological analysis of a single lyric line or phrase."""
 
@@ -72,7 +72,7 @@ class AnalyzedPhrase:
     mora_count: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FoldedQuery:
     """Deterministic multi-key phonetic representation shared by index & query."""
 
@@ -157,79 +157,25 @@ def has_non_latin_script(text: str) -> bool:
 # Korean Singing Phonology FST (표준발음법 from raw NFD Hangul Jamo)
 # ---------------------------------------------------------------------------
 
-_KO_LEADS: tuple[str, ...] = (
-    "ㄱ",
-    "ㄲ",
-    "ㄴ",
-    "ㄷ",
-    "ㄸ",
-    "ㄹ",
-    "ㅁ",
-    "ㅂ",
-    "ㅃ",
-    "ㅅ",
-    "ㅆ",
-    "ㅇ",
-    "ㅈ",
-    "ㅉ",
-    "ㅊ",
-    "ㅋ",
-    "ㅌ",
-    "ㅍ",
-    "ㅎ",
-)
-_KO_VOWELS: tuple[str, ...] = (
-    "ㅏ",
-    "ㅐ",
-    "ㅑ",
-    "ㅒ",
-    "ㅓ",
-    "ㅔ",
-    "ㅕ",
-    "ㅖ",
-    "ㅗ",
-    "ㅘ",
-    "ㅙ",
-    "ㅚ",
-    "ㅛ",
-    "ㅜ",
-    "ㅝ",
-    "ㅞ",
-    "ㅟ",
-    "ㅠ",
-    "ㅡ",
-    "ㅢ",
-    "ㅣ",
-)
+
+def _pairs(block: str) -> dict[str, str]:
+    return dict(tok.split(":", 1) for tok in block.split())
+
+
+def _kana_pairs(block: str) -> dict[str, tuple[str, str]]:
+    out: dict[str, tuple[str, str]] = {}
+    for tok in block.split():
+        k, rhs = tok.split(":", 1)
+        r, sep, ipa = rhs.partition("/")
+        out[k] = (r, ipa if sep else r)
+    return out
+
+
+_KO_LEADS: tuple[str, ...] = tuple("ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ")
+_KO_VOWELS: tuple[str, ...] = tuple("ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ")
 _KO_TAILS: tuple[str, ...] = (
     "",
-    "ㄱ",
-    "ㄲ",
-    "ㄳ",
-    "ㄴ",
-    "ㄵ",
-    "ㄶ",
-    "ㄷ",
-    "ㄹ",
-    "ㄺ",
-    "ㄻ",
-    "ㄼ",
-    "ㄽ",
-    "ㄾ",
-    "ㄿ",
-    "ㅀ",
-    "ㅁ",
-    "ㅂ",
-    "ㅄ",
-    "ㅅ",
-    "ㅆ",
-    "ㅇ",
-    "ㅈ",
-    "ㅊ",
-    "ㅋ",
-    "ㅌ",
-    "ㅍ",
-    "ㅎ",
+    *tuple("ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"),
 )
 _KO_LEAD_IDX = {ch: i for i, ch in enumerate(_KO_LEADS)}
 _KO_VOWEL_IDX = {ch: i for i, ch in enumerate(_KO_VOWELS)}
@@ -265,22 +211,12 @@ _KO_COMPLEX_SIMPLIFY: dict[str, str] = {
 }
 
 _KO_NEUTRALIZE: dict[str, str] = {
-    "ㄱ": "ㄱ",
-    "ㄲ": "ㄱ",
-    "ㅋ": "ㄱ",
-    "ㄷ": "ㄷ",
-    "ㅅ": "ㄷ",
-    "ㅆ": "ㄷ",
-    "ㅈ": "ㄷ",
-    "ㅊ": "ㄷ",
-    "ㅌ": "ㄷ",
-    "ㅎ": "ㄷ",
-    "ㅂ": "ㅂ",
-    "ㅍ": "ㅂ",
-    "ㄴ": "ㄴ",
-    "ㄹ": "ㄹ",
-    "ㅁ": "ㅁ",
-    "ㅇ": "ㅇ",
+    **_pairs(
+        """
+        ㄱ:ㄱ ㄲ:ㄱ ㅋ:ㄱ ㄷ:ㄷ ㅅ:ㄷ ㅆ:ㄷ ㅈ:ㄷ ㅊ:ㄷ ㅌ:ㄷ ㅎ:ㄷ ㅂ:ㅂ ㅍ:ㅂ
+        ㄴ:ㄴ ㄹ:ㄹ ㅁ:ㅁ ㅇ:ㅇ
+        """
+    ),
     "": "",
 }
 
@@ -306,50 +242,21 @@ _KO_NASALIZE_OBSTRUENT: dict[str, str] = {
 }
 
 _KO_LEAD_ROMAJI: dict[str, str] = {
-    "ㄱ": "g",
-    "ㄲ": "kk",
-    "ㄴ": "n",
-    "ㄷ": "d",
-    "ㄸ": "tt",
-    "ㄹ": "r",
-    "ㅁ": "m",
-    "ㅂ": "b",
-    "ㅃ": "pp",
-    "ㅅ": "s",
-    "ㅆ": "ss",
+    **_pairs(
+        """
+        ㄱ:g ㄲ:kk ㄴ:n ㄷ:d ㄸ:tt ㄹ:r ㅁ:m ㅂ:b ㅃ:pp ㅅ:s ㅆ:ss ㅈ:j ㅉ:jj ㅊ:ch
+        ㅋ:k ㅌ:t ㅍ:p ㅎ:h
+        """
+    ),
     "ㅇ": "",
-    "ㅈ": "j",
-    "ㅉ": "jj",
-    "ㅊ": "ch",
-    "ㅋ": "k",
-    "ㅌ": "t",
-    "ㅍ": "p",
-    "ㅎ": "h",
 }
 
-_KO_VOWEL_ROMAJI: dict[str, str] = {
-    "ㅏ": "a",
-    "ㅐ": "ae",
-    "ㅑ": "ya",
-    "ㅒ": "yae",
-    "ㅓ": "eo",
-    "ㅔ": "e",
-    "ㅕ": "yeo",
-    "ㅖ": "ye",
-    "ㅗ": "o",
-    "ㅘ": "wa",
-    "ㅙ": "wae",
-    "ㅚ": "oe",
-    "ㅛ": "yo",
-    "ㅜ": "u",
-    "ㅝ": "wo",
-    "ㅞ": "we",
-    "ㅟ": "wi",
-    "ㅠ": "yu",
-    "ㅡ": "eu",
-    "ㅢ": "ui",
-    "ㅣ": "i",
-}
+_KO_VOWEL_ROMAJI: dict[str, str] = _pairs(
+    """
+        ㅏ:a ㅐ:ae ㅑ:ya ㅒ:yae ㅓ:eo ㅔ:e ㅕ:yeo ㅖ:ye ㅗ:o ㅘ:wa ㅙ:wae ㅚ:oe
+        ㅛ:yo ㅜ:u ㅝ:wo ㅞ:we ㅟ:wi ㅠ:yu ㅡ:eu ㅢ:ui ㅣ:i
+    """
+)
 
 _KO_TAIL_ROMAJI: dict[str, str] = {
     "": "",
@@ -363,50 +270,21 @@ _KO_TAIL_ROMAJI: dict[str, str] = {
 }
 
 _KO_LEAD_IPA: dict[str, str] = {
-    "ㄱ": "k",
-    "ㄲ": "k͈",
-    "ㄴ": "n",
-    "ㄷ": "t",
-    "ㄸ": "t͈",
-    "ㄹ": "ɾ",
-    "ㅁ": "m",
-    "ㅂ": "p",
-    "ㅃ": "p͈",
-    "ㅅ": "s",
-    "ㅆ": "s͈",
+    **_pairs(
+        """
+        ㄱ:k ㄲ:k͈ ㄴ:n ㄷ:t ㄸ:t͈ ㄹ:ɾ ㅁ:m ㅂ:p ㅃ:p͈ ㅅ:s ㅆ:s͈ ㅈ:tɕ ㅉ:tɕ͈
+        ㅊ:tɕʰ ㅋ:kʰ ㅌ:tʰ ㅍ:pʰ ㅎ:h
+        """
+    ),
     "ㅇ": "",
-    "ㅈ": "tɕ",
-    "ㅉ": "tɕ͈",
-    "ㅊ": "tɕʰ",
-    "ㅋ": "kʰ",
-    "ㅌ": "tʰ",
-    "ㅍ": "pʰ",
-    "ㅎ": "h",
 }
 
-_KO_VOWEL_IPA: dict[str, str] = {
-    "ㅏ": "a",
-    "ㅐ": "ɛ",
-    "ㅑ": "ja",
-    "ㅒ": "jɛ",
-    "ㅓ": "ʌ",
-    "ㅔ": "e",
-    "ㅕ": "jʌ",
-    "ㅖ": "je",
-    "ㅗ": "o",
-    "ㅘ": "wa",
-    "ㅙ": "wɛ",
-    "ㅚ": "ø",
-    "ㅛ": "jo",
-    "ㅜ": "u",
-    "ㅝ": "wʌ",
-    "ㅞ": "we",
-    "ㅟ": "y",
-    "ㅠ": "ju",
-    "ㅡ": "ɯ",
-    "ㅢ": "ɰi",
-    "ㅣ": "i",
-}
+_KO_VOWEL_IPA: dict[str, str] = _pairs(
+    """
+        ㅏ:a ㅐ:ɛ ㅑ:ja ㅒ:jɛ ㅓ:ʌ ㅔ:e ㅕ:jʌ ㅖ:je ㅗ:o ㅘ:wa ㅙ:wɛ ㅚ:ø ㅛ:jo ㅜ:u
+        ㅝ:wʌ ㅞ:we ㅟ:y ㅠ:ju ㅡ:ɯ ㅢ:ɰi ㅣ:i
+    """
+)
 
 _KO_TAIL_IPA: dict[str, str] = {
     "": "",
@@ -628,147 +506,33 @@ _FURIGANA_RE = re.compile(
 
 _SMALL_KANA: frozenset[str] = frozenset("ゃゅょぁぃぅぇぉャュョァィゥェォ")
 
-_KANA_DIGRAPH_ROM: dict[str, tuple[str, str]] = {
-    "きゃ": ("kya", "kʲa"),
-    "きゅ": ("kyu", "kʲɯ"),
-    "きょ": ("kyo", "kʲo"),
-    "ぎゃ": ("gya", "ɡʲa"),
-    "ぎゅ": ("gyu", "ɡʲɯ"),
-    "ぎょ": ("gyo", "ɡʲo"),
-    "しゃ": ("sha", "ɕa"),
-    "しゅ": ("shu", "ɕɯ"),
-    "しょ": ("sho", "ɕo"),
-    "しぇ": ("she", "ɕe"),
-    "じゃ": ("ja", "ʥa"),
-    "じゅ": ("ju", "ʥɯ"),
-    "じょ": ("jo", "ʥo"),
-    "じぇ": ("je", "ʥe"),
-    "ちゃ": ("cha", "tɕa"),
-    "ちゅ": ("chu", "tɕɯ"),
-    "ちょ": ("cho", "tɕo"),
-    "ちぇ": ("che", "tɕe"),
-    "ぢゃ": ("ja", "ʥa"),
-    "ぢゅ": ("ju", "ʥɯ"),
-    "ぢょ": ("jo", "ʥo"),
-    "にゃ": ("nya", "ɲa"),
-    "にゅ": ("nyu", "ɲɯ"),
-    "にょ": ("nyo", "ɲo"),
-    "ひゃ": ("hya", "ça"),
-    "ひゅ": ("hyu", "çɯ"),
-    "ひょ": ("hyo", "ço"),
-    "びゃ": ("bya", "bʲa"),
-    "びゅ": ("byu", "bʲɯ"),
-    "びょ": ("byo", "bʲo"),
-    "ぴゃ": ("pya", "pʲa"),
-    "ぴゅ": ("pyu", "pʲɯ"),
-    "ぴょ": ("pyo", "pʲo"),
-    "みゃ": ("mya", "mʲa"),
-    "みゅ": ("myu", "mʲɯ"),
-    "みょ": ("myo", "mʲo"),
-    "りゃ": ("rya", "ɾʲa"),
-    "りゅ": ("ryu", "ɾʲɯ"),
-    "りょ": ("ryo", "ɾʲo"),
-    "ふぁ": ("fa", "ɸa"),
-    "ふぃ": ("fi", "ɸi"),
-    "ふぇ": ("fe", "ɸe"),
-    "ふぉ": ("fo", "ɸo"),
-    "てぃ": ("ti", "ti"),
-    "でぃ": ("di", "di"),
-    "とぅ": ("tu", "tɯ"),
-    "どぅ": ("du", "dɯ"),
-    "うぃ": ("wi", "wi"),
-    "うぇ": ("we", "we"),
-    "うぉ": ("wo", "wo"),
-    "つぁ": ("tsa", "tsa"),
-    "つぃ": ("tsi", "tsi"),
-    "つぇ": ("tse", "tse"),
-    "つぉ": ("tso", "tso"),
-    "ゔぁ": ("va", "ba"),
-    "ゔぃ": ("vi", "bi"),
-    "ゔぇ": ("ve", "be"),
-    "ゔぉ": ("vo", "bo"),
-}
+_KANA_DIGRAPH_ROM: dict[str, tuple[str, str]] = _kana_pairs(
+    """
+        きゃ:kya/kʲa きゅ:kyu/kʲɯ きょ:kyo/kʲo ぎゃ:gya/ɡʲa ぎゅ:gyu/ɡʲɯ
+        ぎょ:gyo/ɡʲo しゃ:sha/ɕa しゅ:shu/ɕɯ しょ:sho/ɕo しぇ:she/ɕe じゃ:ja/ʥa
+        じゅ:ju/ʥɯ じょ:jo/ʥo じぇ:je/ʥe ちゃ:cha/tɕa ちゅ:chu/tɕɯ ちょ:cho/tɕo
+        ちぇ:che/tɕe ぢゃ:ja/ʥa ぢゅ:ju/ʥɯ ぢょ:jo/ʥo にゃ:nya/ɲa にゅ:nyu/ɲɯ
+        にょ:nyo/ɲo ひゃ:hya/ça ひゅ:hyu/çɯ ひょ:hyo/ço びゃ:bya/bʲa びゅ:byu/bʲɯ
+        びょ:byo/bʲo ぴゃ:pya/pʲa ぴゅ:pyu/pʲɯ ぴょ:pyo/pʲo みゃ:mya/mʲa
+        みゅ:myu/mʲɯ みょ:myo/mʲo りゃ:rya/ɾʲa りゅ:ryu/ɾʲɯ りょ:ryo/ɾʲo ふぁ:fa/ɸa
+        ふぃ:fi/ɸi ふぇ:fe/ɸe ふぉ:fo/ɸo てぃ:ti でぃ:di とぅ:tu/tɯ どぅ:du/dɯ
+        うぃ:wi うぇ:we うぉ:wo つぁ:tsa つぃ:tsi つぇ:tse つぉ:tso ゔぁ:va/ba
+        ゔぃ:vi/bi ゔぇ:ve/be ゔぉ:vo/bo
+    """
+)
 
-_KANA_MONO_ROM: dict[str, tuple[str, str]] = {
-    "あ": ("a", "a"),
-    "い": ("i", "i"),
-    "う": ("u", "ɯ"),
-    "え": ("e", "e"),
-    "お": ("o", "o"),
-    "ぁ": ("a", "a"),
-    "ぃ": ("i", "i"),
-    "ぅ": ("u", "ɯ"),
-    "ぇ": ("e", "e"),
-    "ぉ": ("o", "o"),
-    "か": ("ka", "ka"),
-    "き": ("ki", "ki"),
-    "く": ("ku", "kɯ"),
-    "け": ("ke", "ke"),
-    "こ": ("ko", "ko"),
-    "が": ("ga", "ɡa"),
-    "ぎ": ("gi", "ɡi"),
-    "ぐ": ("gu", "ɡɯ"),
-    "げ": ("ge", "ɡe"),
-    "ご": ("go", "ɡo"),
-    "さ": ("sa", "sa"),
-    "し": ("shi", "ɕi"),
-    "す": ("su", "sɯ"),
-    "せ": ("se", "se"),
-    "そ": ("so", "so"),
-    "ざ": ("za", "za"),
-    "じ": ("ji", "ʥi"),
-    "ず": ("zu", "zɯ"),
-    "ぜ": ("ze", "ze"),
-    "ぞ": ("zo", "zo"),
-    "た": ("ta", "ta"),
-    "ち": ("chi", "tɕi"),
-    "つ": ("tsu", "tsɯ"),
-    "て": ("te", "te"),
-    "と": ("to", "to"),
-    "だ": ("da", "da"),
-    "ぢ": ("ji", "ʥi"),
-    "づ": ("zu", "zɯ"),
-    "で": ("de", "de"),
-    "ど": ("do", "do"),
-    "な": ("na", "na"),
-    "に": ("ni", "ɲi"),
-    "ぬ": ("nu", "nɯ"),
-    "ね": ("ne", "ne"),
-    "の": ("no", "no"),
-    "は": ("ha", "ha"),
-    "ひ": ("hi", "çi"),
-    "ふ": ("fu", "ɸɯ"),
-    "へ": ("he", "he"),
-    "ほ": ("ho", "ho"),
-    "ば": ("ba", "ba"),
-    "び": ("bi", "bi"),
-    "ぶ": ("bu", "bɯ"),
-    "べ": ("be", "be"),
-    "ぼ": ("bo", "bo"),
-    "ぱ": ("pa", "pa"),
-    "ぴ": ("pi", "pi"),
-    "ぷ": ("pu", "pɯ"),
-    "ぺ": ("pe", "pe"),
-    "ぽ": ("po", "po"),
-    "ま": ("ma", "ma"),
-    "み": ("mi", "mi"),
-    "む": ("mu", "mɯ"),
-    "め": ("me", "me"),
-    "も": ("mo", "mo"),
-    "や": ("ya", "ja"),
-    "ゆ": ("yu", "jɯ"),
-    "よ": ("yo", "jo"),
-    "ら": ("ra", "ɾa"),
-    "り": ("ri", "ɾi"),
-    "る": ("ru", "ɾɯ"),
-    "れ": ("re", "ɾe"),
-    "ろ": ("ro", "ɾo"),
-    "わ": ("wa", "wa"),
-    "ゐ": ("i", "i"),
-    "ゑ": ("e", "e"),
-    "を": ("o", "o"),
-    "ゔ": ("vu", "bɯ"),
-}
+_KANA_MONO_ROM: dict[str, tuple[str, str]] = _kana_pairs(
+    """
+        あ:a い:i う:u/ɯ え:e お:o ぁ:a ぃ:i ぅ:u/ɯ ぇ:e ぉ:o か:ka き:ki く:ku/kɯ
+        け:ke こ:ko が:ga/ɡa ぎ:gi/ɡi ぐ:gu/ɡɯ げ:ge/ɡe ご:go/ɡo さ:sa し:shi/ɕi
+        す:su/sɯ せ:se そ:so ざ:za じ:ji/ʥi ず:zu/zɯ ぜ:ze ぞ:zo た:ta ち:chi/tɕi
+        つ:tsu/tsɯ て:te と:to だ:da ぢ:ji/ʥi づ:zu/zɯ で:de ど:do な:na に:ni/ɲi
+        ぬ:nu/nɯ ね:ne の:no は:ha ひ:hi/çi ふ:fu/ɸɯ へ:he ほ:ho ば:ba び:bi
+        ぶ:bu/bɯ べ:be ぼ:bo ぱ:pa ぴ:pi ぷ:pu/pɯ ぺ:pe ぽ:po ま:ma み:mi む:mu/mɯ
+        め:me も:mo や:ya/ja ゆ:yu/jɯ よ:yo/jo ら:ra/ɾa り:ri/ɾi る:ru/ɾɯ れ:re/ɾe
+        ろ:ro/ɾo わ:wa ゐ:i ゑ:e を:o ゔ:vu/bɯ
+    """
+)
 
 
 def katakana_to_hiragana(text: str) -> str:
@@ -882,7 +646,7 @@ def kana_to_romaji_and_phonemes(kana: str) -> tuple[str, str, int]:
     return "".join(rom_parts), "".join(ipa_parts), max(1, morae)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _JaLexEntry:
     surface: str
     pos: str
@@ -894,421 +658,159 @@ class _JaLexEntry:
 # Curated Japanese morphological & karaoke singing lexicon (including heteronyms
 # and common lyric gikun readings, plus lexical kana words so particles は/へ
 # are never misread inside content words like はな, はる, へや).
-_JA_RAW_ENTRIES: tuple[
-    tuple[str, str, tuple[tuple[str, float, str], ...], float], ...
-] = (
-    # Pronouns & people
-    (
-        "私",
-        "PRON",
-        (("わたし", 0.78, "default"), ("あたし", 0.22, "colloquial/singing")),
-        0.4,
-    ),
-    ("わたし", "PRON", (("わたし", 1.0, "default"),), 0.35),
-    ("僕", "PRON", (("ぼく", 1.0, "default"),), 0.4),
-    ("ぼく", "PRON", (("ぼく", 1.0, "default"),), 0.4),
-    ("俺", "PRON", (("おれ", 1.0, "default"),), 0.4),
-    ("君", "PRON", (("きみ", 1.0, "default"),), 0.4),
-    ("きみ", "PRON", (("きみ", 1.0, "default"),), 0.4),
-    ("貴方", "PRON", (("あなた", 1.0, "default"),), 0.35),
-    ("あなた", "PRON", (("あなた", 1.0, "default"),), 0.35),
-    ("誰", "PRON", (("だれ", 1.0, "default"),), 0.45),
-    ("誰も", "PRON", (("だれも", 1.0, "default"),), 0.35),
-    ("これ", "PRON", (("これ", 1.0, "default"),), 0.35),
-    ("それ", "PRON", (("それ", 1.0, "default"),), 0.35),
-    ("あれ", "PRON", (("あれ", 1.0, "default"),), 0.35),
-    ("どれ", "PRON", (("どれ", 1.0, "default"),), 0.35),
-    ("ここ", "PRON", (("ここ", 1.0, "default"),), 0.35),
-    ("そこ", "PRON", (("そこ", 1.0, "default"),), 0.35),
-    ("どこ", "PRON", (("どこ", 1.0, "default"),), 0.35),
-    ("こと", "NOUN", (("こと", 1.0, "default"),), 0.38),
-    ("もの", "NOUN", (("もの", 1.0, "default"),), 0.38),
-    ("とき", "NOUN", (("とき", 1.0, "default"),), 0.38),
-    ("ため", "NOUN", (("ため", 1.0, "default"),), 0.38),
-    ("どう", "ADV", (("どう", 1.0, "default"),), 0.38),
-    ("どうして", "ADV", (("どうして", 1.0, "default"),), 0.28),
-    ("なぜ", "ADV", (("なぜ", 1.0, "default"),), 0.38),
-    ("いつ", "ADV", (("いつ", 1.0, "default"),), 0.38),
-    ("何か", "PRON", (("なにか", 1.0, "default"),), 0.35),
-    ("何も", "PRON", (("なにも", 1.0, "default"),), 0.35),
-    ("何", "PRON", (("なに", 0.72, "default"), ("なん", 0.28, "before-t/d/n")), 0.5),
-    ("一人", "NOUN", (("ひとり", 0.88, "default"), ("いちにん", 0.12, "formal")), 0.3),
-    ("ひとり", "NOUN", (("ひとり", 1.0, "default"),), 0.35),
-    ("二人", "NOUN", (("ふたり", 0.90, "default"), ("ににん", 0.10, "formal")), 0.3),
-    ("ふたり", "NOUN", (("ふたり", 1.0, "default"),), 0.35),
-    ("みんな", "NOUN", (("みんな", 1.0, "default"),), 0.35),
-    ("人々", "NOUN", (("ひとびと", 1.0, "default"),), 0.35),
-    ("友達", "NOUN", (("ともだち", 1.0, "default"),), 0.35),
-    ("恋人", "NOUN", (("こいびと", 1.0, "default"),), 0.35),
-    ("大人", "NOUN", (("おとな", 1.0, "default"),), 0.35),
-    ("子供", "NOUN", (("こども", 1.0, "default"),), 0.35),
-    ("人", "NOUN", (("ひと", 0.85, "default"), ("じん", 0.15, "suffix")), 0.55),
-    # Time, poetic heteronyms & lyric gikun
-    (
-        "明日",
-        "NOUN",
-        (("あした", 0.65, "default"), ("あす", 0.35, "singing/poetic")),
-        0.3,
-    ),
-    ("今日", "NOUN", (("きょう", 0.86, "default"), ("こんにち", 0.14, "formal")), 0.3),
-    ("昨日", "NOUN", (("きのう", 1.0, "default"),), 0.3),
-    ("今夜", "NOUN", (("こんや", 1.0, "default"),), 0.3),
-    ("今", "NOUN", (("いま", 1.0, "default"),), 0.45),
-    (
-        "運命",
-        "NOUN",
-        (("うんめい", 0.70, "default"), ("さだめ", 0.30, "singing/gikun")),
-        0.28,
-    ),
-    (
-        "宇宙",
-        "NOUN",
-        (("うちゅう", 0.68, "default"), ("そら", 0.32, "singing/gikun")),
-        0.28,
-    ),
-    (
-        "永遠",
-        "NOUN",
-        (("えいえん", 0.68, "default"), ("とわ", 0.32, "singing/gikun")),
-        0.28,
-    ),
-    (
-        "瞬間",
-        "NOUN",
-        (("しゅんかん", 0.72, "default"), ("とき", 0.28, "singing/gikun")),
-        0.28,
-    ),
-    (
-        "時間",
-        "NOUN",
-        (("じかん", 0.76, "default"), ("とき", 0.24, "singing/gikun")),
-        0.3,
-    ),
-    ("時代", "NOUN", (("じだい", 1.0, "default"),), 0.3),
-    (
-        "未来",
-        "NOUN",
-        (("みらい", 0.82, "default"), ("あした", 0.18, "singing/gikun")),
-        0.3,
-    ),
-    ("過去", "NOUN", (("かこ", 1.0, "default"),), 0.35),
-    ("世界", "NOUN", (("せかい", 1.0, "default"),), 0.28),
-    ("奇跡", "NOUN", (("きせき", 1.0, "default"),), 0.3),
-    ("約束", "NOUN", (("やくそく", 1.0, "default"),), 0.3),
-    ("季節", "NOUN", (("きせつ", 1.0, "default"),), 0.3),
-    ("物語", "NOUN", (("ものがたり", 1.0, "default"),), 0.25),
-    ("本当", "NOUN", (("ほんとう", 1.0, "default"),), 0.3),
-    (
-        "本気",
-        "NOUN",
-        (("ほんき", 0.75, "default"), ("まじ", 0.25, "singing/colloquial")),
-        0.3,
-    ),
-    ("大丈夫", "NOUN", (("だいじょうぶ", 1.0, "default"),), 0.25),
-    ("ありがとう", "INTERJ", (("ありがとう", 1.0, "default"),), 0.2),
-    ("さよなら", "INTERJ", (("さよなら", 1.0, "default"),), 0.25),
-    ("さようなら", "INTERJ", (("さようなら", 1.0, "default"),), 0.2),
-    ("こんにちは", "INTERJ", (("こんにちわ", 1.0, "default"),), 0.2),
-    ("こんばんは", "INTERJ", (("こんばんわ", 1.0, "default"),), 0.2),
-    # Nature, sky, emotion, music
-    ("夜空", "NOUN", (("よぞら", 1.0, "default"),), 0.28),
-    ("星空", "NOUN", (("ほしぞら", 1.0, "default"),), 0.28),
-    ("青空", "NOUN", (("あおぞら", 1.0, "default"),), 0.28),
-    ("空", "NOUN", (("そら", 0.88, "default"), ("から", 0.12, "empty")), 0.45),
-    ("夜", "NOUN", (("よる", 0.84, "default"), ("よ", 0.16, "poetic")), 0.45),
-    ("朝", "NOUN", (("あさ", 1.0, "default"),), 0.45),
-    ("昼", "NOUN", (("ひる", 1.0, "default"),), 0.45),
-    ("星", "NOUN", (("ほし", 1.0, "default"),), 0.45),
-    ("月", "NOUN", (("つき", 1.0, "default"),), 0.45),
-    ("太陽", "NOUN", (("たいよう", 1.0, "default"),), 0.3),
-    ("光", "NOUN", (("ひかり", 1.0, "default"),), 0.45),
-    ("闇", "NOUN", (("やみ", 1.0, "default"),), 0.45),
-    ("影", "NOUN", (("かげ", 1.0, "default"),), 0.45),
-    ("風", "NOUN", (("かぜ", 1.0, "default"),), 0.45),
-    ("雨", "NOUN", (("あめ", 1.0, "default"),), 0.45),
-    ("雪", "NOUN", (("ゆき", 1.0, "default"),), 0.45),
-    ("雲", "NOUN", (("くも", 1.0, "default"),), 0.45),
-    ("海", "NOUN", (("うみ", 1.0, "default"),), 0.45),
-    ("山", "NOUN", (("やま", 1.0, "default"),), 0.45),
-    ("川", "NOUN", (("かわ", 1.0, "default"),), 0.45),
-    ("桜", "NOUN", (("さくら", 1.0, "default"),), 0.45),
-    ("桜坂", "NOUN", (("さくらざか", 1.0, "default"),), 0.25),
-    ("坂", "NOUN", (("さか", 0.7, "default"), ("ざか", 0.3, "rendaku")), 0.45),
-    ("花火", "NOUN", (("はなび", 1.0, "default"),), 0.28),
-    ("打上花火", "NOUN", (("うちあげはなび", 1.0, "default"),), 0.22),
-    ("打ち上げ花火", "NOUN", (("うちあげはなび", 1.0, "default"),), 0.22),
-    ("打上", "NOUN", (("うちあげ", 1.0, "default"),), 0.3),
-    ("残酷", "ADJ", (("ざんこく", 1.0, "default"),), 0.28),
-    ("天使", "NOUN", (("てんし", 1.0, "default"),), 0.28),
-    ("神話", "NOUN", (("しんわ", 1.0, "default"),), 0.28),
-    ("少年", "NOUN", (("しょうねん", 1.0, "default"),), 0.28),
-    ("紅蓮華", "NOUN", (("ぐれんげ", 1.0, "default"),), 0.22),
-    ("粉雪", "NOUN", (("こなゆき", 1.0, "default"),), 0.28),
-    (
-        "地球",
-        "NOUN",
-        (("ちきゅう", 0.80, "default"), ("ほし", 0.20, "singing/gikun")),
-        0.28,
-    ),
-    ("大都会", "NOUN", (("だいとかい", 1.0, "default"),), 0.25),
-    ("小さな", "ADJ", (("ちいさな", 1.0, "default"),), 0.25),
-    ("広い", "ADJ", (("ひろい", 1.0, "default"),), 0.3),
-    ("花", "NOUN", (("はな", 1.0, "default"),), 0.45),
-    ("はな", "NOUN", (("はな", 1.0, "default"),), 0.35),
-    ("はる", "NOUN", (("はる", 1.0, "default"),), 0.35),
-    ("春", "NOUN", (("はる", 1.0, "default"),), 0.45),
-    ("夏", "NOUN", (("なつ", 1.0, "default"),), 0.45),
-    ("秋", "NOUN", (("あき", 1.0, "default"),), 0.45),
-    ("冬", "NOUN", (("ふゆ", 1.0, "default"),), 0.45),
-    ("部屋", "NOUN", (("へや", 1.0, "default"),), 0.3),
-    ("へや", "NOUN", (("へや", 1.0, "default"),), 0.3),
-    ("夢", "NOUN", (("ゆめ", 1.0, "default"),), 0.45),
-    ("愛", "NOUN", (("あい", 1.0, "default"),), 0.45),
-    ("恋", "NOUN", (("こい", 1.0, "default"),), 0.45),
-    ("心", "NOUN", (("こころ", 1.0, "default"),), 0.45),
-    ("こころ", "NOUN", (("こころ", 1.0, "default"),), 0.35),
-    ("涙", "NOUN", (("なみだ", 1.0, "default"),), 0.45),
-    ("笑顔", "NOUN", (("えがお", 1.0, "default"),), 0.3),
-    ("想い", "NOUN", (("おもい", 1.0, "default"),), 0.3),
-    ("思い出", "NOUN", (("おもいで", 1.0, "default"),), 0.25),
-    ("気持ち", "NOUN", (("きもち", 1.0, "default"),), 0.28),
-    ("鼓動", "NOUN", (("こどう", 1.0, "default"),), 0.3),
-    ("瞳", "NOUN", (("ひとみ", 1.0, "default"),), 0.45),
-    ("翼", "NOUN", (("つばさ", 1.0, "default"),), 0.45),
-    ("音楽", "NOUN", (("おんがく", 1.0, "default"),), 0.28),
-    ("歌声", "NOUN", (("うたごえ", 1.0, "default"),), 0.28),
-    ("歌", "NOUN", (("うた", 1.0, "default"),), 0.45),
-    ("声", "NOUN", (("こえ", 1.0, "default"),), 0.45),
-    ("言葉", "NOUN", (("ことば", 1.0, "default"),), 0.3),
-    ("手", "NOUN", (("て", 1.0, "default"),), 0.5),
-    ("指", "NOUN", (("ゆび", 1.0, "default"),), 0.45),
-    ("胸", "NOUN", (("むね", 1.0, "default"),), 0.45),
-    ("背中", "NOUN", (("せなか", 1.0, "default"),), 0.3),
-    ("名前", "NOUN", (("なまえ", 1.0, "default"),), 0.3),
-    ("場所", "NOUN", (("ばしょ", 1.0, "default"),), 0.3),
-    ("理由", "NOUN", (("りゆう", 1.0, "default"),), 0.3),
-    ("答え", "NOUN", (("こたえ", 1.0, "default"),), 0.3),
-    ("秘密", "NOUN", (("ひみつ", 1.0, "default"),), 0.3),
-    ("真実", "NOUN", (("しんじつ", 1.0, "default"),), 0.3),
-    ("希望", "NOUN", (("きぼう", 1.0, "default"),), 0.3),
-    ("孤独", "NOUN", (("こどく", 1.0, "default"),), 0.3),
-    ("魔法", "NOUN", (("まほう", 1.0, "default"),), 0.3),
-    ("街", "NOUN", (("まち", 1.0, "default"),), 0.45),
-    ("道", "NOUN", (("みち", 1.0, "default"),), 0.45),
-    ("扉", "NOUN", (("とびら", 1.0, "default"),), 0.45),
-    ("鍵", "NOUN", (("かぎ", 1.0, "default"),), 0.45),
-    ("恋愛", "NOUN", (("れんあい", 1.0, "default"),), 0.28),
-    ("学校", "NOUN", (("がっこう", 1.0, "default"),), 0.28),
-    ("電車", "NOUN", (("でんしゃ", 1.0, "default"),), 0.28),
-    (
-        "日本",
-        "NOUN",
-        (("にほん", 0.78, "default"), ("にっぽん", 0.22, "emphatic")),
-        0.28,
-    ),
-    ("東京", "NOUN", (("とうきょう", 1.0, "default"),), 0.28),
-    ("始まり", "NOUN", (("はじまり", 1.0, "default"),), 0.28),
-    ("終わり", "NOUN", (("おわり", 1.0, "default"),), 0.28),
-    ("強さ", "NOUN", (("つよさ", 1.0, "default"),), 0.28),
-    ("優しさ", "NOUN", (("やさしさ", 1.0, "default"),), 0.28),
-    ("寂しさ", "NOUN", (("さびしさ", 1.0, "default"),), 0.28),
-    # Verbs & common inflected forms
-    ("駆ける", "VERB", (("かける", 1.0, "default"),), 0.25),
-    ("駆け抜ける", "VERB", (("かけぬける", 1.0, "default"),), 0.2),
-    ("歌おう", "VERB", (("うたおう", 1.0, "default"),), 0.25),
-    ("歌う", "VERB", (("うたう", 1.0, "default"),), 0.3),
-    ("歌って", "VERB", (("うたって", 1.0, "default"),), 0.25),
-    ("歌えば", "VERB", (("うたえば", 1.0, "default"),), 0.25),
-    (
-        "行く",
-        "VERB",
-        (("いく", 0.75, "default"), ("ゆく", 0.25, "singing/poetic")),
-        0.35,
-    ),
-    ("いく", "VERB", (("いく", 1.0, "default"),), 0.38),
-    ("ゆく", "VERB", (("ゆく", 1.0, "default"),), 0.38),
-    (
-        "行こう",
-        "VERB",
-        (("いこう", 0.78, "default"), ("ゆこう", 0.22, "singing/poetic")),
-        0.28,
-    ),
-    ("行って", "VERB", (("いって", 1.0, "default"),), 0.3),
-    ("来る", "VERB", (("くる", 1.0, "default"),), 0.35),
-    ("来て", "VERB", (("きて", 1.0, "default"),), 0.35),
-    ("見る", "VERB", (("みる", 1.0, "default"),), 0.35),
-    ("見てる", "VERB", (("みてる", 1.0, "default"),), 0.24),
-    ("見ている", "VERB", (("みている", 1.0, "default"),), 0.22),
-    ("見ていた", "VERB", (("みていた", 1.0, "default"),), 0.22),
-    ("見て", "VERB", (("みて", 1.0, "default"),), 0.35),
-    ("待ってる", "VERB", (("まってる", 1.0, "default"),), 0.24),
-    ("知ってる", "VERB", (("しってる", 1.0, "default"),), 0.24),
-    ("知った", "VERB", (("しった", 1.0, "default"),), 0.28),
-    ("終わる", "VERB", (("おわる", 1.0, "default"),), 0.28),
-    ("廻して", "VERB", (("まわして", 1.0, "default"),), 0.25),
-    ("見える", "VERB", (("みえる", 1.0, "default"),), 0.3),
-    ("見上げて", "VERB", (("みあげて", 1.0, "default"),), 0.25),
-    ("見つける", "VERB", (("みつける", 1.0, "default"),), 0.25),
-    ("見つけた", "VERB", (("みつけた", 1.0, "default"),), 0.25),
-    ("忘れない", "VERB", (("わすれない", 1.0, "default"),), 0.22),
-    ("忘れて", "VERB", (("わすれて", 1.0, "default"),), 0.25),
-    ("忘れる", "VERB", (("わすれる", 1.0, "default"),), 0.25),
-    ("信じて", "VERB", (("しんじて", 1.0, "default"),), 0.25),
-    ("信じる", "VERB", (("しんじる", 1.0, "default"),), 0.25),
-    ("守る", "VERB", (("まもる", 1.0, "default"),), 0.3),
-    ("守って", "VERB", (("まもって", 1.0, "default"),), 0.25),
-    ("届く", "VERB", (("とどく", 1.0, "default"),), 0.3),
-    ("届いて", "VERB", (("とどいて", 1.0, "default"),), 0.25),
-    ("響く", "VERB", (("ひびく", 1.0, "default"),), 0.3),
-    ("響いて", "VERB", (("ひびいて", 1.0, "default"),), 0.25),
-    ("輝く", "VERB", (("かがやく", 1.0, "default"),), 0.28),
-    ("輝いて", "VERB", (("かがやいて", 1.0, "default"),), 0.25),
-    ("溢れる", "VERB", (("あふれる", 1.0, "default"),), 0.28),
-    ("溢れて", "VERB", (("あふれて", 1.0, "default"),), 0.25),
-    ("消える", "VERB", (("きえる", 1.0, "default"),), 0.28),
-    ("消えない", "VERB", (("きえない", 1.0, "default"),), 0.24),
-    ("消えて", "VERB", (("きえて", 1.0, "default"),), 0.28),
-    ("変わる", "VERB", (("かわる", 1.0, "default"),), 0.28),
-    ("変わらない", "VERB", (("かわらない", 1.0, "default"),), 0.22),
-    ("走る", "VERB", (("はしる", 1.0, "default"),), 0.3),
-    ("走って", "VERB", (("はしって", 1.0, "default"),), 0.25),
-    ("笑う", "VERB", (("わらう", 1.0, "default"),), 0.3),
-    ("笑って", "VERB", (("わらって", 1.0, "default"),), 0.25),
-    ("泣く", "VERB", (("なく", 1.0, "default"),), 0.35),
-    ("泣いて", "VERB", (("ないて", 1.0, "default"),), 0.28),
-    ("願う", "VERB", (("ねがう", 1.0, "default"),), 0.3),
-    ("祈る", "VERB", (("いのる", 1.0, "default"),), 0.3),
-    ("探す", "VERB", (("さがす", 1.0, "default"),), 0.3),
-    ("探して", "VERB", (("さがして", 1.0, "default"),), 0.25),
-    ("抱きしめて", "VERB", (("だきしめて", 1.0, "default"),), 0.2),
-    ("抱きしめる", "VERB", (("だきしめる", 1.0, "default"),), 0.2),
-    ("離さない", "VERB", (("はなさない", 1.0, "default"),), 0.22),
-    ("止まらない", "VERB", (("とまらない", 1.0, "default"),), 0.22),
-    ("飛ぶ", "VERB", (("とぶ", 1.0, "default"),), 0.35),
-    ("飛んで", "VERB", (("とんで", 1.0, "default"),), 0.28),
-    ("踊る", "VERB", (("おどる", 1.0, "default"),), 0.3),
-    ("踊ろう", "VERB", (("おどろう", 1.0, "default"),), 0.25),
-    ("愛してる", "VERB", (("あいしてる", 1.0, "default"),), 0.22),
-    ("愛している", "VERB", (("あいしている", 1.0, "default"),), 0.2),
-    ("思う", "VERB", (("おもう", 1.0, "default"),), 0.3),
-    ("思って", "VERB", (("おもって", 1.0, "default"),), 0.25),
-    ("言う", "VERB", (("いう", 1.0, "default"),), 0.35),
-    ("言って", "VERB", (("いって", 1.0, "default"),), 0.3),
-    ("聞く", "VERB", (("きく", 1.0, "default"),), 0.35),
-    ("聴く", "VERB", (("きく", 1.0, "default"),), 0.35),
-    ("聞こえる", "VERB", (("きこえる", 1.0, "default"),), 0.25),
-    ("待って", "VERB", (("まって", 1.0, "default"),), 0.28),
-    ("待つ", "VERB", (("まつ", 1.0, "default"),), 0.35),
-    ("会いたい", "VERB", (("あいたい", 1.0, "default"),), 0.24),
-    ("会える", "VERB", (("あえる", 1.0, "default"),), 0.28),
-    ("逢いたい", "VERB", (("あいたい", 1.0, "default"),), 0.24),
-    ("生きている", "VERB", (("いきている", 1.0, "default"),), 0.22),
-    ("生きる", "VERB", (("いきる", 1.0, "default"),), 0.28),
-    ("咲く", "VERB", (("さく", 1.0, "default"),), 0.35),
-    ("咲いて", "VERB", (("さいて", 1.0, "default"),), 0.28),
-    ("降る", "VERB", (("ふる", 1.0, "default"),), 0.35),
-    ("降って", "VERB", (("ふって", 1.0, "default"),), 0.28),
-    ("揺れる", "VERB", (("ゆれる", 1.0, "default"),), 0.28),
-    ("溶ける", "VERB", (("とける", 1.0, "default"),), 0.28),
-    ("越えて", "VERB", (("こえて", 1.0, "default"),), 0.28),
-    ("超えて", "VERB", (("こえて", 1.0, "default"),), 0.28),
-    ("叫ぶ", "VERB", (("さけぶ", 1.0, "default"),), 0.3),
-    ("叫んで", "VERB", (("さけんで", 1.0, "default"),), 0.25),
-    ("描く", "VERB", (("えがく", 1.0, "default"),), 0.3),
-    ("描いた", "VERB", (("えがいた", 1.0, "default"),), 0.25),
-    ("歩こう", "VERB", (("あるこう", 1.0, "default"),), 0.25),
-    ("歩く", "VERB", (("あるく", 1.0, "default"),), 0.3),
-    ("歩いて", "VERB", (("あるいて", 1.0, "default"),), 0.25),
-    # Adjectives & adverbs
-    ("好き", "ADJ", (("すき", 1.0, "default"),), 0.35),
-    ("大好き", "ADJ", (("だいすき", 1.0, "default"),), 0.25),
-    ("綺麗", "ADJ", (("きれい", 1.0, "default"),), 0.3),
-    ("きれい", "ADJ", (("きれい", 1.0, "default"),), 0.35),
-    ("白い", "ADJ", (("しろい", 1.0, "default"),), 0.3),
-    ("青い", "ADJ", (("あおい", 1.0, "default"),), 0.3),
-    ("赤い", "ADJ", (("あかい", 1.0, "default"),), 0.3),
-    ("黒い", "ADJ", (("くろい", 1.0, "default"),), 0.3),
-    ("遠い", "ADJ", (("とおい", 1.0, "default"),), 0.3),
-    ("近い", "ADJ", (("ちかい", 1.0, "default"),), 0.3),
-    ("新しい", "ADJ", (("あたらしい", 1.0, "default"),), 0.25),
-    ("優しい", "ADJ", (("やさしい", 1.0, "default"),), 0.25),
-    ("悲しい", "ADJ", (("かなしい", 1.0, "default"),), 0.25),
-    ("嬉しい", "ADJ", (("うれしい", 1.0, "default"),), 0.25),
-    ("切ない", "ADJ", (("せつない", 1.0, "default"),), 0.25),
-    ("痛い", "ADJ", (("いたい", 1.0, "default"),), 0.3),
-    ("熱い", "ADJ", (("あつい", 1.0, "default"),), 0.3),
-    ("冷たい", "ADJ", (("つめたい", 1.0, "default"),), 0.28),
-    ("暗い", "ADJ", (("くらい", 1.0, "default"),), 0.3),
-    ("明るい", "ADJ", (("あかるい", 1.0, "default"),), 0.28),
-    ("眩しい", "ADJ", (("まぶしい", 1.0, "default"),), 0.28),
-    ("きっと", "ADV", (("きっと", 1.0, "default"),), 0.3),
-    ("ずっと", "ADV", (("ずっと", 1.0, "default"),), 0.3),
-    ("もっと", "ADV", (("もっと", 1.0, "default"),), 0.3),
-    ("いつも", "ADV", (("いつも", 1.0, "default"),), 0.3),
-    ("いつか", "ADV", (("いつか", 1.0, "default"),), 0.3),
-    ("もう一度", "ADV", (("もういちど", 1.0, "default"),), 0.22),
-    ("また", "ADV", (("また", 1.0, "default"),), 0.35),
-    ("まだ", "ADV", (("まだ", 1.0, "default"),), 0.35),
-    ("もう", "ADV", (("もう", 1.0, "default"),), 0.35),
-    ("ただ", "ADV", (("ただ", 1.0, "default"),), 0.35),
-    ("この", "ADJ", (("この", 1.0, "default"),), 0.35),
-    ("その", "ADJ", (("その", 1.0, "default"),), 0.35),
-    ("あの", "ADJ", (("あの", 1.0, "default"),), 0.35),
-    ("どんな", "ADJ", (("どんな", 1.0, "default"),), 0.3),
-    ("こんな", "ADJ", (("こんな", 1.0, "default"),), 0.3),
-    # Auxiliaries & copula
-    ("だ", "AUX", (("だ", 1.0, "default"),), 0.45),
-    ("です", "AUX", (("です", 1.0, "default"),), 0.35),
-    ("だよ", "AUX", (("だよ", 1.0, "default"),), 0.35),
-    ("だね", "AUX", (("だね", 1.0, "default"),), 0.35),
-    ("じゃない", "AUX", (("じゃない", 1.0, "default"),), 0.28),
-    ("ない", "AUX", (("ない", 1.0, "default"),), 0.4),
-    ("ます", "AUX", (("ます", 1.0, "default"),), 0.35),
-    ("ました", "AUX", (("ました", 1.0, "default"),), 0.3),
-    ("たい", "AUX", (("たい", 1.0, "default"),), 0.4),
-    # Multi-char particles
-    ("から", "PART", (("から", 1.0, "default"),), 0.42),
-    ("まで", "PART", (("まで", 1.0, "default"),), 0.42),
-    ("だけ", "PART", (("だけ", 1.0, "default"),), 0.42),
-    ("でも", "PART", (("でも", 1.0, "default"),), 0.42),
-    ("けど", "PART", (("けど", 1.0, "default"),), 0.42),
-    ("なら", "PART", (("なら", 1.0, "default"),), 0.42),
-    ("って", "PART", (("って", 1.0, "default"),), 0.42),
-    ("へと", "PART", (("えと", 1.0, "particle"),), 0.35),
-    ("には", "PART", (("にわ", 1.0, "particle"),), 0.32),
-    ("では", "PART", (("でわ", 1.0, "particle"),), 0.32),
-    ("とは", "PART", (("とわ", 1.0, "particle"),), 0.32),
-    # Single-char particles (contextual reading via POS transition!)
-    ("は", "PART", (("わ", 1.0, "topic-particle"),), 0.48),
-    ("へ", "PART", (("え", 1.0, "directional-particle"),), 0.48),
-    (
-        "を",
-        "PART",
-        (("お", 0.85, "object-particle"), ("を", 0.15, "classical-wo")),
-        0.35,
-    ),
-    ("が", "PART", (("が", 1.0, "particle"),), 0.45),
-    ("の", "PART", (("の", 1.0, "particle"),), 0.45),
-    ("に", "PART", (("に", 1.0, "particle"),), 0.45),
-    ("で", "PART", (("で", 1.0, "particle"),), 0.45),
-    ("と", "PART", (("と", 1.0, "particle"),), 0.45),
-    ("も", "PART", (("も", 1.0, "particle"),), 0.45),
-    ("や", "PART", (("や", 1.0, "particle"),), 0.50),
-    ("か", "PART", (("か", 1.0, "particle"),), 0.50),
-    ("ね", "PART", (("ね", 1.0, "particle"),), 0.50),
-    ("よ", "PART", (("よ", 1.0, "particle"),), 0.50),
-    ("な", "PART", (("な", 1.0, "particle"),), 0.52),
-    # Numbers
-    ("一", "NOUN", (("いち", 0.8, "default"), ("ひと", 0.2, "kun")), 0.6),
-    ("二", "NOUN", (("に", 1.0, "default"),), 0.6),
-    ("三", "NOUN", (("さん", 1.0, "default"),), 0.6),
-    ("四", "NOUN", (("よん", 0.7, "default"), ("し", 0.3, "on")), 0.6),
-    ("五", "NOUN", (("ご", 1.0, "default"),), 0.6),
-    ("六", "NOUN", (("ろく", 1.0, "default"),), 0.6),
-    ("七", "NOUN", (("なな", 0.7, "default"), ("しち", 0.3, "on")), 0.6),
-    ("八", "NOUN", (("はち", 1.0, "default"),), 0.6),
-    ("九", "NOUN", (("きゅう", 1.0, "default"),), 0.6),
-    ("十", "NOUN", (("じゅう", 1.0, "default"),), 0.6),
+def _parse_ja_entries(
+    block: str,
+) -> tuple[tuple[str, str, tuple[tuple[str, float, str], ...], float], ...]:
+    out: list[tuple[str, str, tuple[tuple[str, float, str], ...], float]] = []
+    for tok in block.split():
+        head, eq, rhs = tok.partition("=")
+        surf, pos, cost_s = head.split("/")
+        cost = float(cost_s)
+        if not eq:
+            cands: tuple[tuple[str, float, str], ...] = ((surf, 1.0, "default"),)
+        elif "@" not in rhs:
+            cands = ((rhs, 1.0, "default"),)
+        else:
+            cands = tuple(
+                (r, float(w), note)
+                for alt in rhs.split("|")
+                for r, rest in (alt.split("@", 1),)
+                for w, note in (rest.split("#", 1),)
+            )
+        out.append((surf, pos, cands, cost))
+    return tuple(out)
+
+
+_JA_RAW_ENTRIES = _parse_ja_entries(
+    """
+        私/PRON/0.4=わたし@0.78#default|あたし@0.22#colloquial/singing
+        わたし/PRON/0.35 僕/PRON/0.4=ぼく ぼく/PRON/0.4 俺/PRON/0.4=おれ
+        君/PRON/0.4=きみ きみ/PRON/0.4 貴方/PRON/0.35=あなた あなた/PRON/0.35
+        誰/PRON/0.45=だれ 誰も/PRON/0.35=だれも これ/PRON/0.35 それ/PRON/0.35
+        あれ/PRON/0.35 どれ/PRON/0.35 ここ/PRON/0.35 そこ/PRON/0.35 どこ/PRON/0.35
+        こと/NOUN/0.38 もの/NOUN/0.38 とき/NOUN/0.38 ため/NOUN/0.38 どう/ADV/0.38
+        どうして/ADV/0.28 なぜ/ADV/0.38 いつ/ADV/0.38 何か/PRON/0.35=なにか
+        何も/PRON/0.35=なにも 何/PRON/0.5=なに@0.72#default|なん@0.28#before-t/d/n
+        一人/NOUN/0.3=ひとり@0.88#default|いちにん@0.12#formal ひとり/NOUN/0.35
+        二人/NOUN/0.3=ふたり@0.9#default|ににん@0.1#formal ふたり/NOUN/0.35
+        みんな/NOUN/0.35 人々/NOUN/0.35=ひとびと 友達/NOUN/0.35=ともだち
+        恋人/NOUN/0.35=こいびと 大人/NOUN/0.35=おとな 子供/NOUN/0.35=こども
+        人/NOUN/0.55=ひと@0.85#default|じん@0.15#suffix
+        明日/NOUN/0.3=あした@0.65#default|あす@0.35#singing/poetic
+        今日/NOUN/0.3=きょう@0.86#default|こんにち@0.14#formal 昨日/NOUN/0.3=きのう
+        今夜/NOUN/0.3=こんや 今/NOUN/0.45=いま
+        運命/NOUN/0.28=うんめい@0.7#default|さだめ@0.3#singing/gikun
+        宇宙/NOUN/0.28=うちゅう@0.68#default|そら@0.32#singing/gikun
+        永遠/NOUN/0.28=えいえん@0.68#default|とわ@0.32#singing/gikun
+        瞬間/NOUN/0.28=しゅんかん@0.72#default|とき@0.28#singing/gikun
+        時間/NOUN/0.3=じかん@0.76#default|とき@0.24#singing/gikun
+        時代/NOUN/0.3=じだい
+        未来/NOUN/0.3=みらい@0.82#default|あした@0.18#singing/gikun
+        過去/NOUN/0.35=かこ 世界/NOUN/0.28=せかい 奇跡/NOUN/0.3=きせき
+        約束/NOUN/0.3=やくそく 季節/NOUN/0.3=きせつ 物語/NOUN/0.25=ものがたり
+        本当/NOUN/0.3=ほんとう
+        本気/NOUN/0.3=ほんき@0.75#default|まじ@0.25#singing/colloquial
+        大丈夫/NOUN/0.25=だいじょうぶ ありがとう/INTERJ/0.2 さよなら/INTERJ/0.25
+        さようなら/INTERJ/0.2 こんにちは/INTERJ/0.2=こんにちわ
+        こんばんは/INTERJ/0.2=こんばんわ 夜空/NOUN/0.28=よぞら
+        星空/NOUN/0.28=ほしぞら 青空/NOUN/0.28=あおぞら
+        空/NOUN/0.45=そら@0.88#default|から@0.12#empty
+        夜/NOUN/0.45=よる@0.84#default|よ@0.16#poetic 朝/NOUN/0.45=あさ
+        昼/NOUN/0.45=ひる 星/NOUN/0.45=ほし 月/NOUN/0.45=つき 太陽/NOUN/0.3=たいよう
+        光/NOUN/0.45=ひかり 闇/NOUN/0.45=やみ 影/NOUN/0.45=かげ 風/NOUN/0.45=かぜ
+        雨/NOUN/0.45=あめ 雪/NOUN/0.45=ゆき 雲/NOUN/0.45=くも 海/NOUN/0.45=うみ
+        山/NOUN/0.45=やま 川/NOUN/0.45=かわ 桜/NOUN/0.45=さくら
+        桜坂/NOUN/0.25=さくらざか 坂/NOUN/0.45=さか@0.7#default|ざか@0.3#rendaku
+        花火/NOUN/0.28=はなび 打上花火/NOUN/0.22=うちあげはなび
+        打ち上げ花火/NOUN/0.22=うちあげはなび 打上/NOUN/0.3=うちあげ
+        残酷/ADJ/0.28=ざんこく 天使/NOUN/0.28=てんし 神話/NOUN/0.28=しんわ
+        少年/NOUN/0.28=しょうねん 紅蓮華/NOUN/0.22=ぐれんげ 粉雪/NOUN/0.28=こなゆき
+        地球/NOUN/0.28=ちきゅう@0.8#default|ほし@0.2#singing/gikun
+        大都会/NOUN/0.25=だいとかい 小さな/ADJ/0.25=ちいさな 広い/ADJ/0.3=ひろい
+        花/NOUN/0.45=はな はな/NOUN/0.35 はる/NOUN/0.35 春/NOUN/0.45=はる
+        夏/NOUN/0.45=なつ 秋/NOUN/0.45=あき 冬/NOUN/0.45=ふゆ 部屋/NOUN/0.3=へや
+        へや/NOUN/0.3 夢/NOUN/0.45=ゆめ 愛/NOUN/0.45=あい 恋/NOUN/0.45=こい
+        心/NOUN/0.45=こころ こころ/NOUN/0.35 涙/NOUN/0.45=なみだ
+        笑顔/NOUN/0.3=えがお 想い/NOUN/0.3=おもい 思い出/NOUN/0.25=おもいで
+        気持ち/NOUN/0.28=きもち 鼓動/NOUN/0.3=こどう 瞳/NOUN/0.45=ひとみ
+        翼/NOUN/0.45=つばさ 音楽/NOUN/0.28=おんがく 歌声/NOUN/0.28=うたごえ
+        歌/NOUN/0.45=うた 声/NOUN/0.45=こえ 言葉/NOUN/0.3=ことば 手/NOUN/0.5=て
+        指/NOUN/0.45=ゆび 胸/NOUN/0.45=むね 背中/NOUN/0.3=せなか
+        名前/NOUN/0.3=なまえ 場所/NOUN/0.3=ばしょ 理由/NOUN/0.3=りゆう
+        答え/NOUN/0.3=こたえ 秘密/NOUN/0.3=ひみつ 真実/NOUN/0.3=しんじつ
+        希望/NOUN/0.3=きぼう 孤独/NOUN/0.3=こどく 魔法/NOUN/0.3=まほう
+        街/NOUN/0.45=まち 道/NOUN/0.45=みち 扉/NOUN/0.45=とびら 鍵/NOUN/0.45=かぎ
+        恋愛/NOUN/0.28=れんあい 学校/NOUN/0.28=がっこう 電車/NOUN/0.28=でんしゃ
+        日本/NOUN/0.28=にほん@0.78#default|にっぽん@0.22#emphatic
+        東京/NOUN/0.28=とうきょう 始まり/NOUN/0.28=はじまり 終わり/NOUN/0.28=おわり
+        強さ/NOUN/0.28=つよさ 優しさ/NOUN/0.28=やさしさ 寂しさ/NOUN/0.28=さびしさ
+        駆ける/VERB/0.25=かける 駆け抜ける/VERB/0.2=かけぬける
+        歌おう/VERB/0.25=うたおう 歌う/VERB/0.3=うたう 歌って/VERB/0.25=うたって
+        歌えば/VERB/0.25=うたえば
+        行く/VERB/0.35=いく@0.75#default|ゆく@0.25#singing/poetic いく/VERB/0.38
+        ゆく/VERB/0.38
+        行こう/VERB/0.28=いこう@0.78#default|ゆこう@0.22#singing/poetic
+        行って/VERB/0.3=いって 来る/VERB/0.35=くる 来て/VERB/0.35=きて
+        見る/VERB/0.35=みる 見てる/VERB/0.24=みてる 見ている/VERB/0.22=みている
+        見ていた/VERB/0.22=みていた 見て/VERB/0.35=みて 待ってる/VERB/0.24=まってる
+        知ってる/VERB/0.24=しってる 知った/VERB/0.28=しった 終わる/VERB/0.28=おわる
+        廻して/VERB/0.25=まわして 見える/VERB/0.3=みえる 見上げて/VERB/0.25=みあげて
+        見つける/VERB/0.25=みつける 見つけた/VERB/0.25=みつけた
+        忘れない/VERB/0.22=わすれない 忘れて/VERB/0.25=わすれて
+        忘れる/VERB/0.25=わすれる 信じて/VERB/0.25=しんじて
+        信じる/VERB/0.25=しんじる 守る/VERB/0.3=まもる 守って/VERB/0.25=まもって
+        届く/VERB/0.3=とどく 届いて/VERB/0.25=とどいて 響く/VERB/0.3=ひびく
+        響いて/VERB/0.25=ひびいて 輝く/VERB/0.28=かがやく
+        輝いて/VERB/0.25=かがやいて 溢れる/VERB/0.28=あふれる
+        溢れて/VERB/0.25=あふれて 消える/VERB/0.28=きえる
+        消えない/VERB/0.24=きえない 消えて/VERB/0.28=きえて 変わる/VERB/0.28=かわる
+        変わらない/VERB/0.22=かわらない 走る/VERB/0.3=はしる
+        走って/VERB/0.25=はしって 笑う/VERB/0.3=わらう 笑って/VERB/0.25=わらって
+        泣く/VERB/0.35=なく 泣いて/VERB/0.28=ないて 願う/VERB/0.3=ねがう
+        祈る/VERB/0.3=いのる 探す/VERB/0.3=さがす 探して/VERB/0.25=さがして
+        抱きしめて/VERB/0.2=だきしめて 抱きしめる/VERB/0.2=だきしめる
+        離さない/VERB/0.22=はなさない 止まらない/VERB/0.22=とまらない
+        飛ぶ/VERB/0.35=とぶ 飛んで/VERB/0.28=とんで 踊る/VERB/0.3=おどる
+        踊ろう/VERB/0.25=おどろう 愛してる/VERB/0.22=あいしてる
+        愛している/VERB/0.2=あいしている 思う/VERB/0.3=おもう
+        思って/VERB/0.25=おもって 言う/VERB/0.35=いう 言って/VERB/0.3=いって
+        聞く/VERB/0.35=きく 聴く/VERB/0.35=きく 聞こえる/VERB/0.25=きこえる
+        待って/VERB/0.28=まって 待つ/VERB/0.35=まつ 会いたい/VERB/0.24=あいたい
+        会える/VERB/0.28=あえる 逢いたい/VERB/0.24=あいたい
+        生きている/VERB/0.22=いきている 生きる/VERB/0.28=いきる 咲く/VERB/0.35=さく
+        咲いて/VERB/0.28=さいて 降る/VERB/0.35=ふる 降って/VERB/0.28=ふって
+        揺れる/VERB/0.28=ゆれる 溶ける/VERB/0.28=とける 越えて/VERB/0.28=こえて
+        超えて/VERB/0.28=こえて 叫ぶ/VERB/0.3=さけぶ 叫んで/VERB/0.25=さけんで
+        描く/VERB/0.3=えがく 描いた/VERB/0.25=えがいた 歩こう/VERB/0.25=あるこう
+        歩く/VERB/0.3=あるく 歩いて/VERB/0.25=あるいて 好き/ADJ/0.35=すき
+        大好き/ADJ/0.25=だいすき 綺麗/ADJ/0.3=きれい きれい/ADJ/0.35
+        白い/ADJ/0.3=しろい 青い/ADJ/0.3=あおい 赤い/ADJ/0.3=あかい
+        黒い/ADJ/0.3=くろい 遠い/ADJ/0.3=とおい 近い/ADJ/0.3=ちかい
+        新しい/ADJ/0.25=あたらしい 優しい/ADJ/0.25=やさしい 悲しい/ADJ/0.25=かなしい
+        嬉しい/ADJ/0.25=うれしい 切ない/ADJ/0.25=せつない 痛い/ADJ/0.3=いたい
+        熱い/ADJ/0.3=あつい 冷たい/ADJ/0.28=つめたい 暗い/ADJ/0.3=くらい
+        明るい/ADJ/0.28=あかるい 眩しい/ADJ/0.28=まぶしい きっと/ADV/0.3
+        ずっと/ADV/0.3 もっと/ADV/0.3 いつも/ADV/0.3 いつか/ADV/0.3
+        もう一度/ADV/0.22=もういちど また/ADV/0.35 まだ/ADV/0.35 もう/ADV/0.35
+        ただ/ADV/0.35 この/ADJ/0.35 その/ADJ/0.35 あの/ADJ/0.35 どんな/ADJ/0.3
+        こんな/ADJ/0.3 だ/AUX/0.45 です/AUX/0.35 だよ/AUX/0.35 だね/AUX/0.35
+        じゃない/AUX/0.28 ない/AUX/0.4 ます/AUX/0.35 ました/AUX/0.3 たい/AUX/0.4
+        から/PART/0.42 まで/PART/0.42 だけ/PART/0.42 でも/PART/0.42 けど/PART/0.42
+        なら/PART/0.42 って/PART/0.42 へと/PART/0.35=えと@1#particle
+        には/PART/0.32=にわ@1#particle では/PART/0.32=でわ@1#particle
+        とは/PART/0.32=とわ@1#particle は/PART/0.48=わ@1#topic-particle
+        へ/PART/0.48=え@1#directional-particle
+        を/PART/0.35=お@0.85#object-particle|を@0.15#classical-wo
+        が/PART/0.45=が@1#particle の/PART/0.45=の@1#particle
+        に/PART/0.45=に@1#particle で/PART/0.45=で@1#particle
+        と/PART/0.45=と@1#particle も/PART/0.45=も@1#particle
+        や/PART/0.5=や@1#particle か/PART/0.5=か@1#particle
+        ね/PART/0.5=ね@1#particle よ/PART/0.5=よ@1#particle
+        な/PART/0.52=な@1#particle 一/NOUN/0.6=いち@0.8#default|ひと@0.2#kun
+        二/NOUN/0.6=に 三/NOUN/0.6=さん 四/NOUN/0.6=よん@0.7#default|し@0.3#on
+        五/NOUN/0.6=ご 六/NOUN/0.6=ろく 七/NOUN/0.6=なな@0.7#default|しち@0.3#on
+        八/NOUN/0.6=はち 九/NOUN/0.6=きゅう 十/NOUN/0.6=じゅう
+    """
 )
 
 _JA_LEXICON_BY_FIRST: dict[str, list[_JaLexEntry]] = {}
@@ -1346,7 +848,7 @@ def _pos_transition_cost(prev_pos: str, cur_pos: str) -> float:
     return _JA_POS_TRANSITION.get((prev_pos, cur_pos), 0.45)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _LatticeEdge:
     start: int
     end: int

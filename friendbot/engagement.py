@@ -79,7 +79,7 @@ def hook_allowed(text: str) -> bool:
     return not is_closing(text)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Turn:
     depth: int
     words: int

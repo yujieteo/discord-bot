@@ -18,19 +18,19 @@ ActivityOwner = Literal["music", "karaoke", "gameshow"]
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Disconnected:
     """Bot is not connected to any voice channel in this guild."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class IdleInVC:
     """Bot is connected to ``channel_id`` with no exclusive activity owner."""
 
     channel_id: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MusicOwned:
     """Music player owns the guild voice session."""
 
@@ -38,7 +38,7 @@ class MusicOwned:
     paused: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class KaraokeOwned:
     """Live VC karaoke owns the guild voice session."""
 
@@ -46,7 +46,7 @@ class KaraokeOwned:
     paused: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GameShowOwned:
     """A live voice game show owns the guild voice session."""
 
@@ -57,54 +57,54 @@ class GameShowOwned:
 GuildVoiceState = Disconnected | IdleInVC | MusicOwned | KaraokeOwned | GameShowOwned
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ConnectVC:
     channel_id: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClaimMusic:
     channel_id: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClaimKaraoke:
     channel_id: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClaimGameShow:
     channel_id: int
     mode: str = "show"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReleaseOwner:
     owner: ActivityOwner
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SetOwnerPaused:
     owner: Literal["music", "karaoke"]
     paused: bool
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TtsIdleTimeout:
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VoiceChannelEmpty:
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BotDisconnected:
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BotMovedToEmpty:
     channel_id: int
 
@@ -123,42 +123,42 @@ GuildVoiceEvent = (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StopMusicEffect:
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StopKaraokeEffect:
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StopGameShowEffect:
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StopTtsEffect:
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ShutdownMixerEffect:
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DisconnectVCEffect:
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PublishStageIdleEffect:
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EnsureAudioPlayingEffect:
     pass
 
@@ -173,6 +173,28 @@ ArbiterEffect = (
     | PublishStageIdleEffect
     | EnsureAudioPlayingEffect
 )
+
+# Pre-allocated immutable effect tuples (zero per-transition heap allocation)
+_STOP_BY_OWNER: dict[ActivityOwner, tuple[ArbiterEffect, ...]] = {
+    "music": (StopMusicEffect(),),
+    "karaoke": (StopKaraokeEffect(),),
+    "gameshow": (StopGameShowEffect(),),
+}
+_TEARDOWN_KEEP_VC: tuple[ArbiterEffect, ...] = (
+    StopTtsEffect(),
+    StopMusicEffect(),
+    StopKaraokeEffect(),
+    StopGameShowEffect(),
+    ShutdownMixerEffect(),
+    PublishStageIdleEffect(),
+)
+_TEARDOWN_DISCONNECT: tuple[ArbiterEffect, ...] = (
+    *_TEARDOWN_KEEP_VC,
+    DisconnectVCEffect(),
+)
+_PUBLISH_IDLE: tuple[ArbiterEffect, ...] = (PublishStageIdleEffect(),)
+_ENSURE_PLAYING: tuple[ArbiterEffect, ...] = (EnsureAudioPlayingEffect(),)
+_DISCONNECTED = Disconnected()
 
 
 def owner_of(state: GuildVoiceState) -> ActivityOwner | None:
@@ -193,31 +215,7 @@ def _stop_other_effects(
     state: GuildVoiceState, incoming: ActivityOwner
 ) -> tuple[ArbiterEffect, ...]:
     current = owner_of(state)
-    if current is None or current == incoming:
-        return ()
-    match current:
-        case "music":
-            return (StopMusicEffect(),)
-        case "karaoke":
-            return (StopKaraokeEffect(),)
-        case "gameshow":
-            return (StopGameShowEffect(),)
-        case _:
-            assert_never(current)
-
-
-def _full_teardown_effects(*, disconnect: bool) -> tuple[ArbiterEffect, ...]:
-    effects: list[ArbiterEffect] = [
-        StopTtsEffect(),
-        StopMusicEffect(),
-        StopKaraokeEffect(),
-        StopGameShowEffect(),
-        ShutdownMixerEffect(),
-        PublishStageIdleEffect(),
-    ]
-    if disconnect:
-        effects.append(DisconnectVCEffect())
-    return tuple(effects)
+    return () if current is None or current == incoming else _STOP_BY_OWNER[current]
 
 
 def step_guild_voice(
@@ -227,104 +225,48 @@ def step_guild_voice(
     match event:
         case ConnectVC(channel_id=cid):
             match state:
-                case Disconnected():
+                case Disconnected() | IdleInVC():
                     return IdleInVC(cid), ()
-                case IdleInVC():
-                    return IdleInVC(cid), ()
-                case MusicOwned(paused=paused):
-                    return MusicOwned(cid, paused=paused), ()
-                case KaraokeOwned(paused=paused):
-                    return KaraokeOwned(cid, paused=paused), ()
-                case GameShowOwned(mode=mode):
-                    return GameShowOwned(cid, mode=mode), ()
+                case MusicOwned(paused=p):
+                    return MusicOwned(cid, paused=p), ()
+                case KaraokeOwned(paused=p):
+                    return KaraokeOwned(cid, paused=p), ()
+                case GameShowOwned(mode=m):
+                    return GameShowOwned(cid, mode=m), ()
                 case _:
                     assert_never(state)
-
         case ClaimMusic(channel_id=cid):
-            effects = _stop_other_effects(state, "music")
-            match state:
-                case MusicOwned(paused=paused):
-                    return MusicOwned(cid, paused=paused), effects
-                case Disconnected() | IdleInVC() | KaraokeOwned() | GameShowOwned():
-                    return MusicOwned(cid, paused=False), effects
-                case _:
-                    assert_never(state)
-
+            paused = state.paused if isinstance(state, MusicOwned) else False
+            return MusicOwned(cid, paused=paused), _stop_other_effects(state, "music")
         case ClaimKaraoke(channel_id=cid):
-            effects = _stop_other_effects(state, "karaoke")
-            return KaraokeOwned(cid, paused=False), effects
-
+            return KaraokeOwned(cid, paused=False), _stop_other_effects(
+                state, "karaoke"
+            )
         case ClaimGameShow(channel_id=cid, mode=mode):
-            effects = _stop_other_effects(state, "gameshow")
-            return GameShowOwned(cid, mode=mode), effects
-
+            return GameShowOwned(cid, mode=mode), _stop_other_effects(state, "gameshow")
         case ReleaseOwner(owner=owner):
-            match state:
-                case MusicOwned(channel_id=cid) if owner == "music":
-                    return IdleInVC(cid), (PublishStageIdleEffect(),)
-                case KaraokeOwned(channel_id=cid) if owner == "karaoke":
-                    return IdleInVC(cid), (PublishStageIdleEffect(),)
-                case GameShowOwned(channel_id=cid) if owner == "gameshow":
-                    return IdleInVC(cid), (PublishStageIdleEffect(),)
-                case (
-                    Disconnected()
-                    | IdleInVC()
-                    | MusicOwned()
-                    | KaraokeOwned()
-                    | GameShowOwned()
-                ):
-                    return state, ()
-                case _:
-                    assert_never(state)
-
+            if owner_of(state) == owner and not isinstance(state, Disconnected):
+                return IdleInVC(state.channel_id), _PUBLISH_IDLE
+            return state, ()
         case SetOwnerPaused(owner=owner, paused=paused):
-            match state:
-                case MusicOwned(channel_id=cid) if owner == "music":
-                    eff: tuple[ArbiterEffect, ...] = (
-                        () if paused else (EnsureAudioPlayingEffect(),)
-                    )
-                    return MusicOwned(cid, paused=paused), eff
-                case KaraokeOwned(channel_id=cid) if owner == "karaoke":
-                    eff = () if paused else (EnsureAudioPlayingEffect(),)
-                    return KaraokeOwned(cid, paused=paused), eff
-                case (
-                    Disconnected()
-                    | IdleInVC()
-                    | MusicOwned()
-                    | KaraokeOwned()
-                    | GameShowOwned()
-                ):
-                    return state, ()
-                case _:
-                    assert_never(state)
-
+            eff = () if paused else _ENSURE_PLAYING
+            if owner == "music" and isinstance(state, MusicOwned):
+                return MusicOwned(state.channel_id, paused=paused), eff
+            if owner == "karaoke" and isinstance(state, KaraokeOwned):
+                return KaraokeOwned(state.channel_id, paused=paused), eff
+            return state, ()
         case TtsIdleTimeout():
-            match state:
-                case IdleInVC():
-                    return Disconnected(), _full_teardown_effects(disconnect=True)
-                case Disconnected() | MusicOwned() | KaraokeOwned() | GameShowOwned():
-                    return state, ()
-                case _:
-                    assert_never(state)
-
+            if isinstance(state, IdleInVC):
+                return _DISCONNECTED, _TEARDOWN_DISCONNECT
+            return state, ()
         case VoiceChannelEmpty() | BotMovedToEmpty():
-            match state:
-                case Disconnected():
-                    return Disconnected(), ()
-                case IdleInVC() | MusicOwned() | KaraokeOwned() | GameShowOwned():
-                    return Disconnected(), _full_teardown_effects(disconnect=True)
-                case _:
-                    assert_never(state)
-
+            if isinstance(state, Disconnected):
+                return _DISCONNECTED, ()
+            return _DISCONNECTED, _TEARDOWN_DISCONNECT
         case BotDisconnected():
-            match state:
-                case Disconnected():
-                    return Disconnected(), ()
-                case IdleInVC() | MusicOwned() | KaraokeOwned() | GameShowOwned():
-                    return Disconnected(), _full_teardown_effects(disconnect=False)
-                case _:
-                    assert_never(state)
-
+            if isinstance(state, Disconnected):
+                return _DISCONNECTED, ()
+            return _DISCONNECTED, _TEARDOWN_KEEP_VC
         case _:
             assert_never(event)
 
@@ -332,11 +274,13 @@ def step_guild_voice(
 class GuildVoiceArbiter:
     """Per-guild runtime holder around the pure ``step_guild_voice`` kernel."""
 
+    __slots__ = ("_states",)
+
     def __init__(self) -> None:
         self._states: dict[int, GuildVoiceState] = {}
 
     def state_of(self, guild_id: int) -> GuildVoiceState:
-        return self._states.get(guild_id, Disconnected())
+        return self._states.get(guild_id, _DISCONNECTED)
 
     def owner_of(self, guild_id: int) -> ActivityOwner | None:
         return owner_of(self.state_of(guild_id))
@@ -347,8 +291,7 @@ class GuildVoiceArbiter:
     def apply(
         self, guild_id: int, event: GuildVoiceEvent
     ) -> tuple[GuildVoiceState, tuple[ArbiterEffect, ...]]:
-        cur = self.state_of(guild_id)
-        nxt, effects = step_guild_voice(cur, event)
+        nxt, effects = step_guild_voice(self.state_of(guild_id), event)
         if isinstance(nxt, Disconnected):
             self._states.pop(guild_id, None)
         else:
@@ -364,17 +307,17 @@ class GuildVoiceArbiter:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkerStopped:
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkerStarting:
     generation: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkerReady:
     generation: int
 
@@ -382,27 +325,27 @@ class WorkerReady:
 WorkerState = WorkerStopped | WorkerStarting | WorkerReady
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkerStartRequested:
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkerBecameReady:
     generation: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkerStartCancelledOrTimedOut:
     generation: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkerProcessExited:
     generation: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WorkerStopRequested:
     pass
 
@@ -416,22 +359,28 @@ WorkerEvent = (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SpawnProcessEffect:
     generation: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TerminateProcessEffect:
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FailPendingEffect:
     pass
 
 
 WorkerEffect = SpawnProcessEffect | TerminateProcessEffect | FailPendingEffect
+
+_WORKER_STOPPED = WorkerStopped()
+_WORKER_ABORT: tuple[WorkerEffect, ...] = (
+    TerminateProcessEffect(),
+    FailPendingEffect(),
+)
 
 
 def step_worker(
@@ -440,63 +389,29 @@ def step_worker(
     """Total pure transition function for managed subprocess workers."""
     match event:
         case WorkerStartRequested():
-            match state:
-                case WorkerStopped():
-                    return (
-                        WorkerStarting(next_generation),
-                        (SpawnProcessEffect(next_generation),),
-                    )
-                case WorkerStarting() | WorkerReady():
-                    return state, ()
-                case _:
-                    assert_never(state)
-
+            if isinstance(state, WorkerStopped):
+                return WorkerStarting(next_generation), (
+                    SpawnProcessEffect(next_generation),
+                )
+            return state, ()
         case WorkerBecameReady(generation=gen):
-            match state:
-                case WorkerStarting(generation=cur) if cur == gen:
-                    return WorkerReady(gen), ()
-                case WorkerStopped() | WorkerStarting() | WorkerReady():
-                    return state, ()
-                case _:
-                    assert_never(state)
-
+            if isinstance(state, WorkerStarting) and state.generation == gen:
+                return WorkerReady(gen), ()
+            return state, ()
         case WorkerStartCancelledOrTimedOut(generation=gen):
-            match state:
-                case WorkerStarting(generation=cur) if cur == gen:
-                    return (
-                        WorkerStopped(),
-                        (TerminateProcessEffect(), FailPendingEffect()),
-                    )
-                case WorkerStopped() | WorkerStarting() | WorkerReady():
-                    return state, ()
-                case _:
-                    assert_never(state)
-
+            if isinstance(state, WorkerStarting) and state.generation == gen:
+                return _WORKER_STOPPED, _WORKER_ABORT
+            return state, ()
         case WorkerProcessExited(generation=gen):
-            match state:
-                case WorkerStarting(generation=cur) | WorkerReady(generation=cur) if (
-                    cur == gen
-                ):
-                    return (
-                        WorkerStopped(),
-                        (TerminateProcessEffect(), FailPendingEffect()),
-                    )
-                case WorkerStopped() | WorkerStarting() | WorkerReady():
-                    return state, ()
-                case _:
-                    assert_never(state)
-
+            if (
+                isinstance(state, WorkerStarting | WorkerReady)
+                and state.generation == gen
+            ):
+                return _WORKER_STOPPED, _WORKER_ABORT
+            return state, ()
         case WorkerStopRequested():
-            match state:
-                case WorkerStopped():
-                    return WorkerStopped(), ()
-                case WorkerStarting() | WorkerReady():
-                    return (
-                        WorkerStopped(),
-                        (TerminateProcessEffect(), FailPendingEffect()),
-                    )
-                case _:
-                    assert_never(state)
-
+            if isinstance(state, WorkerStopped):
+                return _WORKER_STOPPED, ()
+            return _WORKER_STOPPED, _WORKER_ABORT
         case _:
             assert_never(event)

@@ -88,47 +88,38 @@ BUSY_EMOJI = "⏳"
 SUPER_SPEAK_PREFIX = re.compile(r"^\??(?:tts|say|speak)\b\s*", re.IGNORECASE)
 SUPER_SING_PREFIX = re.compile(r"^\??(?:sing|autotune)\b\s*", re.IGNORECASE)
 SUPER_COMMAND_PATTERN = re.compile(r"^\??([a-zA-Z]+)(?:\s+(.*))?$", re.DOTALL)
-SUPER_SUBCOMMANDS: dict[str, str] = {
-    "ask": "ask",
-    "review": "review",
-    "court": "court",
-    "draw": "draw",
-    "paint": "draw",
-    "sketch": "draw",
-    "givecapy": "givecapy",
-    "give": "givecapy",
-    "remix": "remix",
-    "translate": "translate",
-    "trans": "translate",
-    "tr": "translate",
-    "choir": "choir",
-    "skit": "skit",
-    "intro": "intro",
-    "autotts": "autotts",
-    "gameshow": "gameshow",
-    "host": "gameshow",
-    "show": "gameshow",
-    "sing": "sing",
-    "autotune": "sing",
-    "tts": "tts",
-    "say": "tts",
-    "speak": "tts",
-    "on": "on",
-    "enable": "on",
-    "true": "on",
-    "yes": "on",
-    "live": "on",
-    "gemini": "on",
-    "off": "off",
-    "disable": "off",
-    "false": "off",
-    "no": "off",
-    "local": "off",
-    "toggle": "toggle",
-    "status": "status",
-    "voice": "voice",
-    "voices": "voice",
-}
+
+
+def _alias_map(groups: dict[str, str]) -> dict[str, str]:
+    """Expand `{canonical: 'alias1 alias2 ...'}` into `{alias: canonical}`."""
+    return {
+        alias: canon for canon, aliases in groups.items() for alias in aliases.split()
+    }
+
+
+SUPER_SUBCOMMANDS: dict[str, str] = _alias_map(
+    {
+        "ask": "ask",
+        "review": "review",
+        "court": "court",
+        "draw": "draw paint sketch",
+        "givecapy": "givecapy give",
+        "remix": "remix",
+        "translate": "translate trans tr",
+        "choir": "choir",
+        "skit": "skit",
+        "intro": "intro",
+        "autotts": "autotts",
+        "gameshow": "gameshow host show",
+        "sing": "sing autotune",
+        "tts": "tts say speak",
+        "on": "on enable true yes live gemini",
+        "off": "off disable false no local",
+        "toggle": "toggle",
+        "status": "status",
+        "voice": "voice voices",
+    }
+)
 DEFAULT_PRESET = "adam"
 GRANDPA_VOICE = Voice("am_onyx", -2, 0.8)
 GAMESHOW_HOST_VOICE = Voice("am_puck", 0, 1.0)
@@ -142,327 +133,203 @@ THINK_TAG = re.compile(r"<think>.*?</think>", re.DOTALL)
 type VoiceTarget = discord.VoiceChannel | discord.StageChannel
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Preset:
     key: str
     label: str
     voice: Voice
 
 
-PRESETS: tuple[Preset, ...] = (
-    Preset(
+_PRESET_ROWS: tuple[tuple[str, str, str, int, float, str, str, str], ...] = (
+    (
         "adam",
         "Adam · normal guy in a madhouse (default)",
-        Voice("am_adam", 0, 1.0),
+        "am_adam",
+        0,
+        1.0,
+        "",
+        "",
+        "",
     ),
-    Preset(
+    (
         "brit",
         "Alistair · 2am velvet British seducer",
-        Voice(
-            "bm_daniel",
-            -2,
-            0.92,
-            gemini_voice="en-gb-podcaster-1",
-            language_code="en-GB",
-            delivery_cue=(
-                "unmistakably Southern British RP, low velvety breathy close-mic "
-                "masculine voice, unhurried and subtly seductive"
-            ),
-        ),
+        "bm_daniel",
+        -2,
+        0.92,
+        "en-gb-podcaster-1",
+        "en-GB",
+        "unmistakably Southern British RP, low velvety breathy close-mic "
+        "masculine voice, unhurried and subtly seductive",
     ),
-    Preset(
+    (
         "scot",
         "Callum · furious Glasgow pub uncle",
-        Voice(
-            "bm_lewis",
-            1,
-            1.08,
-            gemini_voice="en-gb-podcaster-5",
-            language_code="en-GB",
-            delivery_cue=(
-                "maximum exaggerated thick fiery Glasgow Scottish brogue, "
-                "booming indignant pub-rant energy, aggressively rolled R "
-                "sounds, sharp glottal T stops, wildly expressive Scottish "
-                "vowels"
-            ),
-        ),
+        "bm_lewis",
+        1,
+        1.08,
+        "en-gb-podcaster-5",
+        "en-GB",
+        "maximum exaggerated thick fiery Glasgow Scottish brogue, booming "
+        "indignant pub-rant energy, aggressively rolled R sounds, sharp "
+        "glottal T stops, wildly expressive Scottish vowels",
     ),
-    Preset(
+    (
         "ital",
         "Lorenzo · dramatic Italian opera chef",
-        Voice(
-            "im_nicola",
-            1,
-            1.05,
-            gemini_voice="it-it-storyteller-2",
-            language_code="",
-            delivery_cue=(
-                "maximum exaggerated theatrical Italian-accented English, "
-                "passionately animated hand-waving opera-chef energy, heavy "
-                "rolled R sounds, dramatic melodic sing-song pitch swings, "
-                "exaggerated open vowels"
-            ),
-        ),
+        "im_nicola",
+        1,
+        1.05,
+        "it-it-storyteller-2",
+        "",
+        "maximum exaggerated theatrical Italian-accented English, passionately "
+        "animated hand-waving opera-chef energy, heavy rolled R sounds, "
+        "dramatic melodic sing-song pitch swings, exaggerated open vowels",
     ),
-    Preset(
+    (
         "paris",
         "Colette · judgmental Parisian snob",
-        Voice(
-            "ff_siwis",
-            2,
-            1.04,
-            gemini_voice="fr-fr-assistant-6",
-            language_code="",
-            delivery_cue=(
-                "maximum exaggerated haughty snobby Parisian French-accented "
-                "English, dramatic theatrical scoffing flair, heavy guttural "
-                "French R sounds, dropped H sounds, Z-for-TH coloration, "
-                "soaring nasal Parisian melody"
-            ),
-        ),
+        "ff_siwis",
+        2,
+        1.04,
+        "fr-fr-assistant-6",
+        "",
+        "maximum exaggerated haughty snobby Parisian French-accented English, "
+        "dramatic theatrical scoffing flair, heavy guttural French R sounds, "
+        "dropped H sounds, Z-for-TH coloration, soaring nasal Parisian melody",
     ),
-    Preset(
+    (
         "desi",
         "Priya · scolding Indian auntie",
-        Voice(
-            "hf_alpha",
-            2,
-            1.1,
-            gemini_voice="en-in-csagent-2",
-            language_code="en-IN",
-            delivery_cue=(
-                "maximum exaggerated dramatic Indian auntie English accent, "
-                "rapid-fire scolding bouncy syllable-timed cadence, heavy "
-                "retroflex T and D consonants, rolled R sounds, huge "
-                "expressive pitch swings"
-            ),
-        ),
+        "hf_alpha",
+        2,
+        1.1,
+        "en-in-csagent-2",
+        "en-IN",
+        "maximum exaggerated dramatic Indian auntie English accent, rapid-fire "
+        "scolding bouncy syllable-timed cadence, heavy retroflex T and D "
+        "consonants, rolled R sounds, huge expressive pitch swings",
     ),
-    Preset(
+    (
         "oz",
         "Shazza · unhinged Aussie bogan",
-        Voice(
-            "bf_lily",
-            1,
-            1.08,
-            gemini_voice="en-au-training-1",
-            language_code="en-AU",
-            delivery_cue=(
-                "maximum exaggerated broad Australian bogan Strine accent, "
-                "super bright fast cheeky high-energy delivery, wildly "
-                "stretched Aussie diphthongs, dramatic upward inflection on "
-                "every clause"
-            ),
-        ),
+        "bf_lily",
+        1,
+        1.08,
+        "en-au-training-1",
+        "en-AU",
+        "maximum exaggerated broad Australian bogan Strine accent, super "
+        "bright fast cheeky high-energy delivery, wildly stretched Aussie "
+        "diphthongs, dramatic upward inflection on every clause",
     ),
-    Preset(
+    (
         "cn",
         "Auntie Mei · fierce HK Cantonese ESL",
-        Voice(
-            "zf_xiaoni",
-            1,
-            1.02,
-            gemini_voice="yue-hk-advisor-1",
-            language_code="",
-            delivery_cue=(
-                "maximum exaggerated thick Hong Kong Chinese-accented English, "
-                "sharp staccato Cantonese tonal bounces on English words, "
-                "clipped endings, dramatic scolding auntie cadence"
-            ),
-        ),
+        "zf_xiaoni",
+        1,
+        1.02,
+        "yue-hk-advisor-1",
+        "",
+        "maximum exaggerated thick Hong Kong Chinese-accented English, sharp "
+        "staccato Cantonese tonal bounces on English words, clipped endings, "
+        "dramatic scolding auntie cadence",
     ),
-    Preset(
+    (
         "jp",
         "Kenji · hyper anime Japanese ESL",
-        Voice(
-            "jm_kumo",
-            2,
-            1.08,
-            gemini_voice="ja-jp-csagent-10",
-            language_code="",
-            delivery_cue=(
-                "maximum exaggerated thick Japanese-accented English, heavy "
-                "Japanese flap R and L on English words, crisp mora-timed "
-                "rhythm, extra vowel releases, hyper-energetic dramatic anime "
-                "delivery"
-            ),
-        ),
+        "jm_kumo",
+        2,
+        1.08,
+        "ja-jp-csagent-10",
+        "",
+        "maximum exaggerated thick Japanese-accented English, heavy Japanese "
+        "flap R and L on English words, crisp mora-timed rhythm, extra vowel "
+        "releases, hyper-energetic dramatic anime delivery",
     ),
-    Preset(
+    (
         "kr",
         "Minho · fiery Busan Korean ESL",
-        Voice(
-            "am_puck",
-            1,
-            1.06,
-            gemini_voice="ko-kr-csagent-2",
-            language_code="",
-            delivery_cue=(
-                "maximum exaggerated thick Busan Korean-accented English, "
-                "sharp aspirated Korean consonants on English words, heavy "
-                "P-for-F and B-for-V coloration, punchy dramatic Korean cadence"
-            ),
-        ),
+        "am_puck",
+        1,
+        1.06,
+        "ko-kr-csagent-2",
+        "",
+        "maximum exaggerated thick Busan Korean-accented English, sharp "
+        "aspirated Korean consonants on English words, heavy P-for-F and "
+        "B-for-V coloration, punchy dramatic Korean cadence",
     ),
-    Preset(
+    (
         "george",
         "George · lively Atlanta barbershop bro",
-        Voice(
-            "am_fenrir",
-            1,
-            1.04,
-            gemini_voice="en-us-commercial-17",
-            language_code="en-US",
-            delivery_cue=(
-                "expressive charismatic African American Southern male, lively "
-                "Atlanta barbershop cadence, rich soulful rhythm, punchy "
-                "emphatic stress and warm swagger"
-            ),
-        ),
+        "am_fenrir",
+        1,
+        1.04,
+        "en-us-commercial-17",
+        "en-US",
+        "expressive charismatic African American Southern male, lively "
+        "Atlanta barbershop cadence, rich soulful rhythm, punchy emphatic "
+        "stress and warm swagger",
     ),
-    Preset(
+    (
         "german",
         "Helga · ruthless German commander",
-        Voice(
-            "bf_emma",
-            -1,
-            1.04,
-            gemini_voice="de-de-assistant-7",
-            language_code="",
-            delivery_cue=(
-                "maximum exaggerated thick German-accented English woman, "
-                "sharp clipped staccato consonants, heavy guttural German R "
-                "sounds, hard V-for-W and Z-for-TH coloration, dramatic "
-                "intense German cadence"
-            ),
-        ),
+        "bf_emma",
+        -1,
+        1.04,
+        "de-de-assistant-7",
+        "",
+        "maximum exaggerated thick German-accented English woman, sharp "
+        "clipped staccato consonants, heavy guttural German R sounds, hard "
+        "V-for-W and Z-for-TH coloration, dramatic intense German cadence",
     ),
+)
+PRESETS: tuple[Preset, ...] = tuple(
+    Preset(k, lbl, Voice(v, st, sp, gv, lc, cue))
+    for k, lbl, v, st, sp, gv, lc, cue in _PRESET_ROWS
 )
 PRESETS_BY_KEY: dict[str, Preset] = {preset.key: preset for preset in PRESETS}
 PRESET_KEY_BY_VOICE: dict[Voice, str] = {preset.voice: preset.key for preset in PRESETS}
 CHARACTER_PRESETS: tuple[Preset, ...] = tuple(
     preset for preset in PRESETS if needs_live_delivery(preset.voice)
 )
-VOICE_ALIASES: dict[str, str] = {
-    "default": "adam",
-    "clean": "adam",
-    "neutral": "adam",
-    "alistair": "brit",
-    "british": "brit",
-    "sexybrit": "brit",
-    "sexybritish": "brit",
-    "uk": "brit",
-    "callum": "scot",
-    "scottish": "scot",
-    "glasgow": "scot",
-    "scots": "scot",
-    "lorenzo": "ital",
-    "italian": "ital",
-    "mario": "ital",
-    "chef": "ital",
-    "opera": "ital",
-    "don": "ital",
-    "mafia": "ital",
-    "colette": "paris",
-    "french": "paris",
-    "parisian": "paris",
-    "snobby": "paris",
-    "madame": "paris",
-    "priya": "desi",
-    "indian": "desi",
-    "auntie": "desi",
-    "aunty": "desi",
-    "guru": "desi",
-    "shazza": "oz",
-    "aussie": "oz",
-    "australian": "oz",
-    "bogan": "oz",
-    "strine": "oz",
-    "mei": "cn",
-    "auntiemei": "cn",
-    "chinese": "cn",
-    "cantonese": "cn",
-    "mandarin": "cn",
-    "hk": "cn",
-    "china": "cn",
-    "kenji": "jp",
-    "japanese": "jp",
-    "japan": "jp",
-    "anime": "jp",
-    "tokyo": "jp",
-    "minho": "kr",
-    "korean": "kr",
-    "korea": "kr",
-    "konglish": "kr",
-    "busan": "kr",
-    "seoul": "kr",
-    "atlanta": "george",
-    "barbershop": "george",
-    "soul": "george",
-    "helga": "german",
-    "de": "german",
-    "deutsch": "german",
-    "klaus": "german",
-    "professor": "german",
-    "herzog": "german",
-}
-KOKORO_VOICES: frozenset[str] = frozenset(
+VOICE_ALIASES: dict[str, str] = _alias_map(
     {
-        "af_alloy",
-        "af_aoede",
-        "af_bella",
-        "af_heart",
-        "af_jessica",
-        "af_kore",
-        "af_nicole",
-        "af_nova",
-        "af_river",
-        "af_sarah",
-        "af_sky",
-        "am_adam",
-        "am_echo",
-        "am_eric",
-        "am_fenrir",
-        "am_liam",
-        "am_michael",
-        "am_onyx",
-        "am_puck",
-        "am_santa",
-        "bf_alice",
-        "bf_emma",
-        "bf_isabella",
-        "bf_lily",
-        "bm_daniel",
-        "bm_fable",
-        "bm_george",
-        "bm_lewis",
-        "ef_dora",
-        "em_alex",
-        "em_santa",
-        "ff_siwis",
-        "hf_alpha",
-        "hf_beta",
-        "hm_omega",
-        "hm_psi",
-        "if_sara",
-        "im_nicola",
-        "jf_alpha",
-        "jf_gongitsune",
-        "jf_nezumi",
-        "jf_tebukuro",
-        "jm_kumo",
-        "pf_dora",
-        "pm_alex",
-        "pm_santa",
-        "zf_xiaobei",
-        "zf_xiaoni",
-        "zf_xiaoxiao",
-        "zf_xiaoyi",
-        "zm_yunjian",
-        "zm_yunxi",
-        "zm_yunxia",
-        "zm_yunyang",
+        "adam": "default clean neutral",
+        "brit": "alistair british sexybrit sexybritish uk",
+        "scot": "callum scottish glasgow scots",
+        "ital": "lorenzo italian mario chef opera don mafia",
+        "paris": "colette french parisian snobby madame",
+        "desi": "priya indian auntie aunty guru",
+        "oz": "shazza aussie australian bogan strine",
+        "cn": "mei auntiemei chinese cantonese mandarin hk china",
+        "jp": "kenji japanese japan anime tokyo",
+        "kr": "minho korean korea konglish busan seoul",
+        "george": "atlanta barbershop soul",
+        "german": "helga de deutsch klaus professor herzog",
     }
+)
+KOKORO_VOICES: frozenset[str] = frozenset(
+    f"{prefix}_{name}"
+    for prefix, names in (
+        ("af", "alloy aoede bella heart jessica kore nicole nova river sarah sky"),
+        ("am", "adam echo eric fenrir liam michael onyx puck santa"),
+        ("bf", "alice emma isabella lily"),
+        ("bm", "daniel fable george lewis"),
+        ("ef", "dora"),
+        ("em", "alex santa"),
+        ("ff", "siwis"),
+        ("hf", "alpha beta"),
+        ("hm", "omega psi"),
+        ("if", "sara"),
+        ("im", "nicola"),
+        ("jf", "alpha gongitsune nezumi tebukuro"),
+        ("jm", "kumo"),
+        ("pf", "dora"),
+        ("pm", "alex santa"),
+        ("zf", "xiaobei xiaoni xiaoxiao xiaoyi"),
+        ("zm", "yunjian yunxi yunxia yunyang"),
+    )
+    for name in names.split()
 )
 
 
@@ -494,7 +361,7 @@ class SuperWorker(Protocol):
     async def close(self) -> None: ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Utterance:
     text: str
     voice: Voice
@@ -683,137 +550,56 @@ def parse_super_command(raw: str) -> tuple[str, str]:
 
 
 TRANSLATE_LANGUAGES: dict[str, str] = {
-    "en": "English",
-    "eng": "English",
-    "english": "English",
-    "en-us": "English",
-    "en-gb": "British English",
-    "uk": "British English",
-    "british": "British English",
-    "zh": "Chinese (Mandarin)",
-    "zh-cn": "Chinese (Mandarin)",
-    "zh-hans": "Simplified Chinese",
-    "zh-tw": "Traditional Chinese",
-    "zh-hant": "Traditional Chinese",
-    "cmn": "Mandarin Chinese",
-    "chinese": "Chinese (Mandarin)",
-    "mandarin": "Mandarin Chinese",
-    "yue": "Cantonese",
-    "zh-hk": "Cantonese",
-    "hk": "Cantonese",
-    "cantonese": "Cantonese",
-    "ja": "Japanese",
-    "jp": "Japanese",
-    "jpn": "Japanese",
-    "japanese": "Japanese",
-    "ko": "Korean",
-    "kr": "Korean",
-    "kor": "Korean",
-    "korean": "Korean",
-    "es": "Spanish",
-    "esp": "Spanish",
-    "spanish": "Spanish",
-    "espanol": "Spanish",
-    "español": "Spanish",
-    "fr": "French",
-    "fra": "French",
-    "fr-fr": "French",
-    "french": "French",
-    "francais": "French",
-    "français": "French",
-    "de": "German",
-    "deu": "German",
-    "ger": "German",
-    "german": "German",
-    "deutsch": "German",
-    "it": "Italian",
-    "ita": "Italian",
-    "italian": "Italian",
-    "italiano": "Italian",
-    "pt": "Portuguese",
-    "pt-br": "Brazilian Portuguese",
-    "por": "Portuguese",
-    "portuguese": "Portuguese",
-    "ru": "Russian",
-    "rus": "Russian",
-    "russian": "Russian",
-    "ar": "Arabic",
-    "ara": "Arabic",
-    "arabic": "Arabic",
-    "hi": "Hindi",
-    "hin": "Hindi",
-    "hindi": "Hindi",
-    "th": "Thai",
-    "tha": "Thai",
-    "thai": "Thai",
-    "vi": "Vietnamese",
-    "vie": "Vietnamese",
-    "vietnamese": "Vietnamese",
-    "id": "Indonesian",
-    "ind": "Indonesian",
-    "indonesian": "Indonesian",
-    "ms": "Malay",
-    "msa": "Malay",
-    "malay": "Malay",
-    "tl": "Tagalog",
-    "fil": "Filipino",
-    "tagalog": "Tagalog",
-    "filipino": "Filipino",
-    "nl": "Dutch",
-    "nld": "Dutch",
-    "dutch": "Dutch",
-    "pl": "Polish",
-    "pol": "Polish",
-    "polish": "Polish",
-    "tr": "Turkish",
-    "tur": "Turkish",
-    "turkish": "Turkish",
-    "sv": "Swedish",
-    "swe": "Swedish",
-    "swedish": "Swedish",
-    "no": "Norwegian",
-    "nor": "Norwegian",
-    "norwegian": "Norwegian",
-    "da": "Danish",
-    "dan": "Danish",
-    "danish": "Danish",
-    "fi": "Finnish",
-    "fin": "Finnish",
-    "finnish": "Finnish",
-    "el": "Greek",
-    "gre": "Greek",
-    "greek": "Greek",
-    "he": "Hebrew",
-    "heb": "Hebrew",
-    "hebrew": "Hebrew",
-    "ukr": "Ukrainian",
-    "ukrainian": "Ukrainian",
-    "cs": "Czech",
-    "cze": "Czech",
-    "czech": "Czech",
-    "ro": "Romanian",
-    "ron": "Romanian",
-    "romanian": "Romanian",
-    "hu": "Hungarian",
-    "hun": "Hungarian",
-    "hungarian": "Hungarian",
-    "ta": "Tamil",
-    "tamil": "Tamil",
-    "bn": "Bengali",
-    "bengali": "Bengali",
-    "ur": "Urdu",
-    "urdu": "Urdu",
-    "fa": "Persian",
-    "persian": "Persian",
-    "farsi": "Persian",
-    "sw": "Swahili",
-    "swahili": "Swahili",
-    "la": "Latin",
-    "latin": "Latin",
-    "eo": "Esperanto",
-    "esperanto": "Esperanto",
-    "pirate": "Pirate",
-    "shakespeare": "Shakespearean English",
+    **_alias_map(
+        {
+            "English": "en eng english en-us",
+            "British English": "en-gb uk british",
+            "Chinese (Mandarin)": "zh zh-cn chinese",
+            "Simplified Chinese": "zh-hans",
+            "Traditional Chinese": "zh-tw zh-hant",
+            "Mandarin Chinese": "cmn mandarin",
+            "Cantonese": "yue zh-hk hk cantonese",
+            "Japanese": "ja jp jpn japanese",
+            "Korean": "ko kr kor korean",
+            "Spanish": "es esp spanish espanol español",
+            "French": "fr fra fr-fr french francais français",
+            "German": "de deu ger german deutsch",
+            "Italian": "it ita italian italiano",
+            "Portuguese": "pt por portuguese",
+            "Brazilian Portuguese": "pt-br",
+            "Russian": "ru rus russian",
+            "Arabic": "ar ara arabic",
+            "Hindi": "hi hin hindi",
+            "Thai": "th tha thai",
+            "Vietnamese": "vi vie vietnamese",
+            "Indonesian": "id ind indonesian",
+            "Malay": "ms msa malay",
+            "Tagalog": "tl tagalog",
+            "Filipino": "fil filipino",
+            "Dutch": "nl nld dutch",
+            "Polish": "pl pol polish",
+            "Turkish": "tr tur turkish",
+            "Swedish": "sv swe swedish",
+            "Norwegian": "no nor norwegian",
+            "Danish": "da dan danish",
+            "Finnish": "fi fin finnish",
+            "Greek": "el gre greek",
+            "Hebrew": "he heb hebrew",
+            "Ukrainian": "ukr ukrainian",
+            "Czech": "cs cze czech",
+            "Romanian": "ro ron romanian",
+            "Hungarian": "hu hun hungarian",
+            "Tamil": "ta tamil",
+            "Bengali": "bn bengali",
+            "Urdu": "ur urdu",
+            "Persian": "fa persian farsi",
+            "Swahili": "sw swahili",
+            "Latin": "la latin",
+            "Esperanto": "eo esperanto",
+            "Pirate": "pirate",
+            "Shakespearean English": "shakespeare",
+        }
+    ),
     **conlangs.conlang_aliases_map(),
 }
 _MULTIWORD_LANGS = "|".join(re.escape(n) for n in conlangs.multiword_conlang_names())
@@ -2430,6 +2216,22 @@ class TTS(commands.Cog):
             await ctx.message.add_reaction(emoji)
         return True
 
+    async def _resolve_voice_cmd(
+        self,
+        ctx: commands.Context[commands.Bot],
+        guild: discord.Guild,
+        raw: str,
+        *,
+        use_super: bool,
+    ) -> tuple[ParsedVoiceFlags, bool, str] | None:
+        flags = parse_voice_flags(raw)
+        if flags.force_super and not use_super:
+            if not await self._check_super_allowed(ctx, guild):
+                return None
+            use_super = True
+        use_super = self._effective_super(guild.id, ctx.author.id, explicit=use_super)
+        return flags, use_super, self._effective_filter(guild.id, ctx.author.id, flags)
+
     async def _run_tts(
         self,
         ctx: commands.Context[commands.Bot],
@@ -2440,13 +2242,10 @@ class TTS(commands.Cog):
         guild = ctx.guild
         if guild is None:
             return
-        flags = parse_voice_flags(raw)
-        if flags.force_super and not use_super:
-            if not await self._check_super_allowed(ctx, guild):
-                return
-            use_super = True
-        use_super = self._effective_super(guild.id, ctx.author.id, explicit=use_super)
-        active_filter = self._effective_filter(guild.id, ctx.author.id, flags)
+        resolved = await self._resolve_voice_cmd(ctx, guild, raw, use_super=use_super)
+        if resolved is None:
+            return
+        flags, use_super, active_filter = resolved
         label, voice = self.voice_for(guild.id, ctx.author.id)
         if not flags.text:
             if use_super and flags.force_super:
@@ -2573,13 +2372,10 @@ class TTS(commands.Cog):
         guild = ctx.guild
         if guild is None:
             return
-        flags = parse_voice_flags(raw)
-        if flags.force_super and not use_super:
-            if not await self._check_super_allowed(ctx, guild):
-                return
-            use_super = True
-        use_super = self._effective_super(guild.id, ctx.author.id, explicit=use_super)
-        active_filter = self._effective_filter(guild.id, ctx.author.id, flags)
+        resolved = await self._resolve_voice_cmd(ctx, guild, raw, use_super=use_super)
+        if resolved is None:
+            return
+        flags, use_super, active_filter = resolved
         label, voice = self.voice_for(guild.id, ctx.author.id)
         gemini_ready = self.gemini is not None and self.gemini.available()
         if not flags.text:
@@ -2820,13 +2616,10 @@ class TTS(commands.Cog):
         guild = ctx.guild
         if guild is None:
             return
-        flags = parse_voice_flags(raw)
-        if flags.force_super and not use_super:
-            if not await self._check_super_allowed(ctx, guild):
-                return
-            use_super = True
-        use_super = self._effective_super(guild.id, ctx.author.id, explicit=use_super)
-        active_filter = self._effective_filter(guild.id, ctx.author.id, flags)
+        resolved = await self._resolve_voice_cmd(ctx, guild, raw, use_super=use_super)
+        if resolved is None:
+            return
+        flags, use_super, active_filter = resolved
         source_lang, lang, body = parse_translate_spec(flags.text)
         if not body:
             replied = await self._replied_message_text(ctx)
@@ -3088,13 +2881,10 @@ class TTS(commands.Cog):
         guild = ctx.guild
         if guild is None:
             return
-        flags = parse_voice_flags(raw)
-        if flags.force_super and not use_super:
-            if not await self._check_super_allowed(ctx, guild):
-                return
-            use_super = True
-        use_super = self._effective_super(guild.id, ctx.author.id, explicit=use_super)
-        active_filter = self._effective_filter(guild.id, ctx.author.id, flags)
+        resolved = await self._resolve_voice_cmd(ctx, guild, raw, use_super=use_super)
+        if resolved is None:
+            return
+        flags, use_super, active_filter = resolved
         topic = " ".join(flags.text.split())[:MAX_SKIT_TOPIC]
         if not topic:
             await ui.show(ctx, skit_help_card(use_super=use_super))
@@ -3188,13 +2978,10 @@ class TTS(commands.Cog):
                 ctx, ui.card("Intro storage is not configured on this bot.", ui.CAPY)
             )
             return
-        flags = parse_voice_flags(raw)
-        if flags.force_super and not use_super:
-            if not await self._check_super_allowed(ctx, guild):
-                return
-            use_super = True
-        use_super = self._effective_super(guild.id, ctx.author.id, explicit=use_super)
-        active_filter = self._effective_filter(guild.id, ctx.author.id, flags)
+        resolved = await self._resolve_voice_cmd(ctx, guild, raw, use_super=use_super)
+        if resolved is None:
+            return
+        flags, use_super, active_filter = resolved
         cleaned = flags.text.strip()
         if not cleaned:
             saved = self.store.vc_intro(guild.id, ctx.author.id)

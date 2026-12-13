@@ -30,7 +30,7 @@ HEIGHT = 180
 CACHE_LIMIT = 64
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ScenePalette:
     sky_top: Colour
     sky_bottom: Colour
@@ -41,115 +41,22 @@ class ScenePalette:
     glow: Colour
 
 
+_PALETTE_HEX: dict[str, tuple[int, int, int, int, int, int, int]] = {
+    "dusk": (0x182238, 0x4E5C76, 0x28364A, 0x101724, 0x17293D, 0xE0A24A, 0xF6D98E),
+    "twilight": (0x1A213C, 0x3B5972, 0x243A4E, 0x0E1A26, 0x1B364A, 0x7CC3D8, 0xD8F1F7),
+    "mire": (0x231A1D, 0x5E3E33, 0x362826, 0x151011, 0x23241E, 0xDF7A44, 0xF7C179),
+    "hearth": (0x2A1A14, 0x5A3522, 0x3F261A, 0x1A100B, 0x2C1B14, 0xEE9B42, 0xFFE09E),
+    "cloister": (0x132625, 0x2E5953, 0x203D39, 0x0C1A19, 0x143332, 0x6ED0A9, 0xC9F8DF),
+    "jade": (0x11252C, 0x2D646B, 0x1D4249, 0x0A1A20, 0x16414B, 0x73D9C8, 0xD5FAF2),
+    "vault": (0x19142B, 0x3E325D, 0x282040, 0x0E0B1A, 0x16142A, 0xA688E0, 0xE1D3FA),
+    "abyss": (0x1C0E1E, 0x4E233A, 0x2D1628, 0x0E0710, 0x1A0F1D, 0xE06088, 0xFFB3C8),
+    "dawn": (0x3C4C78, 0xE7A468, 0x526576, 0x1F2C38, 0x4C6B84, 0xF6D37B, 0xFFF3C6),
+    "silver": (0x2B3746, 0x8899A8, 0x475766, 0x1B232C, 0x3C4D5D, 0xC4D3DE, 0xEDF5FA),
+    "fog": (0x34414B, 0x76858F, 0x4A5963, 0x1F272D, 0x3A4A54, 0xB4C5CF, 0xDCE7EE),
+    "deep": (0x0B1E33, 0x193A57, 0x0F263D, 0x06101B, 0x0A1B2E, 0x6BA4D4, 0xF3D48B),
+}
 PALETTES: dict[str, ScenePalette] = {
-    "dusk": ScenePalette(
-        sky_top=rgb(0x182238),
-        sky_bottom=rgb(0x4E5C76),
-        mid=rgb(0x28364A),
-        dark=rgb(0x101724),
-        water=rgb(0x17293D),
-        accent=rgb(0xE0A24A),
-        glow=rgb(0xF6D98E),
-    ),
-    "twilight": ScenePalette(
-        sky_top=rgb(0x1A213C),
-        sky_bottom=rgb(0x3B5972),
-        mid=rgb(0x243A4E),
-        dark=rgb(0x0E1A26),
-        water=rgb(0x1B364A),
-        accent=rgb(0x7CC3D8),
-        glow=rgb(0xD8F1F7),
-    ),
-    "mire": ScenePalette(
-        sky_top=rgb(0x231A1D),
-        sky_bottom=rgb(0x5E3E33),
-        mid=rgb(0x362826),
-        dark=rgb(0x151011),
-        water=rgb(0x23241E),
-        accent=rgb(0xDF7A44),
-        glow=rgb(0xF7C179),
-    ),
-    "hearth": ScenePalette(
-        sky_top=rgb(0x2A1A14),
-        sky_bottom=rgb(0x5A3522),
-        mid=rgb(0x3F261A),
-        dark=rgb(0x1A100B),
-        water=rgb(0x2C1B14),
-        accent=rgb(0xEE9B42),
-        glow=rgb(0xFFE09E),
-    ),
-    "cloister": ScenePalette(
-        sky_top=rgb(0x132625),
-        sky_bottom=rgb(0x2E5953),
-        mid=rgb(0x203D39),
-        dark=rgb(0x0C1A19),
-        water=rgb(0x143332),
-        accent=rgb(0x6ED0A9),
-        glow=rgb(0xC9F8DF),
-    ),
-    "jade": ScenePalette(
-        sky_top=rgb(0x11252C),
-        sky_bottom=rgb(0x2D646B),
-        mid=rgb(0x1D4249),
-        dark=rgb(0x0A1A20),
-        water=rgb(0x16414B),
-        accent=rgb(0x73D9C8),
-        glow=rgb(0xD5FAF2),
-    ),
-    "vault": ScenePalette(
-        sky_top=rgb(0x19142B),
-        sky_bottom=rgb(0x3E325D),
-        mid=rgb(0x282040),
-        dark=rgb(0x0E0B1A),
-        water=rgb(0x16142A),
-        accent=rgb(0xA688E0),
-        glow=rgb(0xE1D3FA),
-    ),
-    "abyss": ScenePalette(
-        sky_top=rgb(0x1C0E1E),
-        sky_bottom=rgb(0x4E233A),
-        mid=rgb(0x2D1628),
-        dark=rgb(0x0E0710),
-        water=rgb(0x1A0F1D),
-        accent=rgb(0xE06088),
-        glow=rgb(0xFFB3C8),
-    ),
-    "dawn": ScenePalette(
-        sky_top=rgb(0x3C4C78),
-        sky_bottom=rgb(0xE7A468),
-        mid=rgb(0x526576),
-        dark=rgb(0x1F2C38),
-        water=rgb(0x4C6B84),
-        accent=rgb(0xF6D37B),
-        glow=rgb(0xFFF3C6),
-    ),
-    "silver": ScenePalette(
-        sky_top=rgb(0x2B3746),
-        sky_bottom=rgb(0x8899A8),
-        mid=rgb(0x475766),
-        dark=rgb(0x1B232C),
-        water=rgb(0x3C4D5D),
-        accent=rgb(0xC4D3DE),
-        glow=rgb(0xEDF5FA),
-    ),
-    "fog": ScenePalette(
-        sky_top=rgb(0x34414B),
-        sky_bottom=rgb(0x76858F),
-        mid=rgb(0x4A5963),
-        dark=rgb(0x1F272D),
-        water=rgb(0x3A4A54),
-        accent=rgb(0xB4C5CF),
-        glow=rgb(0xDCE7EE),
-    ),
-    "deep": ScenePalette(
-        sky_top=rgb(0x0B1E33),
-        sky_bottom=rgb(0x193A57),
-        mid=rgb(0x0F263D),
-        dark=rgb(0x06101B),
-        water=rgb(0x0A1B2E),
-        accent=rgb(0x6BA4D4),
-        glow=rgb(0xF3D48B),
-    ),
+    k: ScenePalette(*(rgb(c) for c in cols)) for k, cols in _PALETTE_HEX.items()
 }
 
 _FRAME_CACHE: OrderedDict[str, bytes] = OrderedDict()

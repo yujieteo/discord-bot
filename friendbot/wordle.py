@@ -108,7 +108,7 @@ PRESETS_BY_KEY: dict[str, tuple[str, LiveStrategy, bool]] = {
 }
 
 
-@dataclass
+@dataclass(slots=True)
 class WordleSession:
     dict_id: str = DEFAULT_DICT
     strategy: LiveStrategy = "avg"
@@ -124,7 +124,7 @@ class WordleSession:
         return bool(self.history and self.history[-1][1] == ALL_GREEN)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EvaluatedBoard:
     candidates: tuple[str, ...]
     on_tree: bool
@@ -132,6 +132,24 @@ class EvaluatedBoard:
     subtree_stats: SubtreeStats | None
     live_suggestions: tuple[LiveSuggestion, ...]
     solved: bool
+
+
+def _rank_session_guesses(
+    bank: WordleBank, session: WordleSession, candidates: list[str]
+) -> list[LiveSuggestion]:
+    allowed = (
+        filter_hard_allowed(bank.valid_guesses(), session.history)
+        if session.hard
+        else bank.valid_guesses()
+    )
+    return rank_live_guesses(
+        candidates,
+        allowed,
+        limit=5,
+        strategy=session.strategy,
+        bayes_weights=bayes_posterior(session.belief),
+        remaining_guesses=max(1, 6 - len(session.history)),
+    )
 
 
 def evaluate_session(bank: WordleBank, session: WordleSession) -> EvaluatedBoard:
@@ -186,21 +204,11 @@ def evaluate_session(bank: WordleBank, session: WordleSession) -> EvaluatedBoard
     if node is not None:
         rec = tree_guess(node)
         stats = compute_subtree_stats(node, candidates)
-        live: list[LiveSuggestion] = []
-        if len(candidates) <= 25:
-            allowed = (
-                filter_hard_allowed(bank.valid_guesses(), session.history)
-                if session.hard
-                else bank.valid_guesses()
-            )
-            live = rank_live_guesses(
-                candidates,
-                allowed,
-                limit=5,
-                strategy=session.strategy,
-                bayes_weights=bayes_posterior(session.belief),
-                remaining_guesses=max(1, 6 - len(session.history)),
-            )
+        live = (
+            _rank_session_guesses(bank, session, candidates)
+            if len(candidates) <= 25
+            else []
+        )
         return EvaluatedBoard(
             candidates=tuple(candidates),
             on_tree=True,
@@ -209,19 +217,7 @@ def evaluate_session(bank: WordleBank, session: WordleSession) -> EvaluatedBoard
             live_suggestions=tuple(live),
             solved=False,
         )
-    allowed = (
-        filter_hard_allowed(bank.valid_guesses(), session.history)
-        if session.hard
-        else bank.valid_guesses()
-    )
-    live = rank_live_guesses(
-        candidates,
-        allowed,
-        limit=5,
-        strategy=session.strategy,
-        bayes_weights=bayes_posterior(session.belief),
-        remaining_guesses=max(1, 6 - len(session.history)),
-    )
+    live = _rank_session_guesses(bank, session, candidates)
     rec = live[0].guess if live else candidates[0]
     return EvaluatedBoard(
         candidates=tuple(candidates),
@@ -597,6 +593,33 @@ class WordleFeedbackModal(discord.ui.Modal, title="Wordle Feedback"):
         )
 
 
+async def _require_board_owner(interaction: discord.Interaction, owner_id: int) -> bool:
+    if not can_post(interaction.channel):
+        return False
+    if interaction.user.id != owner_id:
+        await _safe_ephemeral(
+            interaction, "Start your own solver board with `?wordle`!"
+        )
+        return False
+    return True
+
+
+async def _edit_board_for_session(
+    interaction: discord.Interaction,
+    cog: "Wordle",
+    key: tuple[int, int],
+    owner_id: int,
+    session: WordleSession,
+    old_view: discord.ui.View | None,
+) -> None:
+    board = await asyncio.to_thread(evaluate_session, cog.bank, session)
+    content = render_board_text(cog.bank, session, board)
+    view = WordleView(cog, key, owner_id, board.recommended)
+    if old_view is not None:
+        old_view.stop()
+    await _safe_edit_board(interaction, content=content, view=view)
+
+
 class WordlePresetSelect(discord.ui.Select["WordleView"]):
     def __init__(self, cog: "Wordle", key: tuple[int, int], owner_id: int) -> None:
         options = [
@@ -610,12 +633,7 @@ class WordlePresetSelect(discord.ui.Select["WordleView"]):
 
     @override
     async def callback(self, interaction: discord.Interaction) -> None:
-        if not can_post(interaction.channel):
-            return
-        if interaction.user.id != self.owner_id:
-            await _safe_ephemeral(
-                interaction, "Start your own solver board with `?wordle`!"
-            )
+        if not await _require_board_owner(interaction, self.owner_id):
             return
         chosen = PRESETS_BY_KEY.get(self.values[0]) if self.values else None
         if chosen is None:
@@ -631,12 +649,9 @@ class WordlePresetSelect(discord.ui.Select["WordleView"]):
                 dict_id=dict_id, strategy=strategy, hard=hard
             )
             self.cog.save_session(self.key, session)
-            board = await asyncio.to_thread(evaluate_session, self.cog.bank, session)
-            content = render_board_text(self.cog.bank, session, board)
-            view = WordleView(self.cog, self.key, self.owner_id, board.recommended)
-            if self.view is not None:
-                self.view.stop()
-            await _safe_edit_board(interaction, content=content, view=view)
+            await _edit_board_for_session(
+                interaction, self.cog, self.key, self.owner_id, session, self.view
+            )
 
 
 class WordleView(discord.ui.View):
@@ -674,12 +689,7 @@ class WordleView(discord.ui.View):
     async def feedback_btn(
         self, interaction: discord.Interaction, _button: discord.ui.Button["WordleView"]
     ) -> None:
-        if not can_post(interaction.channel):
-            return
-        if interaction.user.id != self.owner_id:
-            await _safe_ephemeral(
-                interaction, "Start your own solver board with `?wordle`!"
-            )
+        if not await _require_board_owner(interaction, self.owner_id):
             return
         session = self.cog.sessions.get(self.key)
         if session is None:
@@ -702,12 +712,7 @@ class WordleView(discord.ui.View):
     async def undo_btn(
         self, interaction: discord.Interaction, _button: discord.ui.Button["WordleView"]
     ) -> None:
-        if not can_post(interaction.channel):
-            return
-        if interaction.user.id != self.owner_id:
-            await _safe_ephemeral(
-                interaction, "Start your own solver board with `?wordle`!"
-            )
+        if not await _require_board_owner(interaction, self.owner_id):
             return
         async with self.cog.lock_for(self.key):
             session = self.cog.sessions.get(self.key)
@@ -717,22 +722,15 @@ class WordleView(discord.ui.View):
             if not await _safe_defer_update(interaction):
                 return
             undo_step(self.cog.bank, session)
-            board = await asyncio.to_thread(evaluate_session, self.cog.bank, session)
-            content = render_board_text(self.cog.bank, session, board)
-            view = WordleView(self.cog, self.key, self.owner_id, board.recommended)
-            self.stop()
-            await _safe_edit_board(interaction, content=content, view=view)
+            await _edit_board_for_session(
+                interaction, self.cog, self.key, self.owner_id, session, self
+            )
 
     @discord.ui.button(label="🔄 New Game", style=discord.ButtonStyle.secondary)
     async def reset_btn(
         self, interaction: discord.Interaction, _button: discord.ui.Button["WordleView"]
     ) -> None:
-        if not can_post(interaction.channel):
-            return
-        if interaction.user.id != self.owner_id:
-            await _safe_ephemeral(
-                interaction, "Start your own solver board with `?wordle`!"
-            )
+        if not await _require_board_owner(interaction, self.owner_id):
             return
         async with self.cog.lock_for(self.key):
             if not await _safe_defer_update(interaction):
@@ -740,11 +738,9 @@ class WordleView(discord.ui.View):
             old = self.cog.sessions.get(self.key)
             session = self.cog.reset_session(old)
             self.cog.save_session(self.key, session)
-            board = await asyncio.to_thread(evaluate_session, self.cog.bank, session)
-            content = render_board_text(self.cog.bank, session, board)
-            view = WordleView(self.cog, self.key, self.owner_id, board.recommended)
-            self.stop()
-            await _safe_edit_board(interaction, content=content, view=view)
+            await _edit_board_for_session(
+                interaction, self.cog, self.key, self.owner_id, session, self
+            )
 
 
 class Wordle(commands.Cog):

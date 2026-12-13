@@ -63,7 +63,7 @@ PROMPT_ENHANCER_SYSTEM = (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ImageInput:
     mime_type: str
     data: bytes

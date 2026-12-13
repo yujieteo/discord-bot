@@ -44,7 +44,7 @@ DISCORD_TEXT_DISPLAY_LIMIT = 3900
 DISCORD_MESSAGE_LIMIT = 1950
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EngineDiagnostic:
     """Single structured diagnostic remapped to user or wrapper coordinates."""
 
@@ -78,7 +78,7 @@ class EngineDiagnostic:
         return origin_prefix
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StageTiming:
     """Per-stage execution telemetry inside a render pipeline run."""
 
@@ -90,7 +90,7 @@ class StageTiming:
     detail: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SourceLineMap:
     """1-based inclusive line ranges inside the materialized `.tex`/`.typ` file."""
 
@@ -119,7 +119,7 @@ class SourceLineMap:
         return "wrapper", None
 
 
-@dataclass
+@dataclass(slots=True)
 class RenderTrace:
     """Short-TTL provenance manifest for a single LaTeX/Typst render attempt."""
 

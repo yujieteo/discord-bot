@@ -15,7 +15,7 @@ StageActivity = Literal["idle", "music", "karaoke", "trivia", "wyr", "quip"]
 DEFAULT_DISCORD_EDIT_INTERVAL = 1.5
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StageSnapshot:
     guild_id: int
     seq: int

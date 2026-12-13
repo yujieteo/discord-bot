@@ -11,7 +11,7 @@ from friendbot.storage import Award, Store
 log = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProfileData:
     awards: list[Award]
     verdicts: dict[str, int]

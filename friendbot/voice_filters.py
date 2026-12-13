@@ -12,7 +12,7 @@ type OutputMode = Literal["auto", "vc", "note", "both"]
 FILTER_TIMEOUT = 30
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VoiceFilter:
     key: str
     label: str
@@ -55,7 +55,7 @@ MODE_FLAGS: dict[str, OutputMode] = {
 }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ParsedVoiceFlags:
     text: str
     mode: OutputMode = "auto"

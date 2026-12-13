@@ -124,34 +124,17 @@ BLOCKED_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 SEARCH_TOKEN_PATTERN = re.compile(
     r"[a-z0-9]+|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+"
 )
-STOPWORDS = frozenset(
-    {
-        "the",
-        "and",
-        "for",
-        "with",
-        "from",
-        "official",
-        "video",
-        "audio",
-        "lyrics",
-        "lyric",
-        "song",
-        "music",
-        "hd",
-        "hq",
-        "mv",
-        "feat",
-        "ft",
-    }
-)
+_STOPWORD_TEXT = """
+    the and for with from official video audio lyrics lyric song music hd hq mv feat ft
+"""
+STOPWORDS = frozenset(_STOPWORD_TEXT.split())
 
 
 class MusicError(RuntimeError):
     pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SearchCandidate:
     title: str
     url: str
@@ -159,7 +142,7 @@ class SearchCandidate:
     channel: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExtractionTiming:
     search_ms: float = 0.0
     extract_ms: float = 0.0
@@ -167,7 +150,7 @@ class ExtractionTiming:
     in_process: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Track:
     title: str
     webpage_url: str
@@ -417,7 +400,7 @@ def is_playlist_url(raw: str) -> bool:
     return parsed.path.rstrip("/") == "/playlist" or not has_video
 
 
-@dataclass
+@dataclass(slots=True)
 class GuildMusic:
     queue: deque[Track] = field(default_factory=deque)
     current: Track | None = None

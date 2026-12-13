@@ -87,7 +87,7 @@ class PaidKeyExhaustedError(ParodyStudioError):
     """All configured Paid Tier 1 keys are unavailable, cooling down, or Free-tier."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StudioPromptSpec:
     """IP-clean Lyria 3.5 production brief for one Capyslop children's parody."""
 
@@ -98,7 +98,7 @@ class StudioPromptSpec:
     max_duration_sec: float = 150.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GeneratedLyriaAudio:
     """Raw audio bytes and returned lyrics parsed from an Interactions response."""
 
@@ -110,7 +110,7 @@ class GeneratedLyriaAudio:
     key_index: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StudioAudioMetrics:
     """External ffprobe + ffmpeg ebur128 verification telemetry for a studio OGG."""
 
@@ -1378,8 +1378,7 @@ async def generate_lyria_track(
     flagged = check_prompt_ip_clean(prompt)
     if flagged:
         msg = (
-            "Refusing Lyria prompt containing copyrighted terms: "
-            f"{', '.join(flagged)}"
+            f"Refusing Lyria prompt containing copyrighted terms: {', '.join(flagged)}"
         )
         raise ParodyStudioError(msg)
 

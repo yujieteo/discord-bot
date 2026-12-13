@@ -14,7 +14,7 @@ from friendbot.scenes import Scene
 log = logging.getLogger("friendbot.capy")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GiftRequest:
     text: str
     wish: str

@@ -83,7 +83,7 @@ EYE_Y = 392.0
 EYE_X = 118.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Persona:
     name: str
     fur: Colour
