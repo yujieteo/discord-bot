@@ -75,6 +75,7 @@ _ABI_SPECS: dict[str, tuple[str, str]] = {
     "capy_wordle_prefilter_scores": ("B* i B* i d*", "i"),
     "capy_wordle_rank_avg_top_k": ("B* i B* 2i i* d*", "i"),
     "capy_wordle_rank_strategy_top_k": ("B* i B* 3i i* d*", "i"),
+    "capy_wordle_rank_full_top_k": ("B* i B* 3i B* 2i d* i* d*", "i"),
     "capy_png_pack_scanlines": ("B* B* 2i", "i"),
     "capy_stream_conv_create": ("i 3d f* i", "v*"),
     "capy_stream_conv_destroy": ("v*", "v"),
@@ -1835,6 +1836,8 @@ _WORDLE_STRATEGY_IDS: dict[str, int] = {
     "weighted": 2,
     "top3": 3,
     "p3": 4,
+    "uniform": 5,
+    "bayes": 6,
 }
 
 
@@ -1845,8 +1848,13 @@ def wordle_rank_strategy_top_k(
     n_allowed: int,
     limit: int,
     strategy: str = "avg",
+    *,
+    packed_anchors: bytes = b"",
+    n_anchors: int = 0,
+    rem_budget: int = 4,
+    bayes_weights_5: tuple[float, float, float, float, float] | None = None,
 ) -> tuple[array[int], array[float], int] | None:
-    """Single-call C11 Wordle ranker for avg/minimax/greedy/weighted/top3/p3."""
+    """Single-call C11 Wordle ranker for ALL 8 strategies (incl. uniform & bayes)."""
     sid = _WORDLE_STRATEGY_IDS.get(strategy)
     if (
         sid is None
@@ -1860,14 +1868,19 @@ def wordle_rank_strategy_top_k(
         return None
     out_idx = array("i", [0]) * limit
     out_sum = array("d", [0.0]) * (limit * 5)
+    bw_arr = array("d", bayes_weights_5) if bayes_weights_5 is not None else None
     got = int(
-        _FNS["capy_wordle_rank_strategy_top_k"](
+        _FNS["capy_wordle_rank_full_top_k"](
             packed_cands,
             n_cands,
             packed_allowed,
             n_allowed,
             limit,
             sid,
+            packed_anchors if n_anchors > 0 else None,
+            n_anchors,
+            rem_budget,
+            bw_arr.buffer_info()[0] if bw_arr is not None else 0,
             out_idx.buffer_info()[0],
             out_sum.buffer_info()[0],
         )

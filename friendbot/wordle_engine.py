@@ -791,15 +791,39 @@ def rank_live_guesses(
             for i in range(min(2, limit))
         ]
     if (
-        strategy in {"avg", "minimax", "greedy", "weighted", "top3", "p3"}
+        strategy
+        in {"avg", "minimax", "greedy", "weighted", "top3", "p3", "uniform", "bayes"}
         and fast.is_available()
         and allowed_guesses
     ):
         packed_c = fast.wordle_pack_candidates(candidates)
         packed_a = fast.wordle_pack_candidates(allowed_guesses)
-        top_res = fast.wordle_rank_strategy_top_k(
-            packed_c, n, packed_a, len(allowed_guesses), limit, strategy
-        )
+        if strategy == "bayes":
+            bw = bayes_weights or UNIFORM_BAYES_WEIGHTS
+            bw5 = (
+                float(bw["uniform"]),
+                float(bw["linear"]),
+                float(bw["weighted"]),
+                float(bw["top3"]),
+                float(bw["greedy"]),
+            )
+            packed_anc = fast.wordle_pack_candidates(BAYES_ANCHOR_GUESSES)
+            top_res = fast.wordle_rank_strategy_top_k(
+                packed_c,
+                n,
+                packed_a,
+                len(allowed_guesses),
+                limit,
+                strategy,
+                packed_anchors=packed_anc,
+                n_anchors=len(BAYES_ANCHOR_GUESSES),
+                rem_budget=remaining_guesses,
+                bayes_weights_5=bw5,
+            )
+        else:
+            top_res = fast.wordle_rank_strategy_top_k(
+                packed_c, n, packed_a, len(allowed_guesses), limit, strategy
+            )
         if top_res is not None:
             out_idx, out_sum, got = top_res
             fast_sugg: list[LiveSuggestion] = []

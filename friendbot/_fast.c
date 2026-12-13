@@ -1152,7 +1152,23 @@ typedef struct {
     int start_g, end_g;
     double *out_stats;
     int32_t *out_rc;
+    double *out_bayes;
+    int rem_budget;
+    double bayes_w[5]; /* uniform, linear, weighted, top3, greedy */
 } WordleBatchSlice;
+
+static inline double wordle_bucket_win_prob(int c, int rem) {
+    if (c <= 1) return 1.0;
+    if (rem <= 2) return 0.0;
+    if (c == 2) return 1.0;
+    if (rem == 3) {
+        if (c <= 10) return 0.985 - 0.004 * (double)(c - 2);
+        double v = 1.0 - 0.013 * (double)(c - 6);
+        return (v > 0.05) ? v : 0.05;
+    }
+    double v = 1.0 - 0.0014 * (double)c;
+    return (v > 0.1) ? v : 0.1;
+}
 
 #if defined(__AVX2__)
 #define W8_W 32
@@ -1229,23 +1245,64 @@ static int wordle_eval_stats_soa(
     for (; i < n_cands; ++i) {
         ++counts[wordle_score_5(s->cands_5b + (size_t)i * 5, guess_5b)];
     }
-    return wordle_stats_from_counts(counts, n_cands, s->log2_tbl, s->log2_n, stats_13);
+    int rc = wordle_stats_from_counts(counts, n_cands, s->log2_tbl, s->log2_n, stats_13);
+    if (rc == 0 && s->out_bayes) {
+        int non_win = (int)stats_13[8];
+        if (non_win == 0) {
+            return 0;
+        }
+        int max_b = (int)stats_13[0], max_ties = (int)stats_13[4];
+        double w_denom = stats_13[5];
+        int rem = s->rem_budget;
+        double u_win = 0.0, l_win = 0.0, l_den = 0.0, w_win = 0.0;
+        for (int p = 0; p < 242; ++p) {
+            int c = counts[p];
+            if (c == 0) continue;
+            double v = wordle_bucket_win_prob(c, rem);
+            u_win += v;
+            l_den += (double)c;
+            l_win += (double)c * v;
+            w_win += (double)c * (double)c * v;
+        }
+        int t1 = (int)stats_13[10], t2 = (int)stats_13[11], t3 = (int)stats_13[12];
+        int top_k = (non_win < 3) ? non_win : 3;
+        double p_u = u_win / (double)non_win;
+        double p_l = (l_den > 0.0) ? (l_win / l_den) : 1.0;
+        double p_w = (w_denom > 0.0) ? (w_win / w_denom) : 1.0;
+        double tsum = ((t1 > 0) ? wordle_bucket_win_prob(t1, rem) : 0.0)
+                    + ((t2 > 0) ? wordle_bucket_win_prob(t2, rem) : 0.0)
+                    + ((t3 > 0) ? wordle_bucket_win_prob(t3, rem) : 0.0);
+        double p_t = (top_k > 0) ? (tsum / (double)top_k) : 1.0;
+        double p_g = (max_ties > 0) ? wordle_bucket_win_prob(max_b, rem) : 1.0;
+        s->out_bayes[0] = s->bayes_w[0] * p_u
+                        + s->bayes_w[1] * p_l
+                        + s->bayes_w[2] * p_w
+                        + s->bayes_w[3] * p_t
+                        + s->bayes_w[4] * p_g;
+    }
+    return rc;
 }
 
 static void wordle_batch_worker_job(void *arg) {
     WordleBatchSlice *s = (WordleBatchSlice *)arg;
     int32_t counts[248] __attribute__((aligned(64)));
+    WordleBatchSlice local = *s;
     for (int g = s->start_g; g < s->end_g; ++g) {
+        if (s->out_bayes) {
+            s->out_bayes[g] = 0.0;
+            local.out_bayes = s->out_bayes + g;
+        }
         s->out_rc[g] = wordle_eval_stats_soa(
-            s, s->pool_5b + (size_t)g * 5, counts, s->out_stats + (size_t)g * 13
+            &local, s->pool_5b + (size_t)g * 5, counts, s->out_stats + (size_t)g * 13
         );
     }
 }
 
-CAPY_API int capy_wordle_eval_batch(
+static int wordle_eval_batch_core(
     const uint8_t *restrict cands_5b, int n_cands,
     const uint8_t *restrict pool_5b, int n_pool,
-    double *restrict out_stats_13_x_pool, int32_t *restrict out_rc_x_pool
+    double *restrict out_stats_13_x_pool, int32_t *restrict out_rc_x_pool,
+    double *restrict out_bayes_x_pool, int rem_budget, const double *restrict bayes_w5
 ) {
     if (!cands_5b || !pool_5b || !out_stats_13_x_pool || !out_rc_x_pool || n_cands <= 0 || n_pool < 0) return -1;
     if (n_pool == 0) return 0;
@@ -1281,6 +1338,14 @@ CAPY_API int capy_wordle_eval_batch(
         .log2_tbl = log2_tbl, .log2_n = log2_tbl[n_cands], .n_cands = n_cands,
         .pool_5b = pool_5b, .start_g = 0, .end_g = n_pool,
         .out_stats = out_stats_13_x_pool, .out_rc = out_rc_x_pool,
+        .out_bayes = out_bayes_x_pool, .rem_budget = rem_budget,
+        .bayes_w = {
+            bayes_w5 ? bayes_w5[0] : 0.2,
+            bayes_w5 ? bayes_w5[1] : 0.2,
+            bayes_w5 ? bayes_w5[2] : 0.2,
+            bayes_w5 ? bayes_w5[3] : 0.2,
+            bayes_w5 ? bayes_w5[4] : 0.2,
+        },
     };
 
     if ((long long)n_cands * (long long)n_pool >= 25000LL && n_pool >= 16) {
@@ -1303,6 +1368,16 @@ CAPY_API int capy_wordle_eval_batch(
     if (soa != stack_soa) free(soa);
     free(dyn_log2);
     return 0;
+}
+
+CAPY_API int capy_wordle_eval_batch(
+    const uint8_t *restrict cands_5b, int n_cands,
+    const uint8_t *restrict pool_5b, int n_pool,
+    double *restrict out_stats_13_x_pool, int32_t *restrict out_rc_x_pool
+) {
+    return wordle_eval_batch_core(
+        cands_5b, n_cands, pool_5b, n_pool, out_stats_13_x_pool, out_rc_x_pool, NULL, 0, NULL
+    );
 }
 
 CAPY_API int capy_wordle_prefilter_scores(
@@ -4180,7 +4255,7 @@ static inline double wordle_est_rem_c(int c) {
 }
 
 static inline WordleStratRank make_wordle_strat_rank(
-    const double *st, int in_cand, int strategy_id, int32_t orig_idx, int32_t pool_pos
+    const double *st, double bayes_p4, int in_cand, int strategy_id, int32_t orig_idx, int32_t pool_pos
 ) {
     WordleStratRank r;
     r.in_cand_flag = in_cand ? 0 : 1;
@@ -4211,6 +4286,15 @@ static inline WordleStratRank make_wordle_strat_rank(
         r.k0 = -(st[9] + (in_cand ? 1.0 : 0.0));
         r.k1 = exp_r9;
         r.k2 = -st[2];
+    } else if (strategy_id == 5) { /* uniform */
+        double non_win = st[8];
+        double u_exp = 1.0 + ((non_win > 0.0) ? (st[7] / non_win) : 0.0);
+        r.k0 = rint(u_exp * 1e9) * 1e-9;
+        r.k1 = -st[1]; /* -buckets */
+    } else if (strategy_id == 6) { /* bayes */
+        r.k0 = -(rint(bayes_p4 * 1e9) * 1e-9);
+        r.k1 = st[0]; /* max_bucket */
+        r.k2 = -st[2]; /* -entropy */
     } else { /* 0: avg */
         r.k0 = exp_r9;
         r.k1 = (double)r.in_cand_flag;
@@ -4220,13 +4304,16 @@ static inline WordleStratRank make_wordle_strat_rank(
 }
 
 /*
- * Single-call end-to-end Wordle ranker (strategy_id: 0=avg, 1=minimax/greedy,
- * 2=weighted, 3=top3, 4=p3) — 0 mallocs, 0 qsort on 14,855, 4-core AVX2 SoA.
+ * Single-call end-to-end Wordle ranker for ALL 8 strategies:
+ *   0=avg, 1=minimax/greedy, 2=weighted, 3=top3, 4=p3, 5=uniform, 6=bayes.
+ * 0 mallocs, 0 qsort on 14,855, dual L1d stack heaps, 4-core AVX2 SoA persistent pool.
  */
-CAPY_API int capy_wordle_rank_strategy_top_k(
+CAPY_API int capy_wordle_rank_full_top_k(
     const uint8_t *restrict cands_5b, int n_cands,
     const uint8_t *restrict allowed_5b, int n_allowed,
     int limit, int strategy_id,
+    const uint8_t *restrict anchors_5b, int n_anchors,
+    int rem_budget, const double *restrict bayes_w5,
     int32_t *restrict out_indices,
     double *restrict out_summary_5x
 ) {
@@ -4249,7 +4336,7 @@ CAPY_API int capy_wordle_rank_strategy_top_k(
 
     int n_pool = 0;
     const int direct_all = (n_cands <= 400 && n_allowed <= 800);
-    const int max_pool = direct_all ? n_allowed : (120 + 500);
+    const int max_pool = direct_all ? n_allowed : (120 + 500 + ((n_anchors > 0 && n_anchors < 64) ? n_anchors : 0));
     uint8_t stack_pool_5b[800 * 5];
     int32_t stack_pool_idx[800];
     uint8_t *pool_5b = (max_pool <= 800) ? stack_pool_5b : (uint8_t *)malloc((size_t)max_pool * 5);
@@ -4280,28 +4367,44 @@ CAPY_API int capy_wordle_rank_strategy_top_k(
             }
         }
 
-        const int cap = (n_cands > 500) ? 260 : 500;
-        const int take_top = (cap < n_allowed) ? cap : n_allowed;
-        uint64_t heap[512];
+        const int is_unif = (strategy_id == 5);
+        const int is_bayes = (strategy_id == 6);
+        const int cap_hi = is_unif ? 120 : (is_bayes ? 200 : ((n_cands > 500) ? 260 : 500));
+        const int cap_lo = is_unif ? 220 : (is_bayes ? 100 : 0);
+        const int take_hi = (cap_hi < n_allowed) ? cap_hi : n_allowed;
+        const int take_lo = (cap_lo < n_allowed) ? cap_lo : n_allowed;
 
-        for (int i = 0; i < take_top; ++i) {
+        uint64_t hi_heap[512];
+        uint64_t lo_heap[256];
+
+        /* Tiny 64-slot anchor lookup table for Bayes anchors (single-pass match in allowed_5b) */
+        uint64_t anc_ht[64];
+        int anc_slot_to_id[64];
+        int32_t anc_aidx[64];
+        int use_anc = (is_bayes && anchors_5b && n_anchors > 0 && n_anchors <= 48) ? n_anchors : 0;
+        if (use_anc) {
+            memset(anc_ht, 0, sizeof(anc_ht));
+            for (int a = 0; a < use_anc; ++a) {
+                anc_aidx[a] = -1;
+                uint64_t k = pack_word5_u64(anchors_5b + (size_t)a * 5);
+                int sl = (int)(mix64_word5(k) & 63u);
+                while (anc_ht[sl] != 0 && anc_ht[sl] != k) sl = (sl + 1) & 63;
+                if (anc_ht[sl] == 0) { anc_ht[sl] = k; anc_slot_to_id[sl] = a; }
+            }
+        }
+
+        int hi_n = 0, lo_n = 0;
+        uint64_t hi_min = 0, lo_min = 0;
+        for (int i = 0; i < n_allowed; ++i) {
             const uint8_t *w = allowed_5b + (size_t)i * 5;
-            uint32_t seen = 0, sc = 0;
-            for (int p = 0; p < 5; ++p) {
-                unsigned ch = (unsigned)(w[p] - 'a');
-                if (ch < 26) {
-                    sc += (uint32_t)pos7[p * 26 + ch];
-                    uint32_t bit = 1u << ch;
-                    if (!(seen & bit)) { seen |= bit; sc += (uint32_t)any5[ch]; }
+            if (use_anc) {
+                uint64_t wk = pack_word5_u64(w);
+                int sl = (int)(mix64_word5(wk) & 63u);
+                while (anc_ht[sl] != 0 && anc_ht[sl] != wk) sl = (sl + 1) & 63;
+                if (anc_ht[sl] == wk && anc_aidx[anc_slot_to_id[sl]] < 0) {
+                    anc_aidx[anc_slot_to_id[sl]] = i;
                 }
             }
-            heap[i] = ((uint64_t)sc << 32) | (uint64_t)(0xFFFFFFFFu - (uint32_t)i);
-        }
-        for (int p = (take_top >> 1) - 1; p >= 0; --p) heap_sift_down_u64(heap, take_top, p);
-
-        uint64_t min_key = heap[0];
-        for (int i = take_top; i < n_allowed; ++i) {
-            const uint8_t *w = allowed_5b + (size_t)i * 5;
             uint32_t seen = 0, sc = 0;
             unsigned c0 = (unsigned)(w[0] - 'a');
             unsigned c1 = (unsigned)(w[1] - 'a');
@@ -4313,18 +4416,44 @@ CAPY_API int capy_wordle_rank_strategy_top_k(
             if (c2 < 26) { sc += (uint32_t)pos7[52 + c2]; uint32_t b = 1u << c2; if (!(seen & b)) { seen |= b; sc += (uint32_t)any5[c2]; } }
             if (c3 < 26) { sc += (uint32_t)pos7[78 + c3]; uint32_t b = 1u << c3; if (!(seen & b)) { seen |= b; sc += (uint32_t)any5[c3]; } }
             if (c4 < 26) { sc += (uint32_t)pos7[104 + c4]; uint32_t b = 1u << c4; if (!(seen & b)) { sc += (uint32_t)any5[c4]; } }
-            uint64_t key = ((uint64_t)sc << 32) | (uint64_t)(0xFFFFFFFFu - (uint32_t)i);
-            if (key > min_key) {
-                heap[0] = key;
-                heap_sift_down_u64(heap, take_top, 0);
-                min_key = heap[0];
+
+            uint64_t hkey = ((uint64_t)sc << 32) | (uint64_t)(0xFFFFFFFFu - (uint32_t)i);
+            if (hi_n < take_hi) {
+                hi_heap[hi_n++] = hkey;
+                if (hi_n == take_hi) {
+                    for (int p = (take_hi >> 1) - 1; p >= 0; --p) heap_sift_down_u64(hi_heap, take_hi, p);
+                    hi_min = hi_heap[0];
+                }
+            } else if (hkey > hi_min) {
+                hi_heap[0] = hkey;
+                heap_sift_down_u64(hi_heap, take_hi, 0);
+                hi_min = hi_heap[0];
+            }
+
+            if (take_lo > 0) {
+                uint64_t lkey = ((uint64_t)(0xFFFFFFFFu - sc) << 32) | (uint64_t)(uint32_t)i;
+                if (lo_n < take_lo) {
+                    lo_heap[lo_n++] = lkey;
+                    if (lo_n == take_lo) {
+                        for (int p = (take_lo >> 1) - 1; p >= 0; --p) heap_sift_down_u64(lo_heap, take_lo, p);
+                        lo_min = lo_heap[0];
+                    }
+                } else if (lkey > lo_min) {
+                    lo_heap[0] = lkey;
+                    heap_sift_down_u64(lo_heap, take_lo, 0);
+                    lo_min = lo_heap[0];
+                }
             }
         }
-        for (int end = take_top - 1; end > 0; --end) {
-            uint64_t tmp = heap[0];
-            heap[0] = heap[end];
-            heap[end] = tmp;
-            heap_sift_down_u64(heap, end, 0);
+        /* Heapsort hi_heap descending (matches scored[:take_hi]) */
+        for (int end = take_hi - 1; end > 0; --end) {
+            uint64_t tmp = hi_heap[0]; hi_heap[0] = hi_heap[end]; hi_heap[end] = tmp;
+            heap_sift_down_u64(hi_heap, end, 0);
+        }
+        /* Heapsort lo_heap descending by lkey; iterating in reverse gives scored[-take_lo:] order! */
+        for (int end = take_lo - 1; end > 0; --end) {
+            uint64_t tmp = lo_heap[0]; lo_heap[0] = lo_heap[end]; lo_heap[end] = tmp;
+            heap_sift_down_u64(lo_heap, end, 0);
         }
 
         const int seen_cap = 2048;
@@ -4332,31 +4461,54 @@ CAPY_API int capy_wordle_rank_strategy_top_k(
         uint64_t seen_ht[2048];
         memset(seen_ht, 0, sizeof(seen_ht));
 
-        if (n_cands <= 120) {
-            for (int i = 0; i < n_cands; ++i) {
-                const uint8_t *w = cands_5b + (size_t)i * 5;
-                uint64_t key = pack_word5_u64(w);
-                int slot = (int)(mix64_word5(key) & (uint64_t)seen_mask);
-                while (seen_ht[slot] != 0 && seen_ht[slot] != key) slot = (slot + 1) & seen_mask;
-                if (seen_ht[slot] == 0) {
-                    seen_ht[slot] = key;
-                    memcpy(pool_5b + (size_t)n_pool * 5, w, 5);
-                    pool_orig_idx[n_pool++] = -(i + 1);
+#define CAPY_PUSH_POOL(W_PTR, ORIG_IDX) do { \
+    const uint8_t *_wp = (W_PTR); \
+    uint64_t _wk = pack_word5_u64(_wp); \
+    int _sl = (int)(mix64_word5(_wk) & (uint64_t)seen_mask); \
+    while (seen_ht[_sl] != 0 && seen_ht[_sl] != _wk) _sl = (_sl + 1) & seen_mask; \
+    if (seen_ht[_sl] == 0) { \
+        seen_ht[_sl] = _wk; \
+        memcpy(pool_5b + (size_t)n_pool * 5, _wp, 5); \
+        pool_orig_idx[n_pool++] = (ORIG_IDX); \
+    } \
+} while (0)
+
+        if (is_unif) {
+            for (int i = take_lo - 1; i >= 0; --i) {
+                int aidx = (int)(uint32_t)(lo_heap[i] & 0xFFFFFFFFu);
+                CAPY_PUSH_POOL(allowed_5b + (size_t)aidx * 5, aidx);
+            }
+            for (int i = 0; i < take_hi; ++i) {
+                int aidx = (int)(0xFFFFFFFFu - (uint32_t)(hi_heap[i] & 0xFFFFFFFFu));
+                CAPY_PUSH_POOL(allowed_5b + (size_t)aidx * 5, aidx);
+            }
+        } else if (is_bayes) {
+            for (int a = 0; a < use_anc; ++a) {
+                if (anc_aidx[a] >= 0) {
+                    int aidx = anc_aidx[a];
+                    CAPY_PUSH_POOL(allowed_5b + (size_t)aidx * 5, aidx);
                 }
             }
-        }
-        for (int i = 0; i < take_top; ++i) {
-            int aidx = (int)(0xFFFFFFFFu - (uint32_t)(heap[i] & 0xFFFFFFFFu));
-            const uint8_t *w = allowed_5b + (size_t)aidx * 5;
-            uint64_t key = pack_word5_u64(w);
-            int slot = (int)(mix64_word5(key) & (uint64_t)seen_mask);
-            while (seen_ht[slot] != 0 && seen_ht[slot] != key) slot = (slot + 1) & seen_mask;
-            if (seen_ht[slot] == 0) {
-                seen_ht[slot] = key;
-                memcpy(pool_5b + (size_t)n_pool * 5, w, 5);
-                pool_orig_idx[n_pool++] = aidx;
+            for (int i = 0; i < take_hi; ++i) {
+                int aidx = (int)(0xFFFFFFFFu - (uint32_t)(hi_heap[i] & 0xFFFFFFFFu));
+                CAPY_PUSH_POOL(allowed_5b + (size_t)aidx * 5, aidx);
+            }
+            for (int i = take_lo - 1; i >= 0; --i) {
+                int aidx = (int)(uint32_t)(lo_heap[i] & 0xFFFFFFFFu);
+                CAPY_PUSH_POOL(allowed_5b + (size_t)aidx * 5, aidx);
+            }
+        } else {
+            if (n_cands <= 120) {
+                for (int i = 0; i < n_cands; ++i) {
+                    CAPY_PUSH_POOL(cands_5b + (size_t)i * 5, -(i + 1));
+                }
+            }
+            for (int i = 0; i < take_hi; ++i) {
+                int aidx = (int)(0xFFFFFFFFu - (uint32_t)(hi_heap[i] & 0xFFFFFFFFu));
+                CAPY_PUSH_POOL(allowed_5b + (size_t)aidx * 5, aidx);
             }
         }
+#undef CAPY_PUSH_POOL
     }
 
     if (n_pool <= 0) {
@@ -4368,17 +4520,24 @@ CAPY_API int capy_wordle_rank_strategy_top_k(
 
     double stack_stats[800 * 13];
     int32_t stack_rcs[800];
+    double stack_bayes[800];
     double *stats_all = (n_pool <= 800) ? stack_stats : (double *)malloc((size_t)n_pool * 13 * sizeof(double));
     int32_t *rcs = (n_pool <= 800) ? stack_rcs : (int32_t *)malloc((size_t)n_pool * sizeof(int32_t));
-    if (!stats_all || !rcs) {
+    double *bayes_arr = (strategy_id == 6)
+        ? ((n_pool <= 800) ? stack_bayes : (double *)malloc((size_t)n_pool * sizeof(double)))
+        : NULL;
+    if (!stats_all || !rcs || (strategy_id == 6 && !bayes_arr)) {
         if (stats_all != stack_stats) free(stats_all);
         if (rcs != stack_rcs) free(rcs);
+        if (bayes_arr && bayes_arr != stack_bayes) free(bayes_arr);
         if (cand_ht != stack_cand_ht) free(cand_ht);
         if (pool_5b != stack_pool_5b) free(pool_5b);
         if (pool_orig_idx != stack_pool_idx) free(pool_orig_idx);
         return -1;
     }
-    capy_wordle_eval_batch(cands_5b, n_cands, pool_5b, n_pool, stats_all, rcs);
+    wordle_eval_batch_core(
+        cands_5b, n_cands, pool_5b, n_pool, stats_all, rcs, bayes_arr, rem_budget, bayes_w5
+    );
 
     int out_n = 0;
     if (limit <= 32) {
@@ -4390,7 +4549,8 @@ CAPY_API int capy_wordle_rank_strategy_top_k(
             while (cand_ht[slot] != 0 && cand_ht[slot] != key) slot = (slot + 1) & ht_mask;
             int in_cand = (cand_ht[slot] == key) ? 1 : 0;
             WordleStratRank cur = make_wordle_strat_rank(
-                stats_all + (size_t)i * 13, in_cand, strategy_id, pool_orig_idx[i], i
+                stats_all + (size_t)i * 13, bayes_arr ? bayes_arr[i] : 0.0,
+                in_cand, strategy_id, pool_orig_idx[i], i
             );
             if (out_n < limit) {
                 int pos = out_n++;
@@ -4423,6 +4583,7 @@ CAPY_API int capy_wordle_rank_strategy_top_k(
         if (!ranks) {
             if (stats_all != stack_stats) free(stats_all);
             if (rcs != stack_rcs) free(rcs);
+            if (bayes_arr && bayes_arr != stack_bayes) free(bayes_arr);
             if (cand_ht != stack_cand_ht) free(cand_ht);
             if (pool_5b != stack_pool_5b) free(pool_5b);
             if (pool_orig_idx != stack_pool_idx) free(pool_orig_idx);
@@ -4436,7 +4597,8 @@ CAPY_API int capy_wordle_rank_strategy_top_k(
             while (cand_ht[slot] != 0 && cand_ht[slot] != key) slot = (slot + 1) & ht_mask;
             int in_cand = (cand_ht[slot] == key) ? 1 : 0;
             ranks[n_valid++] = make_wordle_strat_rank(
-                stats_all + (size_t)i * 13, in_cand, strategy_id, pool_orig_idx[i], i
+                stats_all + (size_t)i * 13, bayes_arr ? bayes_arr[i] : 0.0,
+                in_cand, strategy_id, pool_orig_idx[i], i
             );
         }
         if (n_valid > 1) qsort(ranks, (size_t)n_valid, sizeof(WordleStratRank), cmp_wordle_strat_rank);
@@ -4456,10 +4618,24 @@ CAPY_API int capy_wordle_rank_strategy_top_k(
 
     if (stats_all != stack_stats) free(stats_all);
     if (rcs != stack_rcs) free(rcs);
+    if (bayes_arr && bayes_arr != stack_bayes) free(bayes_arr);
     if (cand_ht != stack_cand_ht) free(cand_ht);
     if (pool_5b != stack_pool_5b) free(pool_5b);
     if (pool_orig_idx != stack_pool_idx) free(pool_orig_idx);
     return out_n;
+}
+
+CAPY_API int capy_wordle_rank_strategy_top_k(
+    const uint8_t *restrict cands_5b, int n_cands,
+    const uint8_t *restrict allowed_5b, int n_allowed,
+    int limit, int strategy_id,
+    int32_t *restrict out_indices,
+    double *restrict out_summary_5x
+) {
+    return capy_wordle_rank_full_top_k(
+        cands_5b, n_cands, allowed_5b, n_allowed, limit, strategy_id,
+        NULL, 0, 0, NULL, out_indices, out_summary_5x
+    );
 }
 
 CAPY_API int capy_wordle_rank_avg_top_k(

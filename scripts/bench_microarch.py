@@ -613,6 +613,27 @@ def bench_all() -> dict[str, object]:
         "speedup_x": round(wm_py / max(0.001, wm_c), 1),
     }
 
+    # 20. Pass 11: Wordle adversarial Bayes strategy end-to-end (800 x 1200)
+    os.environ["CAPYSLOP_FAST"] = "0"
+    wb_py = _median_ms(
+        lambda: wordle_engine.rank_live_guesses(
+            cands, allowed, strategy="bayes", limit=5
+        ),
+        repeats=2,
+    )
+    os.environ["CAPYSLOP_FAST"] = "1"
+    wb_c = _median_ms(
+        lambda: wordle_engine.rank_live_guesses(
+            cands, allowed, strategy="bayes", limit=5
+        ),
+        repeats=7,
+    )
+    kernels["wordle_rank_bayes_strategy"] = {
+        "python_ms": round(wb_py, 3),
+        "native_ms": round(wb_c, 3),
+        "speedup_x": round(wb_py / max(0.001, wb_c), 1),
+    }
+
     results["kernels"] = kernels
     _ = rng
     return results

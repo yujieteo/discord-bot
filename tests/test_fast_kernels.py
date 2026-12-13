@@ -715,11 +715,20 @@ class DifferentialOracleTests(unittest.TestCase):
                 d_c = karaoke_search.damerau_levenshtein_bounded(a, b, 2)
             self.assertEqual(d_c, d_py)
 
-        # 5. All 6 Wordle strategies bit-for-bit identical in C11
+        # 5. ALL 8 Wordle strategies (incl. uniform & bayes) bit-for-bit identical
         bank = wordle_engine.default_bank()
         cands = list(bank.words_for("nyt-3209")[:250])
         allowed = list(bank.words_for("all-14855")[:600])
-        for strat in ("avg", "minimax", "greedy", "weighted", "top3", "p3"):
+        for strat in (
+            "avg",
+            "minimax",
+            "greedy",
+            "weighted",
+            "top3",
+            "p3",
+            "uniform",
+            "bayes",
+        ):
             with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
                 r_py = wordle_engine.rank_live_guesses(
                     cands, allowed, strategy=strat, limit=6
@@ -727,6 +736,19 @@ class DifferentialOracleTests(unittest.TestCase):
             with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
                 r_c = wordle_engine.rank_live_guesses(
                     cands, allowed, strategy=strat, limit=6
+                )
+            self.assertEqual([x.guess for x in r_c], [x.guess for x in r_py], strat)
+        # Also verify uniform & bayes with pool > 800 (dual-heap + anchors)
+        cands_big = list(bank.words_for("nyt-3209")[:600])
+        allowed_big = list(bank.words_for("all-14855")[:1500])
+        for strat in ("uniform", "bayes"):
+            with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+                r_py = wordle_engine.rank_live_guesses(
+                    cands_big, allowed_big, strategy=strat, limit=6
+                )
+            with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+                r_c = wordle_engine.rank_live_guesses(
+                    cands_big, allowed_big, strategy=strat, limit=6
                 )
             self.assertEqual([x.guess for x in r_c], [x.guess for x in r_py], strat)
 
