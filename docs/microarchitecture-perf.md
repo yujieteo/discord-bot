@@ -63,32 +63,38 @@ A uniform "1000× speedup" across the entire bot is physically bounded by Amdahl
 
 - **ABI & Packaging**: Pure C11 shared library loaded via `ctypes.CDLL` (Python-version-independent across Python 3.13 systemd and Python 3.14 Nix devShell; releases GIL automatically). Built declaratively in `flake.nix` (`-O3 -mavx2 -mfma -mbmi -mbmi2 -mpopcnt -funroll-loops -fno-math-errno -lm -lpthread` on `x86_64-linux`) and host-natively via `scripts/build_fast.sh` (`-march=native`). Kill-switch: `CAPYSLOP_FAST=0`.
 - **Differential Oracles (`tests/test_fast_kernels.py`)**: Every kernel is verified against its pure-Python reference (`CAPYSLOP_FAST=0` vs `CAPYSLOP_FAST=1`): bit-exact for Canvas, Wordle, and Kokoro IPC; `<= 1e-11` for Hanabi DP; `<= 1–2 LSB` / `SNR >= 50–90 dB` for all DSP pipelines; `p99 < 0.5 ms` real-time jitter for `VoiceMixer`.
-- **Verified Zen 3 PGO+LTO Disassembly (`desktop`, `./scripts/build_fast.sh --pgo` → `libcapyfast.so`)**: `objdump -d` confirms **`382` `vfmadd*`**, **`1,165` `ymm` 256-bit operands**, **`25` `vpcmpeqb`** (32-way branchless SoA Wordle), **`7` `vgatherdps`** (8-wide parody synths with `__m256d` phase), **`5` `vpshufb`** (AVX2 floor-avg 2×2 Canvas downsample), **`93` `vpunpck*`**, **`7` `tzcnt`**, **`4` `blsr`**, **`1` `popcnt`**.
-- **Measured Hardware PMU Deltas (`perf stat` on Zen 3 `desktop`, Pass 6 → Pass 7 PGO+LTO)**:
-  - Wordle (`20 × 800×260` live ranks): **-679M instructions**, **-119M branches**, **-3.60M branch-misses**, **-192M L1d loads** (`0.539 s → 0.287 s` incl. Python startup).
-  - Canvas (`250 × 400×300` 2×2 downsamples): **-1.176B instructions**, **-345M L1d loads**.
-  - Schroeder reverb (`150 × 0.6 s` clips, 1-pass 4-comb+2-allpass): **-2.60M L1d cache misses**.
-- **Measured Benchmarks (`scripts/bench_microarch.py`, pinned `taskset -c 0` on AMD Ryzen 7 5800X Zen 3 PGO+LTO + 4-core Wordle)**:
+- **Verified Zen 3 PGO+LTO Disassembly (`desktop`, `./scripts/build_fast.sh --pgo` → `libcapyfast.so`)**: `objdump -d --no-show-raw-insn` confirms **`344` `vfmadd*`**, **`28` `vmaxps`**, **`25` `vpcmpeqb`** (32-way branchless SoA Wordle), **`19` `vpackssdw`**, **`19` `vcvtps2dq`**, **`9` `tzcnt`**, **`7` `vpcmpeqd`** (AVX2 8-wide zero-skip histogram scan), **`5` `vgatherdps`**, **`2` `vmovmskps`**, and **`1` `popcnt`**.
+- **Measured Hardware PMU Deltas (`perf stat` on AMD Ryzen 7 5800X Zen 3 `desktop`, identical mixed workload Pass 8 → Pass 9 final)**:
+  - **Wall time**: `1.452 s → 0.765 s` (**1.90× faster**); **IPC**: `1.89 → 2.05`
+  - **Cycles (`cycles:u`)**: `6.829 B → 3.735 B` (**-45.3%**)
+  - **Instructions (`instructions:u`)**: `12.907 B → 7.640 B` (**-40.8%**)
+  - **Branches (`branches:u`)**: `2.422 B → 1.075 B` (**-55.6%**)
+  - **Branch misses (`branch-misses:u`)**: `59.89 M → 17.64 M` (**-70.5%**)
+  - **L1d loads (`L1-dcache-loads:u`)**: `4.747 B → 2.710 B` (**-42.9%**); **L1d misses**: `166.66 M → 126.87 M` (**-23.9%**)
+  - **Hotspot collapse (`perf record -F 4000 -e cycles:u`)**: `lookahead_limit_core` fell from **16.22% → <0.7%**; Wordle `qsort` (`cmp_wordle_pre_desc` + `msort_with_tmp` + `memmove`) fell from **39.2% → 5.67%** (integer stack min-heap); final top symbols sit flat at the Zen 3 hardware ceilings (`8.04%` 4-core AVX2 Wordle SoA, `7.15%` CPython eval loop, `5.26%`/`5.07%` scalar FMA-latency-bound BS.1770-4 K-weighting biquads, `3.93%` ERMS `memmove`, `3.56%` AVX2 half-band FIR).
+- **Measured Benchmarks (`scripts/bench_microarch.py`, AMD Ryzen 7 5800X Zen 3 PGO+LTO, Pass 9 final)**:
 
 | Benchmark | Pure Python (`CAPYSLOP_FAST=0`) | Native Zen 3 PGO+LTO | Speedup |
 | --- | ---: | ---: | ---: |
-| `pure_c_wordle_soa_simd_260x800` (4-core AVX2 SoA) | 198.358 ms | 0.160 ms | **1,238.7×** (456.9× 1-core) |
-| `pure_c_yin_40_frames` (4-lag algebraic AVX2+FMA3) | 42.648 ms | 0.081 ms | **529.6×** |
-| `parody_master_stereo_2s` | 377.112 ms | 0.928 ms | **406.3×** |
-| `kokoro_audio_2s_to_voice_pcm` | 177.487 ms | 0.508 ms | **349.7×** |
-| `kokoro_ipc_300kb_wav` | 1.325 ms | 0.005 ms | **244.5×** (-25% wire bytes) |
-| `wordle_rank_live_guesses` (pinned 1-core end-to-end) | 193.705 ms | 0.870 ms | **222.6×** |
-| `karaoke_dsp_2s_vocal_features` | 164.794 ms | 0.837 ms | **197.0×** |
-| `autotune_full_wav_0.6s` | 70.897 ms | 0.362 ms | **195.7×** |
-| `parody_full_song_mix_and_master` (entire song) | 4,926.394 ms | 28.311 ms | **174.0×** |
-| `autotune_yin_f0_track` | 42.648 ms | 0.298 ms | **143.3×** |
-| `parody_full_backing_24k` | 440.714 ms | 4.742 ms | **92.9×** |
-| `canvas_downsample_400x300` (AVX2 `vpshufb`) | 4.844 ms | 0.079 ms | **61.4×** |
-| `voice_mixer_fused_mix_1s` | 45.718 ms | 0.771 ms | **59.3×** (`0.0154 ms`/20 ms frame) |
-| `hanabi_exact_belief_50x` | 36.919 ms | 0.843 ms | **43.8×** |
-| `parody_epiano_10_notes` | 112.699 ms | 3.998 ms | **28.2×** |
-| `autotune_schroeder_reverb` (1-pass 4-comb+2-allpass) | 13.708 ms | 0.488 ms | **28.1×** |
-| `art_paint_capy_png` (incl. C `zlib.compress`) | 67.647 ms | 14.870 ms | **4.5×** |
+| `pure_c_wordle_soa_simd_260x800` (4-core AVX2 SoA + pool) | 185.048 ms | 0.080 ms | **2,299.4×** |
+| `wordle_rank_live_guesses` (end-to-end from Python) | 185.048 ms | 0.143 ms | **1,293.9×** |
+| `parody_master_stereo_2s` (fused peak+LUFS, 2-core) | 353.303 ms | 0.280 ms | **1,260.9×** |
+| `kokoro_audio_2s_to_voice_pcm` | 174.678 ms | 0.274 ms | **638.3×** |
+| `parody_full_song_mix_and_master` (entire 15 s stereo song) | 4,428.335 ms | 7.679 ms | **576.7×** |
+| `pure_c_yin_40_frames` (4-lag algebraic AVX2+FMA3) | 39.352 ms | 0.075 ms | **527.2×** |
+| `karaoke_align_120s_40_lines` (`O(N + G*L)` prefix-sum) | 657.552 ms | 1.280 ms | **513.8×** |
+| `parody_full_backing_24k` (batched mix + C cosine fade) | 445.532 ms | 1.290 ms | **345.2×** |
+| `karaoke_dsp_2s_vocal_features` (full C extraction) | 160.368 ms | 0.632 ms | **253.7×** |
+| `kokoro_ipc_300kb_wav` | 1.242 ms | 0.005 ms | **251.9×** (-25% wire bytes) |
+| `autotune_full_wav_0.6s` | 70.098 ms | 0.327 ms | **214.6×** |
+| `autotune_yin_f0_track` | 39.352 ms | 0.287 ms | **137.1×** |
+| `voice_mixer_fused_mix_1s` | 44.119 ms | 0.469 ms | **94.0×** (`0.0094 ms`/20 ms frame) |
+| `autotune_segment_words_3s` | 5.990 ms | 0.083 ms | **72.3×** |
+| `canvas_downsample_400x300` (AVX2 `vpshufb`) | 4.572 ms | 0.074 ms | **61.4×** |
+| `hanabi_exact_belief_50x` | 36.018 ms | 0.703 ms | **51.2×** |
+| `parody_epiano_10_notes` | 115.627 ms | 4.131 ms | **28.0×** |
+| `autotune_schroeder_reverb` (1-pass 4-comb+2-allpass) | 12.316 ms | 0.470 ms | **26.2×** |
+| `art_paint_capy_png` (Amdahl-bound 73% by C `zlib.compress`) | 59.607 ms | 11.989 ms | **5.0×** |
 
 - **Full Test Suite & CI Wall-Clock Speedup** (485 tests across 41 modules):
   - Serial baseline (`unittest discover`, pre-Pass 2): **189.5 s** (local macOS) / **1,022 s** (self-hosted runner hitting `IPAddressDeny=localhost` timeouts on loopback tests).
