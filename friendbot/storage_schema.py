@@ -301,6 +301,33 @@ CREATE VIRTUAL TABLE IF NOT EXISTS clips_fts USING fts5(
     content_text,
     tokenize = 'trigram'
 );
+CREATE TABLE IF NOT EXISTS channel_tidy_policy (
+    channel_id INTEGER PRIMARY KEY,
+    guild_id INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    delete_bot_after_s INTEGER NOT NULL DEFAULT 180 CHECK (delete_bot_after_s >= 0),
+    delete_user_after_s INTEGER NOT NULL DEFAULT 15 CHECK (delete_user_after_s >= 0),
+    error_delete_after_s INTEGER NOT NULL DEFAULT 12 CHECK (error_delete_after_s >= 0),
+    max_live_messages INTEGER NOT NULL DEFAULT 8 CHECK (max_live_messages >= 0),
+    coalesce_window_s REAL NOT NULL DEFAULT 2.5 CHECK (coalesce_window_s >= 0.0),
+    user_emission_ms INTEGER NOT NULL DEFAULT 2500 CHECK (user_emission_ms > 0),
+    user_burst_units INTEGER NOT NULL DEFAULT 6 CHECK (user_burst_units > 0),
+    channel_emission_ms INTEGER NOT NULL DEFAULT 750 CHECK (channel_emission_ms > 0),
+    channel_burst_units INTEGER NOT NULL DEFAULT 18 CHECK (channel_burst_units > 0),
+    dedup_window_s REAL NOT NULL DEFAULT 6.0 CHECK (dedup_window_s >= 0.0),
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS channel_gc_queue (
+    message_id INTEGER PRIMARY KEY,
+    channel_id INTEGER NOT NULL,
+    guild_id INTEGER NOT NULL,
+    kind INTEGER NOT NULL CHECK (kind IN (0, 1, 2)),
+    expire_at INTEGER NOT NULL,
+    leased INTEGER NOT NULL DEFAULT 0 CHECK (leased IN (0, 1)),
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_channel_gc_due
+    ON channel_gc_queue (leased, expire_at, channel_id);
 """
 NEW_COLUMNS = {
     "capy": {

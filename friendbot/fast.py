@@ -31,6 +31,8 @@ _PH = ctypes.POINTER(ctypes.c_int16)
 _PI = ctypes.POINTER(ctypes.c_int32)
 _PB = ctypes.POINTER(ctypes.c_uint8)
 _PU = ctypes.POINTER(ctypes.c_uint32)
+_PQ = ctypes.POINTER(ctypes.c_int64)
+_PQQ = ctypes.POINTER(ctypes.c_uint64)
 _NULL_H = _PH()
 _NULL_F = _PF()
 _TLS = threading.local()
@@ -43,12 +45,18 @@ _CTYPES: dict[str, Any] = {
     "i*": _PI,
     "B*": _PB,
     "I*": _PU,
+    "q*": _PQ,
+    "Q*": _PQQ,
+    "v*": ctypes.c_void_p,
     "i": ctypes.c_int,
     "d": ctypes.c_double,
     "f": ctypes.c_float,
     "B": ctypes.c_uint8,
     "I": ctypes.c_uint32,
+    "q": ctypes.c_int64,
+    "Q": ctypes.c_uint64,
     "s": ctypes.c_char_p,
+    "v": None,
 }
 
 # Declarative C ABI table: symbol -> (space-separated arg tokens, return token).
@@ -101,6 +109,21 @@ _ABI_SPECS: dict[str, tuple[str, str]] = {
     "capy_parody_mix_vocal_pocket": ("f* f* f* f* 2i 6d f* f*", "i"),
     "capy_warp_word_into_mix": ("f* i f* 3i f* i 2d 5i 4d f* i", "i"),
     "capy_karaoke_align_grid": ("f* f* i d d* d* i 2d d*", "i"),
+    "capy_gcra_create": ("i", "v*"),
+    "capy_gcra_destroy": ("v*", "v"),
+    "capy_gcra_reset": ("v*", "v"),
+    "capy_gcra_check_pair": ("v* 2Q q i 4q q*", "i"),
+    "capy_gcra_eval_batch": ("v* 2Q* q* i* i 4q B* q*", "i"),
+    "capy_wc_plan_deletes": ("2Q* B* i Q i Q* 3i* Q* i*", "i"),
+    "capy_wheel_create": ("i q", "v*"),
+    "capy_wheel_destroy": ("v*", "v"),
+    "capy_wheel_size": ("v*", "i"),
+    "capy_wheel_enqueue": ("v* 2Q q B", "i"),
+    "capy_wheel_enqueue_batch": ("v* 2Q* q* B* i", "i"),
+    "capy_wheel_cancel": ("v* Q", "i"),
+    "capy_wheel_cancel_batch": ("v* Q* i", "i"),
+    "capy_wheel_set_lease": ("v* Q i q", "i"),
+    "capy_wheel_advance": ("v* q 2Q* B* i", "i"),
 }
 
 
@@ -1297,3 +1320,347 @@ def karaoke_align_grid(
     if rc != 0:
         return None
     return (out[0], out[1], out[2], out[3], out[4], out[5])
+
+
+# ---------------------------------------------------------------------------
+# Channel Governor microarchitectural kernels (GCRA, WC planner, Timing Wheel)
+# ---------------------------------------------------------------------------
+
+WC_FLAG_USER_MSG = 1
+WC_FLAG_CAN_MANAGE = 2
+WC_FLAG_LEASED = 4
+
+
+def _pq(a: array[Any]) -> Any:
+    return ctypes.cast(a.buffer_info()[0], _PQ)
+
+
+def _pqq(a: array[Any]) -> Any:
+    return ctypes.cast(a.buffer_info()[0], _PQQ)
+
+
+def _pb(a: array[Any]) -> Any:
+    return ctypes.cast(a.buffer_info()[0], _PB)
+
+
+class NativeGcraTable:
+    """L1d-resident 32B-slot open-addressed hierarchical GCRA table."""
+
+    __slots__ = (
+        "_fn_batch",
+        "_fn_check",
+        "_fn_destroy",
+        "_fn_reset",
+        "_handle",
+        "_retry_buf",
+        "_retry_ref",
+    )
+
+    def __init__(self, capacity_pow2: int = 1024) -> None:
+        lib = _load()
+        if lib is None:
+            raise RuntimeError("libcapyfast unavailable")
+        handle = lib.capy_gcra_create(capacity_pow2)
+        if not handle:
+            raise MemoryError("capy_gcra_create failed")
+        self._handle: Any = handle
+        self._fn_destroy = lib.capy_gcra_destroy
+        self._fn_reset = lib.capy_gcra_reset
+        self._fn_check = lib.capy_gcra_check_pair
+        self._fn_batch = lib.capy_gcra_eval_batch
+        self._retry_buf = ctypes.c_int64(0)
+        self._retry_ref = ctypes.byref(self._retry_buf)
+
+    def close(self) -> None:
+        h = self._handle
+        if h:
+            self._handle = None
+            self._fn_destroy(h)
+
+    def __del__(self) -> None:
+        self.close()
+
+    def reset(self) -> None:
+        if self._handle:
+            self._fn_reset(self._handle)
+
+    def check_pair(
+        self,
+        channel_id: int,
+        user_id: int,
+        now_ns: int,
+        cost: int,
+        u_emission_ns: int,
+        u_burst_cap_ns: int,
+        c_emission_ns: int,
+        c_burst_cap_ns: int,
+    ) -> tuple[int, int]:
+        rc = int(
+            self._fn_check(
+                self._handle,
+                channel_id,
+                user_id,
+                now_ns,
+                cost,
+                u_emission_ns,
+                u_burst_cap_ns,
+                c_emission_ns,
+                c_burst_cap_ns,
+                self._retry_ref,
+            )
+        )
+        return rc, int(self._retry_buf.value)
+
+    def eval_batch(
+        self,
+        channel_ids: array[int],
+        user_ids: array[int],
+        now_ns: array[int],
+        costs: array[int],
+        u_emission_ns: int,
+        u_burst_cap_ns: int,
+        c_emission_ns: int,
+        c_burst_cap_ns: int,
+    ) -> tuple[int, bytearray, array[int]]:
+        n = len(channel_ids)
+        verdicts = bytearray(n)
+        retries = array("q", [0]) * n
+        if n == 0:
+            return 0, verdicts, retries
+        v_view = _u8_view(verdicts)
+        admitted = int(
+            self._fn_batch(
+                self._handle,
+                _pqq(channel_ids),
+                _pqq(user_ids),
+                _pq(now_ns),
+                _pi(costs),
+                n,
+                u_emission_ns,
+                u_burst_cap_ns,
+                c_emission_ns,
+                c_burst_cap_ns,
+                ctypes.cast(v_view, _PB),
+                _pq(retries),
+            )
+        )
+        return admitted, verdicts, retries
+
+
+def wc_plan_deletes(
+    channel_ids: array[int],
+    msg_ids: array[int],
+    flags: array[int],
+    now_ms: int,
+    max_batch: int = 100,
+) -> tuple[list[tuple[int, int, list[int]]], tuple[int, ...]] | None:
+    """Plan write-combined bulk-delete & single-delete REST ops in C11."""
+    lib = _load()
+    if lib is None:
+        return None
+    n = len(msg_ids)
+    if n == 0:
+        return [], (0, 0, 0, 0, 0, 0, 0, 0)
+    out_ch = array("Q", [0]) * n
+    out_kind = array("i", [0]) * n
+    out_off = array("i", [0]) * n
+    out_cnt = array("i", [0]) * n
+    out_mids = array("Q", [0]) * n
+    stats = array("i", [0]) * 8
+    n_ops = int(
+        lib.capy_wc_plan_deletes(
+            _pqq(channel_ids),
+            _pqq(msg_ids),
+            _pb(flags),
+            n,
+            now_ms,
+            max_batch,
+            _pqq(out_ch),
+            _pi(out_kind),
+            _pi(out_off),
+            _pi(out_cnt),
+            _pqq(out_mids),
+            _pi(stats),
+        )
+    )
+    if n_ops < 0:
+        return None
+    ops: list[tuple[int, int, list[int]]] = []
+    for i in range(n_ops):
+        off = out_off[i]
+        cnt = out_cnt[i]
+        ops.append((int(out_ch[i]), int(out_kind[i]), list(out_mids[off : off + cnt])))
+    return ops, tuple(int(x) for x in stats)
+
+
+def wc_plan_deletes_raw(
+    channel_ids: array[int],
+    msg_ids: array[int],
+    flags: array[int],
+    now_ms: int,
+    max_batch: int = 100,
+) -> (
+    tuple[int, array[int], array[int], array[int], array[int], array[int], array[int]]
+    | None
+):
+    """Zero-boxing raw SoA delete planner for benchmark/hot-path inspection."""
+    lib = _load()
+    if lib is None:
+        return None
+    n = len(msg_ids)
+    out_ch = array("Q", [0]) * max(1, n)
+    out_kind = array("i", [0]) * max(1, n)
+    out_off = array("i", [0]) * max(1, n)
+    out_cnt = array("i", [0]) * max(1, n)
+    out_mids = array("Q", [0]) * max(1, n)
+    stats = array("i", [0]) * 8
+    if n == 0:
+        return 0, out_ch, out_kind, out_off, out_cnt, out_mids, stats
+    n_ops = int(
+        lib.capy_wc_plan_deletes(
+            _pqq(channel_ids),
+            _pqq(msg_ids),
+            _pb(flags),
+            n,
+            now_ms,
+            max_batch,
+            _pqq(out_ch),
+            _pi(out_kind),
+            _pi(out_off),
+            _pi(out_cnt),
+            _pqq(out_mids),
+            _pi(stats),
+        )
+    )
+    if n_ops < 0:
+        return None
+    return n_ops, out_ch, out_kind, out_off, out_cnt, out_mids, stats
+
+
+class NativeTimingWheel:
+    """512-slot flat hashed timing wheel with O(1) cancel & hazard-pointer leases."""
+
+    __slots__ = (
+        "_buf_cap",
+        "_fn_advance",
+        "_fn_cancel",
+        "_fn_cancel_batch",
+        "_fn_destroy",
+        "_fn_enqueue",
+        "_fn_enqueue_batch",
+        "_fn_lease",
+        "_fn_size",
+        "_handle",
+        "_out_ch",
+        "_out_fl",
+        "_out_mid",
+        "_p_ch",
+        "_p_fl",
+        "_p_mid",
+    )
+
+    def __init__(self, capacity_pow2: int = 4096, start_sec: int = 0) -> None:
+        lib = _load()
+        if lib is None:
+            raise RuntimeError("libcapyfast unavailable")
+        handle = lib.capy_wheel_create(capacity_pow2, start_sec)
+        if not handle:
+            raise MemoryError("capy_wheel_create failed")
+        self._handle: Any = handle
+        self._fn_destroy = lib.capy_wheel_destroy
+        self._fn_size = lib.capy_wheel_size
+        self._fn_enqueue = lib.capy_wheel_enqueue
+        self._fn_enqueue_batch = lib.capy_wheel_enqueue_batch
+        self._fn_cancel = lib.capy_wheel_cancel
+        self._fn_cancel_batch = lib.capy_wheel_cancel_batch
+        self._fn_lease = lib.capy_wheel_set_lease
+        self._fn_advance = lib.capy_wheel_advance
+        self._buf_cap = 0
+        self._out_ch: array[int] = array("Q")
+        self._out_mid: array[int] = array("Q")
+        self._out_fl: array[int] = array("B")
+        self._p_ch: Any = None
+        self._p_mid: Any = None
+        self._p_fl: Any = None
+        self._ensure_scratch(2048)
+
+    def _ensure_scratch(self, size: int) -> None:
+        if size <= self._buf_cap:
+            return
+        self._buf_cap = size
+        self._out_ch = array("Q", [0]) * size
+        self._out_mid = array("Q", [0]) * size
+        self._out_fl = array("B", [0]) * size
+        self._p_ch = _pqq(self._out_ch)
+        self._p_mid = _pqq(self._out_mid)
+        self._p_fl = _pb(self._out_fl)
+
+    def close(self) -> None:
+        h = self._handle
+        if h:
+            self._handle = None
+            self._fn_destroy(h)
+
+    def __del__(self) -> None:
+        self.close()
+
+    def __len__(self) -> int:
+        return int(self._fn_size(self._handle)) if self._handle else 0
+
+    def enqueue(self, channel_id: int, msg_id: int, expire_sec: int, flags: int) -> int:
+        return int(
+            self._fn_enqueue(self._handle, channel_id, msg_id, expire_sec, flags)
+        )
+
+    def enqueue_batch(
+        self,
+        channel_ids: array[int],
+        msg_ids: array[int],
+        expire_secs: array[int],
+        flags: array[int],
+    ) -> int:
+        n = len(msg_ids)
+        if n == 0:
+            return 0
+        return int(
+            self._fn_enqueue_batch(
+                self._handle,
+                _pqq(channel_ids),
+                _pqq(msg_ids),
+                _pq(expire_secs),
+                _pb(flags),
+                n,
+            )
+        )
+
+    def cancel(self, msg_id: int) -> bool:
+        return bool(self._fn_cancel(self._handle, msg_id))
+
+    def cancel_batch(self, msg_ids: array[int]) -> int:
+        n = len(msg_ids)
+        if n == 0:
+            return 0
+        return int(self._fn_cancel_batch(self._handle, _pqq(msg_ids), n))
+
+    def set_lease(self, msg_id: int, *, leased: bool, new_expire_sec: int = 0) -> bool:
+        return bool(
+            self._fn_lease(self._handle, msg_id, 1 if leased else 0, new_expire_sec)
+        )
+
+    def advance(
+        self, now_sec: int, max_out: int = 2048
+    ) -> tuple[array[int], array[int], array[int]]:
+        self._ensure_scratch(max_out)
+        n = int(
+            self._fn_advance(
+                self._handle,
+                now_sec,
+                self._p_ch,
+                self._p_mid,
+                self._p_fl,
+                max_out,
+            )
+        )
+        if n == 0:
+            return array("Q"), array("Q"), array("B")
+        return self._out_ch[:n], self._out_mid[:n], self._out_fl[:n]

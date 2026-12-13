@@ -23,6 +23,14 @@ from friendbot.storage_models import (
 )
 from friendbot.storage_projects import ProjectStorage
 from friendbot.storage_scenes import SceneStorage
+from friendbot.storage_tidy import (
+    GC_KIND_BOT,
+    GC_KIND_ERROR_NOTICE,
+    GC_KIND_USER_TRIGGER,
+    ChannelTidyPolicy,
+    PersistedGcEntry,
+    TidyStorage,
+)
 from friendbot.storage_voice import (
     SavedMusicSession,
     VoiceIntro,
@@ -31,11 +39,15 @@ from friendbot.storage_voice import (
 )
 
 __all__ = [
+    "GC_KIND_BOT",
+    "GC_KIND_ERROR_NOTICE",
+    "GC_KIND_USER_TRIGGER",
     "AdventureSaveRecord",
     "AuraTitle",
     "Award",
     "CapyEvent",
     "CapyState",
+    "ChannelTidyPolicy",
     "ClipAttachmentRecord",
     "ClipAuditRecord",
     "ClipRecord",
@@ -45,6 +57,7 @@ __all__ = [
     "GuildClipStats",
     "MediaBlobRecord",
     "NewClipAttachment",
+    "PersistedGcEntry",
     "SavedMusicSession",
     "Store",
     "VoiceIntro",
@@ -61,6 +74,7 @@ class Store(
     SceneStorage,
     MemoryStorage,
     ProjectStorage,
+    TidyStorage,
     VoiceStorage,
 ):
     pass

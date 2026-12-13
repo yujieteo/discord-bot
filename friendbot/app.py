@@ -17,6 +17,7 @@ from friendbot.ask import Ask
 from friendbot.aura import Aura
 from friendbot.awards import Awards
 from friendbot.capy import Capy
+from friendbot.channel_governor import ChannelGovernor
 from friendbot.clips import Clips
 from friendbot.court import Court
 from friendbot.execute import Execute
@@ -43,6 +44,7 @@ from friendbot.speculate import default_governor
 from friendbot.speech import Speech
 from friendbot.storage import Store
 from friendbot.tabletop import Tabletop
+from friendbot.tidy import Tidy
 from friendbot.tts import TTS
 from friendbot.vc_stage import VCStageHub
 from friendbot.voice_mixer import GuildAudioHub
@@ -103,6 +105,7 @@ class FriendBot(commands.Bot):
             allowed_mentions=discord.AllowedMentions.none(),
         )
         self.store = store
+        self.governor = ChannelGovernor(self, self.store)
         self._synced_commands = False
         self._restored_sessions = False
         self.vc_stage = VCStageHub()
@@ -222,6 +225,7 @@ class FriendBot(commands.Bot):
         )
         await self.add_cog(About(self, capy.summary_for))
         await self.add_cog(Purge(self))
+        await self.add_cog(Tidy(self, self.governor))
         if not self.maintenance_loop.is_running():
             self.maintenance_loop.start()
 
@@ -259,6 +263,7 @@ class FriendBot(commands.Bot):
         if self.search is not None:
             await self.search.shutdown()
         await default_governor().shutdown()
+        await self.governor.shutdown()
         self.vc_stage.close()
         try:
             await super().close()
@@ -272,15 +277,95 @@ class FriendBot(commands.Bot):
         channel = super().get_channel(channel_id)
         return channel if can_post(channel) else None
 
+    def _attach_ctx_tracking(
+        self, ctx: commands.Context[Any], *, slot_key: str | None = None
+    ) -> None:
+        if not self.governor.is_channel_managed(ctx.channel):
+            return
+        ctx._capy_slot_key = slot_key  # type: ignore[attr-defined]
+        orig_send = ctx.send
+        orig_reply = ctx.reply
+        gov = self.governor
+
+        def _track(msg: Any, kwargs: dict[str, Any]) -> None:
+            if msg is None:
+                return
+            view = kwargs.get("view")
+            leased = bool(
+                view is not None
+                and getattr(view, "timeout", None) is not None
+                and not getattr(view, "closed", False)
+            )
+            if gov.track_bot_message(
+                msg, leased=leased, slot_key=slot_key
+            ) and isinstance(view, ui.Card):
+                view._governor = gov
+
+        async def tracked_send(*args: Any, **kwargs: Any) -> discord.Message:
+            msg = await orig_send(*args, **kwargs)
+            _track(msg, kwargs)
+            return msg
+
+        async def tracked_reply(*args: Any, **kwargs: Any) -> discord.Message:
+            msg = await orig_reply(*args, **kwargs)
+            _track(msg, kwargs)
+            return msg
+
+        ctx.send = tracked_send  # type: ignore[method-assign]
+        ctx.reply = tracked_reply  # type: ignore[method-assign]
+
     @override
     async def process_commands(self, message: discord.Message, /) -> None:
-        if not can_post(message.channel):
+        if message.author.bot or not can_post(message.channel):
             return
-        await super().process_commands(message)
+        ctx = await self.get_context(message)
+        if ctx.command is None:
+            return
+        prefix_len = len(ctx.prefix or "") + len(ctx.invoked_with or "")
+        raw_args = message.content[prefix_len:]
+        decision = self.governor.admit_call(
+            channel=message.channel,
+            user_id=message.author.id,
+            command_name=ctx.command.qualified_name,
+            raw_args=raw_args,
+        )
+        if not decision.allowed:
+            self.governor.track_user_message(message, immediate=True)
+            if decision.should_notify:
+                notice = self.governor.rejection_message(decision)
+                view = ui.card(notice, ui.colour_of(ctx.command))
+                try:
+                    sent = await ctx.send(view=view, allowed_mentions=ui.NONE)
+                    self.governor.track_bot_message(sent, is_error=True)
+                except discord.HTTPException:
+                    pass
+            return
+
+        if ctx.command.qualified_name != "purge":
+            self.governor.track_user_message(message)
+        self._attach_ctx_tracking(ctx, slot_key=decision.slot_key)
+        try:
+            await self.invoke(ctx)
+        finally:
+            self.governor.finish_call(
+                decision.mshr_key, succeeded=not ctx.command_failed
+            )
+
+    async def on_raw_message_delete(
+        self, payload: discord.RawMessageDeleteEvent
+    ) -> None:
+        self.governor.snoop_external_delete(payload.message_id)
+
+    async def on_raw_bulk_message_delete(
+        self, payload: discord.RawBulkMessageDeleteEvent
+    ) -> None:
+        self.governor.snoop_bulk_delete(payload.message_ids)
 
     async def on_ready(self) -> None:
         line = f"online as {self.user}\n"
         sys.stdout.write(line)
+        self.governor.replay_persisted_gc()
+        self.governor.start()
         if not self._synced_commands:
             self._synced_commands = True
             try:
@@ -312,6 +397,8 @@ class FriendBot(commands.Bot):
             view = ui.card(reply, ui.colour_of(command), actions=actions)
             try:
                 await ui.show(ctx, view, reply=False)
+                if view.message is not None:
+                    self.governor.track_bot_message(view.message, is_error=True)
             except discord.HTTPException:
                 log.warning("Could not send command error reply", exc_info=True)
 

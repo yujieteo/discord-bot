@@ -2639,3 +2639,846 @@ CAPY_API int capy_karaoke_align_grid(
     free(arena);
     return 0;
 }
+
+/* ========================================================================= *
+ * 13. L1d-Resident Cache-Line-Packed Hierarchical GCRA Admission Table      *
+ *                                                                           *
+ * 32-byte slots (2 slots per 64-byte cache line), 8-way bounded probe       *
+ * (<= 4 cache lines touched per lookup) with pseudo-LRU/expired eviction.   *
+ * Evaluates (channel, user) and (channel, 0) buckets atomically in one FFI  *
+ * call: if either rejects, neither bucket's TAT is mutated.                 *
+ * ========================================================================= */
+
+#define CAPY_GCRA_EMPTY_TS INT64_MIN
+#define CAPY_GCRA_PROBE_WAYS 8
+
+typedef struct {
+    uint64_t key_hi;
+    uint64_t key_lo;
+    int64_t  tat_ns;
+    int64_t  last_seen_ns;
+} CapyGcraSlot;
+
+_Static_assert(sizeof(CapyGcraSlot) == 32, "CapyGcraSlot must be half a 64B cache line");
+
+typedef struct {
+    CapyGcraSlot *slots;
+    uint32_t      mask;
+    uint32_t      cap;
+} CapyGcraTable;
+
+static inline uint64_t capy_splitmix64(uint64_t x) {
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+static inline uint64_t capy_hash_pair(uint64_t hi, uint64_t lo) {
+    return capy_splitmix64(hi ^ capy_splitmix64(lo + 0x517cc1b727220a95ULL));
+}
+
+static inline CapyGcraSlot *capy_gcra_locate(
+    CapyGcraTable *tbl, uint64_t hi, uint64_t lo, int64_t now_ns, int *found
+) {
+    const uint32_t mask = tbl->mask;
+    const uint32_t base = (uint32_t)capy_hash_pair(hi, lo) & mask;
+    CapyGcraSlot *first_empty = NULL;
+    CapyGcraSlot *best_expired = NULL;
+    CapyGcraSlot *best_lru = NULL;
+
+    for (uint32_t p = 0; p < CAPY_GCRA_PROBE_WAYS; ++p) {
+        CapyGcraSlot *s = &tbl->slots[(base + p) & mask];
+        if (s->last_seen_ns == CAPY_GCRA_EMPTY_TS) {
+            if (first_empty == NULL) first_empty = s;
+            break;
+        }
+        if (s->key_hi == hi && s->key_lo == lo) {
+            *found = 1;
+            return s;
+        }
+        if (s->tat_ns <= now_ns) {
+            if (best_expired == NULL || s->last_seen_ns < best_expired->last_seen_ns) {
+                best_expired = s;
+            }
+        }
+        if (best_lru == NULL || s->last_seen_ns < best_lru->last_seen_ns) {
+            best_lru = s;
+        }
+    }
+    *found = 0;
+    if (first_empty != NULL) return first_empty;
+    if (best_expired != NULL) return best_expired;
+    return best_lru;
+}
+
+static inline int capy_gcra_eval_one(
+    int64_t cur_tat,
+    int64_t now_ns,
+    int cost,
+    int64_t emission_ns,
+    int64_t burst_cap_ns,
+    int64_t *new_tat_out,
+    int64_t *retry_out
+) {
+    const int64_t c = (cost > 0) ? (int64_t)cost : 1;
+    const int64_t inc = c * emission_ns;
+    const int64_t base = (cur_tat > now_ns) ? cur_tat : now_ns;
+    const int64_t new_tat = base + inc;
+    const int64_t cap = (burst_cap_ns >= inc) ? burst_cap_ns : inc;
+    const int64_t limit = now_ns + cap;
+    if (new_tat > limit) {
+        *new_tat_out = cur_tat;
+        *retry_out = new_tat - limit;
+        return 0;
+    }
+    *new_tat_out = new_tat;
+    *retry_out = 0;
+    return 1;
+}
+
+CAPY_API void *capy_gcra_create(int capacity_pow2) {
+    int cap = next_pow2(capacity_pow2 < 64 ? 64 : capacity_pow2);
+    CapyGcraTable *tbl = (CapyGcraTable *)malloc(sizeof(CapyGcraTable));
+    if (!tbl) return NULL;
+    tbl->slots = (CapyGcraSlot *)malloc((size_t)cap * sizeof(CapyGcraSlot));
+    if (!tbl->slots) {
+        free(tbl);
+        return NULL;
+    }
+    tbl->cap = (uint32_t)cap;
+    tbl->mask = (uint32_t)(cap - 1);
+    for (int i = 0; i < cap; ++i) {
+        tbl->slots[i].key_hi = 0;
+        tbl->slots[i].key_lo = 0;
+        tbl->slots[i].tat_ns = 0;
+        tbl->slots[i].last_seen_ns = CAPY_GCRA_EMPTY_TS;
+    }
+    return tbl;
+}
+
+CAPY_API void capy_gcra_destroy(void *handle) {
+    if (!handle) return;
+    CapyGcraTable *tbl = (CapyGcraTable *)handle;
+    free(tbl->slots);
+    free(tbl);
+}
+
+CAPY_API void capy_gcra_reset(void *handle) {
+    if (!handle) return;
+    CapyGcraTable *tbl = (CapyGcraTable *)handle;
+    for (uint32_t i = 0; i < tbl->cap; ++i) {
+        tbl->slots[i].key_hi = 0;
+        tbl->slots[i].key_lo = 0;
+        tbl->slots[i].tat_ns = 0;
+        tbl->slots[i].last_seen_ns = CAPY_GCRA_EMPTY_TS;
+    }
+}
+
+CAPY_API int capy_gcra_check_pair(
+    void *handle,
+    uint64_t channel_id,
+    uint64_t user_id,
+    int64_t now_ns,
+    int cost,
+    int64_t u_emission_ns,
+    int64_t u_burst_cap_ns,
+    int64_t c_emission_ns,
+    int64_t c_burst_cap_ns,
+    int64_t *out_retry_ns
+) {
+    CapyGcraTable *tbl = (CapyGcraTable *)handle;
+    if (!tbl || cost <= 0) {
+        if (out_retry_ns) *out_retry_ns = 0;
+        return 0;
+    }
+    /* Key convention: user bucket = (channel_id, user_id | (1ULL<<63))?
+     * Discord snowflakes have top bit 0 (64-bit unsigned < 2^63), so setting
+     * bit 63 on channel-wide key_lo=0x8000000000000000ULL guarantees zero
+     * collision with any real user_id (even user_id == 0 in tests). */
+    const uint64_t ch_lo = 0x8000000000000000ULL;
+
+    int u_found = 0, c_found = 0;
+    CapyGcraSlot *u_slot = capy_gcra_locate(tbl, channel_id, user_id, now_ns, &u_found);
+    CapyGcraSlot *c_slot = capy_gcra_locate(tbl, channel_id, ch_lo, now_ns, &c_found);
+
+    int64_t u_cur = u_found ? u_slot->tat_ns : now_ns;
+    int64_t c_cur = c_found ? c_slot->tat_ns : now_ns;
+    int64_t u_new = 0, u_retry = 0;
+    int64_t c_new = 0, c_retry = 0;
+
+    int u_ok = (u_emission_ns <= 0)
+        ? 1
+        : capy_gcra_eval_one(
+            u_cur, now_ns, cost, u_emission_ns, u_burst_cap_ns, &u_new, &u_retry
+        );
+    int c_ok = (c_emission_ns <= 0)
+        ? 1
+        : capy_gcra_eval_one(
+            c_cur, now_ns, cost, c_emission_ns, c_burst_cap_ns, &c_new, &c_retry
+        );
+
+    if (!u_ok && (!c_ok ? (u_retry >= c_retry) : 1)) {
+        if (out_retry_ns) *out_retry_ns = u_retry;
+        return 1;
+    }
+    if (!c_ok) {
+        if (out_retry_ns) *out_retry_ns = c_retry;
+        return 2;
+    }
+
+    /* Atomic commit: both buckets passed */
+    if (u_emission_ns > 0) {
+        u_slot->key_hi = channel_id;
+        u_slot->key_lo = user_id;
+        u_slot->tat_ns = u_new;
+        u_slot->last_seen_ns = now_ns;
+    }
+    if (c_emission_ns > 0) {
+        /* Guard against u_slot == c_slot (only possible on tiny table + rare collision) */
+        if (c_slot == u_slot && u_emission_ns > 0) {
+            c_slot = capy_gcra_locate(tbl, channel_id, ch_lo, now_ns, &c_found);
+        }
+        c_slot->key_hi = channel_id;
+        c_slot->key_lo = ch_lo;
+        c_slot->tat_ns = c_new;
+        c_slot->last_seen_ns = now_ns;
+    }
+    if (out_retry_ns) *out_retry_ns = 0;
+    return 0;
+}
+
+CAPY_API int capy_gcra_eval_batch(
+    void *handle,
+    const uint64_t *channel_ids,
+    const uint64_t *user_ids,
+    const int64_t *now_ns,
+    const int32_t *costs,
+    int n,
+    int64_t u_emission_ns,
+    int64_t u_burst_cap_ns,
+    int64_t c_emission_ns,
+    int64_t c_burst_cap_ns,
+    uint8_t *out_verdicts,
+    int64_t *out_retry_ns
+) {
+    int admitted = 0;
+    for (int i = 0; i < n; ++i) {
+        int64_t retry = 0;
+        int rc = capy_gcra_check_pair(
+            handle,
+            channel_ids[i],
+            user_ids[i],
+            now_ns[i],
+            (int)costs[i],
+            u_emission_ns,
+            u_burst_cap_ns,
+            c_emission_ns,
+            c_burst_cap_ns,
+            &retry
+        );
+        out_verdicts[i] = (uint8_t)rc;
+        out_retry_ns[i] = retry;
+        if (rc == 0) ++admitted;
+    }
+    return admitted;
+}
+
+/* ========================================================================= *
+ * 14. Snowflake-Bitfield Write-Combining Bulk-Delete Planner                *
+ *                                                                           *
+ * Filters leased/permission-blocked items, deduplicates (channel, msg_id),  *
+ * partitions <14d bulk-eligible vs >=14d single-delete via 1 shift+add on   *
+ * the Discord Snowflake epoch bitfield, and emits compacted CSR descriptors *
+ * of up to `max_batch` (<=100) messages per Discord bulk-delete REST call.  *
+ * ========================================================================= */
+
+#define CAPY_WC_FLAG_USER_MSG   1U
+#define CAPY_WC_FLAG_CAN_MANAGE 2U
+#define CAPY_WC_FLAG_LEASED     4U
+
+#define CAPY_DISCORD_EPOCH_MS   1420070400000ULL
+/* 14 days minus 60s safety guard against clock skew / Discord error 50034 */
+#define CAPY_BULK_MAX_AGE_MS    (1209600000ULL - 60000ULL)
+
+typedef struct {
+    uint64_t channel_id;
+    uint64_t msg_id;
+    uint8_t  flags;
+} CapyWcItem;
+
+static int capy_wc_cmp(const void *a, const void *b) {
+    const CapyWcItem *x = (const CapyWcItem *)a;
+    const CapyWcItem *y = (const CapyWcItem *)b;
+    if (x->channel_id != y->channel_id) {
+        return (x->channel_id < y->channel_id) ? -1 : 1;
+    }
+    if (x->msg_id != y->msg_id) {
+        return (x->msg_id < y->msg_id) ? -1 : 1;
+    }
+    return 0;
+}
+
+CAPY_API int capy_wc_plan_deletes(
+    const uint64_t *channel_ids,
+    const uint64_t *msg_ids,
+    const uint8_t *flags,
+    int n,
+    uint64_t now_ms,
+    int max_batch,
+    uint64_t *out_op_channels,
+    int32_t *out_op_kinds,
+    int32_t *out_op_offsets,
+    int32_t *out_op_counts,
+    uint64_t *out_msg_ids,
+    int32_t *out_stats_8
+) {
+    for (int i = 0; i < 8; ++i) out_stats_8[i] = 0;
+    if (n <= 0) return 0;
+    if (max_batch < 2) max_batch = 2;
+    if (max_batch > 100) max_batch = 100;
+
+    CapyWcItem stack_buf[256];
+    CapyWcItem *items = (n <= 256)
+        ? stack_buf
+        : (CapyWcItem *)malloc((size_t)n * sizeof(CapyWcItem));
+    if (!items) return -1;
+
+    int32_t skipped_leased = 0;
+    int32_t skipped_perms = 0;
+    int m = 0;
+
+    for (int i = 0; i < n; ++i) {
+        uint8_t fl = flags[i];
+        if (fl & CAPY_WC_FLAG_LEASED) {
+            ++skipped_leased;
+            continue;
+        }
+        if ((fl & CAPY_WC_FLAG_USER_MSG) && !(fl & CAPY_WC_FLAG_CAN_MANAGE)) {
+            ++skipped_perms;
+            continue;
+        }
+        items[m].channel_id = channel_ids[i];
+        items[m].msg_id = msg_ids[i];
+        items[m].flags = fl;
+        ++m;
+    }
+
+    if (m > 1) {
+        qsort(items, (size_t)m, sizeof(CapyWcItem), capy_wc_cmp);
+    }
+
+    /* Deduplicate sorted (channel_id, msg_id) in-place, OR-ing permission bits */
+    int32_t deduped = 0;
+    int u = 0;
+    for (int i = 0; i < m; ++i) {
+        if (u > 0 && items[u - 1].channel_id == items[i].channel_id
+            && items[u - 1].msg_id == items[i].msg_id) {
+            items[u - 1].flags |= items[i].flags;
+            ++deduped;
+        } else {
+            items[u++] = items[i];
+        }
+    }
+
+    uint64_t stack_old[256];
+    uint64_t *old_buf = (u <= 256)
+        ? stack_old
+        : (uint64_t *)malloc((size_t)u * sizeof(uint64_t));
+    if (!old_buf) {
+        if (items != stack_buf) free(items);
+        return -1;
+    }
+
+    int32_t n_ops = 0;
+    int32_t bulk_batches = 0;
+    int32_t bulk_msgs = 0;
+    int32_t single_deletes = 0;
+    int32_t too_old_for_bulk = 0;
+    int32_t out_cursor = 0;
+
+    int i = 0;
+    while (i < u) {
+        uint64_t ch = items[i].channel_id;
+        int j = i;
+        while (j < u && items[j].channel_id == ch) ++j;
+
+        int bulk_start = out_cursor;
+        int n_bulk = 0;
+        int n_single = 0;
+
+        for (int k = i; k < j; ++k) {
+            uint64_t mid = items[k].msg_id;
+            uint8_t fl = items[k].flags;
+            uint64_t created_ms = (mid >> 22) + CAPY_DISCORD_EPOCH_MS;
+            int age_ok = (now_ms >= created_ms)
+                ? ((now_ms - created_ms) < CAPY_BULK_MAX_AGE_MS)
+                : 1;
+            if ((fl & CAPY_WC_FLAG_CAN_MANAGE) && age_ok) {
+                out_msg_ids[bulk_start + n_bulk] = mid;
+                ++n_bulk;
+            } else {
+                if ((fl & CAPY_WC_FLAG_CAN_MANAGE) && !age_ok) {
+                    ++too_old_for_bulk;
+                }
+                old_buf[n_single++] = mid;
+            }
+        }
+
+        if (n_bulk >= 2) {
+            int pos = 0;
+            while (pos < n_bulk) {
+                int rem = n_bulk - pos;
+                if (rem == 1) {
+                    /* Discord bulk-delete requires >= 2 messages; spill last 1 to single */
+                    old_buf[n_single++] = out_msg_ids[bulk_start + pos];
+                    break;
+                }
+                int chunk = (rem > max_batch) ? max_batch : rem;
+                /* Avoid leaving a stray single message if rem == max_batch + 1 */
+                if (rem == max_batch + 1 && max_batch > 2) {
+                    chunk = max_batch - 1;
+                }
+                out_op_channels[n_ops] = ch;
+                out_op_kinds[n_ops] = 1; /* BULK_DELETE */
+                out_op_offsets[n_ops] = bulk_start + pos;
+                out_op_counts[n_ops] = chunk;
+                ++n_ops;
+                ++bulk_batches;
+                bulk_msgs += chunk;
+                pos += chunk;
+            }
+            out_cursor = bulk_start + (n_bulk - (n_bulk - pos));
+        } else if (n_bulk == 1) {
+            old_buf[n_single++] = out_msg_ids[bulk_start];
+        }
+
+        for (int s = 0; s < n_single; ++s) {
+            out_op_channels[n_ops] = ch;
+            out_op_kinds[n_ops] = 0; /* SINGLE_DELETE */
+            out_op_offsets[n_ops] = out_cursor;
+            out_op_counts[n_ops] = 1;
+            out_msg_ids[out_cursor++] = old_buf[s];
+            ++n_ops;
+            ++single_deletes;
+        }
+
+        i = j;
+    }
+
+    if (old_buf != stack_old) free(old_buf);
+    if (items != stack_buf) free(items);
+
+    out_stats_8[0] = n_ops;
+    out_stats_8[1] = bulk_batches;
+    out_stats_8[2] = bulk_msgs;
+    out_stats_8[3] = single_deletes;
+    out_stats_8[4] = deduped;
+    out_stats_8[5] = skipped_perms;
+    out_stats_8[6] = skipped_leased;
+    out_stats_8[7] = too_old_for_bulk;
+    return n_ops;
+}
+
+/* ========================================================================= *
+ * 15. Flat Hashed Timing Wheel (Varghese & Lauck, O(1) Enqueue/Cancel)      *
+ *                                                                           *
+ * 512-slot intrusive doubly-linked wheel + open-addressed msg_id -> idx     *
+ * index for O(1) cache-coherence snooped cancel and hazard-pointer leasing. *
+ * ========================================================================= */
+
+#define CAPY_WHEEL_SLOTS 512
+#define CAPY_WHEEL_MASK  (CAPY_WHEEL_SLOTS - 1)
+#define CAPY_HASH_EMPTY  (-1)
+#define CAPY_HASH_TOMB   (-2)
+
+typedef struct {
+    uint64_t channel_id;
+    uint64_t msg_id;
+    int64_t  expire_sec;
+    int32_t  prev;
+    int32_t  next;
+    int16_t  slot;      /* -1 when parked (leased) or free */
+    uint8_t  flags;
+    uint8_t  in_use;
+} CapyWheelNode;
+
+typedef struct {
+    CapyWheelNode *nodes;
+    uint64_t      *hkeys;
+    int32_t       *hvals;
+    int32_t        head[CAPY_WHEEL_SLOTS];
+    int64_t        cur_sec;
+    int32_t        cap;
+    int32_t        hcap;
+    int32_t        hmask;
+    int32_t        htombs;
+    int32_t        free_head;
+    int32_t        size;
+} CapyWheel;
+
+static int capy_wheel_rehash(CapyWheel *w, int32_t new_hcap) {
+    uint64_t *nk = (uint64_t *)malloc((size_t)new_hcap * sizeof(uint64_t));
+    int32_t *nv = (int32_t *)malloc((size_t)new_hcap * sizeof(int32_t));
+    if (!nk || !nv) {
+        free(nk);
+        free(nv);
+        return -1;
+    }
+    for (int32_t i = 0; i < new_hcap; ++i) {
+        nk[i] = 0;
+        nv[i] = CAPY_HASH_EMPTY;
+    }
+    int32_t mask = new_hcap - 1;
+    for (int32_t idx = 0; idx < w->cap; ++idx) {
+        if (!w->nodes[idx].in_use) continue;
+        uint64_t mid = w->nodes[idx].msg_id;
+        int32_t p = (int32_t)(capy_splitmix64(mid) & (uint64_t)mask);
+        while (nv[p] != CAPY_HASH_EMPTY) p = (p + 1) & mask;
+        nk[p] = mid;
+        nv[p] = idx;
+    }
+    free(w->hkeys);
+    free(w->hvals);
+    w->hkeys = nk;
+    w->hvals = nv;
+    w->hcap = new_hcap;
+    w->hmask = mask;
+    w->htombs = 0;
+    return 0;
+}
+
+static int32_t capy_wheel_find(const CapyWheel *w, uint64_t msg_id) {
+    int32_t p = (int32_t)(capy_splitmix64(msg_id) & (uint64_t)w->hmask);
+    for (int32_t steps = 0; steps < w->hcap; ++steps) {
+        int32_t v = w->hvals[p];
+        if (v == CAPY_HASH_EMPTY) return -1;
+        if (v >= 0 && w->hkeys[p] == msg_id) return v;
+        p = (p + 1) & w->hmask;
+    }
+    return -1;
+}
+
+static void capy_wheel_hash_put(CapyWheel *w, uint64_t msg_id, int32_t idx) {
+    if ((w->size + w->htombs + 1) * 4 >= w->hcap * 3) {
+        int32_t next_h = (w->size * 4 >= w->hcap * 2) ? (w->hcap * 2) : w->hcap;
+        capy_wheel_rehash(w, next_h);
+    }
+    int32_t p = (int32_t)(capy_splitmix64(msg_id) & (uint64_t)w->hmask);
+    int32_t first_tomb = -1;
+    for (int32_t steps = 0; steps < w->hcap; ++steps) {
+        int32_t v = w->hvals[p];
+        if (v == CAPY_HASH_EMPTY) {
+            int32_t target = (first_tomb >= 0) ? first_tomb : p;
+            if (first_tomb >= 0) --w->htombs;
+            w->hkeys[target] = msg_id;
+            w->hvals[target] = idx;
+            return;
+        }
+        if (v == CAPY_HASH_TOMB) {
+            if (first_tomb < 0) first_tomb = p;
+        } else if (w->hkeys[p] == msg_id) {
+            w->hvals[p] = idx;
+            return;
+        }
+        p = (p + 1) & w->hmask;
+    }
+}
+
+static void capy_wheel_hash_del(CapyWheel *w, uint64_t msg_id) {
+    int32_t p = (int32_t)(capy_splitmix64(msg_id) & (uint64_t)w->hmask);
+    for (int32_t steps = 0; steps < w->hcap; ++steps) {
+        int32_t v = w->hvals[p];
+        if (v == CAPY_HASH_EMPTY) return;
+        if (v >= 0 && w->hkeys[p] == msg_id) {
+            w->hvals[p] = CAPY_HASH_TOMB;
+            ++w->htombs;
+            return;
+        }
+        p = (p + 1) & w->hmask;
+    }
+}
+
+static inline void capy_wheel_unlink(CapyWheel *w, int32_t idx) {
+    CapyWheelNode *nd = &w->nodes[idx];
+    if (nd->slot < 0) return;
+    int32_t pr = nd->prev;
+    int32_t nx = nd->next;
+    if (pr >= 0) {
+        w->nodes[pr].next = nx;
+    } else {
+        w->head[nd->slot] = nx;
+    }
+    if (nx >= 0) {
+        w->nodes[nx].prev = pr;
+    }
+    nd->prev = -1;
+    nd->next = -1;
+    nd->slot = -1;
+}
+
+static inline void capy_wheel_link(CapyWheel *w, int32_t idx) {
+    CapyWheelNode *nd = &w->nodes[idx];
+    if (nd->flags & CAPY_WC_FLAG_LEASED) {
+        nd->slot = -1;
+        nd->prev = -1;
+        nd->next = -1;
+        return;
+    }
+    int64_t eff = (nd->expire_sec < w->cur_sec) ? w->cur_sec : nd->expire_sec;
+    int16_t slot = (int16_t)((uint64_t)eff & CAPY_WHEEL_MASK);
+    int32_t old_head = w->head[slot];
+    nd->slot = slot;
+    nd->prev = -1;
+    nd->next = old_head;
+    if (old_head >= 0) {
+        w->nodes[old_head].prev = idx;
+    }
+    w->head[slot] = idx;
+}
+
+static int capy_wheel_grow(CapyWheel *w) {
+    int32_t old_cap = w->cap;
+    int32_t new_cap = old_cap * 2;
+    CapyWheelNode *nn = (CapyWheelNode *)realloc(
+        w->nodes, (size_t)new_cap * sizeof(CapyWheelNode)
+    );
+    if (!nn) return -1;
+    w->nodes = nn;
+    for (int32_t i = old_cap; i < new_cap; ++i) {
+        w->nodes[i].in_use = 0;
+        w->nodes[i].slot = -1;
+        w->nodes[i].prev = -1;
+        w->nodes[i].next = (i + 1 < new_cap) ? (i + 1) : w->free_head;
+    }
+    w->free_head = old_cap;
+    w->cap = new_cap;
+    if (w->hcap < new_cap * 2) {
+        if (capy_wheel_rehash(w, new_cap * 2) != 0) return -1;
+    }
+    return 0;
+}
+
+CAPY_API void *capy_wheel_create(int capacity_pow2, int64_t start_sec) {
+    int32_t cap = next_pow2(capacity_pow2 < 64 ? 64 : capacity_pow2);
+    int32_t hcap = cap * 2;
+    CapyWheel *w = (CapyWheel *)malloc(sizeof(CapyWheel));
+    if (!w) return NULL;
+    w->nodes = (CapyWheelNode *)malloc((size_t)cap * sizeof(CapyWheelNode));
+    w->hkeys = (uint64_t *)malloc((size_t)hcap * sizeof(uint64_t));
+    w->hvals = (int32_t *)malloc((size_t)hcap * sizeof(int32_t));
+    if (!w->nodes || !w->hkeys || !w->hvals) {
+        free(w->nodes);
+        free(w->hkeys);
+        free(w->hvals);
+        free(w);
+        return NULL;
+    }
+    for (int i = 0; i < CAPY_WHEEL_SLOTS; ++i) w->head[i] = -1;
+    for (int32_t i = 0; i < cap; ++i) {
+        w->nodes[i].in_use = 0;
+        w->nodes[i].slot = -1;
+        w->nodes[i].prev = -1;
+        w->nodes[i].next = (i + 1 < cap) ? (i + 1) : -1;
+    }
+    for (int32_t i = 0; i < hcap; ++i) {
+        w->hkeys[i] = 0;
+        w->hvals[i] = CAPY_HASH_EMPTY;
+    }
+    w->cur_sec = start_sec;
+    w->cap = cap;
+    w->hcap = hcap;
+    w->hmask = hcap - 1;
+    w->htombs = 0;
+    w->free_head = 0;
+    w->size = 0;
+    return w;
+}
+
+CAPY_API void capy_wheel_destroy(void *handle) {
+    if (!handle) return;
+    CapyWheel *w = (CapyWheel *)handle;
+    free(w->nodes);
+    free(w->hkeys);
+    free(w->hvals);
+    free(w);
+}
+
+CAPY_API int capy_wheel_size(void *handle) {
+    if (!handle) return 0;
+    return (int)((CapyWheel *)handle)->size;
+}
+
+CAPY_API int capy_wheel_enqueue(
+    void *handle,
+    uint64_t channel_id,
+    uint64_t msg_id,
+    int64_t expire_sec,
+    uint8_t flags
+) {
+    CapyWheel *w = (CapyWheel *)handle;
+    if (!w) return -1;
+    int32_t existing = capy_wheel_find(w, msg_id);
+    if (existing >= 0) {
+        capy_wheel_unlink(w, existing);
+        w->nodes[existing].channel_id = channel_id;
+        w->nodes[existing].expire_sec = expire_sec;
+        w->nodes[existing].flags = flags;
+        capy_wheel_link(w, existing);
+        return 0;
+    }
+    if (w->free_head < 0) {
+        if (capy_wheel_grow(w) != 0) return -1;
+    }
+    int32_t idx = w->free_head;
+    w->free_head = w->nodes[idx].next;
+    CapyWheelNode *nd = &w->nodes[idx];
+    nd->channel_id = channel_id;
+    nd->msg_id = msg_id;
+    nd->expire_sec = expire_sec;
+    nd->flags = flags;
+    nd->slot = -1;
+    nd->prev = -1;
+    nd->next = -1;
+    nd->in_use = 1;
+    ++w->size;
+    capy_wheel_hash_put(w, msg_id, idx);
+    capy_wheel_link(w, idx);
+    return 1;
+}
+
+CAPY_API int capy_wheel_cancel(void *handle, uint64_t msg_id) {
+    CapyWheel *w = (CapyWheel *)handle;
+    if (!w) return 0;
+    int32_t idx = capy_wheel_find(w, msg_id);
+    if (idx < 0) return 0;
+    capy_wheel_unlink(w, idx);
+    capy_wheel_hash_del(w, msg_id);
+    w->nodes[idx].in_use = 0;
+    w->nodes[idx].next = w->free_head;
+    w->free_head = idx;
+    --w->size;
+    return 1;
+}
+
+CAPY_API int capy_wheel_set_lease(
+    void *handle, uint64_t msg_id, int leased, int64_t new_expire_sec
+) {
+    CapyWheel *w = (CapyWheel *)handle;
+    if (!w) return 0;
+    int32_t idx = capy_wheel_find(w, msg_id);
+    if (idx < 0) return 0;
+    capy_wheel_unlink(w, idx);
+    if (leased) {
+        w->nodes[idx].flags |= CAPY_WC_FLAG_LEASED;
+    } else {
+        w->nodes[idx].flags &= (uint8_t)(~CAPY_WC_FLAG_LEASED);
+        if (new_expire_sec > 0) {
+            w->nodes[idx].expire_sec = new_expire_sec;
+        }
+    }
+    capy_wheel_link(w, idx);
+    return 1;
+}
+
+static int capy_wheel_drain_slot(
+    CapyWheel *w,
+    int16_t slot,
+    int64_t now_sec,
+    uint64_t *out_channels,
+    uint64_t *out_msgs,
+    uint8_t *out_flags,
+    int max_out,
+    int drained
+) {
+    int32_t idx = w->head[slot];
+    while (idx >= 0 && drained < max_out) {
+        int32_t nxt = w->nodes[idx].next;
+        if (w->nodes[idx].expire_sec <= now_sec) {
+            out_channels[drained] = w->nodes[idx].channel_id;
+            out_msgs[drained] = w->nodes[idx].msg_id;
+            out_flags[drained] = w->nodes[idx].flags;
+            ++drained;
+            capy_wheel_unlink(w, idx);
+            capy_wheel_hash_del(w, w->nodes[idx].msg_id);
+            w->nodes[idx].in_use = 0;
+            w->nodes[idx].next = w->free_head;
+            w->free_head = idx;
+            --w->size;
+        }
+        idx = nxt;
+    }
+    return drained;
+}
+
+CAPY_API int capy_wheel_advance(
+    void *handle,
+    int64_t now_sec,
+    uint64_t *out_channels,
+    uint64_t *out_msgs,
+    uint8_t *out_flags,
+    int max_out
+) {
+    CapyWheel *w = (CapyWheel *)handle;
+    if (!w || max_out <= 0) return 0;
+    if (now_sec < w->cur_sec) return 0;
+
+    int drained = 0;
+    int64_t delta = now_sec - w->cur_sec;
+    if (delta >= CAPY_WHEEL_SLOTS) {
+        /* Large time jump / offline replay: scan all 512 slots once */
+        for (int16_t s = 0; s < CAPY_WHEEL_SLOTS && drained < max_out; ++s) {
+            drained = capy_wheel_drain_slot(
+                w, s, now_sec, out_channels, out_msgs, out_flags, max_out, drained
+            );
+        }
+        if (drained < max_out) {
+            w->cur_sec = now_sec;
+        }
+        return drained;
+    }
+
+    for (int64_t t = w->cur_sec; t <= now_sec; ++t) {
+        int16_t s = (int16_t)((uint64_t)t & CAPY_WHEEL_MASK);
+        drained = capy_wheel_drain_slot(
+            w, s, now_sec, out_channels, out_msgs, out_flags, max_out, drained
+        );
+        if (drained >= max_out) {
+            w->cur_sec = t;
+            return drained;
+        }
+    }
+    w->cur_sec = now_sec;
+    return drained;
+}
+
+CAPY_API int capy_wheel_enqueue_batch(
+    void *handle,
+    const uint64_t *channel_ids,
+    const uint64_t *msg_ids,
+    const int64_t *expire_secs,
+    const uint8_t *flags,
+    int n
+) {
+    int inserted = 0;
+    for (int i = 0; i < n; ++i) {
+        int rc = capy_wheel_enqueue(
+            handle, channel_ids[i], msg_ids[i], expire_secs[i], flags[i]
+        );
+        if (rc < 0) return -1;
+        inserted += rc;
+    }
+    return inserted;
+}
+
+CAPY_API int capy_wheel_cancel_batch(
+    void *handle, const uint64_t *msg_ids, int n
+) {
+    int removed = 0;
+    for (int i = 0; i < n; ++i) {
+        removed += capy_wheel_cancel(handle, msg_ids[i]);
+    }
+    return removed;
+}
+
+

@@ -10,6 +10,7 @@ from discord.ext import commands
 from friendbot import parody, ui
 from friendbot.adventure import Adventure
 from friendbot.ask import Ask
+from friendbot.channel_governor import ChannelGovernor
 from friendbot.clips import (
     ClipPermissionError,
     ClipRateLimitError,
@@ -339,6 +340,7 @@ class Slash(commands.Cog):
         *,
         guild_only: bool = True,
         ack: str = "Done!",
+        ephemeral: bool = False,
     ) -> None:
         if guild_only and interaction.guild is None:
             await _ephemeral(interaction, "Use this command inside a server channel.")
@@ -346,14 +348,39 @@ class Slash(commands.Cog):
         if not can_post(interaction.channel):
             await _ephemeral(interaction, "Capyslop isn't enabled in this channel.")
             return
+        gov = getattr(self.bot, "governor", None)
+        decision = None
+        if isinstance(gov, ChannelGovernor):
+            cmd_obj = interaction.command
+            cmd_name = (
+                getattr(cmd_obj, "name", None) or str(cmd_obj) if cmd_obj else "slash"
+            )
+            ns = getattr(interaction, "namespace", None)
+            raw_args = repr(ns) if ns is not None else ""
+            decision = gov.admit_call(
+                channel=interaction.channel,
+                user_id=interaction.user.id,
+                command_name=cmd_name,
+                raw_args=raw_args,
+            )
+            if not decision.allowed:
+                await _ephemeral(interaction, gov.rejection_message(decision))
+                return
         try:
-            await interaction.response.defer()
+            if ephemeral:
+                await interaction.response.defer(ephemeral=True)
+            else:
+                await interaction.response.defer()
         except discord.NotFound:
+            if isinstance(gov, ChannelGovernor) and decision is not None:
+                gov.finish_call(decision.mshr_key, succeeded=False)
             log.warning(
                 "Slash interaction expired before defer: %s", interaction.command
             )
             return
         except discord.HTTPException:
+            if isinstance(gov, ChannelGovernor) and decision is not None:
+                gov.finish_call(decision.mshr_key, succeeded=False)
             log.warning(
                 "Slash interaction failed to defer: %s",
                 interaction.command,
@@ -361,31 +388,67 @@ class Slash(commands.Cog):
             )
             return
         ctx = await commands.Context.from_interaction(interaction)
+        slot_key = decision.slot_key if decision is not None else None
+        ctx._capy_slot_key = slot_key  # type: ignore[attr-defined]
         sent = False
         orig_send = ctx.send
 
         async def tracked_send(*args: Any, **kwargs: Any) -> discord.Message:
             nonlocal sent
             sent = True
-            return await orig_send(*args, **kwargs)
+            if ephemeral and "ephemeral" not in kwargs:
+                kwargs["ephemeral"] = True
+            msg = await orig_send(*args, **kwargs)
+            if not ephemeral and isinstance(gov, ChannelGovernor) and msg is not None:
+                view = kwargs.get("view")
+                leased = bool(
+                    view is not None
+                    and getattr(view, "timeout", None) is not None
+                    and not getattr(view, "closed", False)
+                )
+                if gov.track_bot_message(
+                    msg, leased=leased, slot_key=slot_key
+                ) and isinstance(view, ui.Card):
+                    view._governor = gov
+            return msg
 
         ctx.send = tracked_send  # type: ignore[method-assign]
+        succeeded = False
         try:
             await runner(ctx)
+            succeeded = True
         except Exception:
             log.exception("Slash command %s failed", interaction.command)
             if not sent:
                 with contextlib.suppress(discord.HTTPException):
-                    await interaction.followup.send(
+                    fb = await interaction.followup.send(
                         view=ui.card("Something went wrong — try again!", ui.CAPY),
+                        ephemeral=ephemeral,
                         allowed_mentions=ui.NONE,
                     )
+                    if (
+                        not ephemeral
+                        and isinstance(gov, ChannelGovernor)
+                        and fb is not None
+                    ):
+                        gov.track_bot_message(fb, is_error=True)
             return
+        finally:
+            if isinstance(gov, ChannelGovernor) and decision is not None:
+                gov.finish_call(decision.mshr_key, succeeded=succeeded)
         if not sent:
             with contextlib.suppress(discord.HTTPException):
-                await interaction.followup.send(
-                    view=ui.card(ack, ui.CAPY), allowed_mentions=ui.NONE
+                fb = await interaction.followup.send(
+                    view=ui.card(ack, ui.CAPY),
+                    ephemeral=ephemeral,
+                    allowed_mentions=ui.NONE,
                 )
+                if (
+                    not ephemeral
+                    and isinstance(gov, ChannelGovernor)
+                    and fb is not None
+                ):
+                    gov.track_bot_message(fb, is_error=True)
 
     @app_commands.command(
         name="menu", description="Open the interactive Capyslop command center."
@@ -395,6 +458,7 @@ class Slash(commands.Cog):
             interaction,
             lambda ctx: call_cmd(self.hub.menu, self.hub, ctx),
             guild_only=False,
+            ephemeral=True,
         )
 
     @app_commands.command(name="ask", description="Chat with a capybara persona.")

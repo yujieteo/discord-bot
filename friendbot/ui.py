@@ -7,6 +7,7 @@ import discord
 from discord.ext import commands
 
 from friendbot import ui_parts
+from friendbot.channel_governor import ChannelGovernor
 from friendbot.limits import can_post
 
 ART = ui_parts.ART
@@ -177,6 +178,7 @@ class Card(discord.ui.LayoutView):
         self.page = 0
         self.closed = False
         self.message: discord.Message | None = None
+        self._governor: ChannelGovernor | None = None
         self.build()
 
     @property
@@ -256,12 +258,15 @@ class Card(discord.ui.LayoutView):
         self.closed = True
         self.build()
         message = self.message
+        gov = self._governor
         if message is None or not can_post(message.channel):
+            if gov is not None and message is not None:
+                gov.release_lease(message.id)
             return
-        try:
+        with contextlib.suppress(discord.HTTPException):
             await message.edit(view=self, allowed_mentions=NONE)
-        except discord.HTTPException:
-            return
+        if gov is not None:
+            gov.release_lease(message.id)
 
 
 def card(
@@ -309,13 +314,21 @@ async def show(
     kwargs: dict[str, Any] = {"view": view, "allowed_mentions": NONE}
     if file is not None:
         kwargs["file"] = file
+    sent: discord.Message | None = None
     if reply:
         try:
-            view.message = await ctx.reply(**kwargs)
-            return
+            sent = await ctx.reply(**kwargs)
         except discord.HTTPException:
-            pass
-    view.message = await ctx.send(**kwargs)
+            sent = None
+    if sent is None:
+        sent = await ctx.send(**kwargs)
+    view.message = sent
+    gov = getattr(getattr(ctx, "bot", None), "governor", None)
+    if isinstance(gov, ChannelGovernor) and sent is not None:
+        slot_key = getattr(ctx, "_capy_slot_key", None)
+        leased = view.timeout is not None and not view.closed
+        if gov.track_bot_message(sent, leased=leased, slot_key=slot_key):
+            view._governor = gov
 
 
 async def close(view: Card) -> None:
