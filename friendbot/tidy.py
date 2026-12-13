@@ -8,6 +8,7 @@ from discord.ext import commands
 
 from friendbot import ui
 from friendbot.channel_governor import ChannelGovernor
+from friendbot.message_text import plural
 
 
 def _can_configure(ctx: commands.Context[commands.Bot]) -> bool:
@@ -145,7 +146,8 @@ class Tidy(commands.Cog):
             await ui.show(
                 ctx,
                 ui.card(
-                    f"🧹 Flushed delete buffer (**{deleted}** messages removed).",
+                    f"🧹 Flushed delete buffer (**{plural(deleted, 'message')}** "
+                    "removed).",
                     ui.OTHER,
                 ),
                 reply=False,

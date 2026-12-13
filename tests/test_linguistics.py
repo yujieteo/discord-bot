@@ -52,6 +52,7 @@ class LinguisticReadabilityOracleTests(unittest.TestCase):
         )
         # Scannability bounds
         self.assertGreaterEqual(report.scannability["imperative_summary_ratio"], 0.98)
+        self.assertGreaterEqual(report.scannability["slash_imperative_ratio"], 0.98)
         self.assertLessEqual(report.scannability["summary_max_chars"], 95.0)
         self.assertLessEqual(report.scannability["help_max_line_chars"], 190.0)
         self.assertEqual(report.scannability["help_passive_constructions"], 0.0)

@@ -36,6 +36,7 @@ Measured directly by booting the live bot (`build_bot()` + `setup_hook()`) via `
 | Double punctuation artifacts | 1 | 0 | -1 |
 | Help overview summary mean / p95 / max chars | 51.4 / 94 / 184 | 45.8 / 68 / 87 | -11% / -28% / -53% |
 | Imperative-verb-first help summaries | 85.7% | 100.0% | +14.3 pp |
+| Imperative-verb-first `/slash` descriptions | 88.9% | 100.0% | +11.1 pp |
 | Help detail max single-line chars (mobile wrap) | 316 | 176 | -44.3% |
 | Help detail mean words / sentence | 9.79 | 8.19 | -16.3% |
 | Help detail passive constructions | 1 | 0 | -100% |

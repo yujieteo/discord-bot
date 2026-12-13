@@ -1293,9 +1293,13 @@ async def _audit_live_bot(report: Report) -> None:
 
             # 3. Audit all slash commands & parameters
             param_count = 0
+            slash_imperative_hits = 0
             for sc in slash_cmds:
                 desc = getattr(sc, "description", "") or ""
                 loc = f"slash(/{sc.qualified_name})"
+                s_first = re.findall(r"[A-Za-z-]+", desc)
+                if s_first and s_first[0].lower() in _IMPERATIVE_VERBS:
+                    slash_imperative_hits += 1
                 if len(desc) > DISCORD_SLASH_DESC_LIMIT:
                     report.issues.append(
                         Issue(
@@ -1353,6 +1357,9 @@ async def _audit_live_bot(report: Report) -> None:
                 "summary_max_chars": float(max(summary_lens, default=0)),
                 "imperative_summary_ratio": round(
                     imperative_hits / max(1, len(top_cmds)), 4
+                ),
+                "slash_imperative_ratio": round(
+                    slash_imperative_hits / max(1, len(slash_cmds)), 4
                 ),
                 "help_flesch_reading_ease": _flesch_reading_ease(
                     [(c.help or "") for c in all_cmds]

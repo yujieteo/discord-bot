@@ -37,9 +37,9 @@ PROJECT_USAGE = (
 )
 PLAY_CANCELLED = "🦫 Game cancelled. Capy puts the game away. No HP lost."
 PLAY_VC_PROMPT = (
-    "## 🎵 Play music or a capy mini-game?\n"
+    "## 🎵 Play music or a Capy minigame?\n"
     "- **Music in voice:** `?play <song name or YouTube URL>`\n"
-    "- **Capy mini-game:** `?play capy` (or pick a button below)"
+    "- **Capy minigame:** `?play capy` (or pick a button below)"
 )
 PLAY_MUSIC_ACTION = ui.Action(
     "🎵 Play Music",
@@ -160,8 +160,8 @@ class CapyCommands:
             project_text(project)
             if project
             else (
-                "No project started for this capybara. "
-                "It is optional. `?help capyproject` shows the controls."
+                "No project started for this capybara yet — run `?help capyproject` "
+                "to see the controls."
             )
         )
         await _safe_show(ctx, ui.card(text, ui.CAPY))

@@ -823,19 +823,25 @@ class PlayAudioPipelineOracles(unittest.TestCase):
         assert ranked[-1].url == "https://youtu.be/live"
 
     def test_cross_track_loudness_and_bit_exact_opus_passthrough(self) -> None:
+        from tests.loopback import loopback_tcp_available
+
+        use_http = loopback_tcp_available()
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
+            httpd: ThreadingHTTPServer | None = None
+            port = 0
+            if use_http:
 
-            class QuietHandler(SimpleHTTPRequestHandler):
-                def __init__(self, *args, **kwargs):
-                    super().__init__(*args, directory=str(td_path), **kwargs)
+                class QuietHandler(SimpleHTTPRequestHandler):
+                    def __init__(self, *args, **kwargs):
+                        super().__init__(*args, directory=str(td_path), **kwargs)
 
-                def log_message(self, format, *args):
-                    pass
+                    def log_message(self, format, *args):
+                        pass
 
-            httpd = ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
-            port = httpd.server_address[1]
-            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+                port = httpd.server_address[1]
+                threading.Thread(target=httpd.serve_forever, daemon=True).start()
             try:
                 cases = [
                     ("quiet_acoustic", -20.5, False),
@@ -852,10 +858,15 @@ class PlayAudioPipelineOracles(unittest.TestCase):
                     ref_pcm = b"".join(dec_ref.decode(p, fec=False) for p in src_pkts)
                     ref_lufs, ref_lra, _ = self._ebur128_full(ref_pcm)
 
+                    stream_url = (
+                        f"http://127.0.0.1:{port}/{label}.webm"
+                        if use_http
+                        else str(webm)
+                    )
                     track = music.Track(
                         title=label,
                         webpage_url=f"https://youtu.be/{label}",
-                        stream_url=f"http://127.0.0.1:{port}/{label}.webm",
+                        stream_url=stream_url,
                         duration=5,
                         requester="oracle",
                         acodec="opus",
@@ -931,8 +942,9 @@ class PlayAudioPipelineOracles(unittest.TestCase):
                         f"{label}: VoiceMixer.read() p99={p99_ms:.3f}ms"
                     )
             finally:
-                httpd.shutdown()
-                httpd.server_close()
+                if httpd is not None:
+                    httpd.shutdown()
+                    httpd.server_close()
 
     def test_passthrough_to_tts_ducking_handoff_and_audioplayer_pacing(self) -> None:
         with tempfile.TemporaryDirectory() as td:
