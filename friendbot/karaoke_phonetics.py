@@ -126,6 +126,8 @@ def is_cjk_ideograph(ch: str) -> bool:
 
 def detect_phrase_language(text: str) -> str:
     """Detect primary karaoke script language ('ja', 'ko', 'en', or 'mixed')."""
+    if text.isascii():
+        return "en"
     n_hangul = 0
     n_kana = 0
     n_kanji = 0
@@ -150,6 +152,8 @@ def detect_phrase_language(text: str) -> str:
 
 
 def has_non_latin_script(text: str) -> bool:
+    if text.isascii():
+        return False
     return any(is_hangul(c) or is_kana(c) or is_cjk_ideograph(c) for c in text)
 
 

@@ -2550,11 +2550,36 @@ static void halfband_convolve_2x(
     }
 }
 
+/* Thread-local reusable scratch buffers (eliminates mmap/munmap + page faults + TLB shootdowns) */
+typedef struct {
+    void *ptr;
+    size_t cap;
+} CapyTlsScratch;
+
+static _Thread_local CapyTlsScratch g_tls_scratch_a = {NULL, 0};
+static _Thread_local CapyTlsScratch g_tls_scratch_b = {NULL, 0};
+
+static inline void *capy_tls_get(CapyTlsScratch *s, size_t need, int *must_free) {
+    if (need <= 16u * 1024u * 1024u) {
+        if (s->cap < need) {
+            void *p = realloc(s->ptr, need);
+            if (!p) { *must_free = 0; return NULL; }
+            s->ptr = p;
+            s->cap = need;
+        }
+        *must_free = 0;
+        return s->ptr;
+    }
+    *must_free = 1;
+    return malloc(need);
+}
+
 CAPY_API int capy_halfband_upsample_2x_offline(
     const int16_t *restrict in, int16_t *restrict out, int n, const float *restrict taps, int half
 ) {
     if (!in || !out || !taps || n <= 0 || half <= 0 || half > 32) return -1;
-    float *buf = (float *)malloc((size_t)(n + 2 * half) * sizeof(float));
+    int must_free = 0;
+    float *buf = (float *)capy_tls_get(&g_tls_scratch_b, (size_t)(n + 2 * half) * sizeof(float), &must_free);
     if (!buf) return -1;
     for (int k = 0; k < half; ++k) {
         int idx = (half - k < n) ? (half - k) : (n - 1);
@@ -2566,7 +2591,7 @@ CAPY_API int capy_halfband_upsample_2x_offline(
         buf[half + n + k] = (float)in[idx];
     }
     halfband_convolve_2x(buf, half, n, taps, out);
-    free(buf);
+    if (must_free) free(buf);
     return 0;
 }
 
@@ -2576,13 +2601,14 @@ CAPY_API int capy_halfband_upsample_2x_stream(
 ) {
     if (!in || !out || !taps || !hist || n <= 0 || half <= 0 || half > 32) return -1;
     const int h2 = 2 * half;
-    float *buf = (float *)malloc((size_t)(n + h2) * sizeof(float));
+    float stack_buf[4160];
+    float *buf = (n + h2 <= 4160) ? stack_buf : (float *)malloc((size_t)(n + h2) * sizeof(float));
     if (!buf) return -1;
     memcpy(buf, hist, (size_t)h2 * sizeof(float));
     for (int i = 0; i < n; ++i) buf[h2 + i] = (float)in[i];
     halfband_convolve_2x(buf, half, n, taps, out);
     memcpy(hist, buf + n, (size_t)h2 * sizeof(float));
-    free(buf);
+    if (buf != stack_buf) free(buf);
     return 0;
 }
 
@@ -2637,12 +2663,13 @@ CAPY_API int capy_raw_mono_to_voice_pcm_2x(
         }
     }
 
-    int16_t *arena = (int16_t *)malloc((size_t)(3 * n) * sizeof(int16_t));
+    int arena_free = 0;
+    int16_t *arena = (int16_t *)capy_tls_get(&g_tls_scratch_a, (size_t)(3 * n) * sizeof(int16_t), &arena_free);
     if (!arena) return -1;
     int16_t *leveled = arena, *up2x = arena + n;
 
     if (capy_lookahead_limit_pcm16(in_pcm, leveled, n, rate, gain, ceiling, 2.5, 45.0) != 0) {
-        free(arena); return -1;
+        if (arena_free) free(arena); return -1;
     }
     if (apply_fades && n >= 4) {
         int fi = (int)llround((double)rate * 0.004);
@@ -2658,16 +2685,15 @@ CAPY_API int capy_raw_mono_to_voice_pcm_2x(
         }
     }
     if (capy_halfband_upsample_2x_offline(leveled, up2x, n, hb_taps, hb_half) != 0) {
-        free(arena); return -1;
+        if (arena_free) free(arena); return -1;
     }
     interleave_stereo_i16(up2x, up2x, out_stereo_4n, 2 * n);
-    free(arena);
+    if (arena_free) free(arena);
     return 0;
 }
 
 typedef struct {
     const float *in_f32;
-    int16_t *ch_i16;
     int16_t *up_i16;
     int n;
     int rate;
@@ -2677,10 +2703,25 @@ typedef struct {
     int hb_half;
 } StereoChanJob;
 
+/* Direct float32 limit -> padded float32 half-band 2x FIR using TLS scratch (0 mmap/page-faults, 0 int16 bounce!) */
 static void stereo_chan_worker_job(void *arg) {
     StereoChanJob *j = (StereoChanJob *)arg;
-    lookahead_limit_core(NULL, j->in_f32, j->ch_i16, NULL, j->n, j->rate, j->gain_pcm, j->ceiling, 2.5, 45.0);
-    capy_halfband_upsample_2x_offline(j->ch_i16, j->up_i16, j->n, j->hb_taps, j->hb_half);
+    const int n = j->n, half = j->hb_half;
+    int must_free = 0;
+    float *buf = (float *)capy_tls_get(&g_tls_scratch_b, (size_t)(n + 2 * half) * sizeof(float), &must_free);
+    if (!buf) return;
+    float *mid = buf + half;
+    lookahead_limit_core(NULL, j->in_f32, NULL, mid, n, j->rate, j->gain_pcm, j->ceiling, 2.5, 45.0);
+    for (int k = 0; k < half; ++k) {
+        int idx = (half - k < n) ? (half - k) : (n - 1);
+        buf[k] = mid[idx];
+    }
+    for (int k = 0; k < half; ++k) {
+        int idx = (n - 1 - k >= 0) ? (n - 1 - k) : 0;
+        buf[half + n + k] = mid[idx];
+    }
+    halfband_convolve_2x(buf, half, n, j->hb_taps, j->up_i16);
+    if (must_free) free(buf);
 }
 
 CAPY_API int capy_normalize_pack_stereo_2x(
@@ -2701,30 +2742,30 @@ CAPY_API int capy_normalize_pack_stereo_2x(
     if (lufs_rc == 1) return 1;
     if (lufs_rc == -1) return -1;
 
-    int16_t *arena = (int16_t *)malloc((size_t)(6 * n) * sizeof(int16_t));
+    int arena_free = 0;
+    int16_t *arena = (int16_t *)capy_tls_get(&g_tls_scratch_a, (size_t)(4 * n) * sizeof(int16_t), &arena_free);
     if (!arena) return -1;
-    int16_t *ch_l = arena, *ch_r = arena + n;
-    int16_t *up_l = arena + 2 * n, *up_r = arena + 4 * n;
+    int16_t *up_l = arena, *up_r = arena + 2 * n;
 
     if (lufs_rc == -2) {
         double pl = block_max_abs_f32(left_24k, n);
         double pr = block_max_abs_f32(right_24k, n);
         peak = (pl > pr) ? pl : pr;
-        if (peak < 1e-6) { free(arena); return 1; }
+        if (peak < 1e-6) { if (arena_free) free(arena); return 1; }
         pre = 0.85 / peak;
         if (pre > 1.0) pre = 1.0;
         const double mono_scale = 0.5 * pre * 32767.0;
-        for (int i = 0; i < n; ++i) ch_l[i] = clamp_i16_d(((double)left_24k[i] + (double)right_24k[i]) * mono_scale);
+        for (int i = 0; i < n; ++i) up_l[i] = clamp_i16_d(((double)left_24k[i] + (double)right_24k[i]) * mono_scale);
         capy_measure_lufs_mono(
-            ch_l, n, rate, b0_1, b1_1, b2_1, a1_1, a2_1, b0_2, b1_2, b2_2, a1_2, a2_2, &measured_mono
+            up_l, n, rate, b0_1, b1_1, b2_1, a1_1, a2_1, b0_2, b1_2, b2_2, a1_2, a2_2, &measured_mono
         );
     }
     double gain_db = target_lufs - (measured_mono + dual_mono_offset);
     if (gain_db < -18.0) gain_db = -18.0; else if (gain_db > 18.0) gain_db = 18.0;
     const double gain_pcm = pre * pow(10.0, gain_db / 20.0) * 32767.0;
 
-    StereoChanJob jl = {left_24k, ch_l, up_l, n, rate, gain_pcm, ceiling, hb_taps, hb_half};
-    StereoChanJob jr = {right_24k, ch_r, up_r, n, rate, gain_pcm, ceiling, hb_taps, hb_half};
+    StereoChanJob jl = {left_24k, up_l, n, rate, gain_pcm, ceiling, hb_taps, hb_half};
+    StereoChanJob jr = {right_24k, up_r, n, rate, gain_pcm, ceiling, hb_taps, hb_half};
     if (n >= 24000) {
         void *bg_args[1] = {&jr};
         capy_pool_run(stereo_chan_worker_job, &jl, stereo_chan_worker_job, bg_args, 1);
@@ -2734,7 +2775,7 @@ CAPY_API int capy_normalize_pack_stereo_2x(
     }
     interleave_stereo_i16(up_l, up_r, out_stereo_4n, 2 * n);
 
-    free(arena);
+    if (arena_free) free(arena);
     return 0;
 }
 
@@ -2839,12 +2880,52 @@ CAPY_API int capy_parody_mix_vocal_pocket(
         if (!vocal_bus || !vocal_env) return -1;
         double env = 0.0;
         const double bg_span = bg_lo - bg_hi;
-        for (int i = 0; i < n; ++i) {
-            double target = (double)vocal_env[i];
-            env += ((target > env) ? attack : release) * (target - env);
-            double bg = bg_hi + bg_span * env, v = (double)vocal_bus[i] * vg;
-            mix_l[i] = (float)((double)back_l[i] * bg + v);
-            mix_r[i] = (float)((double)back_r[i] * bg + v);
+        const float f_bg_hi = (float)bg_hi, f_vg = (float)vg;
+        int i = 0;
+        while (i < n) {
+            /* 64-sample AVX2/NEON block-zero bypass when ducking envelope is idle */
+            if (env < 1e-7 && i + 64 <= n) {
+                int all_zero = 1;
+#if defined(__AVX2__)
+                __m256i vor = _mm256_setzero_si256();
+                for (int k = 0; k < 64; k += 8) {
+                    vor = _mm256_or_si256(vor, _mm256_loadu_si256((const __m256i *)(vocal_env + i + k)));
+                }
+                all_zero = _mm256_testz_si256(vor, vor);
+#else
+                for (int k = 0; k < 64; ++k) {
+                    if (vocal_env[i + k] != 0.0f) { all_zero = 0; break; }
+                }
+#endif
+                if (all_zero) {
+                    env = 0.0;
+                    int k = 0;
+#if defined(VF32_W)
+                    const vf32_t vbg = vf32_set1(f_bg_hi), vvg = vf32_set1(f_vg);
+                    for (; k + VF32_W <= 64; k += VF32_W) {
+                        vf32_t vv = vf32_mul(vf32_loadu(vocal_bus + i + k), vvg);
+                        vf32_storeu(mix_l + i + k, vf32_fmadd(vf32_loadu(back_l + i + k), vbg, vv));
+                        vf32_storeu(mix_r + i + k, vf32_fmadd(vf32_loadu(back_r + i + k), vbg, vv));
+                    }
+#else
+                    for (; k < 64; ++k) {
+                        float v = vocal_bus[i + k] * f_vg;
+                        mix_l[i + k] = back_l[i + k] * f_bg_hi + v;
+                        mix_r[i + k] = back_r[i + k] * f_bg_hi + v;
+                    }
+#endif
+                    i += 64;
+                    continue;
+                }
+            }
+            int end = (i + 64 < n) ? (i + 64) : n;
+            for (; i < end; ++i) {
+                double target = (double)vocal_env[i];
+                env += ((target > env) ? attack : release) * (target - env);
+                double bg = bg_hi + bg_span * env, v = (double)vocal_bus[i] * vg;
+                mix_l[i] = (float)((double)back_l[i] * bg + v);
+                mix_r[i] = (float)((double)back_r[i] * bg + v);
+            }
         }
         return 0;
     }
@@ -5080,22 +5161,52 @@ CAPY_API int capy_sfx_bitcrushed_waiting(int n_samples, int rate, int16_t *restr
     };
     static const double bass[4] = {130.81, 196.0, 146.83, 196.0};
     const double step_sec = 0.24, inv_rate = 1.0 / (double)rate;
+    const double dt4 = 4.0 * inv_rate;
+    const double env_decay = exp(-6.0 * dt4 / step_sec);
+    const double benv_decay = exp(-3.5 * dt4 / (step_sec * 2.0));
     const double fade_den = (double)((int)(rate * 0.25) > 1 ? (int)(rate * 0.25) : 1);
+    const double inv_650 = 1.0 / 650.0;
+
+    int cur_step = -1, cur_bstep = -1;
+    double env = 1.0, b_env = 1.0;
+    double note = 0.0, n_phase = 0.0, n_step = 0.0;
+    double b_c = 1.0, b_s = 0.0, b_dc = 1.0, b_ds = 0.0;
+
     for (int i = 0; i < n_samples; i += 4) {
         double t = (double)i * inv_rate;
         int step = (int)(t / step_sec);
-        double pos = fmod(t, step_sec) / step_sec;
-        double note = melody[step & 15];
-        double bnote = bass[(step >> 1) & 3];
-        double val = 0.0;
-        if (note > 0.0) {
-            double env = exp(-pos * 6.0);
-            double frac = fmod(t * note, 1.0);
-            val += (4.0 * fabs(frac - 0.5) - 1.0) * 5200.0 * env;
+        if (step != cur_step) {
+            cur_step = step;
+            double pos = (t - (double)step * step_sec) / step_sec;
+            env = exp(-pos * 6.0);
+            note = melody[step & 15];
+            n_step = note * dt4;
+            n_phase = (note > 0.0) ? fmod(t * note, 1.0) : 0.0;
+            int bstep = step >> 1;
+            if (bstep != cur_bstep) {
+                cur_bstep = bstep;
+                double bpos = (t - (double)bstep * (step_sec * 2.0)) / (step_sec * 2.0);
+                b_env = exp(-bpos * 3.5);
+                double bnote = bass[bstep & 3];
+                double a0 = CAPY_2PI * bnote * t;
+                double da = CAPY_2PI * bnote * dt4;
+                b_c = cos(a0); b_s = sin(a0);
+                b_dc = cos(da); b_ds = sin(da);
+            }
         }
-        double b_env = exp(-(fmod(t, step_sec * 2.0) / (step_sec * 2.0)) * 3.5);
-        val += sin(CAPY_2PI * bnote * t) * 2600.0 * b_env;
-        double quant = rint(val / 650.0) * 650.0;
+        double val = b_s * 2600.0 * b_env;
+        if (note > 0.0) {
+            val += (4.0 * fabs(n_phase - 0.5) - 1.0) * 5200.0 * env;
+            n_phase += n_step;
+            if (n_phase >= 1.0) n_phase -= floor(n_phase);
+        }
+        env *= env_decay;
+        b_env *= benv_decay;
+        double nc = b_c * b_dc - b_s * b_ds;
+        double ns = b_s * b_dc + b_c * b_ds;
+        b_c = nc; b_s = ns;
+
+        double quant = rint(val * inv_650) * 650.0;
         double fade = (double)(n_samples - i) / fade_den;
         if (fade > 1.0) fade = 1.0;
         int16_t held = clamp_i16_d(quant * fade);
