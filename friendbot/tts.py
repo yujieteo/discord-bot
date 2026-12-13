@@ -1176,8 +1176,8 @@ def parody_picker_card(*, unknown: str = "") -> ui.Card:
         lines.append(f"Unknown parody `{unknown}` — pick one below:")
     else:
         lines.append(
-            "Use `?parody <song>` (or `?clubhouse`) to play an on-key Capy parody "
-            "in VC or as a voice note. "
+            "Use `?parody <song>` (or `?clubhouse`, `?spongebob`, `?babyshark`, "
+            "`?pokemon`) to play an on-key Capy parody in VC or as a voice note. "
             "Supports `--vc`, `--note`, `--both`, and `--filter`."
         )
     lines.append("")
@@ -3496,11 +3496,12 @@ class TTS(commands.Cog):
         await self._run_sing(ctx, text, use_super=False)
 
     @commands.command(
-        aliases=("parodies", "clubhouse"),
+        aliases=("parodies", "clubhouse", "spongebob", "babyshark", "pokemon"),
         help=(
-            "Play an on-key Capy parody in VC (or voice note): "
-            "?parody clubhouse (or ?clubhouse), ?parody iloveyou, ?parody barney. "
-            "Supports --vc, --note, --both, and --filter flags."
+            "Play one of 20 on-key Capy children's song parodies in VC or as "
+            "a voice note (?parody to pick, ?parody random, or ?parody "
+            "spongebob|babyshark|pokemon|phineas|bluey|pawpatrol|letitgo|...). "
+            "Supports --vc, --note, --both, and --filter."
         ),
     )
     @commands.guild_only()
@@ -3508,7 +3509,11 @@ class TTS(commands.Cog):
         self, ctx: commands.Context[commands.Bot], *, text: str = ""
     ) -> None:
         invoked = (ctx.invoked_with or "").casefold()
-        default_song = "clubhouse" if invoked == "clubhouse" else ""
+        default_song = (
+            invoked
+            if invoked in ("clubhouse", "spongebob", "babyshark", "pokemon")
+            else ""
+        )
         await self._run_parody(ctx, text, default_song=default_song)
 
     @commands.command(

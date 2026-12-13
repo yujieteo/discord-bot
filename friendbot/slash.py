@@ -493,7 +493,7 @@ class Slash(commands.Cog):
 
     @app_commands.command(
         name="parody",
-        description="Play an on-key Capy parody (Clubhouse, Barney) in VC.",
+        description="Play an on-key Capy kids' song parody in VC or voice note.",
     )
     @app_commands.describe(
         song="Which Capy parody song to play",
