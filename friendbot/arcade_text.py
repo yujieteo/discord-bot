@@ -20,9 +20,9 @@ SCRATCH_SYMBOLS = ("🍊", "🍊", "🍉", "🍉", "🦆", "🪿", "🧦")
 SCRATCH_FOOTER = "-# Scratch all nine tiles first. Then look at the result."
 POP_FOOTER = "-# One bubble hides a duck. Pop with care."
 SPIN_NONE = "Nothing lines up. The machine thanks you for the exercise."
-DUCKS_BUSY = "🦆 A duck race is already on in this channel."
-DUCKS_NONE = "🦆 No duck race takes picks here. Start one with `?ducks`."
-DUCKS_PICKED = "🦆 You picked a duck already. A duck remembers."
+DUCKS_BUSY = "🦆 A duck race is already running in this channel."
+DUCKS_NONE = "🦆 No duck race is open for picks here. Start one with `?ducks`."
+DUCKS_PICKED = "🦆 You already picked a duck. A duck remembers."
 DUCKS_NO_GO = "🦆 Pick a duck first (or be the race starter) to start early."
 DUCKS_NO_CANCEL = "🦆 Only the person who started the duck race can cancel it."
 DUCK_NAMES = (
@@ -53,10 +53,12 @@ DUCK_LINES = (
 
 
 def pond_text(rows: Sequence[str], geese: int) -> str:
+    verb = "hides" if geese == 1 else "hide"
     return "\n".join(
         [
             "## 🪿 Goose pond",
-            f"Capy checked the open water. {geese} geese hide under the other tiles.",
+            f"Capy checked the open water. {plural(geese, 'goose')} {verb} "
+            "under the other tiles.",
             *rows,
             POND_FOOTER,
         ]

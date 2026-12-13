@@ -247,9 +247,12 @@ class Arcade(commands.Cog):
         await self.say(ctx, text.pond_text(rows, POND_GEESE), (menus.POND,))
 
     @commands.command(
-        help="Start a duck race in the channel: ?ducks. Friends pick a duck "
-        "with the buttons, then the ducks race. Use ?ducks go to start early "
-        "or ?ducks stop to cancel. No stakes."
+        brief="Start a duck race in the channel (no stakes).",
+        help=(
+            "Start a duck race in the channel: `?ducks` (no stakes).\n"
+            "Pick a duck with the buttons, start early with `?ducks go`, "
+            "or cancel with `?ducks stop`."
+        ),
     )
     @commands.guild_only()
     async def ducks(

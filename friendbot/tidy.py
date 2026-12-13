@@ -8,6 +8,7 @@ from discord.ext import commands
 
 from friendbot import ui
 from friendbot.channel_governor import ChannelGovernor
+from friendbot.message_text import plural
 
 
 def _can_configure(ctx: commands.Context[commands.Bot]) -> bool:
@@ -38,11 +39,13 @@ class Tidy(commands.Cog):
         self.governor = governor
 
     @commands.command(
+        usage="[on | off | ttl | window | flush]",
+        brief="Configure channel rate limits and auto-delete for bot replies.",
         help=(
-            "Inspect or configure channel call throttling & auto-delete: "
+            "Inspect or configure channel call throttling and auto-delete: "
             "`?tidy`, `?tidy on|off`, `?tidy ttl <bot_s> <user_s>`, "
             "`?tidy window <N>`, `?tidy flush`."
-        )
+        ),
     )
     @commands.guild_only()
     async def tidy(
@@ -143,7 +146,8 @@ class Tidy(commands.Cog):
             await ui.show(
                 ctx,
                 ui.card(
-                    f"🧹 Flushed delete buffer (**{deleted}** messages removed).",
+                    f"🧹 Flushed delete buffer (**{plural(deleted, 'message')}** "
+                    "removed).",
                     ui.OTHER,
                 ),
                 reply=False,

@@ -85,7 +85,7 @@ SEARCH_SOURCE_CHOICES: tuple[tuple[str, str], ...] = (
     ("nLab (category theory)", "nlab"),
     ("KnotInfo (knots & invariants)", "knotinfo"),
     ("Triangle Centers (ETC X(n))", "etc"),
-    ("Math Reference Books (Friedl, GR, Hatcher, Vakil...)", "refs"),
+    ("Math Reference Books (Friedl, GR, Hatcher, Vakil…)", "refs"),
     ("Loogle (Lean 4 / Mathlib4)", "loogle"),
     ("arXiv (preprints)", "arxiv"),
     ("zbMATH Open (math reviews)", "zbmath"),
@@ -949,7 +949,7 @@ class Search(commands.Cog):
             return ui.card(
                 f"📜 **Your {label} Preamble** ({len(saved):,} chars)\n"
                 f"```tex\n{preview}\n```\n"
-                f"-# Update with `{cmd} preamble set ...` or reset with "
+                f"-# Update with `{cmd} preamble set …` or reset with "
                 f"`{cmd} preamble clear`.",
                 ui.ART,
             )
@@ -1661,15 +1661,14 @@ class Search(commands.Cog):
     @commands.command(
         name="s",
         aliases=["search"],
-        brief="Free universal search across math, CS, and reference sources.",
+        brief="Search math, CS, physics, and reference databases (plus SymPy CAS).",
         help=(
-            "Search OEIS, LMFDB, π-Base, Stacks Project, Adjectives Project, "
-            "RM/Complexity Zoo, ISGCI, nLab, Loogle, arXiv, zbMATH, DLMF, "
-            "GroupNames, Wikipedia, Wiktionary, local SymPy CAS, and `!ud` "
-            "(NSFW channels only).\n"
-            "Examples: `?s A000108`, `?s 1, 1, 2, 5, 14`, `?s compact + ~metrizable`, "
-            "`?s Tag 001A`, `?s 11.a1`, `?s integrate x^2*exp(x) dx`, `?s ring`, "
-            "`?s sources`."
+            "Search math, CS, and reference databases "
+            "(plus local SymPy CAS and NSFW-only `!ud`).\n"
+            "Sources: OEIS, LMFDB, π-Base, Stacks, nLab, Loogle, arXiv, zbMATH, "
+            "DLMF, GroupNames, Wiki, and more.\n"
+            "Examples: `?s A000108`, `?s compact + ~metrizable`, `?s Tag 001A`, "
+            "`?s integrate x^2*exp(x) dx`, `?s sources`."
         ),
     )
     async def universal_search(
@@ -1731,7 +1730,7 @@ class Search(commands.Cog):
             "or environments for display math/diagrams) directly as plain PNGs.\n"
             "Supports long documents (attach `.tex` up to 64 KB, fenced code blocks, "
             "full `\\documentclass` pastes, reply-to-message, edit-in-place).\n"
-            "Config: `?tex style` (themes/fonts), `?tex preamble set ...` (no approval "
+            "Config: `?tex style` (themes/fonts), `?tex preamble set …` (no approval "
             "needed), `?tex macro add \\R \\mathbb{R}`, `?tex debug [formula|id]`."
         ),
     )
@@ -1762,7 +1761,7 @@ class Search(commands.Cog):
             "Render native Typst in text mode (`$...$` for math, `= Heading`, "
             "`#diagram(...)`, `#prooftree(...)`) directly as plain PNG image(s).\n"
             "Supports long `.typ` file uploads (up to 64 KB), edit-in-place, "
-            "`?typst style`, `?typst preamble set ...`, `?typst debug [formula|id]`."
+            "`?typst style`, `?typst preamble set …`, `?typst debug [formula|id]`."
         ),
     )
     async def render_typst_cmd(

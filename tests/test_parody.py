@@ -380,9 +380,7 @@ class ParodyScoreTests(unittest.TestCase):
         )
         self.assertIs(parody.resolve_parody_song("pokemon"), parody.POKEMON_SONG)
         self.assertIs(parody.resolve_parody_song("pikachu"), parody.POKEMON_SONG)
-        self.assertIs(
-            parody.resolve_parody_song("dora the explorer"), parody.DORA_SONG
-        )
+        self.assertIs(parody.resolve_parody_song("dora the explorer"), parody.DORA_SONG)
         self.assertIs(parody.resolve_parody_song("frozen"), parody.LETITGO_SONG)
         self.assertIs(parody.resolve_parody_song("let it go"), parody.LETITGO_SONG)
         self.assertIs(
@@ -406,9 +404,7 @@ class ParodyScoreTests(unittest.TestCase):
         self.assertIs(
             parody.resolve_parody_song("under the sea"), parody.UNDERTHESEA_SONG
         )
-        self.assertIs(
-            parody.resolve_parody_song("hokey pokey"), parody.HOKEYPOKEY_SONG
-        )
+        self.assertIs(parody.resolve_parody_song("hokey pokey"), parody.HOKEYPOKEY_SONG)
         self.assertIs(
             parody.resolve_parody_song("head shoulders"), parody.HEADSHOULDERS_SONG
         )
@@ -832,13 +828,15 @@ class ParodyStudioTests(unittest.IsolatedAsyncioTestCase):
                 ["free-key", "busy-paid-key", "healthy-paid-key"]
             )
             with tempfile.TemporaryDirectory() as tmp:
-                out_path, generated, metrics = (
-                    await parody_studio.generate_and_install_song(
-                        "spongebob",
-                        pool,
-                        audio_dir=Path(tmp),
-                        interactions_url=url,
-                    )
+                (
+                    out_path,
+                    generated,
+                    metrics,
+                ) = await parody_studio.generate_and_install_song(
+                    "spongebob",
+                    pool,
+                    audio_dir=Path(tmp),
+                    interactions_url=url,
                 )
                 self.assertEqual(
                     seen_keys, ["free-key", "busy-paid-key", "healthy-paid-key"]

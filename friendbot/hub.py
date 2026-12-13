@@ -34,7 +34,7 @@ def menu_card(
     pages = [
         "\n".join(
             [
-                "## 🦫 Capyslop Command Center",
+                "## 🦫 Capyslop Command Centre",
                 "Click any button below, switch tabs with the dropdown, or type `/` "
                 "for slash commands with built-in pickers.",
                 "",
@@ -111,9 +111,10 @@ def menu_card(
                 "- **🦫 Capy (`?capy`)** — check HP, level, mood & leaderboards",
                 "- **🎁 Give Gift (`?givecapy`)** — feed capy & build gift combos",
                 "- **🏛️ Museum (`?museum`)** — browse the funniest server gifts",
-                "- **🎲 Games** — Adventure (`?adventure` / `/adventure`), "
-                "Four-in-a-Row (`?four`), Hanabi (`?hanabi`), "
-                "Quip (`?quip`), Would You Rather (`?wyr`), Tarot (`?tarot`)",
+                "- **🎲 Board & Story Games** — Adventure (`?adventure`), "
+                "Four in a Row (`?four`), Hanabi (`?hanabi`)\n"
+                "- **🎉 Party & Fortunes** — Quip (`?quip`), "
+                "Would You Rather (`?wyr`), Tarot (`?tarot`)",
             ]
         ),
     ]
@@ -244,7 +245,7 @@ def menu_card(
         ],
         [
             ui.Action("🔔 Reedmire Adventure", "adventure"),
-            ui.Action("🔴 Four-in-a-Row", "four"),
+            ui.Action("🔴 Four in a Row", "four"),
             ui.Action("🎭 Chat Quip", "quip"),
             ui.Action("🤔 Chat Would You Rather", "wyr"),
             ui.Action("🦆 Duck Race", "ducks"),
@@ -271,7 +272,7 @@ class Hub(commands.Cog):
 
     @commands.command(
         aliases=("m", "start", "hub"),
-        help="Open the interactive Capyslop command center with buttons and menus.",
+        help="Open the interactive Capyslop Command Centre with buttons and menus.",
     )
     async def menu(self, ctx: commands.Context[commands.Bot]) -> None:
         guild = ctx.guild

@@ -100,7 +100,7 @@ def odd_start(rows: list[str], seconds: int) -> str:
         f"{mark} {row}" for mark, row in zip(ROW_MARKS, rows, strict=False)
     )
     return (
-        f"🔎 One is not like the others. Type its row and its place in the row, "
+        f"🔎 One is not like the others. Type its row and column, "
         f"like `2 4`, in {plural(seconds, 'second')}.\n{grid}"
     )
 
@@ -156,8 +156,8 @@ DIG_WIN = "⛏️ The orange! A little sandy. Capy does not mind."
 def dig_start(side: int, tries: int, seconds: int) -> str:
     last = chr(ord("a") + side - 1)
     return (
-        f"⛏️ Capy buried the orange in a field of {side} by {side}. Columns are "
-        f"`a` to `{last}`, rows are `1` to `{side}`. Type a place like `b3`. "
+        f"⛏️ Capy buried the orange in a {side}x{side} field. Columns are "
+        f"`a` to `{last}`, rows are `1` to `{side}`. Type a spot like `b3`. "
         f"You have {plural(tries, 'dig')} and {plural(seconds, 'second')} for each."
     )
 
@@ -170,7 +170,7 @@ def dig_hint(away: int, digs: int) -> str:
 
 
 def dig_unknown(side: int) -> str:
-    return f"⛏️ Type a place like `b3`, inside the {side} by {side} field."
+    return f"⛏️ Type a spot like `b3`, inside the {side}x{side} field."
 
 
 def dig_loss(place: str) -> str:

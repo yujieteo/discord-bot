@@ -8,11 +8,11 @@ HEADS = ("1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️
 SLICE = "🍉"
 EATEN = "▫️"
 
-FOUR_USAGE = "🍊 Start four in a row with a friend: `?four @friend`."
-FOUR_BUSY = "🍊 A game of four in a row is already on in this channel."
-FOUR_NONE = "🍊 No game of four in a row is on here. Start one: `?four @friend`."
+FOUR_USAGE = "🍊 Start Four in a Row with a friend: `?four @friend`."
+FOUR_BUSY = "🍊 A Four in a Row game is already running in this channel."
+FOUR_NONE = "🍊 No Four in a Row game is running here. Start one with `?four @friend`."
 FOUR_WAIT = "🍊 It is not your turn. Capy watches the board."
-FOUR_FULL = "🍊 That column is full, or it is not on the board."
+FOUR_FULL = "🍊 That column is full or out of bounds. Pick an open column from 1 to 7."
 FOUR_DRAW = "🤝 The board is full. A draw. Capy eats the pieces."
 NIBBLE_BUSY = "🍉 A word is already open in this channel."
 NIBBLE_HELP = (
@@ -58,7 +58,7 @@ def four_board(cells: Sequence[Sequence[int]], rows: int) -> list[str]:
 
 def four_text(names: tuple[str, str], board: Sequence[str], end: str) -> str:
     lines = [
-        "## 🍊 Four in a row",
+        "## 🍊 Four in a Row",
         f"{MARKS[0]} **{names[0]}** against {MARKS[1]} **{names[1]}**",
         *board,
         end,
@@ -79,7 +79,7 @@ def four_others(names: tuple[str, str]) -> str:
 
 
 def four_stopped(name: str) -> str:
-    return f"🍊 {name} stopped the game of four in a row."
+    return f"🍊 {name} ended the Four in a Row game."
 
 
 def four_news(winner: str, loser: str) -> str:

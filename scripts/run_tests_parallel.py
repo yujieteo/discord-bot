@@ -31,18 +31,20 @@ _SHARD_MODULES: frozenset[str] = frozenset(
         "test_search.py",
         "test_vc_audio_oracles.py",
         "test_karaoke_oracles.py",
+        "test_parody.py",
     }
 )
 
 # Known heavy test targets scheduled first (Longest Processing Time first)
 _PRIORITY_PREFIXES: tuple[str, ...] = (
+    "tests.test_parody.",
     "tests.test_vc_upgrades",
     "tests.test_search.UniversalSearchBenchmarkAndResilienceTests.test_fault_injection",
     "tests.test_search.UniversalSearchBenchmarkAndResilienceTests.test_xelatex_all_bundled_fonts",
     "tests.test_math_debug",
-    "tests.test_parody",
     "tests.test_karaoke_deep_engine",
     "tests.test_fast_kernels",
+    "tests.test_linguistics",
     "tests.test_tabletop",
     "tests.test_vc_audio_oracles.PlayAudioPipelineOracles.test_passthrough_to_tts",
     "tests.test_vc_audio_oracles.PlayAudioPipelineOracles.test_cross_track_loudness",
@@ -135,6 +137,7 @@ def main() -> int:
 
     t_wall_0 = time.perf_counter()
     failures: list[tuple[str, int, float, str]] = []
+    timings: list[tuple[float, int, str, int]] = []
     passed = 0
     total_tests = 0
     total_cpu_s = 0.0
@@ -154,6 +157,7 @@ def main() -> int:
             name, rc, n_tests, dt, output = fut.result()
             total_cpu_s += dt
             total_tests += n_tests
+            timings.append((dt, n_tests, name, rc))
             if rc == 0:
                 passed += 1
                 print(f"  PASS {dt:6.2f}s  ({n_tests:2d})  {name}", flush=True)
@@ -165,10 +169,36 @@ def main() -> int:
                 )
 
     wall = time.perf_counter() - t_wall_0
+    speedup = total_cpu_s / max(wall, 1e-6)
     print(
         f"\nSummary: {passed}/{len(targets)} targets ({total_tests} tests) passed "
-        f"in {wall:.2f}s wall ({total_cpu_s:.2f}s cumulative, {jobs} workers)"
+        f"in {wall:.2f}s wall ({total_cpu_s:.2f}s cumulative, {speedup:.2f}x, "
+        f"{jobs} workers)"
     )
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if summary_path:
+        slowest = sorted(timings, reverse=True)[:8]
+        lines = [
+            "### Test Suite Summary",
+            f"- **Targets:** {passed}/{len(targets)} passed ({total_tests} tests)",
+            (
+                f"- **Wall time:** {wall:.2f}s "
+                f"({total_cpu_s:.2f}s cumulative, {speedup:.2f}x on {jobs} workers)"
+            ),
+            "",
+            "| Time | Tests | Status | Target |",
+            "|---:|---:|:---:|---|",
+            *(
+                f"| {dt:.2f}s | {nt} | {'PASS' if rc == 0 else 'FAIL'} | `{nm}` |"
+                for dt, nt, nm, rc in slowest
+            ),
+            "",
+        ]
+        with (
+            contextlib.suppress(OSError),
+            Path(summary_path).open("a", encoding="utf-8") as fh,
+        ):
+            fh.write("\n".join(lines))
     if failures:
         for name, rc, _, output in failures:
             print(

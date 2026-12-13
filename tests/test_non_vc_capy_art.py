@@ -64,7 +64,7 @@ class PlayRoutingAndCancelTests(unittest.IsolatedAsyncioTestCase):
             assert capy.music_play.await_count == 0
             ctx.reply.assert_awaited_once()
             view = ctx.reply.await_args.kwargs["view"]
-            assert "Play music or a capy mini-game?" in view.text
+            assert "Play music or a Capy minigame?" in view.text
             cmds = [a.command for a in view.actions]
             assert "play" in cmds
             assert "play capy" in cmds

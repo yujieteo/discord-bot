@@ -119,10 +119,13 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
         )
 
     @commands.command(
-        help="An optional, fictional three-step capy project: "
-        "?capyproject start pip. Use status, finish, stop or restart with a name. "
-        "Gifts, granted wishes and saved museum scenes mark one step each. "
-        "No timer or penalty. Finish or stop at any time."
+        brief="Start a fictional three-step Capy project.",
+        help=(
+            "Start a fictional three-step Capy project: `?capyproject start pip` "
+            "(or `status`, `finish`, `stop`, `restart`).\n"
+            "Gifts, granted wishes, and museum scenes mark one step each — "
+            "no timer or penalty."
+        ),
     )
     async def capyproject(
         self,
@@ -134,10 +137,11 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
         await self.show_project(ctx, action, capy=capy)
 
     @commands.command(
+        brief="Play a quick Capy minigame or play music in VC.",
         help=(
-            "Play a short game with capy (?play or ?play capy), or play music in VC "
-            "(?play <song or URL>)."
-        )
+            "Play a short game with Capy (`?play` or `?play capy`), or play music "
+            "in VC (`?play <song or URL>`)."
+        ),
     )
     @commands.guild_only()
     async def play(

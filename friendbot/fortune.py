@@ -57,8 +57,8 @@ class Fortune(commands.Cog):
         await ui.show(ctx, ui.card(body, ui.CAPY, actions=[menus.FORTUNE]), reply=False)
 
     @commands.command(
-        help="Draw three tarot cards for past, present and future: "
-        "?tarot <question>. The question is optional. Capy reads the cards."
+        help="Draw three tarot cards for past, present, and future: "
+        "`?tarot <question>`. The question is optional. Capy reads the cards."
     )
     async def tarot(
         self, ctx: commands.Context[commands.Bot], *, question: str = ""
@@ -74,7 +74,7 @@ class Fortune(commands.Cog):
 
     @commands.command(
         aliases=["8ball"],
-        help="Ask the orange of capy a yes or no question: ?oracle <question>.",
+        help="Ask Capy's orange a yes-or-no question: `?oracle <question>`.",
     )
     async def oracle(
         self, ctx: commands.Context[commands.Bot], *, question: str = ""
@@ -89,8 +89,8 @@ class Fortune(commands.Cog):
         await ui.show(ctx, ui.card(body, ui.CAPY, actions=[menus.ORACLE]), reply=False)
 
     @commands.command(
-        help="Read the stars for a sign today: ?horoscope leo. "
-        "With no sign, capy shows a menu."
+        help="Read today's stars for a zodiac sign: `?horoscope leo`. "
+        "With no sign, Capy shows a picker."
     )
     async def horoscope(
         self, ctx: commands.Context[commands.Bot], *, sign: str = ""
@@ -114,7 +114,7 @@ class Fortune(commands.Cog):
         await ui.show(ctx, ui.card(body, ui.CAPY), reply=False)
 
     @commands.command(
-        help="Measure the bond between you and a friend today: ?bond @friend."
+        help="Measure today's bond between you and a friend: `?bond @friend`."
     )
     @commands.guild_only()
     async def bond(

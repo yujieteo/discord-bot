@@ -451,7 +451,7 @@ class Slash(commands.Cog):
                     gov.track_bot_message(fb, is_error=True)
 
     @app_commands.command(
-        name="menu", description="Open the interactive Capyslop command center."
+        name="menu", description="Open the interactive Capyslop Command Centre."
     )
     async def slash_menu(self, interaction: discord.Interaction) -> None:
         await self._run(
@@ -594,7 +594,9 @@ class Slash(commands.Cog):
 
     @app_commands.command(
         name="parody",
-        description="Play one of 30 on-key Capy kids' song parodies in VC or note.",
+        description=(
+            "Play one of 30 on-key Capy kids' song parodies in VC or voice message."
+        ),
     )
     @app_commands.describe(
         song="Which Capy parody song to play (type to search or 'random')",
@@ -621,7 +623,9 @@ class Slash(commands.Cog):
 
     @app_commands.command(
         name="translate",
-        description="All-way translate any language to any language (text + voice).",
+        description=(
+            "Translate between natural or fictional languages (text, IPA, voice)."
+        ),
     )
     @app_commands.describe(
         text="Text to translate (in any language)",
@@ -679,7 +683,7 @@ class Slash(commands.Cog):
 
     @app_commands.command(
         name="play",
-        description="Play/queue a song or playlist, or open the live VC controller.",
+        description="Play or queue a song or playlist, or open the live VC controller.",
     )
     @app_commands.describe(
         song="Song name, YouTube URL/playlist, or leave empty to open controls",
@@ -903,8 +907,8 @@ class Slash(commands.Cog):
     @app_commands.command(
         name="karaoke",
         description=(
-            "Synced karaoke with key/pitch control, melody guides, "
-            "inline MP4, or VC teleprompter."
+            "Start synced karaoke with key/pitch control, melody guides, MP4, "
+            "or VC stage."
         ),
     )
     @app_commands.describe(
@@ -1174,8 +1178,7 @@ class Slash(commands.Cog):
     @app_commands.command(
         name="s",
         description=(
-            "Free universal search: OEIS, LMFDB, pi-Base, Stacks, nLab, "
-            "SymPy CAS, Wiki, and more."
+            "Search OEIS, LMFDB, π-Base, Stacks, nLab, SymPy CAS, Wiki, and more."
         ),
     )
     @app_commands.describe(
@@ -1282,7 +1285,7 @@ class Slash(commands.Cog):
 
     @app_commands.command(
         name="tex",
-        description="Render LaTeX (text mode by default) directly as clean PNG(s)",
+        description="Render LaTeX (text mode by default) directly as clean PNGs.",
     )
     @app_commands.describe(
         formula="LaTeX text + $...$ / environments (omit to open Style Studio)",
@@ -1317,7 +1320,7 @@ class Slash(commands.Cog):
 
     @app_commands.command(
         name="typst",
-        description="Render Typst (text mode by default) directly as clean PNG(s)",
+        description="Render Typst (text mode by default) directly as clean PNGs.",
     )
     @app_commands.describe(
         formula="Typst text + $...$ / markup (omit to open Style Studio)",
@@ -1353,7 +1356,7 @@ class Slash(commands.Cog):
     @app_commands.command(
         name="debug",
         description=(
-            "Ephemeral LaTeX/Typst render debugger: errors, warnings, bbox, source"
+            "Debug LaTeX or Typst renders privately: errors, warnings, layout, source."
         ),
     )
     @app_commands.describe(

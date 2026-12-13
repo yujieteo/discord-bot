@@ -50,11 +50,11 @@ class Execute(commands.Cog):
         )
 
     @commands.command(
+        brief="Remove an annoying capybara in a silly, harmless way.",
         help=(
-            "Remove an annoying capybara in a silly, harmless way:"
-            " ?execute @friend, ?execute <name>, or reply to its message with"
-            " ?execute. With no name, capy removes the annoying capybara."
-        )
+            "Remove an annoying capybara in a silly, harmless way.\n"
+            "Use `?execute @friend`, `?execute <name>`, or reply with `?execute`."
+        ),
     )
     async def execute(
         self,

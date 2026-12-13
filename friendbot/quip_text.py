@@ -6,12 +6,12 @@ MEDALS = ("🥇", "🥈", "🥉")
 OTHER_MEDAL = "▫️"
 
 QUIP_BUSY = "🎭 A quip round is already open in this channel."
-QUIP_NONE = "🎭 No quip round takes answers here. Start one with `?quip`."
+QUIP_NONE = "🎭 No quip round is accepting answers here. Start one with `?quip`."
 QUIP_NO_VOTE = "🎭 No quip vote is open here."
-QUIP_ANSWERED = "🎭 You answered already. One answer each."
+QUIP_ANSWERED = "🎭 You already answered. One answer each."
 QUIP_FULL = "🎭 This round is full. Vote when the answers appear."
 QUIP_OWN = "🎭 You cannot vote for your own answer. Capy saw that."
-QUIP_VOTED = "🎭 You voted already. One vote each."
+QUIP_VOTED = "🎭 You already voted. One vote each."
 QUIP_EMPTY = "🎭 No one answered. Capy keeps the prompt for later."
 QUIP_NO_GO = "🎭 Answer first. Then you can close the answers."
 QUIP_NO_VOTE_GO = "🎭 Answer or vote first. Then you can close voting early."
@@ -130,12 +130,12 @@ QUIP_PROMPTS = (
     "A film that needs more ducks:",
     "What the last brain cell does at 3 a.m.:",
     "A bad thing to whisper to a watermelon:",
-    "The worst thing for a surgeon to say right before anesthesia kicks in:",
+    "The worst thing for a surgeon to say right before anaesthesia kicks in:",
     "An unhinged feature to add to a smart toaster:",
     "What aliens report back after spying on this voice call for 5 minutes:",
     "The worst possible prize inside a cereal box:",
     "A terrible last-minute excuse to cancel a first date:",
-    "The real reason your neighbor owns 14 traffic cones:",
+    "The real reason your neighbour owns 14 traffic cones:",
     "A brutally honest tagline for an airline:",
     "The worst thing to accidentally screen-share during a job interview:",
     "What a raccoon puts on its LinkedIn profile:",
@@ -150,7 +150,7 @@ QUIP_PROMPTS = (
     "An insult that sounds polite until three hours later:",
     "What dogs think you actually do at work all day:",
     "The worst possible icebreaker at a corporate retreat:",
-    "A cursed flavor of sparkling water:",
+    "A cursed flavour of sparkling water:",
     "What the Wi-Fi router does when nobody is home:",
     "The worst thing to yell while jumping out of a plane:",
     "A terrible name for a luxury perfume:",
@@ -160,7 +160,8 @@ QUIP_PROMPTS = (
 def quip_open(prompt: str, seconds: int) -> str:
     return (
         f"## 🎭 Quip round\n**{prompt}**"
-        f"\nGive the funniest answer in {seconds} seconds. Answers stay secret."
+        f"\nGive the funniest answer in {plural(seconds, 'second')}. "
+        "Answers stay secret."
     )
 
 
@@ -174,7 +175,7 @@ def quip_joined(name: str, count: int) -> str:
 def quip_ballot(prompt: str, answers: Sequence[str], seconds: int) -> str:
     lines = [f"## 🗳️ Vote\n**{prompt}**"]
     lines += [f"**{n}.** {answer}" for n, answer in enumerate(answers, 1)]
-    lines.append(f"Pick the best one in {seconds} seconds. Not your own.")
+    lines.append(f"Pick the best one in {plural(seconds, 'second')}. Not your own.")
     return "\n".join(lines)
 
 

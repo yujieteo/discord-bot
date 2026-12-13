@@ -423,7 +423,7 @@ class Court(commands.Cog):
             await ctx.message.add_reaction("\N{WHITE HEAVY CHECK MARK}")
 
     @commands.command(
-        help="Vote on an open court case: ?jury @friend guilty, or not guilty."
+        help="Vote on an open court case: `?jury @friend guilty` or `not guilty`."
     )
     @commands.guild_only()
     async def jury(

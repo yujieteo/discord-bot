@@ -186,7 +186,7 @@ class Review(commands.Cog):
 
     @commands.command(
         help=(
-            "Reply to a message with ?review. capyslop grades it like a chess move"
+            "Reply to a message with `?review`. Capyslop grades it like a chess move"
             " and suggests a funnier, more useful reply."
         )
     )

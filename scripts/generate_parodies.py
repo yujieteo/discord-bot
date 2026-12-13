@@ -111,8 +111,7 @@ async def _run(args: argparse.Namespace) -> int:
         dest = out_dir / f"{key}.ogg"
         if dest.is_file() and not args.overwrite:
             print(
-                f"[skip] {key}: {dest} already exists "
-                "(use --overwrite to regenerate)"
+                f"[skip] {key}: {dest} already exists (use --overwrite to regenerate)"
             )
             continue
         targets.append(key)

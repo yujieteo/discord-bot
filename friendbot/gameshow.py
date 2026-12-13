@@ -16,6 +16,7 @@ from friendbot import bot_players, party_text, quip_engine, quip_text, sfx, ui
 from friendbot.ask import Ask
 from friendbot.ask_errors import LlmError
 from friendbot.limits import can_post
+from friendbot.message_text import plural
 from friendbot.personas import Voice
 from friendbot.quip_judge import RIVAL_PROMPT, Judge, clean_answer, clean_rival
 from friendbot.speculate import default_governor
@@ -438,7 +439,7 @@ class QuipLobbyView(discord.ui.View):
             "everyone else in VC votes as the Live Audience!"
         )
         return (
-            f"## 🎭 Live Quiplash — Join the Stage! ({self.rounds} rounds)\n"
+            f"## 🎭 Live Quiplash — Join the Stage! ({plural(self.rounds, 'round')})\n"
             f"Humans in{vc_note}: {humans}{bot_str}{pace_note}"
         )
 
@@ -1479,15 +1480,15 @@ class GameShow(commands.Cog):
                 phase="intro",
                 title="Capyslop Live Trivia",
                 subtitle=(
-                    f"{rounds} rounds"
+                    plural(rounds, "round")
                     + (f" on {topic}" if topic else "")
-                    + (f" • vs {', '.join(b.name for b in bots)}" if bots else "")
+                    + (f" · vs {', '.join(b.name for b in bots)}" if bots else "")
                 ),
                 payload={"scores": []},
             )
             await self.tts.play_sfx(guild, sfx.intro_fanfare())
             intro = (
-                f"Welcome to Capyslop Live Trivia! {rounds} rounds"
+                f"Welcome to Capyslop Live Trivia! {plural(rounds, 'round')}"
                 + (f" on {topic}" if topic else "")
                 + (
                     f", featuring {', '.join(b.name for b in bots)} on stage!"
@@ -1699,14 +1700,14 @@ class GameShow(commands.Cog):
                 activity="wyr",
                 phase="intro",
                 title="Capyslop Would You Rather",
-                subtitle=f"{rounds} rounds of impossible choices",
+                subtitle=f"{plural(rounds, 'round')} of impossible choices",
                 payload={},
             )
             await self.tts.play_sfx(guild, sfx.intro_fanfare())
             await self._host_say(
                 guild,
-                f"Welcome to Capyslop Live Would You Rather! {rounds} rounds of "
-                "impossible choices!",
+                f"Welcome to Capyslop Live Would You Rather! "
+                f"{plural(rounds, 'round')} of impossible choices!",
                 use_super=use_super,
             )
             for r in range(1, rounds + 1):
@@ -1914,7 +1915,7 @@ class GameShow(commands.Cog):
 
         shown: list[str] = list(header_lines)
         initial_content = "\n".join(
-            [*shown, "-# 🎤 Listen up — Capy is reading the answers..."]
+            [*shown, "-# 🎤 Listen up — Capy is reading the answers…"]
         )
         msg = await ctx.send(initial_content, allowed_mentions=ui.NONE)
         await self.tts.play_sfx(guild, sfx.drumroll())
@@ -1929,7 +1930,7 @@ class GameShow(commands.Cog):
                     on_beat_reveal(idx)
                 with contextlib.suppress(discord.HTTPException):
                     await msg.edit(
-                        content="\n".join([*shown, "-# 🎤 Capy is reading..."])
+                        content="\n".join([*shown, "-# 🎤 Capy is reading…"])
                     )
 
             await self._host_say(
@@ -2056,7 +2057,7 @@ class GameShow(commands.Cog):
             title=f"Quiplash — Round {spec.round_num}/{spec.total_rounds}",
             subtitle=spec.label,
             payload={
-                "progress": "Players are writing their secret quips...",
+                "progress": "Players are writing their secret quips…",
                 "scores": self._stage_scores(scores, all_names),
             },
         )
@@ -2506,7 +2507,7 @@ class GameShow(commands.Cog):
             subtitle="Everyone answers the same final prompt!",
             payload={
                 "prompt": prompt,
-                "progress": "Lock in your final quip...",
+                "progress": "Lock in your final quip…",
                 "scores": self._stage_scores(scores, all_names),
             },
             urgent=True,
@@ -2822,8 +2823,8 @@ class GameShow(commands.Cog):
                 max(1, len(vc_humans)), requested_bots=bot_count, rng=self.rng
             )
             intro_line = (
-                f"Welcome to Capyslop Live Quiplash! {rounds} rounds of head-to-head "
-                "comedy with escalating stakes!"
+                f"Welcome to Capyslop Live Quiplash! {plural(rounds, 'round')} "
+                "of head-to-head comedy with escalating stakes!"
             )
             intro_task = self._prepare_host_say(intro_line, use_super=use_super)
             pending.append(intro_task)
@@ -2837,7 +2838,7 @@ class GameShow(commands.Cog):
                         guild.id,
                         activity="quip",
                         phase="lobby",
-                        title=f"Quiplash Lobby ({rounds} rounds)",
+                        title=f"Quiplash Lobby ({plural(rounds, 'round')})",
                         subtitle="Click Join or +Bot to enter!",
                         payload={"players": list(roster_map.values())},
                     )
@@ -2867,9 +2868,10 @@ class GameShow(commands.Cog):
                 self._untrack_view(guild.id, lobby)
                 locked_players = lobby.all_players()
                 with contextlib.suppress(discord.HTTPException):
+                    locked_txt = plural(len(locked_players), "player")
                     await lobby_msg.edit(
                         content=lobby.render_text()
-                        + f"\n✅ **Stage locked ({len(locked_players)} players)!**",
+                        + f"\n✅ **Stage locked ({locked_txt})!**",
                         view=None,
                     )
                 players = list(locked_players)
@@ -2882,7 +2884,7 @@ class GameShow(commands.Cog):
                     guild.id,
                     activity="quip",
                     phase="lobby",
-                    title=f"Quiplash Stage ({rounds} rounds)",
+                    title=f"Quiplash Stage ({plural(rounds, 'round')})",
                     subtitle=(
                         "Playing vs " + ", ".join(b.name for b in initial_bots)
                         if initial_bots
@@ -3130,10 +3132,13 @@ class GameShow(commands.Cog):
 
     @commands.command(
         aliases=("host", "show"),
+        usage="[trivia | wyr | quip] [rounds] [bots=N]",
+        brief="Host a live voice game show in VC (Trivia, WYR, or Quiplash).",
         help=(
-            "Host a live voice game show in VC (Trivia, Would You Rather, Quiplash): "
-            "?gameshow trivia 3, ?gameshow wyr 3, ?gameshow quip 3, ?gameshow stop. "
-            "Works with ?super."
+            "Host a live voice game show in VC (Trivia, Would You Rather, or "
+            "Quiplash; works with `?super`).\n"
+            "Start with `?gameshow trivia 3`, `?gameshow wyr 3`, "
+            "`?gameshow quip 3`, or end with `?gameshow stop`."
         ),
     )
     @commands.guild_only()

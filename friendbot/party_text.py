@@ -8,7 +8,7 @@ MAX_NAMES = 8
 
 WYR_BUSY = "🤔 A question is already open in this channel."
 WYR_NONE = "🤔 No question is open here. Start one with `?wyr`."
-WYR_VOTED = "🤔 You picked already. No way back."
+WYR_VOTED = "🤔 You already picked. No way back."
 WYR_NO_GO = "🤔 Pick a side first (or be the one who asked) to close early."
 WYR_NO_CANCEL = "🤔 Only the person who started this question can cancel it."
 WYR_USAGE = (
@@ -50,8 +50,8 @@ WYR_QUESTIONS = (
 )
 
 SPLASH_USAGE = "💦 Start a splash race with a friend: `?splash @friend`."
-SPLASH_BUSY = "💦 A splash race is already on in this channel."
-SPLASH_NONE = "💦 No splash race waits for you here."
+SPLASH_BUSY = "💦 A splash race is already running in this channel."
+SPLASH_NONE = "💦 No splash race is waiting for you here."
 SPLASH_ALREADY_READY = "💦 The race is already underway! Wait for **SPLASH**."
 SPLASH_WAIT = (
     "💦 Paws on the edge of the hot spring. Wait for capy.\n"
@@ -77,7 +77,7 @@ CHOOSE_LINES = (
 
 def wyr_open(options: tuple[str, str], seconds: int) -> str:
     return (
-        "## 🤔 Would you rather"
+        "## 🤔 Would You Rather"
         f"\n{MARKS[0]} **{options[0]}**\n{MARKS[1]} **{options[1]}**"
         f"\nPick a side in {plural(seconds, 'second')}."
     )
@@ -102,7 +102,7 @@ def wyr_side(mark: str, option: str, names: Sequence[str], total: int) -> str:
 
 
 def wyr_results(sides: Sequence[str], capy: int, line: str) -> str:
-    lines = ["## 🤔 Would you rather: results", *sides]
+    lines = ["## 🤔 Would You Rather — Results", *sides]
     lines.append(f"🦫 **Capy picks {MARKS[capy]}:** {line}")
     return "\n".join(lines)
 

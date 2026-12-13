@@ -240,9 +240,10 @@ class Purge(commands.Cog):
 
     @commands.command(
         hidden=True,
+        usage="<window> [all | bot]",
         help=(
             "Purge Capyslop and yoochechair test messages in a time window: "
-            "?purge 15m, ?purge 1h all, or ?purge 24h bot (owner only)."
+            "`?purge 15m`, `?purge 1h all`, or `?purge 24h bot` (owner only)."
         ),
     )
     @commands.is_owner()

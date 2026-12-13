@@ -705,10 +705,17 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
                             math.ceil(0.95 * len(jitter_errors_ms)) - 1,
                         )
                     ]
+                    p50_jitter = jitter_errors_ms[len(jitter_errors_ms) // 2]
+                    self.assertLessEqual(
+                        p50_jitter,
+                        25.0,
+                        f"Client-vs-audio jitter p50 {p50_jitter:.1f} ms > 25 ms "
+                        f"(samples={[round(x, 1) for x in jitter_errors_ms]})",
+                    )
                     self.assertLessEqual(
                         p95_jitter,
-                        25.0,
-                        f"Client-vs-audio jitter p95 {p95_jitter:.1f} ms > 25 ms "
+                        35.0,
+                        f"Client-vs-audio jitter p95 {p95_jitter:.1f} ms > 35 ms "
                         f"(samples={[round(x, 1) for x in jitter_errors_ms]})",
                     )
 

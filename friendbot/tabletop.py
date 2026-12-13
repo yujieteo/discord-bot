@@ -143,8 +143,8 @@ class Tabletop(commands.Cog):
             log.warning("Tabletop card failed to close cleanly")
 
     @commands.command(
-        help="Play four in a row with a friend: ?four @friend. Take turns with "
-        "the number buttons. Four pieces in a line win. Use ?four stop to end "
+        help="Play Four in a Row with a friend: `?four @friend`. Take turns with "
+        "the number buttons. Four pieces in a line win. Use `?four stop` to end "
         "an active game. No stakes."
     )
     @commands.guild_only()
@@ -253,9 +253,9 @@ class Tabletop(commands.Cog):
             await self.show_board(ctx, board, turn)
 
     @commands.command(
-        help="Guess a hidden word with the channel: ?nibble. Type one letter, "
+        help="Guess a hidden word with the channel: `?nibble`. Type one letter "
         "or the whole word. Type `stop` or `cancel` to end early. "
-        "Each miss lets capy eat a slice of melon."
+        "Each miss lets Capy eat a slice of melon."
     )
     @commands.guild_only()
     async def nibble(self, ctx: commands.Context[commands.Bot]) -> None:

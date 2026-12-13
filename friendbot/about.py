@@ -149,7 +149,7 @@ async def about_message(
     rows = [
         ("Owner", OWNER),
         ("Version", version),
-        ("Guilds", safe(lambda: len(bot.guilds))),
+        ("Servers", safe(lambda: len(bot.guilds))),
         ("Members", safe(lambda: sum(g.member_count or 0 for g in bot.guilds))),
         ("Commands", safe(lambda: len(bot.commands))),
         ("Uptime", safe(lambda: uptime_text(uptime_seconds()))),

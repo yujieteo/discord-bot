@@ -1,8 +1,37 @@
 DISCORD_LIMIT = 2000
 
 
-def plural(count: int, word: str) -> str:
-    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+_IRREGULAR_PLURALS: dict[str, str] = {
+    "capy": "capys",
+    "child": "children",
+    "die": "dice",
+    "foot": "feet",
+    "goose": "geese",
+    "man": "men",
+    "mouse": "mice",
+    "person": "people",
+    "quiz": "quizzes",
+    "tooth": "teeth",
+    "woman": "women",
+}
+
+
+def plural(count: int, word: str, plural_word: str | None = None) -> str:
+    if count == 1:
+        return f"{count} {word}"
+    if plural_word is not None:
+        return f"{count} {plural_word}"
+    low = word.lower()
+    if low in _IRREGULAR_PLURALS:
+        inflected = _IRREGULAR_PLURALS[low]
+        if word[:1].isupper():
+            inflected = inflected.capitalize()
+        return f"{count} {inflected}"
+    if low.endswith(("s", "x", "z", "ch", "sh")):
+        return f"{count} {word}es"
+    if len(low) >= 2 and low.endswith("y") and low[-2] not in "aeiou":
+        return f"{count} {word[:-1]}ies"
+    return f"{count} {word}s"
 
 
 PICK_OTHER = "Pick another friend. Do not pick yourself or a bot."
@@ -11,13 +40,13 @@ PICK_OTHER = "Pick another friend. Do not pick yourself or a bot."
 COURT_OTHER = "⚖️ Pick another friend. Do not pick yourself or a bot."
 
 
-NO_DEFENDER_CASE = "⚖️ You have no case that waits for a defence."
+NO_DEFENDER_CASE = "⚖️ You don't have a case waiting for a defence."
 
 
 NO_DEFENCE = "The defendant gave no defence."
 
 
-NO_JURY_CASE = "⚖️ This friend has no open case in this channel."
+NO_JURY_CASE = "⚖️ That friend has no active court case in this channel."
 
 
 JURY_USAGE = "⚖️ Vote with `?jury @friend guilty` or `?jury @friend not guilty`."
@@ -26,7 +55,7 @@ JURY_USAGE = "⚖️ Vote with `?jury @friend guilty` or `?jury @friend not guil
 JURY_PARTY = "⚖️ The accuser and the defendant cannot sit on the jury."
 
 
-JURY_VOTED = "⚖️ You voted already. The jury does not flip."
+JURY_VOTED = "⚖️ You already voted. The jury does not flip."
 
 
 JURY_OVERRULED = "Capy overrules the jury."
@@ -58,22 +87,25 @@ SPEECH_FAILED = "Speech failed. Your text reply is above."
 AWARD_REMOVED = "🏅 Award removed."
 
 
-AWARD_MISSING = "🏅 You cannot remove this award, or it does not exist."
+AWARD_MISSING = "🏅 Award not found, or you don't have permission to remove it."
 
 
-NOT_OWNER = "Only the owner can do that."
+NOT_OWNER = "Only the bot owner can do that."
 
 
 GUILD_ONLY = "Use this command in a server."
 
 
-BAD_ARGUMENT = "Check the command. Mention a friend like @Alex or give a number."
+BAD_ARGUMENT = (
+    "Check the command syntax — mention a friend like `@Alex` or enter a number. "
+    "Run `?help` for examples."
+)
 
 
-UNREADABLE = "I could not read that command."
+UNREADABLE = "I couldn't read that command. Run `?help` for syntax and examples."
 
 
-COMMAND_FAILED = "That command failed. Try again later."
+COMMAND_FAILED = "That command failed. Try again in a moment, or run `?help`."
 
 
 NONE_YET = "none yet"
@@ -82,7 +114,9 @@ NONE_YET = "none yet"
 CAPY_GIFT_USAGE = "🎁 Use `?givecapy <gift>`. Example: `?givecapy a big watermelon`."
 
 
-CAPY_PLAY_BUSY = "🎲 You already play with capy. Finish that game first."
+CAPY_PLAY_BUSY = (
+    "🎲 You're already playing with Capy. Finish that game first (or type `cancel`)."
+)
 
 
 JUDGE_ASLEEP = (
@@ -256,8 +290,8 @@ COMBO_SHOUTS = (
 
 
 ABOUT_HEAD = (
-    "## About capyslop\nI am a fun bot for our friend group, coded in discord.py.\n"
-    "Use `?help` to see all my commands."
+    "## About Capyslop\nA friend-group bot built with discord.py.\n"
+    "Run `?help` for all commands, or `?menu` for clickable buttons."
 )
 
 
@@ -275,7 +309,9 @@ DRAW_BLOCKED = (
 )
 
 
-DRAW_BUSY = "🖍️ capy has a queue of drawings already. come back with your idea soon."
+DRAW_BUSY = "🖍️ Capy already has a queue of drawings. Try again in a moment."
 
 
-DRAW_DOWN = "🖍️ capy dropped the crayons behind the hot spring. no drawing now."
+DRAW_DOWN = (
+    "🖍️ Capy dropped the crayons behind the hot spring — drawing is offline right now."
+)
