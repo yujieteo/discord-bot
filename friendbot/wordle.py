@@ -67,6 +67,10 @@ DICT_ALIASES: dict[str, str] = {
     "core": "nyt-2983",
     "2983": "nyt-2983",
     "nyt-2983": "nyt-2983",
+    "orig": "orig-2315",
+    "2315": "orig-2315",
+    "orig-2315": "orig-2315",
+    "classic": "orig-2315",
     "all": ALL_GUESSES_DICT,
     "14855": ALL_GUESSES_DICT,
     "all-14855": ALL_GUESSES_DICT,
@@ -101,6 +105,7 @@ PRESET_OPTIONS: tuple[tuple[str, str, str, LiveStrategy, bool], ...] = (
     ),
     ("bayes-3209", "🧠 Bayes Opponent Tracker (NYT 3,209)", "nyt-3209", "bayes", False),
     ("avg-2983", "📚 NYT Core 2,983 (no -ED · TARSE)", "nyt-2983", "avg", False),
+    ("avg-2315", "🏆 Classic 2,315 Exact (TARSE · 3.416)", "orig-2315", "avg", False),
     ("avg-all", "📖 All 14,855 NYT Words (SALET)", ALL_GUESSES_DICT, "avg", False),
 )
 PRESETS_BY_KEY: dict[str, tuple[str, LiveStrategy, bool]] = {
@@ -115,6 +120,8 @@ class WordleSession:
     hard: bool = False
     starter: str = ""
     tree_meta: TreeMeta | None = None
+    exact_tree: CompactTree | None = None
+    exact_tree_turn: int = 0
     history: list[tuple[str, str]] = field(default_factory=list)
     belief: BayesBelief = field(default_factory=create_bayes_belief)
     initial_belief: BayesBelief = field(default_factory=create_bayes_belief)
@@ -132,6 +139,7 @@ class EvaluatedBoard:
     subtree_stats: SubtreeStats | None
     live_suggestions: tuple[LiveSuggestion, ...]
     solved: bool
+    exact_cached: bool = False
 
 
 def _rank_session_guesses(
@@ -155,15 +163,34 @@ def _rank_session_guesses(
 def evaluate_session(bank: WordleBank, session: WordleSession) -> EvaluatedBoard:
     candidates: list[str] = list(bank.words_for(session.dict_id))
     node: CompactTree | None = None
+    using_exact_cache = False
     if session.tree_meta is not None:
         node = bank.load_tree(session.tree_meta.file)
-    for guess, pat in session.history:
+    elif session.exact_tree is not None and session.exact_tree_turn == 0:
+        node = session.exact_tree
+        using_exact_cache = True
+    for turn_idx, (guess, pat) in enumerate(session.history):
+        if (
+            node is None
+            and session.exact_tree is not None
+            and turn_idx == session.exact_tree_turn
+        ):
+            node = session.exact_tree
+            using_exact_cache = True
         candidates = filter_candidates(candidates, guess, pat)
         if node is not None:
             if tree_guess(node) == guess:
                 node = None if pat == ALL_GREEN else tree_step(node, pat)
             else:
                 node = None
+                using_exact_cache = False
+    if (
+        node is None
+        and session.exact_tree is not None
+        and len(session.history) == session.exact_tree_turn
+    ):
+        node = session.exact_tree
+        using_exact_cache = True
     solved = bool(session.history and session.history[-1][1] == ALL_GREEN)
     if solved or not candidates:
         return EvaluatedBoard(
@@ -173,6 +200,7 @@ def evaluate_session(bank: WordleBank, session: WordleSession) -> EvaluatedBoard
             subtree_stats=None,
             live_suggestions=(),
             solved=solved,
+            exact_cached=using_exact_cache,
         )
     if len(candidates) == 1:
         only = candidates[0]
@@ -200,7 +228,41 @@ def evaluate_session(bank: WordleBank, session: WordleSession) -> EvaluatedBoard
                 ),
             ),
             solved=False,
+            exact_cached=using_exact_cache,
         )
+
+    # On-demand exact minisum solver + persistent cache for off-tree avg states!
+    if (
+        node is None
+        and session.strategy == "avg"
+        and bank.supports_exact(session.dict_id)
+    ):
+        exact_res = None
+        if not session.history and session.starter:
+            if not session.hard or session.dict_id == "orig-2315":
+                exact_res = bank.solve_exact_starter(
+                    session.dict_id,
+                    session.starter,
+                    hard=session.hard,
+                    max_depth=6,
+                )
+        else:
+            subset_cap = 250 if session.hard else 500
+            if len(candidates) <= subset_cap:
+                rem_d = max(2, 6 - len(session.history))
+                exact_res = bank.solve_exact_subset(
+                    session.dict_id,
+                    candidates,
+                    session.history,
+                    hard=session.hard,
+                    max_depth=rem_d,
+                )
+        if exact_res is not None:
+            session.exact_tree = exact_res.tree
+            session.exact_tree_turn = len(session.history)
+            node = exact_res.tree
+            using_exact_cache = True
+
     if node is not None:
         rec = tree_guess(node)
         stats = compute_subtree_stats(node, candidates)
@@ -216,6 +278,7 @@ def evaluate_session(bank: WordleBank, session: WordleSession) -> EvaluatedBoard
             subtree_stats=stats,
             live_suggestions=tuple(live),
             solved=False,
+            exact_cached=using_exact_cache,
         )
     live = _rank_session_guesses(bank, session, candidates)
     rec = live[0].guess if live else candidates[0]
@@ -226,6 +289,7 @@ def evaluate_session(bank: WordleBank, session: WordleSession) -> EvaluatedBoard
         subtree_stats=None,
         live_suggestions=tuple(live),
         solved=False,
+        exact_cached=False,
     )
 
 
@@ -273,6 +337,12 @@ def undo_step(bank: WordleBank, session: WordleSession) -> bool:
     if not session.history:
         return False
     session.history.pop()
+    if (
+        session.exact_tree is not None
+        and len(session.history) < session.exact_tree_turn
+    ):
+        session.exact_tree = None
+        session.exact_tree_turn = 0
     if session.strategy == "bayes":
         belief = session.initial_belief
         cur_cands: list[str] = list(bank.words_for(session.dict_id))
@@ -289,7 +359,11 @@ def render_board_text(
     dict_meta = bank.dictionaries[session.dict_id]
     strat_name = STRATEGY_LABELS[session.strategy]
     hard_tag = " · Hard Mode" if session.hard else ""
-    engine_tag = "🌲 Optimal tree" if board.on_tree else "⚡ Live solver"
+    engine_tag = (
+        "🌲 Exact tree (cached)"
+        if board.on_tree and board.exact_cached
+        else ("🌲 Optimal tree" if board.on_tree else "⚡ Live solver")
+    )
     lines: list[str] = [
         f"## 🟩 Wordle Solver · {strat_name}{hard_tag}",
         f"-# {dict_meta.label} ({dict_meta.words:,} words) · {engine_tag}",
@@ -835,13 +909,13 @@ class Wordle(commands.Cog):
 
     @commands.command(
         aliases=("ws", "wsolve"),
-        usage="[guess pattern | adv | bayes | trees]",
-        brief="Solve NYT Wordle and Absurdle with optimal Bellman trees.",
+        usage="[guess pattern | classic | adv | bayes | trees]",
+        brief="Solve NYT Wordle and Absurdle with exact and Bellman trees.",
         help=(
-            "Solve NYT 2026 Wordle and Absurdle with 97 Bellman trees "
-            "and a Bayesian opponent tracker.\n"
-            "Try: `?wordle`, `?wordle tarse 01200`, `?wordle adv hard`, "
-            "`?wordle greedy`, `?wordle trees`."
+            "Solve NYT 2026 Wordle and Absurdle with 100 exact and Bellman trees, "
+            "an on-demand exact solver cache, and a Bayesian opponent tracker.\n"
+            "Try: `?wordle`, `?wordle tarse 01200`, `?wordle classic`, "
+            "`?wordle adv hard`, `?wordle greedy`, `?wordle trees`."
         ),
     )
     async def wordle(

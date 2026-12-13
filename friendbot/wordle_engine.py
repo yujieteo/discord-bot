@@ -13,6 +13,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 from friendbot import fast
+from friendbot.wordle_exact import (
+    ExactSolveResult,
+    ExactWordleCache,
+    default_cache_dir,
+)
+from friendbot.wordle_exact import is_available as exact_is_available
 
 type CompactTree = str | tuple[str, dict[str, "CompactTree"]]
 type TreeGroup = Literal["avg", "adv", "luck", "hard", "adv-hard", "luck-hard"]
@@ -971,9 +977,14 @@ def rank_live_guesses(
 
 
 class WordleBank:
-    """Loads packaged NYT Wordle dictionaries and 97 verified Bellman optimal trees."""
+    """Loads packaged NYT dictionaries, verified trees, and exact minisum cache."""
 
-    def __init__(self, data_dir: Path = DATA_DIR) -> None:
+    def __init__(
+        self,
+        data_dir: Path = DATA_DIR,
+        *,
+        exact_cache_dir: Path | None = None,
+    ) -> None:
         self.data_dir = data_dir
         manifest_raw: dict[str, Any] = json.loads(
             (data_dir / "manifest.json").read_text(encoding="utf-8")
@@ -1012,6 +1023,66 @@ class WordleBank:
         self._words_cache: dict[str, tuple[str, ...]] = {}
         self._tree_cache: dict[str, CompactTree] = {}
         self._valid_guess_set: frozenset[str] | None = None
+        self.exact_cache = ExactWordleCache(
+            exact_cache_dir
+            if exact_cache_dir is not None
+            else default_cache_dir(data_dir)
+        )
+
+    def supports_exact(self, dict_id: str) -> bool:
+        return (
+            dict_id in self.dictionaries
+            and dict_id != ALL_GUESSES_DICT
+            and exact_is_available()
+        )
+
+    def solve_exact_starter(
+        self,
+        dict_id: str,
+        starter: str,
+        *,
+        hard: bool = False,
+        max_depth: int = 6,
+    ) -> ExactSolveResult | None:
+        if not self.supports_exact(dict_id):
+            return None
+        guesses_meta = self.dictionaries.get(ALL_GUESSES_DICT)
+        answers_meta = self.dictionaries.get(dict_id)
+        if guesses_meta is None or answers_meta is None:
+            return None
+        return self.exact_cache.solve_starter(
+            dict_id,
+            self.data_dir / guesses_meta.file,
+            self.data_dir / answers_meta.file,
+            starter,
+            hard=hard,
+            max_depth=max_depth,
+        )
+
+    def solve_exact_subset(
+        self,
+        dict_id: str,
+        candidates: Sequence[str],
+        history: Sequence[tuple[str, str]] = (),
+        *,
+        hard: bool = False,
+        max_depth: int = 6,
+    ) -> ExactSolveResult | None:
+        if not self.supports_exact(dict_id):
+            return None
+        guesses_meta = self.dictionaries.get(ALL_GUESSES_DICT)
+        answers_meta = self.dictionaries.get(dict_id)
+        if guesses_meta is None or answers_meta is None:
+            return None
+        return self.exact_cache.solve_subset(
+            dict_id,
+            self.data_dir / guesses_meta.file,
+            self.data_dir / answers_meta.file,
+            candidates,
+            history,
+            hard=hard,
+            max_depth=max_depth,
+        )
 
     def words_for(self, dict_id: str) -> tuple[str, ...]:
         cached = self._words_cache.get(dict_id)
