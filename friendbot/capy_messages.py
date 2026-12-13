@@ -46,7 +46,7 @@ def xp_max(xp: int) -> str:
 def capy_faint(name: str, kills: int, seconds: int) -> str:
     return (
         f"💀 capy faints. the gift from {name} took the last hp."
-        f" capy kills of {name}: {kills}."
+        f" {name}'s capy kills: {kills}."
         f" capy wakes up after {plural(seconds, 'second')}."
     )
 
@@ -112,7 +112,9 @@ def rps_loss(pick: str) -> str:
 
 
 def guess_start(high: int, tries: int) -> str:
-    return f"🔢 Capy thinks of a number from 1 to {high}. You have {tries} tries."
+    return (
+        f"🔢 Capy thinks of a number from 1 to {high}. You have {plural(tries, 'try')}."
+    )
 
 
 def guess_hint(hint: str, tries: int) -> str:
@@ -190,4 +192,4 @@ def feeder_item(rank: int, name: str, hp: int) -> str:
 
 
 def killer_item(rank: int, name: str, kills: int) -> str:
-    return f"{rank}. {name}: {kills} capy kills"
+    return f"{rank}. {name}: {plural(kills, 'capy kill')}"

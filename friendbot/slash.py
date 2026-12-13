@@ -451,7 +451,7 @@ class Slash(commands.Cog):
                     gov.track_bot_message(fb, is_error=True)
 
     @app_commands.command(
-        name="menu", description="Open the interactive Capyslop command center."
+        name="menu", description="Open the interactive Capyslop Command Centre."
     )
     async def slash_menu(self, interaction: discord.Interaction) -> None:
         await self._run(
@@ -1282,7 +1282,7 @@ class Slash(commands.Cog):
 
     @app_commands.command(
         name="tex",
-        description="Render LaTeX (text mode by default) directly as clean PNG(s)",
+        description="Render LaTeX (text mode by default) directly as clean PNGs.",
     )
     @app_commands.describe(
         formula="LaTeX text + $...$ / environments (omit to open Style Studio)",
@@ -1317,7 +1317,7 @@ class Slash(commands.Cog):
 
     @app_commands.command(
         name="typst",
-        description="Render Typst (text mode by default) directly as clean PNG(s)",
+        description="Render Typst (text mode by default) directly as clean PNGs.",
     )
     @app_commands.describe(
         formula="Typst text + $...$ / markup (omit to open Style Studio)",
@@ -1353,7 +1353,7 @@ class Slash(commands.Cog):
     @app_commands.command(
         name="debug",
         description=(
-            "Ephemeral LaTeX/Typst render debugger: errors, warnings, bbox, source"
+            "Debug LaTeX or Typst renders privately: errors, warnings, layout, source."
         ),
     )
     @app_commands.describe(

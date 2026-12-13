@@ -123,7 +123,7 @@ class Ask(AskClient):
         return self.store.voice_prefs(guild.id, ctx.author.id).super_default
 
     @commands.command(
-        help="Chat with a capybara. Try ?ask Pip, hello. ?capys lists the cast. "
+        help="Chat with a capybara. Try `?ask Pip, hello`. `?capys` lists the cast. "
         "Reply to keep the same capy, or address another by name to switch."
     )
     async def ask(self, ctx: commands.Context[commands.Bot], *, text: str = "") -> None:

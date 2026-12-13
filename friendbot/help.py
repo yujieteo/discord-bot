@@ -91,13 +91,14 @@ FOOTER = (
     "slash commands with pickers! Pick a topic below for full help."
 )
 SENTENCE = re.compile(r"(?<=[.!?])\s")
-USAGE = re.compile(r":\s*\?.*$")
+USAGE = re.compile(r":\s*`?\?.*$")
 
 
 def summary(command: commands.Command[Any, ..., Any]) -> str:
     text = command.brief or (command.help or "").strip()
-    first = SENTENCE.split(text, maxsplit=1)[0]
-    return USAGE.sub(".", first).rstrip(".") + "."
+    first = SENTENCE.split(text, maxsplit=1)[0].splitlines()[0]
+    cleaned = USAGE.sub(".", first).rstrip(".")
+    return cleaned + "."
 
 
 def grouped(

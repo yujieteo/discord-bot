@@ -86,10 +86,13 @@ class Art(commands.Cog):
             log.warning("Could not send art card", exc_info=True)
 
     @commands.command(
-        help="Paint a picture from words: ?art warm soup. The same words always "
-        "give the same picture. With no words, capy picks a title. "
-        "Put a style first to choose it: ?art quilt warm soup. The styles are "
-        "quilt, ripples, stacks, weave, bloom, hills, flow, orbit and sprout."
+        brief="Paint a deterministic picture from words.",
+        help=(
+            "Paint a picture from words: `?art warm soup` "
+            "(same words always paint the same picture).\n"
+            "Optional style: `?art quilt warm soup` "
+            "(quilt, ripples, stacks, weave, bloom, hills, flow, orbit, sprout)."
+        ),
     )
     async def art(
         self, ctx: commands.Context[commands.Bot], *, words: str = ""
@@ -109,7 +112,7 @@ class Art(commands.Cog):
 
     @commands.command(
         aliases=["sigil"],
-        help="Show your wax seal, or the seal of a friend: ?seal @friend. "
+        help="Show your wax seal, or a friend's: `?seal @friend`. "
         "Each friend has one seal. It never changes.",
     )
     async def seal(
@@ -146,9 +149,9 @@ class Art(commands.Cog):
         await self.post(ctx, frame)
 
     @commands.command(
-        help="Build a maze from words: ?maze warm soup. The same words always "
-        "build the same maze. With no words, capy picks a title. "
-        "A button shows the way to the orange."
+        help="Build a maze from words: `?maze warm soup`. The same words always "
+        "build the same maze. With no words, Capy picks a title. "
+        "A button shows the path to the orange."
     )
     async def maze(
         self, ctx: commands.Context[commands.Bot], *, words: str = ""
@@ -167,8 +170,8 @@ class Art(commands.Cog):
 
     @commands.command(
         aliases=["capyme", "portrait"],
-        help="Meet your own capybara, or the capybara of a friend: "
-        "?capysona @friend. Each friend has one capy. It never changes.",
+        help="Meet your own capybara, or a friend's: `?capysona @friend`. "
+        "Each friend has one capy. It never changes.",
     )
     async def capysona(
         self,
@@ -196,8 +199,8 @@ class Art(commands.Cog):
         await self.post(ctx, frame)
 
     @commands.command(
-        help="Raise the flag of a small nation made from words: ?flag warm soup. "
-        "The same words always raise the same flag. With no words, capy picks."
+        help="Raise the flag of a small nation made from words: `?flag warm soup`. "
+        "The same words always raise the same flag. With no words, Capy picks."
     )
     async def flag(
         self, ctx: commands.Context[commands.Bot], *, words: str = ""
@@ -215,7 +218,7 @@ class Art(commands.Cog):
         await self.post(ctx, frame)
 
     @commands.command(
-        help="Let capy pick flowers for a friend: ?flowers @friend. "
+        help="Let Capy pick flowers for a friend: `?flowers @friend`. "
         "With no friend, the flowers are for you. Capy picks new ones each day."
     )
     async def flowers(
@@ -235,7 +238,7 @@ class Art(commands.Cog):
         await self.post(ctx, frame)
 
     @commands.command(
-        help="Mix five colours from words: ?palette warm soup. The card lists "
+        help="Mix five colours from words: `?palette warm soup`. The card lists "
         "the colour codes. The same words always mix the same colours."
     )
     async def palette(

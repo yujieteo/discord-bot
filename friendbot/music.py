@@ -1360,7 +1360,7 @@ def music_actions(*, paused: bool = False) -> tuple[ui.Action, ...]:
 class AddSongModal(discord.ui.Modal, title="Add Song to Queue"):
     query: discord.ui.TextInput["AddSongModal"] = discord.ui.TextInput(
         label="Song name or YouTube URL",
-        placeholder="lofi hip hop or https://youtu.be/...",
+        placeholder="lofi hip hop or https://youtu.be/…",
         max_length=200,
     )
 
@@ -2022,7 +2022,7 @@ class Music(commands.Cog):
                 activity="music",
                 phase="idle",
                 title="Music Player",
-                subtitle="Queue empty — use ?play <song> to start listening!",
+                subtitle="Queue empty — use `?play <song>` to start listening!",
                 payload={
                     "track": "",
                     "requester": "",
@@ -3235,7 +3235,7 @@ class Music(commands.Cog):
         aliases=("repeat",),
         help=(
             "Loop the current song or entire queue: "
-            "?loop single, ?loop all, or ?loop off."
+            "`?loop single`, `?loop all`, or `?loop off`."
         ),
     )
     @commands.guild_only()
@@ -3243,9 +3243,10 @@ class Music(commands.Cog):
         await self._apply_loop_command(ctx, mode)
 
     @commands.command(
+        brief="Shuffle the upcoming music queue or toggle shuffle mode.",
         help=(
-            "Shuffle the upcoming music queue or toggle shuffle mode "
-            "(?shuffle, ?shuffle on, ?shuffle off)."
+            "Shuffle the upcoming music queue or toggle shuffle mode: "
+            "`?shuffle`, `?shuffle on`, or `?shuffle off`."
         ),
     )
     @commands.guild_only()

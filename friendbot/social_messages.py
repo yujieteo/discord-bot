@@ -36,7 +36,7 @@ def court_open(defendant: str, accuser: str, claim: str, minutes: int) -> str:
 def defence_text(name: str, defence: str, seconds: int) -> str:
     return (
         f"🛡️ **Defence of {name}:** {defence}"
-        f"\nJury, vote now. Capy rules in {seconds} seconds."
+        f"\nJury, vote now. Capy rules in {plural(seconds, 'second')}."
     )
 
 

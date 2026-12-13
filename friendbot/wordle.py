@@ -517,7 +517,7 @@ class WordleFeedbackModal(discord.ui.Modal, title="Wordle Feedback"):
     )
     pattern_input: discord.ui.TextInput["WordleFeedbackModal"] = discord.ui.TextInput(
         label="Feedback (01200, bygyb, or ⬛🟨🟩⬛⬛)",
-        placeholder="0=grey  1=yellow  2=green  (e.g. 01200 or bygyb)",
+        placeholder="0=grey · 1=yellow · 2=green (e.g. 01200 or bygyb)",
         min_length=5,
         max_length=20,
     )
@@ -835,11 +835,13 @@ class Wordle(commands.Cog):
 
     @commands.command(
         aliases=("ws", "wsolve"),
+        usage="[guess pattern | adv | bayes | trees]",
+        brief="Solve NYT Wordle and Absurdle with optimal Bellman trees.",
         help=(
-            "Optimal NYT 2026 Wordle & Absurdle solver (97 verified Bellman trees + "
-            "live solver + Bayesian opponent tracker). Try `?wordle`, "
-            "`?wordle tarse 01200`, `?wordle adv hard`, `?wordle greedy`, or "
-            "`?wordle trees`."
+            "Solve NYT 2026 Wordle and Absurdle with 97 Bellman trees "
+            "and a Bayesian opponent tracker.\n"
+            "Try: `?wordle`, `?wordle tarse 01200`, `?wordle adv hard`, "
+            "`?wordle greedy`, `?wordle trees`."
         ),
     )
     async def wordle(

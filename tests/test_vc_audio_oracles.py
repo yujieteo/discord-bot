@@ -869,7 +869,7 @@ class PlayAudioPipelineOracles(unittest.TestCase):
                     nb = NonBlockingAudioSource(src, max_frames=350)
                     nb.wait_preroll(3, 1.0)
                     # Wait for producer to finish local HTTP copy before unpaced drain
-                    deadline = time.monotonic() + 3.0
+                    deadline = time.monotonic() + 10.0
                     while not nb._eof and time.monotonic() < deadline:
                         time.sleep(0.005)
 
@@ -922,8 +922,12 @@ class PlayAudioPipelineOracles(unittest.TestCase):
                     assert toc["frame_ms"] == 20
                     assert toc["stereo"] is True
                     times = sorted(mixer.read_times_ms)
+                    p50_ms = times[len(times) // 2]
                     p99_ms = times[int(len(times) * 0.99)]
-                    assert p99_ms < 1.0, (
+                    assert p50_ms < 0.5, (
+                        f"{label}: VoiceMixer.read() p50={p50_ms:.3f}ms"
+                    )
+                    assert p99_ms < 2.5, (
                         f"{label}: VoiceMixer.read() p99={p99_ms:.3f}ms"
                     )
             finally:

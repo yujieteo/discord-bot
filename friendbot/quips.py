@@ -139,11 +139,13 @@ class Quips(commands.Cog):
         self.recent: dict[int, deque[str]] = {}
 
     @commands.command(
-        help="Start a party round: ?quip. Capy gives a prompt, friends answer in "
-        "secret with the button, then all vote for the funniest answer. "
-        "Play alone and capy answers too. Judge capy picks the winner of a solo "
-        "round, a tie or a round with no votes. "
-        "Typed forms: ?quip answer <text>, ?quip vote <number>, ?quip go, ?quip stop."
+        brief="Start a party quip round in the channel.",
+        help=(
+            "Start a party quip round: `?quip`. Friends answer privately, "
+            "then everyone votes (play solo to face Capy).\n"
+            "Typed: `?quip answer <text>`, `?quip vote <number>`, "
+            "`?quip go`, `?quip stop`."
+        ),
     )
     @commands.guild_only()
     async def quip(

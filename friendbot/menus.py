@@ -71,7 +71,7 @@ DEFEND = Action(
     (Field("Defence", "one sentence", long=True),),
     main=True,
 )
-MENU = Action("🦫 Command center", "menu")
+MENU = Action("🦫 Command Centre", "menu")
 FILTERS = Action("🎛️ Voice filters", "filters")
 SKIP_ALL = Action("⏭️ Skip all queued", "skip all")
 AUTOTTS = Action("🎙️ Toggle auto-TTS", "autotts")

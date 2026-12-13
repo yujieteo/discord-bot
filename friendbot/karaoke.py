@@ -856,7 +856,7 @@ class KaraokeVersionPickerView(discord.ui.View):
 class KaraokeQueueModal(discord.ui.Modal, title="Add Song to Karaoke Queue"):
     query: discord.ui.TextInput[KaraokeQueueModal] = discord.ui.TextInput(
         label="Song name or YouTube URL",
-        placeholder="Blinding Lights or https://youtu.be/...",
+        placeholder="Blinding Lights or https://youtu.be/…",
         max_length=200,
     )
     pitch: discord.ui.TextInput[KaraokeQueueModal] = discord.ui.TextInput(
@@ -3537,9 +3537,12 @@ class Karaoke(commands.Cog):
     @commands.command(
         name="karaoke",
         aliases=("kar",),
+        usage="[song | queue | skip | replay | pause | clear | stop]",
+        brief="Start or queue synced karaoke with live pitch guides and controls.",
         help=(
             "Start or queue synced karaoke with smart version matching, KTV pitch "
-            "lane, and live controls (?karaoke <song>, ?karaoke queue, ?karaoke skip)."
+            "lane, and live controls: `?karaoke <song>`, `?karaoke queue`, "
+            "`?karaoke skip`."
         ),
     )
     async def karaoke_cmd(

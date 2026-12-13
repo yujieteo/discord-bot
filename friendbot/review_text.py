@@ -53,7 +53,7 @@ REVIEW_PROMPT = (
 
 USAGE = (
     "Reply to a message with `?review`. "
-    "capyslop reviews it like a chess move and suggests a better reply."
+    "Capyslop reviews it like a chess move and suggests a better reply."
 )
 NOTHING = (
     "*squints at the message* there are no words here. "

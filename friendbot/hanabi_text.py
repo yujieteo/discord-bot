@@ -35,8 +35,8 @@ SUIT_EMOJI: tuple[str, ...] = ("🟥", "🟨", "🟩", "🟦", "⬜")
 USAGE = (
     "🎆 Play five-colour Hanabi (solo or with friends):\n"
     "- `?hanabi` — open a lobby (tap **🤖 Solo (3p)** or let friends **✋ Join**)\n"
-    "- `?hanabi solo` or `?hanabi 2`..`5` — start solo right away with bots\n"
-    "- `?hanabi @friend ...` — start multiplayer (add `3`..`5` to fill bots)\n"
+    "- `?hanabi solo` or `?hanabi 2-5` — start solo right away with bots\n"
+    "- `?hanabi @friend …` — start multiplayer (add `3-5` to fill bots)\n"
     "- `?hanabi bump` — repost the live table at the bottom of chat\n"
     "- `?hanabi stop` — end the current game and reveal all hands"
 )

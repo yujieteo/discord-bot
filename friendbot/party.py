@@ -181,10 +181,13 @@ class Party(commands.Cog):
             early.cancel()
 
     @commands.command(
-        help='Ask the channel "would you rather": ?wyr. Friends pick a side with '
-        "the buttons, then capy picks too. "
-        "Ask your own with ?wyr <one thing> or <other thing>. "
-        "Use ?wyr go to close early or ?wyr stop to cancel."
+        brief="Ask the channel a Would You Rather question.",
+        help=(
+            "Ask the channel Would You Rather: `?wyr`, "
+            "or `?wyr <option A> or <option B>`.\n"
+            "Vote with the buttons (Capy picks too), close early with "
+            "`?wyr go`, or cancel with `?wyr stop`."
+        ),
     )
     @commands.guild_only()
     async def wyr(
@@ -276,9 +279,12 @@ class Party(commands.Cog):
         await self.say(ctx, text.wyr_cancelled(name_of(ctx.author)), (menus.WYR,))
 
     @commands.command(
-        help="Race a friend into the hot spring: ?splash @friend. The friend "
-        "gets ready with the button. When capy says SPLASH, the first hit wins. "
-        "Too early loses. Use ?splash stop to cancel before the race starts."
+        brief="Race a friend into the hot spring.",
+        help=(
+            "Race a friend into the hot spring: `?splash @friend`.\n"
+            "Ready up with the button, hit **SPLASH** first when Capy calls it "
+            "(too early loses), or cancel with `?splash stop`."
+        ),
     )
     @commands.guild_only()
     async def splash(
@@ -417,7 +423,7 @@ class Party(commands.Cog):
         news = text.splash_news(race.names[winner], race.names[race.other(winner)])
         self.store.add_news(ctx.guild.id, int(time.time()), news)
 
-    @commands.command(help="Roll dice: ?roll 2d6. With no dice, capy rolls 1d6.")
+    @commands.command(help="Roll dice: `?roll 2d6`. With no dice, Capy rolls 1d6.")
     async def roll(self, ctx: commands.Context[commands.Bot], dice: str = "") -> None:
         parsed = parse_dice(dice)
         if parsed is None:
@@ -437,8 +443,8 @@ class Party(commands.Cog):
         await self.say(ctx, body, (menus.FLIP,))
 
     @commands.command(
-        help="Let capy choose one thing: ?choose pizza, soup, nap. "
-        "Split the things with commas, | or the word or."
+        help="Let Capy choose one option: `?choose pizza, soup, nap`. "
+        "Separate options with commas, `|`, or `or`."
     )
     async def choose(
         self, ctx: commands.Context[commands.Bot], *, options: str = ""

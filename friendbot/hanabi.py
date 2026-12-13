@@ -706,9 +706,7 @@ class HanabiPlayView(_HanabiCard):
             )
         if not options:
             return None
-        placeholder = (
-            "🎨 Clue a colour..." if kind == "color" else "🔢 Clue a number..."
-        )
+        placeholder = "🎨 Clue a colour…" if kind == "color" else "🔢 Clue a number…"
         return _MoveSelect(
             placeholder,
             options,
@@ -741,10 +739,10 @@ class HanabiPlayView(_HanabiCard):
                 ],
                 ...,
             ] = (
-                ("play", "▶ Play a card...", text.play_option_text, True),
+                ("play", "▶ Play a card…", text.play_option_text, True),
                 (
                     "discard",
-                    "♻️ Discard a card...",
+                    "♻️ Discard a card…",
                     text.discard_option_text,
                     state.board.k < MAX_CLUES,
                 ),
@@ -1480,10 +1478,14 @@ class Hanabi(commands.Cog):
 
     @commands.command(
         aliases=("hana",),
-        help="Play five-colour Hanabi solo with bots or multiplayer in the channel: "
-        "?hanabi (lobby), ?hanabi solo / 2-5 (solo), "
-        "?hanabi @friend ... (multiplayer), ?hanabi bump, ?hanabi stop. "
-        "Default rule: a colour clue to the next player means play the newest match.",
+        usage="[solo | 2-5 | @friend … | bump | stop]",
+        brief="Play five-colour Hanabi solo with bots or multiplayer in chat.",
+        help=(
+            "Play five-colour Hanabi solo with bots or multiplayer in chat "
+            "(default: colour clue to next player = play newest).\n"
+            "Modes: `?hanabi` (lobby), `?hanabi solo` / `2-5`, "
+            "`?hanabi @friend …`, `?hanabi bump`, `?hanabi stop`."
+        ),
     )
     @commands.guild_only()
     async def hanabi(

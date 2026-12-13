@@ -455,7 +455,7 @@ class SaveClipModal(discord.ui.Modal, title="Save as Clip"):
         required=False,
     )
     overwrite_input: discord.ui.TextInput[SaveClipModal] = discord.ui.TextInput(
-        label="Overwrite existing clip? (type 'yes' or leave blank)",
+        label="Overwrite existing clip? (yes/blank)",
         placeholder="Leave blank to keep existing clips safe",
         max_length=10,
         required=False,
@@ -1052,14 +1052,14 @@ class Clips(commands.Cog):
         brief="Save, search, manage, and replay shared server clips.",
         help=(
             "Manage shared server clips.\n"
-            "• Replay: `?c <name>` or `?clip <name>`\n"
-            "• Save: reply + `?clip save <name>` or "
+            "- Replay: `?c <name>` or `?clip <name>`\n"
+            "- Save: reply with `?clip save <name>` or "
             "`?clip save <name> <link_or_id>`\n"
-            "• Manage: `?clip list [query]`, `?clip info <name>`, "
+            "- Manage: `?clip list [query]`, `?clip info <name>`, "
             "`?clip alias add <alias> <target>`, `?clip rename <old> <new>`, "
-            "`?clip edit <name> ...`, `?clip delete <name>`, `?clip stats`\n"
-            "• Tip: Right-click (or long-press) any past message → "
-            "**Apps → Save as Clip**!"
+            "`?clip edit <name> …`, `?clip delete <name>`, `?clip stats`\n"
+            "- Tip: Right-click (or long-press) any message → "
+            "**Apps → Save as Clip**."
         ),
     )
     @commands.guild_only()
@@ -1076,6 +1076,7 @@ class Clips(commands.Cog):
 
     @clip_group.command(
         name="save",
+        usage="<name> [link_or_id] [--overwrite]",
         help=(
             "Save a past message as a durable clip. Reply to a message with "
             "`?clip save <name>` or pass a message link/ID: "
@@ -1209,6 +1210,7 @@ class Clips(commands.Cog):
 
     @clip_group.command(
         name="alias",
+        usage="<add|remove> <alias> [target]",
         help=(
             "Add or remove a clip alias: `?clip alias add <alias> <target>`, "
             "`?clip alias remove <alias>`, or `?clip alias <alias> <target>`."
@@ -1323,6 +1325,7 @@ class Clips(commands.Cog):
 
     @clip_group.command(
         name="edit",
+        usage="<name> <--nsfw on|off | --caption text>",
         help=(
             "Edit a clip's caption or NSFW flag: "
             "`?clip edit <name> --nsfw on|off` or `?clip edit <name> --caption <text>`."
@@ -1452,6 +1455,7 @@ class Clips(commands.Cog):
 
     @clip_group.command(
         name="restore",
+        usage="<name_or_id>",
         help="Restore a soft-deleted clip within 30 days (moderators only).",
     )
     @commands.guild_only()
@@ -1481,6 +1485,7 @@ class Clips(commands.Cog):
 
     @clip_group.command(
         name="purge",
+        usage="<name_or_id> [--ban-media]",
         help=(
             "Permanently purge a clip and unreferenced media immediately "
             "(moderators only; pass `--ban-media` to block the media hash)."

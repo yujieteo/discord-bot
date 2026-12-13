@@ -31,6 +31,7 @@ from friendbot.gemini_live import (
     needs_live_delivery,
 )
 from friendbot.limits import can_post, can_use_super
+from friendbot.message_text import plural
 from friendbot.personas import Voice, persona_of
 from friendbot.speech import (
     Clip,
@@ -963,7 +964,7 @@ def parody_picker_card(*, unknown: str = "") -> ui.Card:
     page_actions: list[tuple[ui.Action, ...]] = []
     for start in range(0, len(songs), per_page):
         chunk = songs[start : start + per_page]
-        lines = [f"🎵 **On-key Capy Parodies** ({len(songs)} songs)"]
+        lines = [f"🎵 **On-key Capy Parodies** ({plural(len(songs), 'song')})"]
         if unknown and start == 0:
             lines.append(f"Unknown parody `{unknown}` — pick one below:")
         elif start == 0:
@@ -3279,9 +3280,8 @@ class TTS(commands.Cog):
     @commands.command(
         aliases=("say", "speak"),
         help=(
-            "Speak aloud in VC or send a voice message in text chat: ?tts hello. "
-            "Supports --note, --vc, --both, and voice filters like --megaphone "
-            "(?filters for all)."
+            "Speak aloud in VC or send a voice message in text chat: `?tts hello`. "
+            "Supports `--note`, `--vc`, `--both`, and voice filters (`?filters`)."
         ),
     )
     @commands.guild_only()
@@ -3290,10 +3290,11 @@ class TTS(commands.Cog):
 
     @commands.command(
         aliases=("autotune",),
+        brief="Sing lyrics in VC or send a singing voice message.",
         help=(
-            "Sing lyrics in VC or send a singing voice message in text chat: "
-            "?sing <lyrics>, ?sing tpain <lyrics>, or ?sing C4:do D4:re E4:mi. "
-            "Supports --note, --vc, --both, and --filter flags."
+            "Sing lyrics in VC or as a voice message: `?sing <lyrics>`, "
+            "`?sing tpain <lyrics>`, or `?sing C4:do D4:re`.\n"
+            "Supports `--note`, `--vc`, `--both`, and `--filter` flags."
         ),
     )
     @commands.guild_only()
@@ -3304,11 +3305,11 @@ class TTS(commands.Cog):
 
     @commands.command(
         aliases=("parodies", "clubhouse", "spongebob", "babyshark", "pokemon"),
+        brief="Play one of 30 on-key Capy children's song parodies.",
         help=(
-            "Play one of 30 on-key Capy children's song parodies in VC or as "
-            "a voice note (?parody to pick, ?parody random, or ?parody "
-            "spongebob|babyshark|pokemon|phineas|bluey|billnye|hakuna|...). "
-            "Supports --vc, --note, --both, and --filter."
+            "Play one of 30 on-key Capy song parodies in VC or as a voice message.\n"
+            "Use `?parody` to browse, `?parody random`, or `?parody spongebob` "
+            "(`--vc`, `--note`, `--both`, `--filter`)."
         ),
     )
     @commands.guild_only()
@@ -3325,13 +3326,10 @@ class TTS(commands.Cog):
 
     @commands.command(
         aliases=("tr", "trans"),
+        brief="Translate natural or fictional languages with IPA, gloss, and voice.",
         help=(
-            "All-way translate natural & fictional languages "
-            "(text + IPA + gloss + voice): "
-            "?translate 喉糖 / ?translate nuqneH (auto->English), "
-            "?translate klingon today is a good day, "
-            "?translate high valyrian -> klingon Valar morghulis, "
-            "or reply to a message with ?translate."
+            "Translate natural or fictional languages (text, IPA, gloss, voice): "
+            "`?translate 喉糖`, `?translate klingon hello`, or reply with `?translate`."
         ),
     )
     @commands.guild_only()
@@ -3343,7 +3341,7 @@ class TTS(commands.Cog):
     @commands.command(
         help=(
             "Write and voice-act a short multi-capybara skit in VC or text chat: "
-            "?skit Karen inspecting Pip's toaster. Works with ?super."
+            "`?skit Karen inspecting Pip's toaster`. Works with `?super`."
         ),
     )
     @commands.guild_only()
@@ -3354,8 +3352,8 @@ class TTS(commands.Cog):
 
     @commands.command(
         help=(
-            "Set your VC entrance greeting (VC only): ?intro the legend is here, "
-            "?super ?intro (dramatic) behold!, or ?intro off."
+            "Set your VC entrance greeting: `?intro the legend is here`, "
+            "`?super ?intro (dramatic) behold!`, or `?intro off`."
         ),
     )
     @commands.guild_only()
@@ -3367,7 +3365,7 @@ class TTS(commands.Cog):
     @commands.command(
         help=(
             "Toggle automatic TTS for your plain messages in VC text chat: "
-            "?autotts, ?autotts super, or ?autotts off."
+            "`?autotts`, `?autotts super`, or `?autotts off`."
         ),
     )
     @commands.guild_only()
@@ -3379,8 +3377,8 @@ class TTS(commands.Cog):
     @commands.command(
         aliases=("chorus",),
         help=(
-            "Sing lyrics as a rich choir in VC or as a voice message in text chat: "
-            "?choir happy birthday, ?choir (sea shanty) yohoho, ?choir (gospel) amen."
+            "Sing lyrics as a choir in VC or a voice message: "
+            "`?choir happy birthday`, `?choir (sea shanty) yohoho`."
         ),
     )
     @commands.guild_only()
@@ -3401,7 +3399,7 @@ class TTS(commands.Cog):
         aliases=("filter",),
         help=(
             "Pick or clear your default voice filter "
-            "(--megaphone, --cavern, --underwater...)."
+            "(`--megaphone`, `--cavern`, `--underwater`, …)."
         ),
     )
     async def filters(
@@ -3451,12 +3449,12 @@ class TTS(commands.Cog):
 
     @commands.command(
         name="super",
+        brief="Upgrade Capyslop commands with Gemini (auto-falls back locally).",
         help=(
-            "Upgrade capyslop commands with Gemini Free tier (auto-falls back to local "
-            "models): ?super ?ask, ?super ?review, ?super ?court, ?super ?draw, "
-            "?super ?givecapy, ?super ?translate, ?super ?choir, ?super ?skit, "
-            "?super ?intro, ?super ?autotts, ?super ?gameshow, ?super ?tts, "
-            "?super ?sing."
+            "Upgrade Capyslop commands with Gemini Free tier "
+            "(auto-falls back locally).\n"
+            "Toggle with `?super`, or prefix a command: "
+            "`?super ?ask`, `?super ?tts`, `?super ?draw`, `?super ?gameshow`."
         ),
     )
     @commands.guild_only()
@@ -3589,7 +3587,7 @@ class TTS(commands.Cog):
         aliases=("shush", "shutup", "stfu", "silence", "clear"),
         help=(
             "Cut off the current TTS line or skip the current song. "
-            "Use ?skip all (or ?shutup / ?clear) to clear queued lines too."
+            "Use `?skip all` (or `?shutup` / `?clear`) to clear queued lines too."
         ),
     )
     @commands.guild_only()
@@ -3648,7 +3646,7 @@ class TTS(commands.Cog):
         await ui.show(ctx, ui.card("Nothing is playing right now.", ui.CAPY))
 
     @commands.command(
-        help="Have capyslop join your voice channel for ?tts and ?play.",
+        help="Have Capyslop join your voice channel for `?tts` and `?play`.",
     )
     @commands.guild_only()
     async def join(self, ctx: commands.Context[commands.Bot]) -> None:
@@ -3684,7 +3682,7 @@ class TTS(commands.Cog):
 
     @commands.command(
         aliases=("dc", "disconnect"),
-        help="Disconnect capyslop from the voice channel and clear the queue.",
+        help="Disconnect Capyslop from the voice channel and clear the queue.",
     )
     @commands.guild_only()
     async def leave(self, ctx: commands.Context[commands.Bot]) -> None:
@@ -3702,8 +3700,8 @@ class TTS(commands.Cog):
     @commands.command(
         aliases=("ttsvoice",),
         help=(
-            "Pick your TTS voice: ?voice, ?voice paris, ?voice random, "
-            "or ?voice stats. Accepts preset names or Kokoro voice IDs."
+            "Pick your TTS voice: `?voice`, `?voice paris`, `?voice random`, "
+            "or `?voice stats`. Accepts preset names or Kokoro voice IDs."
         ),
     )
     @commands.guild_only()

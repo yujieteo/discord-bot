@@ -802,6 +802,7 @@ class Adventure(commands.Cog):
     @commands.command(
         name="adventure",
         aliases=("cyoa", "quest"),
+        usage="[passcode]",
         brief="Play an illustrated Choose-Your-Own-Adventure with passcode saves.",
     )
     async def adventure(
@@ -810,7 +811,7 @@ class Adventure(commands.Cog):
         *,
         extra: str = "",
     ) -> None:
-        """Open the Reedmire adventure vault card (passcodes are entered privately)."""
+        """Open the Reedmire adventure vault card and enter passcodes privately."""
         if not can_post(ctx.channel):
             return
         warning = ""

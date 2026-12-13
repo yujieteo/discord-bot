@@ -58,41 +58,38 @@
             p.curryst
             p.cetz
           ]);
-          texLiveMath = pkgs.texlive.combine {
-            inherit (pkgs.texlive)
-              scheme-basic
-              xetex
-              amsmath
-              amsfonts
-              amscls
-              mathtools
-              stmaryrd
-              tikz-cd
-              pgf
-              standalone
-              geometry
-              booktabs
-              enumitem
-              jknapltx
-              rsfs
-              doublestroke
-              tools
-              xcolor
-              ebproof
-              bussproofs
-              cancel
-              unicode-math
-              fontspec
-              preview
-              varwidth
-              lm
-              etoolbox
-              environ
-              xypic
-              l3kernel
-              l3packages
-              ;
-          };
+          texLiveMath = pkgs.texliveSmall.withPackages (ps: with ps; [
+            xetex
+            amsmath
+            amsfonts
+            amscls
+            mathtools
+            stmaryrd
+            tikz-cd
+            pgf
+            standalone
+            geometry
+            booktabs
+            enumitem
+            jknapltx
+            rsfs
+            doublestroke
+            tools
+            xcolor
+            ebproof
+            bussproofs
+            cancel
+            unicode-math
+            fontspec
+            preview
+            varwidth
+            lm
+            etoolbox
+            environ
+            xypic
+            l3kernel
+            l3packages
+          ]);
           capyfast = pkgs.stdenv.mkDerivation {
             pname = "capyfast";
             version = "0.1.0";

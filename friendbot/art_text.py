@@ -3,6 +3,7 @@ import unicodedata
 from collections.abc import Collection, Sequence
 
 from friendbot.canvas import Dice
+from friendbot.message_text import plural
 
 MAX_WORDS = 60
 MAX_NAME = 80
@@ -199,7 +200,7 @@ def sky_text(day: str, phase: float, lit: int, stars: int, *, shooting: bool) ->
 
 def maze_text(words: str, steps: int, *, solved: bool) -> str:
     task = (
-        f"The way to the orange has {steps} steps."
+        f"The path to the orange takes {plural(steps, 'step')}."
         if solved
         else "Lead capy to the orange with your eyes."
     )
@@ -242,7 +243,7 @@ def flowers_text(name: str, giver: str, count: int, key: str) -> str:
     line = line_for(f"flowers:{key}", FLOWER_LINES)
     lines = [
         f"## 💐 Flowers for {who}",
-        f"🦫 capy picked {count} flowers for {who}{source}. {line}",
+        f"🦫 capy picked {plural(count, 'flower')} for {who}{source}. {line}",
         FLOWERS_FOOTER,
     ]
     return "\n".join(lines)
