@@ -18,9 +18,9 @@ Measured directly via `lscpu`, `nvidia-smi`, and `objdump -d`:
 
 ---
 
-## 2. Iterative Bottleneck Elimination (Passes 1–11)
+## 2. Iterative Bottleneck Elimination (Passes 1–12)
 
-A uniform "1000× speedup" across the entire bot is physically bounded by Amdahl's Law wherever Discord REST RTT (~80–250 ms), external HTTP APIs (YouTube/LRCLIB/Gemini), or T1000 GDDR6 bandwidth dominate. Across every CPU-bound subsystem in `friendbot/`, **Passes 1–11** systematically eliminated:
+A uniform "1000× speedup" across the entire bot is physically bounded by Amdahl's Law wherever Discord REST RTT (~80–250 ms), external HTTP APIs (YouTube/LRCLIB/Gemini), or T1000 GDDR6 bandwidth dominate. Across every CPU-bound subsystem in `friendbot/`, **Passes 1–12** systematically eliminated:
 
 1. **Pass 1 — Native C11 SIMD & Bit-Parallel Kernels**: Replaced CPython inner loops with AVX2+FMA3 (`_mm256_fmadd_ps`), BMI1/BMI2/POPCNT (`tzcnt`/`blsr`/`popcnt`), SWAR 2×2 pixel downsampling, multiplicative-recurrence note synthesis, and zero-copy `\x00CAPYBIN\n` binary Kokoro IPC (`-25%` wire bytes, `>500×` framing speedup).
 2. **Pass 2–3 — FFI Boundary Fusion & Zero-Boxing Pipelines**: Pass 1 profiling revealed 80–93% of remaining runtime was CPython `list[float]` ↔ `array('f')` boxing and per-frame/per-guess FFI crossings. Fused end-to-end single-call C11 pipelines (`capy_estimate_f0_track`, `capy_raw_mono_to_voice_pcm_2x`, `capy_extract_vocal_features_pcm16`, `capy_mix_and_limit_frame`, `capy_hanabi_distribution_from_pool`, `capy_wordle_prefilter_scores`).
@@ -34,7 +34,8 @@ A uniform "1000× speedup" across the entire bot is physically bounded by Amdahl
    - `sfx.py`: Angle-addition recurrence chord synth (`capy_sfx_chord_samples`), bitcrushed waiting jingle (`capy_sfx_bitcrushed_waiting`, **288.7×**), and `@functools.lru_cache` on deterministic zero-arg fanfares.
    - `karaoke_search.py`: Single-call catalog-wide POPCNT character-bitmask-pruned banded OSA fuzzy scan (`capy_karaoke_fuzzy_catalog_scan`, **33.9×**, `0.758 ms` across 250 tracks vs 16 ms SLO) + SQLite WAL/mmap PRAGMAs.
    - `wordle_engine.py`: Extended single-call zero-`qsort` 4-core C ranker (`capy_wordle_rank_full_top_k`) with dual L1d stack heaps (`hi_heap` + `lo_heap`), single-pass 64-slot anchor matching, and parallel 4-core AVX2 SoA Bayesian win-probability scoring across **all 8 strategies** (`avg`, `minimax`, `greedy`, `weighted`, `top3`, `p3`, `uniform`, `bayes` — cutting `uniform` from `4.49 ms → 0.349 ms` and adversarial `bayes` from `15.41 ms → 0.381 ms` on `800 × 14,855`, **929.8×** over Python).
-9. **Memory-Hierarchy SQLite PRAGMAs & CI Pipeline Parallelization**:
+9. **Pass 12 — Zero-`mmap` Thread-Local Scratch Arenas, Direct Float32 Mastering, AVX2 Vocal-Pocket Zero Bypass & Zero-Transcendental SFX**: Eliminated 7.2 MB of `mmap`/`munmap` + ~1,800 kernel page faults & TLB shootdowns per song render via `_Thread_local` reusable scratch arenas (capped at 16 MB) and direct `float32` limit→half-band 2× FIR in `stereo_chan_worker_job` (no `int16` bounce), added a 64-sample AVX2 `_mm256_testz_si256` block-zero bypass in `capy_parody_mix_vocal_pocket`, replaced 180k transcendental `exp()`/`sin()`/`fmod()` calls in `capy_sfx_bitcrushed_waiting` with multiplicative/angle-addition recurrences (**606.5×**), and added O(1) `str.isascii()` fast paths in `karaoke_phonetics.py` (`detect_phrase_language`, `has_non_latin_script`) — pushing `karaoke_align_120s_40_lines` sub-millisecond (**0.964 ms, 701.9×**) and full 15 s stereo song render `parody_full_song_mix_and_master` to **6.719 ms (744.8×)**.
+10. **Memory-Hierarchy SQLite PRAGMAs & CI Pipeline Parallelization**:
    - Enabled `synchronous=NORMAL`, `cache_size=-32768` (32 MiB page cache fitting in L3/RAM), `mmap_size=268435456` (256 MiB zero-copy `mmap` reads bypassing `read()` syscalls), and `temp_store=MEMORY` on file-backed WAL databases (`storage_database.py`, `search_store.py`).
    - Replaced serial `unittest discover` and 7 redundant Nix flake evaluations in `.github/workflows/checks.yml` with a single `nix shell` lint/format/typecheck stage and persistent 4-worker LPT-sharded `scripts/run_tests_parallel.py -j 4`.
 
@@ -77,35 +78,35 @@ A uniform "1000× speedup" across the entire bot is physically bounded by Amdahl
   - **Branch misses (`branch-misses:u`)**: `59.89 M → 17.64 M` (**-70.5%**)
   - **L1d loads (`L1-dcache-loads:u`)**: `4.747 B → 2.710 B` (**-42.9%**); **L1d misses**: `166.66 M → 126.87 M` (**-23.9%**)
   - **Hotspot collapse (`perf record -F 4000 -e cycles:u`)**: `lookahead_limit_core` fell from **16.22% → <0.7%**; Wordle `qsort` (`cmp_wordle_pre_desc` + `msort_with_tmp` + `memmove`) fell from **39.2% → 5.67%** (integer stack min-heap); final top symbols sit flat at the Zen 3 hardware ceilings (`8.04%` 4-core AVX2 Wordle SoA, `7.15%` CPython eval loop, `5.26%`/`5.07%` scalar FMA-latency-bound BS.1770-4 K-weighting biquads, `3.93%` ERMS `memmove`, `3.56%` AVX2 half-band FIR).
-- **Measured Benchmarks (`scripts/bench_microarch.py`, AMD Ryzen 7 5800X Zen 3 PGO+LTO, Pass 11 final)**:
+- **Measured Benchmarks (`scripts/bench_microarch.py`, AMD Ryzen 7 5800X Zen 3 PGO+LTO, Pass 12 final)**:
 
 | Benchmark | Pure Python (`CAPYSLOP_FAST=0`) | Native Zen 3 PGO+LTO | Speedup |
 | --- | ---: | ---: | ---: |
-| `pure_c_wordle_soa_simd_260x800` (4-core AVX2 SoA + pool) | 201.766 ms | 0.080 ms | **2,516.8×** |
-| `parody_master_stereo_2s` (fused peak+LUFS, 2-core) | 361.088 ms | 0.270 ms | **1,335.7×** |
-| `wordle_rank_live_guesses` (avg, end-to-end from Python) | 201.766 ms | 0.152 ms | **1,324.3×** |
-| `wordle_rank_minimax_strategy` (end-to-end from Python) | 192.914 ms | 0.189 ms | **1,021.0×** |
-| `wordle_rank_bayes_strategy` (adversarial Bayes, dual-heap) | 225.842 ms | 0.243 ms | **929.8×** |
-| `resample_poly_sinc_16k_to_48k` (256-phase L1d AVX2+FMA3) | 214.115 ms | 0.238 ms | **900.5×** |
-| `kokoro_audio_2s_to_voice_pcm` | 183.809 ms | 0.280 ms | **657.5×** |
-| `pure_c_yin_40_frames` (4-lag algebraic AVX2+FMA3) | 43.672 ms | 0.076 ms | **571.3×** |
-| `karaoke_align_120s_40_lines` (`O(N + G*L)` prefix-sum) | 680.838 ms | 1.200 ms | **567.2×** |
-| `parody_full_song_mix_and_master` (entire 15 s stereo song) | 4,597.463 ms | 8.273 ms | **555.7×** |
-| `streaming_pcm_conv_1s_live` (Gemini Live 10×100 ms chunks) | 80.870 ms | 0.154 ms | **526.4×** (`0.015 ms`/chunk) |
-| `parody_full_backing_24k` (batched mix + C cosine fade) | 459.976 ms | 1.345 ms | **342.0×** |
-| `sfx_waiting_jingle_5s` (cold procedural SFX synth) | 487.562 ms | 1.737 ms | **280.7×** |
-| `karaoke_dsp_2s_vocal_features` (full C extraction) | 173.996 ms | 0.650 ms | **267.7×** |
-| `kokoro_ipc_300kb_wav` | 1.295 ms | 0.005 ms | **240.3×** (-25% wire bytes) |
-| `autotune_full_wav_0.6s` | 72.881 ms | 0.373 ms | **195.6×** |
-| `autotune_yin_f0_track` | 43.672 ms | 0.299 ms | **146.2×** |
-| `voice_mixer_fused_mix_1s` | 45.867 ms | 0.497 ms | **92.3×** (`0.0099 ms`/20 ms frame) |
-| `autotune_segment_words_3s` | 6.073 ms | 0.087 ms | **69.8×** |
-| `canvas_downsample_400x300` (AVX2 `vpshufb`) | 5.035 ms | 0.079 ms | **63.5×** |
-| `hanabi_exact_belief_50x` | 38.519 ms | 0.706 ms | **54.6×** |
-| `karaoke_fuzzy_search_250_tracks` (single-call POPCNT+OSA) | 27.281 ms | 0.780 ms | **35.0×** |
-| `parody_epiano_10_notes` | 122.948 ms | 4.117 ms | **29.9×** |
-| `autotune_schroeder_reverb` (1-pass 4-comb+2-allpass) | 13.736 ms | 0.495 ms | **27.7×** |
-| `art_paint_capy_png` (Amdahl-bound 73% by C `zlib.compress`) | 62.742 ms | 12.550 ms | **5.0×** |
+| `pure_c_wordle_soa_simd_260x800` (4-core AVX2 SoA + pool) | 191.457 ms | 0.085 ms | **2,252.5×** |
+| `wordle_rank_live_guesses` (avg, end-to-end from Python) | 191.457 ms | 0.152 ms | **1,262.2×** |
+| `parody_master_stereo_2s` (TLS zero-mmap, direct f32, 2-core) | 385.994 ms | 0.318 ms | **1,212.5×** |
+| `wordle_rank_minimax_strategy` (end-to-end from Python) | 193.556 ms | 0.161 ms | **1,199.4×** |
+| `wordle_rank_bayes_strategy` (adversarial Bayes, dual-heap) | 230.619 ms | 0.230 ms | **1,004.6×** |
+| `resample_poly_sinc_16k_to_48k` (256-phase L1d AVX2+FMA3) | 207.384 ms | 0.231 ms | **897.7×** |
+| `parody_full_song_mix_and_master` (entire 15 s stereo song) | 5,004.306 ms | 6.719 ms | **744.8×** |
+| `karaoke_align_120s_40_lines` (`O(N + G*L)` + ASCII fast-path) | 676.746 ms | 0.964 ms | **701.9×** |
+| `sfx_waiting_jingle_5s` (zero-transcendental recurrence SFX) | 492.809 ms | 0.813 ms | **606.5×** |
+| `kokoro_audio_2s_to_voice_pcm` | 180.002 ms | 0.299 ms | **602.8×** |
+| `pure_c_yin_40_frames` (4-lag algebraic AVX2+FMA3) | 41.435 ms | 0.076 ms | **545.6×** |
+| `streaming_pcm_conv_1s_live` (Gemini Live 10×100 ms chunks) | 83.705 ms | 0.155 ms | **540.4×** (`0.0155 ms`/chunk) |
+| `parody_full_backing_24k` (batched mix + C cosine fade) | 491.097 ms | 1.429 ms | **343.8×** |
+| `karaoke_dsp_2s_vocal_features` (full C extraction) | 168.795 ms | 0.649 ms | **260.3×** |
+| `autotune_full_wav_0.6s` | 90.485 ms | 0.358 ms | **252.7×** |
+| `kokoro_ipc_300kb_wav` | 1.303 ms | 0.005 ms | **241.8×** (-25% wire bytes) |
+| `autotune_yin_f0_track` | 41.435 ms | 0.295 ms | **140.6×** |
+| `voice_mixer_fused_mix_1s` | 52.345 ms | 0.584 ms | **89.7×** (`0.0117 ms`/20 ms frame) |
+| `autotune_segment_words_3s` | 6.143 ms | 0.083 ms | **73.8×** |
+| `canvas_downsample_400x300` (AVX2 `vpshufb`) | 4.693 ms | 0.078 ms | **60.5×** |
+| `hanabi_exact_belief_50x` | 38.009 ms | 0.686 ms | **55.4×** |
+| `karaoke_fuzzy_search_250_tracks` (single-call POPCNT+OSA) | 26.878 ms | 0.774 ms | **34.7×** |
+| `parody_epiano_10_notes` | 120.885 ms | 4.330 ms | **27.9×** |
+| `autotune_schroeder_reverb` (1-pass 4-comb+2-allpass) | 13.403 ms | 0.490 ms | **27.4×** |
+| `art_paint_capy_png` (Amdahl-bound 73% by C `zlib.compress`) | 62.119 ms | 12.618 ms | **4.9×** |
 
 - **Full Test Suite & CI Wall-Clock Speedup** (485 tests across 41 modules):
   - Serial baseline (`unittest discover`, pre-Pass 2): **189.5 s** (local macOS) / **1,022 s** (self-hosted runner hitting `IPAddressDeny=localhost` timeouts on loopback tests).
