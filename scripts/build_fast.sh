@@ -61,7 +61,11 @@ if [[ -f "${EXACT_SRC}" ]]; then
   else
     EXACT_OUT="${ROOT}/friendbot/libcapywordle.so"
     CXX="${CXX:-g++}"
-    EXACT_FLAGS=(-O3 -std=c++20 -shared -fPIC)
+    if [[ "${ARCH}" == "x86_64" ]] && grep -qE '\bavx2\b' /proc/cpuinfo 2>/dev/null; then
+      EXACT_FLAGS=(-O3 -std=c++20 -mavx2 -mbmi2 -mpopcnt -flto -shared -fPIC)
+    else
+      EXACT_FLAGS=(-O3 -std=c++20 -flto -shared -fPIC)
+    fi
   fi
   echo "==> Building ${EXACT_OUT} with ${CXX} ${EXACT_FLAGS[*]}"
   "${CXX}" "${EXACT_FLAGS[@]}" -o "${EXACT_OUT}" "${EXACT_SRC}" -lpthread
