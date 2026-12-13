@@ -90,8 +90,11 @@ _ABI_SPECS: dict[str, tuple[str, str]] = {
     "capy_halfband_upsample_2x_stream": ("h* h* i f* i f*", "i"),
     "capy_mono_to_stereo_pcm16": ("h* h* i", "i"),
     "capy_mix_into_stereo": ("f* f* i f* 2i 2f", "i"),
+    "capy_mix_into_stereo_batch": ("f* f* i Q* 2i* 2f* i", "i"),
+    "capy_stereo_cosine_fade_tail": ("f* f* 2i", "i"),
     "capy_mix_and_limit_frame": ("h* i h* 2i 3d i f* f* 3d d* h*", "i"),
     "capy_extract_vocal_features_pcm16": ("h* 2i f* f* i i* i*", "i"),
+    "capy_extract_vocal_features_pcm16_full": ("h* 2i 4f* i i* i*", "i"),
     "capy_raw_mono_to_voice_pcm_2x": ("h* 2i d i d i 13d f* i h*", "i"),
     "capy_normalize_pack_stereo_2x": ("f* f* 2i 13d f* i h*", "i"),
     "capy_td_psola_segment": ("f* i i* i* i f* 5i f*", "i"),
@@ -518,8 +521,21 @@ def canvas_fill_polygon(
     )
 
 
+_WORDLE_PACK_CACHE: dict[int, tuple[tuple[str, ...], bytes]] = {}
+
+
 def wordle_pack_candidates(candidates: Sequence[str]) -> bytes:
     """Pack 5-letter ASCII words into a flat contiguous N*5 bytes buffer."""
+    if isinstance(candidates, tuple):
+        cid = id(candidates)
+        hit = _WORDLE_PACK_CACHE.get(cid)
+        if hit is not None and hit[0] is candidates:
+            return hit[1]
+        packed = "".join(candidates).encode("ascii")
+        if len(_WORDLE_PACK_CACHE) >= 32:
+            _WORDLE_PACK_CACHE.pop(next(iter(_WORDLE_PACK_CACHE)))
+        _WORDLE_PACK_CACHE[cid] = (candidates, packed)
+        return packed
     return "".join(candidates).encode("ascii")
 
 
@@ -895,6 +911,49 @@ def mix_into_stereo(
     )
 
 
+def mix_into_stereo_batch(
+    left: array[float],
+    right: array[float],
+    buf_ptrs: array[int],
+    buf_lens: array[int],
+    offsets: array[int],
+    gls: array[float],
+    grs: array[float],
+) -> bool:
+    """Single-call batch stereo overlap-add for backing track synthesis."""
+    n_events = len(buf_ptrs)
+    if _load() is None or n_events <= 0:
+        return False
+    return (
+        _FNS["capy_mix_into_stereo_batch"](
+            left.buffer_info()[0],
+            right.buffer_info()[0],
+            len(left),
+            buf_ptrs.buffer_info()[0],
+            buf_lens.buffer_info()[0],
+            offsets.buffer_info()[0],
+            gls.buffer_info()[0],
+            grs.buffer_info()[0],
+            n_events,
+        )
+        == 0
+    )
+
+
+def stereo_cosine_fade_tail(
+    left: array[float], right: array[float], fade_n: int
+) -> bool:
+    """Vectorized cosine-recurrence tail fade-out on stereo float32 buffers."""
+    if _load() is None:
+        return False
+    return (
+        _FNS["capy_stereo_cosine_fade_tail"](
+            left.buffer_info()[0], right.buffer_info()[0], len(left), fade_n
+        )
+        == 0
+    )
+
+
 def mix_and_limit_frame(
     speech_pcm: bytes | None,
     music_pcm: bytes | None,
@@ -964,6 +1023,45 @@ def extract_vocal_features_pcm16(
         return None
     nf = int(nf_out.value)
     return rms_arr[:nf].tolist(), f0_arr[:nf].tolist(), int(hop_out.value)
+
+
+def extract_vocal_features_pcm16_full(
+    pcm_raw: bytes, rate: int
+) -> tuple[list[float], list[float], list[float], list[float], int] | None:
+    """Single-call vocal decode -> DC -> 2x HPF -> YIN + RMS + smooth/onset/activity."""
+    if _load() is None or rate <= 0 or sys.byteorder != "little":
+        return None
+    n = len(pcm_raw) // 2
+    if n <= 0:
+        return None
+    max_frames = max(64, n // max(1, round(rate * 0.010)) + 32)
+    rms_arr = array("f", [0.0]) * max_frames
+    ons_arr = array("f", [0.0]) * max_frames
+    act_arr = array("f", [0.0]) * max_frames
+    f0_arr = array("f", [0.0]) * max_frames
+    nf_out, hop_out = ctypes.c_int32(0), ctypes.c_int32(0)
+    rc = _FNS["capy_extract_vocal_features_pcm16_full"](
+        pcm_raw,
+        n,
+        rate,
+        rms_arr.buffer_info()[0],
+        ons_arr.buffer_info()[0],
+        act_arr.buffer_info()[0],
+        f0_arr.buffer_info()[0],
+        max_frames,
+        ctypes.byref(nf_out),
+        ctypes.byref(hop_out),
+    )
+    if rc != 0:
+        return None
+    nf = int(nf_out.value)
+    return (
+        rms_arr[:nf].tolist(),
+        ons_arr[:nf].tolist(),
+        act_arr[:nf].tolist(),
+        f0_arr[:nf].tolist(),
+        int(hop_out.value),
+    )
 
 
 def raw_mono_to_voice_pcm_2x(

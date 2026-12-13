@@ -1530,6 +1530,16 @@ def _synth_bell_guide(midi: int, seconds: float, rate: int, amp: float) -> list[
 
 
 _PERC_CACHE: dict[tuple[str, int, float, int], list[float]] = {}
+_PERC_F32_CACHE: dict[tuple[str, int, float, int], array[float]] = {}
+
+
+def _perc_f32(key: tuple[str, int, float, int], raw: list[float]) -> array[float]:
+    cached = _PERC_F32_CACHE.get(key)
+    if cached is not None:
+        return cached
+    arr = array("f", raw)
+    _PERC_F32_CACHE[key] = arr
+    return arr
 
 
 def _synth_kick(rate: int, amp: float) -> list[float]:
@@ -1654,6 +1664,29 @@ def render_backing_stereo(
     )
 
     note_cache: dict[tuple[str, int, int], list[float] | array[float]] = {}
+    ev_ptrs: array[int] = array("Q")
+    ev_lens: array[int] = array("i")
+    ev_offs: array[int] = array("i")
+    ev_gls: array[float] = array("f")
+    ev_grs: array[float] = array("f")
+    pan_cache: dict[float, tuple[float, float]] = {}
+
+    def queue_mix(buf: Sequence[float], offset: int, pan: float = 0.0) -> None:
+        if offset >= total_samples or not buf:
+            return
+        if use_fast_arr and isinstance(buf, array) and buf.typecode == "f":
+            gains = pan_cache.get(pan)
+            if gains is None:
+                theta = (max(-1.0, min(1.0, pan)) + 1.0) * (math.pi * 0.25)
+                gains = (math.cos(theta), math.sin(theta))
+                pan_cache[pan] = gains
+            ev_ptrs.append(buf.buffer_info()[0])
+            ev_lens.append(len(buf))
+            ev_offs.append(offset)
+            ev_gls.append(gains[0])
+            ev_grs.append(gains[1])
+            return
+        _mix_into(left, right, buf, offset, pan=pan)
 
     def get_note(
         kind: str, midi: int, dur_sec: float, amp: float
@@ -1700,25 +1733,30 @@ def render_backing_stereo(
             for idx, m in enumerate(bar.chord_midi):
                 pan = -0.32 + 0.64 * (idx / max(1, len(bar.chord_midi) - 1))
                 buf = get_note("epiano", m, seg_beats * spb * 0.96, chord_amp)
-                _mix_into(left, right, buf, off, pan=pan)
+                queue_mix(buf, off, pan=pan)
             # Alternating root / fifth bass
             bass_m = bar.bass_alt_midi if toggle else bar.bass_midi
             bass_buf = get_note("bass", bass_m, seg_beats * spb * 0.92, 0.24)
-            _mix_into(left, right, bass_buf, off, pan=0.0)
+            queue_mix(bass_buf, off, pan=0.0)
             b += seg_beats
             toggle = not toggle
 
     # 2. Groove percussion
-    kick_raw = _synth_kick(rate, 0.28 if song.groove == "pop" else 0.20)
-    snare_raw = _synth_snare(rate, 0.18 if song.groove != "sway" else 0.08)
-    hat_raw = _synth_hat(rate, 0.075 if song.groove != "sway" else 0.045)
+    k_amp = 0.28 if song.groove == "pop" else 0.20
+    s_amp = 0.18 if song.groove != "sway" else 0.08
+    h_amp = 0.075 if song.groove != "sway" else 0.045
+    kick_raw = _synth_kick(rate, k_amp)
+    snare_raw = _synth_snare(rate, s_amp)
+    hat_raw = _synth_hat(rate, h_amp)
     kick: list[float] | array[float] = (
-        array("f", kick_raw) if use_fast_arr else kick_raw
+        _perc_f32(("kick", rate, k_amp, 0), kick_raw) if use_fast_arr else kick_raw
     )
     snare: list[float] | array[float] = (
-        array("f", snare_raw) if use_fast_arr else snare_raw
+        _perc_f32(("snare", rate, s_amp, 17), snare_raw) if use_fast_arr else snare_raw
     )
-    hat: list[float] | array[float] = array("f", hat_raw) if use_fast_arr else hat_raw
+    hat: list[float] | array[float] = (
+        _perc_f32(("hat", rate, h_amp, 29), hat_raw) if use_fast_arr else hat_raw
+    )
     total_whole_beats = int(song.total_beats)
     for b_idx in range(total_whole_beats):
         # Leave the final sustain tail clean after last phrase ends
@@ -1728,23 +1766,23 @@ def render_backing_stereo(
         in_bar = b_idx % 4
         if song.groove == "pop":
             if in_bar in (0, 2):
-                _mix_into(left, right, kick, off, pan=0.0)
+                queue_mix(kick, off, pan=0.0)
             else:
-                _mix_into(left, right, snare, off, pan=0.08)
-            _mix_into(left, right, hat, off, pan=-0.22)
-            _mix_into(left, right, hat, round((b_idx + 0.5) * spb * rate), pan=-0.22)
+                queue_mix(snare, off, pan=0.08)
+            queue_mix(hat, off, pan=-0.22)
+            queue_mix(hat, round((b_idx + 0.5) * spb * rate), pan=-0.22)
         elif song.groove == "march":
             if in_bar in (0, 2):
-                _mix_into(left, right, kick, off, pan=0.0)
+                queue_mix(kick, off, pan=0.0)
             if in_bar in (1, 3):
-                _mix_into(left, right, snare, off, pan=0.10)
-            _mix_into(left, right, hat, round((b_idx + 0.5) * spb * rate), pan=-0.18)
+                queue_mix(snare, off, pan=0.10)
+            queue_mix(hat, round((b_idx + 0.5) * spb * rate), pan=-0.18)
         else:  # sway
             if in_bar == 0:
-                _mix_into(left, right, kick, off, pan=0.0)
+                queue_mix(kick, off, pan=0.0)
             elif in_bar == 2:
-                _mix_into(left, right, snare, off, pan=0.12)
-            _mix_into(left, right, hat, off, pan=0.20)
+                queue_mix(snare, off, pan=0.12)
+            queue_mix(hat, off, pan=0.20)
 
     # 3. Gentle melody guide bell/pluck (keeps melody unmistakable and 100% on key)
     for phrase in song.phrases:
@@ -1754,12 +1792,27 @@ def render_backing_stereo(
                 if note.midi > 0:
                     off = round(cursor * spb * rate)
                     bell = get_note("bell", note.midi, note.beats * spb * 0.92, 0.14)
-                    _mix_into(left, right, bell, off, pan=0.18)
+                    queue_mix(bell, off, pan=0.18)
                 cursor += note.beats
+
+    if (
+        use_fast_arr
+        and ev_ptrs
+        and isinstance(left, array)
+        and isinstance(right, array)
+    ):
+        fast.mix_into_stereo_batch(
+            left, right, ev_ptrs, ev_lens, ev_offs, ev_gls, ev_grs
+        )
 
     # Smooth 200 ms tail fade out
     fade_n = min(total_samples // 6, round(rate * 0.20))
-    if fade_n > 1:
+    if fade_n > 1 and (
+        not use_fast_arr
+        or not isinstance(left, array)
+        or not isinstance(right, array)
+        or not fast.stereo_cosine_fade_tail(left, right, fade_n)
+    ):
         for k in range(fade_n):
             g = 0.5 * (1.0 + math.cos(math.pi * (k + 1) / fade_n))
             idx = total_samples - fade_n + k

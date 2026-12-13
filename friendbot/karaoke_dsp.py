@@ -900,6 +900,20 @@ def extract_vocal_features(vocal_wav: bytes) -> VocalFeatures:
     n_samples = len(raw_pcm) // PCM_BYTES
     duration_sec = n_samples / float(rate)
 
+    fused_full = fast.extract_vocal_features_pcm16_full(raw_pcm, rate)
+    if fused_full is not None:
+        rms_vals, onset_vals, activity, gated_f0s, hop_samples = fused_full
+        hop_sec = hop_samples / float(rate)
+        return VocalFeatures(
+            rate=rate,
+            duration_sec=duration_sec,
+            hop_sec=hop_sec,
+            rms=tuple(rms_vals),
+            onset=tuple(onset_vals),
+            activity=tuple(activity),
+            f0=F0Contour(hop_sec=hop_sec, hz=tuple(gated_f0s), rate=rate),
+        )
+
     fused = fast.extract_vocal_features_pcm16(raw_pcm, rate)
     if fused is not None:
         rms_vals, raw_f0s, hop_samples = fused

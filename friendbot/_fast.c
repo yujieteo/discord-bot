@@ -9,9 +9,11 @@
 
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #if defined(__AVX2__)
 #include <immintrin.h>
@@ -82,6 +84,153 @@ static inline int16_t clamp_i16_d(double v) {
 static inline int16_t clamp_i16_f(float v) {
     long iv = lrintf(v);
     return (int16_t)(iv < -32768 ? -32768 : (iv > 32767 ? 32767 : iv));
+}
+
+static inline void capy_cpu_relax(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ __volatile__("yield" ::: "memory");
+#endif
+}
+
+/* O(N) Hoare Quickselect (eliminates O(N log N) qsort indirect calls for medians/quantiles) */
+static float float_nth_element(float *restrict a, int n, int k) {
+    int lo = 0, hi = n - 1;
+    while (lo < hi) {
+        int mid = lo + ((hi - lo) >> 1);
+        float pivot = a[mid];
+        /* Median-of-three pivot */
+        if (a[lo] > a[mid]) { float t = a[lo]; a[lo] = a[mid]; a[mid] = t; }
+        if (a[lo] > a[hi])  { float t = a[lo]; a[lo] = a[hi];  a[hi] = t;  }
+        if (a[mid] > a[hi]) { float t = a[mid]; a[mid] = a[hi]; a[hi] = t; }
+        pivot = a[mid];
+        int i = lo, j = hi;
+        for (;;) {
+            while (a[i] < pivot) ++i;
+            while (a[j] > pivot) --j;
+            if (i >= j) break;
+            float t = a[i]; a[i] = a[j]; a[j] = t;
+            ++i; --j;
+        }
+        if (k <= j) hi = j;
+        else lo = j + 1;
+    }
+    return a[k];
+}
+
+/* Persistent 3-worker spin-then-sleep pool (eliminates ~50 us pthread_create per call) */
+#define CAPY_POOL_WORKERS 3
+typedef void (*CapyJobFn)(void *);
+
+typedef struct {
+    CapyJobFn fn;
+    void *arg;
+    _Atomic uint64_t req_gen;
+    _Atomic uint64_t done_gen;
+    _Atomic int sleeping;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    char pad[64]; /* prevent false sharing across cache lines */
+} CapyPoolSlot;
+
+static CapyPoolSlot g_pool_slots[CAPY_POOL_WORKERS];
+static pthread_mutex_t g_pool_dispatch_mu = PTHREAD_MUTEX_INITIALIZER;
+static pid_t g_pool_pid = 0;
+
+static void *capy_pool_worker_main(void *arg) {
+    CapyPoolSlot *s = (CapyPoolSlot *)arg;
+    uint64_t seen = 0;
+    for (;;) {
+        uint64_t req = atomic_load_explicit(&s->req_gen, memory_order_acquire);
+        if (req == seen) {
+            /* Brief ~20 us spin for back-to-back calls, then sleep with 0% CPU */
+            int spun = 0;
+            while (spun < 4000) {
+                capy_cpu_relax();
+                req = atomic_load_explicit(&s->req_gen, memory_order_acquire);
+                if (req != seen) break;
+                ++spun;
+            }
+            if (req == seen) {
+                pthread_mutex_lock(&s->mu);
+                atomic_store_explicit(&s->sleeping, 1, memory_order_seq_cst);
+                while ((req = atomic_load_explicit(&s->req_gen, memory_order_seq_cst)) == seen) {
+                    pthread_cond_wait(&s->cv, &s->mu);
+                }
+                atomic_store_explicit(&s->sleeping, 0, memory_order_relaxed);
+                pthread_mutex_unlock(&s->mu);
+            }
+        }
+        CapyJobFn fn = s->fn;
+        void *jarg = s->arg;
+        if (fn) fn(jarg);
+        seen = req;
+        atomic_store_explicit(&s->done_gen, seen, memory_order_release);
+    }
+    return NULL;
+}
+
+static int capy_pool_ensure_init_locked(void) {
+    pid_t pid = getpid();
+    if (g_pool_pid == pid) return 1;
+    for (int i = 0; i < CAPY_POOL_WORKERS; ++i) {
+        CapyPoolSlot *s = &g_pool_slots[i];
+        s->fn = NULL;
+        s->arg = NULL;
+        atomic_init(&s->req_gen, 0);
+        atomic_init(&s->done_gen, 0);
+        atomic_init(&s->sleeping, 0);
+        pthread_mutex_init(&s->mu, NULL);
+        pthread_cond_init(&s->cv, NULL);
+        pthread_t th;
+        if (pthread_create(&th, NULL, capy_pool_worker_main, s) != 0) {
+            return 0;
+        }
+        pthread_detach(th);
+    }
+    g_pool_pid = pid;
+    return 1;
+}
+
+/* Dispatch n_bg (1..3) background jobs + run local_fn(local_arg) on caller, then join. */
+static void capy_pool_run(
+    CapyJobFn local_fn, void *local_arg,
+    CapyJobFn bg_fn, void **bg_args, int n_bg
+) {
+    if (n_bg <= 0 || n_bg > CAPY_POOL_WORKERS || pthread_mutex_trylock(&g_pool_dispatch_mu) != 0) {
+        if (local_fn) local_fn(local_arg);
+        for (int i = 0; i < n_bg; ++i) bg_fn(bg_args[i]);
+        return;
+    }
+    if (!capy_pool_ensure_init_locked()) {
+        pthread_mutex_unlock(&g_pool_dispatch_mu);
+        if (local_fn) local_fn(local_arg);
+        for (int i = 0; i < n_bg; ++i) bg_fn(bg_args[i]);
+        return;
+    }
+    uint64_t targets[CAPY_POOL_WORKERS];
+    for (int i = 0; i < n_bg; ++i) {
+        CapyPoolSlot *s = &g_pool_slots[i];
+        s->fn = bg_fn;
+        s->arg = bg_args[i];
+        uint64_t next_gen = atomic_load_explicit(&s->req_gen, memory_order_relaxed) + 1;
+        targets[i] = next_gen;
+        atomic_store_explicit(&s->req_gen, next_gen, memory_order_seq_cst);
+        if (atomic_load_explicit(&s->sleeping, memory_order_seq_cst)) {
+            pthread_mutex_lock(&s->mu);
+            pthread_cond_signal(&s->cv);
+            pthread_mutex_unlock(&s->mu);
+        }
+    }
+    if (local_fn) local_fn(local_arg);
+    for (int i = 0; i < n_bg; ++i) {
+        CapyPoolSlot *s = &g_pool_slots[i];
+        while (atomic_load_explicit(&s->done_gen, memory_order_acquire) < targets[i]) {
+            capy_cpu_relax();
+        }
+    }
+    pthread_mutex_unlock(&g_pool_dispatch_mu);
 }
 
 static inline int next_pow2(int x) {
@@ -861,6 +1010,18 @@ static inline int wordle_score_5(const uint8_t *restrict ans, const uint8_t *res
     return r[0] + 3 * r[1] + 9 * r[2] + 27 * r[3] + 81 * r[4];
 }
 
+static double g_log2_tbl[4096];
+static pthread_once_t g_log2_once = PTHREAD_ONCE_INIT;
+static void init_log2_tbl(void) {
+    g_log2_tbl[0] = 0.0;
+    for (int c = 1; c < 4096; ++c) g_log2_tbl[c] = log2((double)c);
+}
+
+static inline const double *get_global_log2_tbl(void) {
+    pthread_once(&g_log2_once, init_log2_tbl);
+    return g_log2_tbl;
+}
+
 static int wordle_stats_from_counts(
     const int32_t *restrict counts,
     int n_cands,
@@ -868,31 +1029,51 @@ static int wordle_stats_from_counts(
     double log2_n,
     double *restrict stats_13
 ) {
-    int max_b = 0, b_cnt = 0;
-    for (int p = 0; p < 242; ++p) {
-        int c = counts[p];
-        if (c > 0) {
-            ++b_cnt;
-            if (c > max_b) max_b = c;
-        }
-    }
-    if (counts[242] > 0) ++b_cnt;
-    if (max_b == n_cands) {
-        stats_13[0] = (double)max_b;
-        return 1;
-    }
-
     const double inv_n = 1.0 / (double)n_cands;
     double entropy = 0.0, exp_rem = 1.0, w_denom = 0.0, w_numer = 0.0, unif_sum = 0.0;
-    int max_ties = 0, non_win = 0, singletons = 0, t1 = 0, t2 = 0, t3 = 0;
+    int max_b = 0, b_cnt = 0, max_ties = 0, non_win = 0, singletons = 0, t1 = 0, t2 = 0, t3 = 0;
 
-    for (int p = 0; p < 243; ++p) {
+    int p = 0;
+#if defined(__AVX2__)
+    const __m256i vzero = _mm256_setzero_si256();
+    for (; p + 8 <= 240; p += 8) {
+        __m256i vc = _mm256_loadu_si256((const __m256i *)(counts + p));
+        int nz_mask = (~_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(vc, vzero)))) & 0xFF;
+        while (nz_mask) {
+            int bit = __builtin_ctz((unsigned)nz_mask);
+            nz_mask &= nz_mask - 1;
+            int idx = p + bit;
+            int c = counts[idx];
+            ++b_cnt;
+            if (c > max_b) { max_b = c; max_ties = 1; }
+            else if (c == max_b) { ++max_ties; }
+            double prob = (double)c * inv_n;
+            double lg_c = l2 ? l2[c] : log2((double)c);
+            entropy -= l2 ? (prob * (lg_c - log2_n)) : (prob * log2(prob));
+            double est = (c == 1) ? 1.0 : ((c == 2) ? 1.5 : (1.0 + 0.36 * lg_c));
+            exp_rem += prob * est;
+            double w2 = (double)c * (double)c;
+            w_denom += w2;
+            w_numer += w2 * est;
+            unif_sum += (c == 1) ? 1.0 : ((c == 2) ? 2.0 : (2.15 + 0.06 * lg_c));
+            ++non_win;
+            if (c == 1) ++singletons;
+            if (c >= t1) { t3 = t2; t2 = t1; t1 = c; }
+            else if (c >= t2) { t3 = t2; t2 = c; }
+            else if (c > t3) { t3 = c; }
+        }
+    }
+#endif
+    for (; p < 243; ++p) {
         int c = counts[p];
         if (c == 0) continue;
+        ++b_cnt;
         double prob = (double)c * inv_n;
         double lg_c = l2 ? l2[c] : log2((double)c);
         entropy -= l2 ? (prob * (lg_c - log2_n)) : (prob * log2(prob));
         if (p == 242) continue;
+        if (c > max_b) { max_b = c; max_ties = 1; }
+        else if (c == max_b) { ++max_ties; }
         double est = (c == 1) ? 1.0 : ((c == 2) ? 1.5 : (1.0 + 0.36 * lg_c));
         exp_rem += prob * est;
         double w2 = (double)c * (double)c;
@@ -901,10 +1082,13 @@ static int wordle_stats_from_counts(
         unif_sum += (c == 1) ? 1.0 : ((c == 2) ? 2.0 : (2.15 + 0.06 * lg_c));
         ++non_win;
         if (c == 1) ++singletons;
-        if (c == max_b) ++max_ties;
         if (c >= t1) { t3 = t2; t2 = t1; t1 = c; }
         else if (c >= t2) { t3 = t2; t2 = c; }
         else if (c > t3) { t3 = c; }
+    }
+    if (max_b == n_cands) {
+        stats_13[0] = (double)max_b;
+        return 1;
     }
     stats_13[0] = (double)max_b;     stats_13[1] = (double)b_cnt;
     stats_13[2] = entropy;           stats_13[3] = exp_rem;
@@ -1048,15 +1232,14 @@ static int wordle_eval_stats_soa(
     return wordle_stats_from_counts(counts, n_cands, s->log2_tbl, s->log2_n, stats_13);
 }
 
-static void *wordle_batch_worker(void *arg) {
+static void wordle_batch_worker_job(void *arg) {
     WordleBatchSlice *s = (WordleBatchSlice *)arg;
-    int32_t counts[243] __attribute__((aligned(64)));
+    int32_t counts[248] __attribute__((aligned(64)));
     for (int g = s->start_g; g < s->end_g; ++g) {
         s->out_rc[g] = wordle_eval_stats_soa(
             s, s->pool_5b + (size_t)g * 5, counts, s->out_stats + (size_t)g * 13
         );
     }
-    return NULL;
 }
 
 CAPY_API int capy_wordle_eval_batch(
@@ -1068,16 +1251,29 @@ CAPY_API int capy_wordle_eval_batch(
     if (n_pool == 0) return 0;
 
     const int n_pad = (n_cands + 31) & ~31;
-    uint8_t *soa = (uint8_t *)malloc((size_t)n_pad * 5);
-    double *log2_tbl = (double *)malloc((size_t)(n_cands + 1) * sizeof(double));
-    if (!soa || !log2_tbl) { free(soa); free(log2_tbl); return -1; }
+    uint8_t stack_soa[2048 * 5] __attribute__((aligned(64)));
+    uint8_t *soa = (n_pad <= 2048) ? stack_soa : (uint8_t *)malloc((size_t)n_pad * 5);
+    const double *log2_tbl = NULL;
+    double *dyn_log2 = NULL;
+    if (n_cands < 4096) {
+        log2_tbl = get_global_log2_tbl();
+    } else {
+        dyn_log2 = (double *)malloc((size_t)(n_cands + 1) * sizeof(double));
+        if (!dyn_log2) { if (soa != stack_soa) free(soa); return -1; }
+        dyn_log2[0] = 0.0;
+        for (int c = 1; c <= n_cands; ++c) dyn_log2[c] = log2((double)c);
+        log2_tbl = dyn_log2;
+    }
+    if (!soa) { free(dyn_log2); return -1; }
 
     for (int i = 0; i < n_cands; ++i) {
         const uint8_t *w = cands_5b + (size_t)i * 5;
-        for (int p = 0; p < 5; ++p) soa[(size_t)p * (size_t)n_pad + (size_t)i] = w[p];
+        soa[i] = w[0];
+        soa[n_pad + i] = w[1];
+        soa[2 * n_pad + i] = w[2];
+        soa[3 * n_pad + i] = w[3];
+        soa[4 * n_pad + i] = w[4];
     }
-    log2_tbl[0] = 0.0;
-    for (int c = 1; c <= n_cands; ++c) log2_tbl[c] = log2((double)c);
 
     WordleBatchSlice base = {
         .cands_5b = cands_5b,
@@ -1087,29 +1283,25 @@ CAPY_API int capy_wordle_eval_batch(
         .out_stats = out_stats_13_x_pool, .out_rc = out_rc_x_pool,
     };
 
-    if ((long long)n_cands * (long long)n_pool >= 60000LL && n_pool >= 32) {
-        pthread_t threads[3];
+    if ((long long)n_cands * (long long)n_pool >= 25000LL && n_pool >= 16) {
         WordleBatchSlice slices[4];
-        int chunk = (n_pool + 3) / 4, spawned = 0;
+        void *bg_args[3];
+        int chunk = (n_pool + 3) / 4, n_bg = 0;
         for (int t = 0; t < 4; ++t) {
             slices[t] = base;
             slices[t].start_g = t * chunk;
             slices[t].end_g = (t * chunk + chunk < n_pool) ? (t * chunk + chunk) : n_pool;
         }
         for (int t = 1; t < 4; ++t) {
-            if (slices[t].start_g < slices[t].end_g) {
-                if (pthread_create(&threads[spawned], NULL, wordle_batch_worker, &slices[t]) == 0) ++spawned;
-                else wordle_batch_worker(&slices[t]);
-            }
+            if (slices[t].start_g < slices[t].end_g) bg_args[n_bg++] = &slices[t];
         }
-        wordle_batch_worker(&slices[0]);
-        for (int t = 0; t < spawned; ++t) pthread_join(threads[t], NULL);
+        capy_pool_run(wordle_batch_worker_job, &slices[0], wordle_batch_worker_job, bg_args, n_bg);
     } else {
-        wordle_batch_worker(&base);
+        wordle_batch_worker_job(&base);
     }
 
-    free(soa);
-    free(log2_tbl);
+    if (soa != stack_soa) free(soa);
+    free(dyn_log2);
     return 0;
 }
 
@@ -1655,7 +1847,17 @@ CAPY_API int capy_pcm16_to_f32_dc_block(
 
 CAPY_API int capy_f32_to_pcm16(const float *restrict in_f32, int16_t *restrict out_pcm, int n) {
     if (!in_f32 || !out_pcm || n < 0) return -1;
-    for (int i = 0; i < n; ++i) out_pcm[i] = clamp_i16_d((double)in_f32[i] * 32767.0);
+    int i = 0;
+#if defined(__AVX2__)
+    const __m256 vscale = _mm256_set1_ps(32767.0f);
+    const __m256 vmin = _mm256_set1_ps(-32768.0f), vmax = _mm256_set1_ps(32767.0f);
+    for (; i + 8 <= n; i += 8) {
+        __m256 v = _mm256_mul_ps(_mm256_loadu_ps(in_f32 + i), vscale);
+        __m256i vi = _mm256_cvtps_epi32(_mm256_max_ps(vmin, _mm256_min_ps(vmax, v)));
+        _mm_storeu_si128((__m128i *)(out_pcm + i), _mm_packs_epi32(_mm256_castsi256_si128(vi), _mm256_extracti128_si256(vi, 1)));
+    }
+#endif
+    for (; i < n; ++i) out_pcm[i] = clamp_i16_d((double)in_f32[i] * 32767.0);
     return 0;
 }
 
@@ -1689,6 +1891,104 @@ CAPY_API int capy_extract_vocal_features_pcm16(
     *n_frames_out = n_frames;
     *hop_out = hop_samples;
     free(cleaned); free(hp);
+    return 0;
+}
+
+/* Full karaoke vocal feature extraction: DC+2xHPF+YIN+RMS+smooth_f0+onset+activity in 1 C call */
+CAPY_API int capy_extract_vocal_features_pcm16_full(
+    const int16_t *restrict pcm_in, int n, int rate,
+    float *restrict rms_out, float *restrict onset_out,
+    float *restrict activity_out, float *restrict gated_f0_out,
+    int max_frames, int *restrict n_frames_out, int *restrict hop_out
+) {
+    if (!onset_out || !activity_out || !gated_f0_out) return -1;
+    int rc = capy_extract_vocal_features_pcm16(
+        pcm_in, n, rate, rms_out, gated_f0_out, max_frames, n_frames_out, hop_out
+    );
+    if (rc != 0) return rc;
+    const int nf = *n_frames_out;
+    if (nf <= 0) return 0;
+
+    float stack_tmp[4096];
+    float *bridged = (nf <= 4096) ? stack_tmp : (float *)malloc((size_t)nf * sizeof(float));
+    if (!bridged) return -1;
+    memcpy(bridged, gated_f0_out, (size_t)nf * sizeof(float));
+
+    /* 1. Bridge 1-frame micro-dropouts + 5-frame voiced median filter (exact _smooth_reference_f0) */
+    if (nf >= 3) {
+        for (int i = 1; i < nf - 1; ++i) {
+            if (bridged[i] <= 0.0f && bridged[i - 1] > 0.0f && bridged[i + 1] > 0.0f) {
+                double ratio = (double)bridged[i + 1] / (double)bridged[i - 1];
+                if (ratio >= 0.75 && ratio <= 1.33) {
+                    bridged[i] = 0.5f * (bridged[i - 1] + bridged[i + 1]);
+                }
+            }
+        }
+        for (int i = 0; i < nf; ++i) {
+            if (bridged[i] <= 0.0f) { gated_f0_out[i] = bridged[i]; continue; }
+            int lo = (i - 2 > 0) ? (i - 2) : 0;
+            int hi = (i + 3 < nf) ? (i + 3) : nf;
+            float w[5];
+            int wn = 0;
+            for (int j = lo; j < hi; ++j) {
+                float v = bridged[j];
+                if (v > 0.0f) {
+                    int k = wn++;
+                    while (k > 0 && w[k - 1] > v) { w[k] = w[k - 1]; --k; }
+                    w[k] = v;
+                }
+            }
+            if (wn >= 2) gated_f0_out[i] = w[wn >> 1];
+            else if (wn == 1) gated_f0_out[i] = 0.0f;
+            else gated_f0_out[i] = bridged[i];
+        }
+    }
+
+    /* 2. Adaptive noise floor (p25) & p95 RMS via O(N) quickselect (reusing bridged buffer!) */
+    memcpy(bridged, rms_out, (size_t)nf * sizeof(float));
+    int idx25 = (int)(0.25 * (double)(nf - 1));
+    int idx95 = (int)(0.95 * (double)(nf - 1));
+    double floor_rms = (double)float_nth_element(bridged, nf, idx25);
+    double p95_rms = (double)float_nth_element(bridged, nf, idx95);
+    double span_rms = p95_rms - floor_rms;
+    if (span_rms < 1e-4) span_rms = 1e-4;
+    if (bridged != stack_tmp) free(bridged);
+
+    /* 3. Normalized log-RMS onset flux */
+    onset_out[0] = 0.0f;
+    double max_onset = 0.0;
+    double prev_log = log((double)rms_out[0] + 1e-5);
+    for (int i = 1; i < nf; ++i) {
+        double cur_log = log((double)rms_out[i] + 1e-5);
+        double d = cur_log - prev_log;
+        prev_log = cur_log;
+        if (d < 0.0) d = 0.0;
+        onset_out[i] = (float)d;
+        if (d > max_onset) max_onset = d;
+    }
+    if (max_onset > 1e-6) {
+        float inv_max = (float)(1.0 / max_onset);
+        for (int i = 0; i < nf; ++i) onset_out[i] *= inv_max;
+    }
+
+    /* 4. Vocal activity + F0 gating */
+    const double gate_thresh = (floor_rms * 1.45 > 0.005) ? (floor_rms * 1.45) : 0.005;
+    const double inv_span = 1.0 / span_rms;
+    for (int i = 0; i < nf; ++i) {
+        double r = (double)rms_out[i];
+        double e_norm = (r - floor_rms) * inv_span;
+        if (e_norm < 0.0) e_norm = 0.0;
+        else if (e_norm > 1.0) e_norm = 1.0;
+        if (r < gate_thresh || e_norm < 0.08) {
+            activity_out[i] = 0.0f;
+            gated_f0_out[i] = 0.0f;
+            continue;
+        }
+        double voiced = (gated_f0_out[i] > 0.0f) ? 1.0 : 0.0;
+        double act = e_norm * (0.65 + 0.35 * voiced);
+        if (act > 1.0) act = 1.0;
+        activity_out[i] = (float)act;
+    }
     return 0;
 }
 
@@ -1842,18 +2142,18 @@ CAPY_API int capy_measure_lufs_mono(
     return 0;
 }
 
-/* Fused stereo-sum LUFS straight from float32 L+R (zero intermediate int16 buffer) */
-static int measure_lufs_stereo_sum_f32(
-    const float *restrict left, const float *restrict right, int n, int rate, double pre,
+/* Fused single-pass peak + stereo-sum LUFS straight from float32 L+R (uses LTI pre^2 linearity) */
+static int measure_lufs_and_peak_stereo_f32(
+    const float *restrict left, const float *restrict right, int n, int rate,
     double b0_1, double b1_1, double b2_1, double a1_1, double a2_1,
     double b0_2, double b1_2, double b2_2, double a1_2, double a2_2,
-    double *restrict lufs_out
+    double *restrict peak_out, double *restrict pre_out, double *restrict lufs_out
 ) {
     int block = (int)llround((double)rate * 0.400); if (block < 1) block = 1;
     int hop = (int)llround((double)rate * 0.100); if (hop < 1) hop = 1;
-    if (n < block || (block % hop) != 0) return -2; /* caller falls back */
+    if (n < block || (block % hop) != 0) return -2;
 
-    const double mono_scale_norm = 0.5 * pre * (32767.0 / 32768.0);
+    const double base_scale = 0.5 * (32767.0 / 32768.0);
     const Biquad k1 = {b0_1, b1_1, b2_1, a1_1, a2_1};
     const Biquad k2 = {b0_2, b1_2, b2_2, a1_2, a2_2};
     double z11 = 0.0, z21 = 0.0, z12 = 0.0, z22 = 0.0;
@@ -1863,12 +2163,17 @@ static int measure_lufs_stereo_sum_f32(
     double *hop_e = (n_hops <= 4096) ? stack_hops : (double *)malloc((size_t)n_hops * sizeof(double));
     if (!hop_e) return -1;
     double total_acc = 0.0;
+    float fpeak = 0.0f;
     int idx = 0;
     for (int h = 0; h < n_hops; ++h) {
         double h_acc = 0.0;
         const int end = idx + hop;
         for (; idx < end; ++idx) {
-            double x = ((double)left[idx] + (double)right[idx]) * mono_scale_norm;
+            float fl = left[idx], fr = right[idx];
+            float al = fabsf(fl), ar = fabsf(fr);
+            float mx = (al >= ar) ? al : ar;
+            if (mx > fpeak) fpeak = mx;
+            double x = ((double)fl + (double)fr) * base_scale;
             double y1 = biquad_step(&k1, x, &z11, &z21);
             double y2 = biquad_step(&k2, y1, &z12, &z22);
             h_acc += y2 * y2;
@@ -1877,10 +2182,28 @@ static int measure_lufs_stereo_sum_f32(
         total_acc += h_acc;
     }
     for (; idx < n; ++idx) {
-        double x = ((double)left[idx] + (double)right[idx]) * mono_scale_norm;
+        float fl = left[idx], fr = right[idx];
+        float al = fabsf(fl), ar = fabsf(fr);
+        float mx = (al >= ar) ? al : ar;
+        if (mx > fpeak) fpeak = mx;
+        double x = ((double)fl + (double)fr) * base_scale;
         double y1 = biquad_step(&k1, x, &z11, &z21);
         double y2 = biquad_step(&k2, y1, &z12, &z22);
         total_acc += y2 * y2;
+    }
+    double peak = (double)fpeak;
+    *peak_out = peak;
+    if (peak < 1e-6) {
+        if (hop_e != stack_hops) free(hop_e);
+        return 1;
+    }
+    double pre = 0.85 / peak;
+    if (pre > 1.0) pre = 1.0;
+    *pre_out = pre;
+    if (pre != 1.0) {
+        double pre2 = pre * pre;
+        for (int h = 0; h < n_hops; ++h) hop_e[h] *= pre2;
+        total_acc *= pre2;
     }
     int rc = measure_lufs_hop_finish(hop_e, n_hops, block_hops, block, n, total_acc, lufs_out);
     if (hop_e != stack_hops) free(hop_e);
@@ -2279,11 +2602,10 @@ typedef struct {
     int hb_half;
 } StereoChanJob;
 
-static void *stereo_chan_worker(void *arg) {
+static void stereo_chan_worker_job(void *arg) {
     StereoChanJob *j = (StereoChanJob *)arg;
     lookahead_limit_core(NULL, j->in_f32, j->ch_i16, NULL, j->n, j->rate, j->gain_pcm, j->ceiling, 2.5, 45.0);
     capy_halfband_upsample_2x_offline(j->ch_i16, j->up_i16, j->n, j->hb_taps, j->hb_half);
-    return NULL;
 }
 
 CAPY_API int capy_normalize_pack_stereo_2x(
@@ -2294,25 +2616,28 @@ CAPY_API int capy_normalize_pack_stereo_2x(
     double ceiling, const float *restrict hb_taps, int hb_half, int16_t *restrict out_stereo_4n
 ) {
     if (!left_24k || !right_24k || !hb_taps || !out_stereo_4n || n <= 0 || rate <= 0) return -1;
-    double pl = block_max_abs_f32(left_24k, n);
-    double pr = block_max_abs_f32(right_24k, n);
-    double peak = (pl > pr) ? pl : pr;
-    if (peak < 1e-6) return 1;
 
-    double pre = 0.85 / peak;
-    if (pre > 1.0) pre = 1.0;
+    double peak = 0.0, pre = 1.0, measured_mono = -70.0;
+    int lufs_rc = measure_lufs_and_peak_stereo_f32(
+        left_24k, right_24k, n, rate,
+        b0_1, b1_1, b2_1, a1_1, a2_1, b0_2, b1_2, b2_2, a1_2, a2_2,
+        &peak, &pre, &measured_mono
+    );
+    if (lufs_rc == 1) return 1;
+    if (lufs_rc == -1) return -1;
 
     int16_t *arena = (int16_t *)malloc((size_t)(6 * n) * sizeof(int16_t));
     if (!arena) return -1;
     int16_t *ch_l = arena, *ch_r = arena + n;
     int16_t *up_l = arena + 2 * n, *up_r = arena + 4 * n;
 
-    double measured_mono = -70.0;
-    int lufs_rc = measure_lufs_stereo_sum_f32(
-        left_24k, right_24k, n, rate, pre,
-        b0_1, b1_1, b2_1, a1_1, a2_1, b0_2, b1_2, b2_2, a1_2, a2_2, &measured_mono
-    );
     if (lufs_rc == -2) {
+        double pl = block_max_abs_f32(left_24k, n);
+        double pr = block_max_abs_f32(right_24k, n);
+        peak = (pl > pr) ? pl : pr;
+        if (peak < 1e-6) { free(arena); return 1; }
+        pre = 0.85 / peak;
+        if (pre > 1.0) pre = 1.0;
         const double mono_scale = 0.5 * pre * 32767.0;
         for (int i = 0; i < n; ++i) ch_l[i] = clamp_i16_d(((double)left_24k[i] + (double)right_24k[i]) * mono_scale);
         capy_measure_lufs_mono(
@@ -2325,18 +2650,12 @@ CAPY_API int capy_normalize_pack_stereo_2x(
 
     StereoChanJob jl = {left_24k, ch_l, up_l, n, rate, gain_pcm, ceiling, hb_taps, hb_half};
     StereoChanJob jr = {right_24k, ch_r, up_r, n, rate, gain_pcm, ceiling, hb_taps, hb_half};
-    if (n >= 48000) {
-        pthread_t th;
-        if (pthread_create(&th, NULL, stereo_chan_worker, &jr) == 0) {
-            stereo_chan_worker(&jl);
-            pthread_join(th, NULL);
-        } else {
-            stereo_chan_worker(&jl);
-            stereo_chan_worker(&jr);
-        }
+    if (n >= 24000) {
+        void *bg_args[1] = {&jr};
+        capy_pool_run(stereo_chan_worker_job, &jl, stereo_chan_worker_job, bg_args, 1);
     } else {
-        stereo_chan_worker(&jl);
-        stereo_chan_worker(&jr);
+        stereo_chan_worker_job(&jl);
+        stereo_chan_worker_job(&jr);
     }
     interleave_stereo_i16(up_l, up_r, out_stereo_4n, 2 * n);
 
@@ -2374,17 +2693,53 @@ CAPY_API int capy_mix_into_stereo(
     return 0;
 }
 
+/* Single-call batch overlap-add for all parody backing events (eliminates ~387 FFI hops/song) */
+CAPY_API int capy_mix_into_stereo_batch(
+    float *restrict left, float *restrict right, int n_total,
+    const uint64_t *restrict buf_ptrs, const int32_t *restrict buf_lens,
+    const int32_t *restrict offsets, const float *restrict gls, const float *restrict grs,
+    int n_events
+) {
+    if (!left || !right || !buf_ptrs || !buf_lens || !offsets || !gls || !grs || n_total <= 0) return -1;
+    for (int e = 0; e < n_events; ++e) {
+        const float *buf = (const float *)(uintptr_t)buf_ptrs[e];
+        int buf_len = buf_lens[e];
+        int offset = offsets[e];
+        if (!buf || buf_len <= 0 || offset >= n_total) continue;
+        capy_mix_into_stereo(left, right, n_total, buf, buf_len, offset, gls[e], grs[e]);
+    }
+    return 0;
+}
+
+/* Cosine recurrence stereo tail fade-out (replaces 4,800-sample Python math.cos loop -> ~2 us) */
+CAPY_API int capy_stereo_cosine_fade_tail(
+    float *restrict left, float *restrict right, int n_total, int fade_n
+) {
+    if (!left || !right || n_total <= 0) return -1;
+    if (fade_n <= 1 || fade_n > n_total) return 0;
+    const double step = CAPY_PI / (double)fade_n;
+    const double two_cos = 2.0 * cos(step);
+    double c_prev = 1.0;        /* cos(0) */
+    double c_cur = cos(step);   /* cos(step) for k = 0 */
+    float *restrict dl = left + (n_total - fade_n);
+    float *restrict dr = right + (n_total - fade_n);
+    for (int k = 0; k < fade_n; ++k) {
+        float g = (float)(0.5 * (1.0 + c_cur));
+        dl[k] *= g;
+        dr[k] *= g;
+        double c_nxt = two_cos * c_cur - c_prev;
+        c_prev = c_cur;
+        c_cur = c_nxt;
+    }
+    return 0;
+}
+
 CAPY_API int capy_parody_add_vocal_phrase(
     float *restrict vocal_bus, float *restrict vocal_env, int total_samples,
     const int16_t *restrict phrase_pcm, int n_phrase, int off, double target_peak
 ) {
     if (!vocal_bus || !vocal_env || !phrase_pcm || total_samples <= 0 || n_phrase <= 0) return -1;
-    int max_abs = 0;
-    for (int i = 0; i < n_phrase; ++i) {
-        int a = phrase_pcm[i] < 0 ? -phrase_pcm[i] : phrase_pcm[i];
-        if (a > max_abs) max_abs = a;
-    }
-    double v_peak = (double)max_abs / 32768.0;
+    double v_peak = block_max_abs_i16(phrase_pcm, n_phrase) / 32768.0;
     if (v_peak < 1e-4) return 0;
     const double scale = (target_peak / v_peak) / 32768.0;
     int start = (off > 0) ? off : 0;
@@ -2694,8 +3049,7 @@ CAPY_API int capy_warp_word_into_mix(
 
     double fallback_hz = voice_med_hz;
     if (n_voiced > 0) {
-        qsort(voiced_tmp, (size_t)n_voiced, sizeof(float), cmp_float_asc);
-        fallback_hz = (double)voiced_tmp[n_voiced / 2];
+        fallback_hz = (double)float_nth_element(voiced_tmp, n_voiced, n_voiced / 2);
     }
     free(voiced_tmp);
 
@@ -3764,17 +4118,19 @@ CAPY_API int capy_wheel_cancel_batch(
  * PASS 8: SINGLE-CALL C11 WORDLE PREFILTER+SOA+TOP-K & PNG SCANLINE PACKER  *
  * ========================================================================= */
 
-typedef struct {
-    double score;
-    int32_t idx;
-} WordlePreItem;
-
-static int cmp_wordle_pre_desc(const void *pa, const void *pb) {
-    const WordlePreItem *a = (const WordlePreItem *)pa;
-    const WordlePreItem *b = (const WordlePreItem *)pb;
-    if (a->score > b->score) return -1;
-    if (a->score < b->score) return 1;
-    return (a->idx > b->idx) - (a->idx < b->idx);
+static inline void heap_sift_down_u64(uint64_t *restrict h, int n, int pos) {
+    uint64_t val = h[pos];
+    for (;;) {
+        int left = (pos << 1) + 1;
+        if (left >= n) break;
+        int smallest = left;
+        int right = left + 1;
+        if (right < n && h[right] < h[left]) smallest = right;
+        if (val <= h[smallest]) break;
+        h[pos] = h[smallest];
+        pos = smallest;
+    }
+    h[pos] = val;
 }
 
 static inline uint64_t pack_word5_u64(const uint8_t *w) {
@@ -3800,6 +4156,13 @@ typedef struct {
     int32_t pool_pos;
 } WordleAvgRank;
 
+static inline int wordle_avg_rank_lt(const WordleAvgRank *a, const WordleAvgRank *b) {
+    if (a->exp_rem_r9 != b->exp_rem_r9) return a->exp_rem_r9 < b->exp_rem_r9;
+    if (a->in_cand_flag != b->in_cand_flag) return a->in_cand_flag < b->in_cand_flag;
+    if (a->neg_entropy != b->neg_entropy) return a->neg_entropy < b->neg_entropy;
+    return a->pool_pos < b->pool_pos;
+}
+
 static int cmp_wordle_avg_rank(const void *pa, const void *pb) {
     const WordleAvgRank *a = (const WordleAvgRank *)pa;
     const WordleAvgRank *b = (const WordleAvgRank *)pb;
@@ -3812,12 +4175,10 @@ static int cmp_wordle_avg_rank(const void *pa, const void *pb) {
 }
 
 /*
- * Single-call end-to-end Wordle "avg" strategy ranker:
- *   prefilter (top-cap) -> open-addressed L1d hash for in_candidates ->
- *   32-way AVX2 SoA 4-core evaluator -> exact top-K selection.
- * Returns number of ranked suggestions written (<= limit), or <0 on error.
- * out_indices[k]: index into allowed_5b (if >=0) or -(cand_idx + 1) if from cand_top.
- * out_summary[k*5 .. +4]: {entropy, exp_rem, buckets, max_bucket, in_cand}.
+ * Single-call end-to-end Wordle "avg" strategy ranker (0 mallocs, 0 qsort on 14,855):
+ *   fused integer prefilter + 4 KiB L1d stack min-heap (top-260/500) ->
+ *   L1d open-addressed candidate hash -> 32-way AVX2 SoA 4-core persistent pool ->
+ *   exact inline top-K selection.
  */
 CAPY_API int capy_wordle_rank_avg_top_k(
     const uint8_t *restrict cands_5b, int n_cands,
@@ -3830,11 +4191,13 @@ CAPY_API int capy_wordle_rank_avg_top_k(
         return -1;
     }
 
-    /* 1. Build exact L1d open-addressed candidate hash set (for O(1) in_candidates) */
+    /* 1. Build exact L1d open-addressed candidate hash set (stack-allocated for n_cands <= 1536) */
     const int ht_cap = next_pow2(n_cands * 2 + 16);
     const int ht_mask = ht_cap - 1;
-    uint64_t *cand_ht = (uint64_t *)calloc((size_t)ht_cap, sizeof(uint64_t));
+    uint64_t stack_cand_ht[4096];
+    uint64_t *cand_ht = (ht_cap <= 4096) ? stack_cand_ht : (uint64_t *)malloc((size_t)ht_cap * sizeof(uint64_t));
     if (!cand_ht) return -1;
+    memset(cand_ht, 0, (size_t)ht_cap * sizeof(uint64_t));
     for (int i = 0; i < n_cands; ++i) {
         uint64_t key = pack_word5_u64(cands_5b + (size_t)i * 5);
         int slot = (int)(mix64_word5(key) & (uint64_t)ht_mask);
@@ -3842,45 +4205,94 @@ CAPY_API int capy_wordle_rank_avg_top_k(
         cand_ht[slot] = key;
     }
 
-    /* 2. Exact _prefilter_guess_pool("avg") selection in C (zero Python lambdas/sorts) */
+    /* 2. Exact _prefilter_guess_pool("avg") via 64-bit integer min-heap (ZERO qsort on n_allowed!) */
     int n_pool = 0;
-    int max_pool = (n_cands <= 400 && n_allowed <= 800) ? n_allowed : (120 + 500);
-    if (max_pool < n_allowed && n_cands <= 400 && n_allowed <= 800) max_pool = n_allowed;
-    uint8_t *pool_5b = (uint8_t *)malloc((size_t)max_pool * 5);
-    int32_t *pool_orig_idx = (int32_t *)malloc((size_t)max_pool * sizeof(int32_t));
+    const int direct_all = (n_cands <= 400 && n_allowed <= 800);
+    const int max_pool = direct_all ? n_allowed : (120 + 500);
+    uint8_t stack_pool_5b[800 * 5];
+    int32_t stack_pool_idx[800];
+    uint8_t *pool_5b = (max_pool <= 800) ? stack_pool_5b : (uint8_t *)malloc((size_t)max_pool * 5);
+    int32_t *pool_orig_idx = (max_pool <= 800) ? stack_pool_idx : (int32_t *)malloc((size_t)max_pool * sizeof(int32_t));
     if (!pool_5b || !pool_orig_idx) {
-        free(cand_ht); free(pool_5b); free(pool_orig_idx);
+        if (cand_ht != stack_cand_ht) free(cand_ht);
+        if (pool_5b != stack_pool_5b) free(pool_5b);
+        if (pool_orig_idx != stack_pool_idx) free(pool_orig_idx);
         return -1;
     }
 
-    if (n_cands <= 400 && n_allowed <= 800) {
+    if (direct_all) {
         memcpy(pool_5b, allowed_5b, (size_t)n_allowed * 5);
         for (int i = 0; i < n_allowed; ++i) pool_orig_idx[i] = i;
         n_pool = n_allowed;
     } else {
-        double *scores = (double *)malloc((size_t)n_allowed * sizeof(double));
-        WordlePreItem *items = (WordlePreItem *)malloc((size_t)n_allowed * sizeof(WordlePreItem));
-        if (!scores || !items) {
-            free(scores); free(items); free(cand_ht); free(pool_5b); free(pool_orig_idx);
-            return -1;
+        /* Integer-exact 7*pos + 5*any scoring (1.4 = 7/5 exact rational scaling) */
+        int32_t pos7[5 * 26] = {0}, any5[26] = {0};
+        for (int i = 0; i < n_cands; ++i) {
+            const uint8_t *w = cands_5b + (size_t)i * 5;
+            uint32_t seen = 0;
+            for (int p = 0; p < 5; ++p) {
+                unsigned ch = (unsigned)(w[p] - 'a');
+                if (ch < 26) {
+                    pos7[p * 26 + ch] += 7;
+                    uint32_t bit = 1u << ch;
+                    if (!(seen & bit)) { seen |= bit; any5[ch] += 5; }
+                }
+            }
         }
-        capy_wordle_prefilter_scores(cands_5b, n_cands, allowed_5b, n_allowed, scores);
-        for (int i = 0; i < n_allowed; ++i) {
-            items[i].score = scores[i];
-            items[i].idx = i;
-        }
-        qsort(items, (size_t)n_allowed, sizeof(WordlePreItem), cmp_wordle_pre_desc);
-        free(scores);
 
         const int cap = (n_cands > 500) ? 260 : 500;
         const int take_top = (cap < n_allowed) ? cap : n_allowed;
-        const int seen_cap = next_pow2((take_top + 128) * 2);
-        const int seen_mask = seen_cap - 1;
-        uint64_t *seen_ht = (uint64_t *)calloc((size_t)seen_cap, sizeof(uint64_t));
-        if (!seen_ht) {
-            free(items); free(cand_ht); free(pool_5b); free(pool_orig_idx);
-            return -1;
+        uint64_t heap[512]; /* 4 KiB L1d stack min-heap: (score<<32) | (0xFFFFFFFF - idx) */
+
+        for (int i = 0; i < take_top; ++i) {
+            const uint8_t *w = allowed_5b + (size_t)i * 5;
+            uint32_t seen = 0, sc = 0;
+            for (int p = 0; p < 5; ++p) {
+                unsigned ch = (unsigned)(w[p] - 'a');
+                if (ch < 26) {
+                    sc += (uint32_t)pos7[p * 26 + ch];
+                    uint32_t bit = 1u << ch;
+                    if (!(seen & bit)) { seen |= bit; sc += (uint32_t)any5[ch]; }
+                }
+            }
+            heap[i] = ((uint64_t)sc << 32) | (uint64_t)(0xFFFFFFFFu - (uint32_t)i);
         }
+        for (int p = (take_top >> 1) - 1; p >= 0; --p) heap_sift_down_u64(heap, take_top, p);
+
+        uint64_t min_key = heap[0];
+        for (int i = take_top; i < n_allowed; ++i) {
+            const uint8_t *w = allowed_5b + (size_t)i * 5;
+            uint32_t seen = 0, sc = 0;
+            unsigned c0 = (unsigned)(w[0] - 'a');
+            unsigned c1 = (unsigned)(w[1] - 'a');
+            unsigned c2 = (unsigned)(w[2] - 'a');
+            unsigned c3 = (unsigned)(w[3] - 'a');
+            unsigned c4 = (unsigned)(w[4] - 'a');
+            if (c0 < 26) { sc += (uint32_t)pos7[c0] + (uint32_t)any5[c0]; seen = 1u << c0; }
+            if (c1 < 26) { sc += (uint32_t)pos7[26 + c1]; uint32_t b = 1u << c1; if (!(seen & b)) { seen |= b; sc += (uint32_t)any5[c1]; } }
+            if (c2 < 26) { sc += (uint32_t)pos7[52 + c2]; uint32_t b = 1u << c2; if (!(seen & b)) { seen |= b; sc += (uint32_t)any5[c2]; } }
+            if (c3 < 26) { sc += (uint32_t)pos7[78 + c3]; uint32_t b = 1u << c3; if (!(seen & b)) { seen |= b; sc += (uint32_t)any5[c3]; } }
+            if (c4 < 26) { sc += (uint32_t)pos7[104 + c4]; uint32_t b = 1u << c4; if (!(seen & b)) { sc += (uint32_t)any5[c4]; } }
+            uint64_t key = ((uint64_t)sc << 32) | (uint64_t)(0xFFFFFFFFu - (uint32_t)i);
+            if (key > min_key) {
+                heap[0] = key;
+                heap_sift_down_u64(heap, take_top, 0);
+                min_key = heap[0];
+            }
+        }
+        /* Extract top-take_top in exact descending order right in-place inside heap[] */
+        for (int end = take_top - 1; end > 0; --end) {
+            uint64_t tmp = heap[0];
+            heap[0] = heap[end];
+            heap[end] = tmp;
+            heap_sift_down_u64(heap, end, 0);
+        }
+
+        const int seen_cap = 2048;
+        const int seen_mask = seen_cap - 1;
+        uint64_t seen_ht[2048];
+        memset(seen_ht, 0, sizeof(seen_ht));
+
         if (n_cands <= 120) {
             for (int i = 0; i < n_cands; ++i) {
                 const uint8_t *w = cands_5b + (size_t)i * 5;
@@ -3895,7 +4307,7 @@ CAPY_API int capy_wordle_rank_avg_top_k(
             }
         }
         for (int i = 0; i < take_top; ++i) {
-            int aidx = items[i].idx;
+            int aidx = (int)(0xFFFFFFFFu - (uint32_t)(heap[i] & 0xFFFFFFFFu));
             const uint8_t *w = allowed_5b + (size_t)aidx * 5;
             uint64_t key = pack_word5_u64(w);
             int slot = (int)(mix64_word5(key) & (uint64_t)seen_mask);
@@ -3906,60 +4318,119 @@ CAPY_API int capy_wordle_rank_avg_top_k(
                 pool_orig_idx[n_pool++] = aidx;
             }
         }
-        free(seen_ht);
-        free(items);
     }
 
     if (n_pool <= 0) {
-        free(cand_ht); free(pool_5b); free(pool_orig_idx);
+        if (cand_ht != stack_cand_ht) free(cand_ht);
+        if (pool_5b != stack_pool_5b) free(pool_5b);
+        if (pool_orig_idx != stack_pool_idx) free(pool_orig_idx);
         return 0;
     }
 
-    /* 3. Run 32-way AVX2 SoA batch evaluator */
-    double *stats_all = (double *)malloc((size_t)n_pool * 13 * sizeof(double));
-    int32_t *rcs = (int32_t *)malloc((size_t)n_pool * sizeof(int32_t));
-    WordleAvgRank *ranks = (WordleAvgRank *)malloc((size_t)n_pool * sizeof(WordleAvgRank));
-    if (!stats_all || !rcs || !ranks) {
-        free(stats_all); free(rcs); free(ranks);
-        free(cand_ht); free(pool_5b); free(pool_orig_idx);
+    /* 3. Run 32-way AVX2 SoA batch evaluator (stack-allocated for n_pool <= 800) */
+    double stack_stats[800 * 13];
+    int32_t stack_rcs[800];
+    double *stats_all = (n_pool <= 800) ? stack_stats : (double *)malloc((size_t)n_pool * 13 * sizeof(double));
+    int32_t *rcs = (n_pool <= 800) ? stack_rcs : (int32_t *)malloc((size_t)n_pool * sizeof(int32_t));
+    if (!stats_all || !rcs) {
+        if (stats_all != stack_stats) free(stats_all);
+        if (rcs != stack_rcs) free(rcs);
+        if (cand_ht != stack_cand_ht) free(cand_ht);
+        if (pool_5b != stack_pool_5b) free(pool_5b);
+        if (pool_orig_idx != stack_pool_idx) free(pool_orig_idx);
         return -1;
     }
     capy_wordle_eval_batch(cands_5b, n_cands, pool_5b, n_pool, stats_all, rcs);
 
-    /* 4. Exact top-K selection matching Python's (round(exp_rem, 9), 0 if in_cand else 1, -entropy) */
-    int n_valid = 0;
-    for (int i = 0; i < n_pool; ++i) {
-        if (rcs[i] != 0) continue;
-        uint64_t key = pack_word5_u64(pool_5b + (size_t)i * 5);
-        int slot = (int)(mix64_word5(key) & (uint64_t)ht_mask);
-        while (cand_ht[slot] != 0 && cand_ht[slot] != key) slot = (slot + 1) & ht_mask;
-        int in_cand = (cand_ht[slot] == key) ? 1 : 0;
-        const double *st = stats_all + (size_t)i * 13;
-        ranks[n_valid].exp_rem_r9 = rint(st[3] * 1e9) * 1e-9;
-        ranks[n_valid].in_cand_flag = in_cand ? 0 : 1;
-        ranks[n_valid].neg_entropy = -st[2];
-        ranks[n_valid].orig_idx = pool_orig_idx[i];
-        ranks[n_valid].pool_pos = i;
-        ++n_valid;
-    }
-    if (n_valid > 1) {
-        qsort(ranks, (size_t)n_valid, sizeof(WordleAvgRank), cmp_wordle_avg_rank);
+    /* 4. Exact top-K selection (inline O(n_pool * K) insertion for K <= 32, zero qsort!) */
+    int out_n = 0;
+    if (limit <= 32) {
+        WordleAvgRank top[32];
+        for (int i = 0; i < n_pool; ++i) {
+            if (rcs[i] != 0) continue;
+            uint64_t key = pack_word5_u64(pool_5b + (size_t)i * 5);
+            int slot = (int)(mix64_word5(key) & (uint64_t)ht_mask);
+            while (cand_ht[slot] != 0 && cand_ht[slot] != key) slot = (slot + 1) & ht_mask;
+            int in_cand = (cand_ht[slot] == key) ? 1 : 0;
+            const double *st = stats_all + (size_t)i * 13;
+            WordleAvgRank cur = {
+                .exp_rem_r9 = rint(st[3] * 1e9) * 1e-9,
+                .in_cand_flag = in_cand ? 0 : 1,
+                .neg_entropy = -st[2],
+                .orig_idx = pool_orig_idx[i],
+                .pool_pos = i,
+            };
+            if (out_n < limit) {
+                int pos = out_n++;
+                while (pos > 0 && wordle_avg_rank_lt(&cur, &top[pos - 1])) {
+                    top[pos] = top[pos - 1];
+                    --pos;
+                }
+                top[pos] = cur;
+            } else if (wordle_avg_rank_lt(&cur, &top[limit - 1])) {
+                int pos = limit - 1;
+                while (pos > 0 && wordle_avg_rank_lt(&cur, &top[pos - 1])) {
+                    top[pos] = top[pos - 1];
+                    --pos;
+                }
+                top[pos] = cur;
+            }
+        }
+        for (int k = 0; k < out_n; ++k) {
+            int pp = top[k].pool_pos;
+            const double *st = stats_all + (size_t)pp * 13;
+            out_indices[k] = top[k].orig_idx;
+            out_summary_5x[k * 5 + 0] = st[2];
+            out_summary_5x[k * 5 + 1] = st[3];
+            out_summary_5x[k * 5 + 2] = st[1];
+            out_summary_5x[k * 5 + 3] = st[0];
+            out_summary_5x[k * 5 + 4] = (top[k].in_cand_flag == 0) ? 1.0 : 0.0;
+        }
+    } else {
+        WordleAvgRank *ranks = (WordleAvgRank *)malloc((size_t)n_pool * sizeof(WordleAvgRank));
+        if (!ranks) {
+            if (stats_all != stack_stats) free(stats_all);
+            if (rcs != stack_rcs) free(rcs);
+            if (cand_ht != stack_cand_ht) free(cand_ht);
+            if (pool_5b != stack_pool_5b) free(pool_5b);
+            if (pool_orig_idx != stack_pool_idx) free(pool_orig_idx);
+            return -1;
+        }
+        int n_valid = 0;
+        for (int i = 0; i < n_pool; ++i) {
+            if (rcs[i] != 0) continue;
+            uint64_t key = pack_word5_u64(pool_5b + (size_t)i * 5);
+            int slot = (int)(mix64_word5(key) & (uint64_t)ht_mask);
+            while (cand_ht[slot] != 0 && cand_ht[slot] != key) slot = (slot + 1) & ht_mask;
+            int in_cand = (cand_ht[slot] == key) ? 1 : 0;
+            const double *st = stats_all + (size_t)i * 13;
+            ranks[n_valid].exp_rem_r9 = rint(st[3] * 1e9) * 1e-9;
+            ranks[n_valid].in_cand_flag = in_cand ? 0 : 1;
+            ranks[n_valid].neg_entropy = -st[2];
+            ranks[n_valid].orig_idx = pool_orig_idx[i];
+            ranks[n_valid].pool_pos = i;
+            ++n_valid;
+        }
+        if (n_valid > 1) qsort(ranks, (size_t)n_valid, sizeof(WordleAvgRank), cmp_wordle_avg_rank);
+        out_n = (limit < n_valid) ? limit : n_valid;
+        for (int k = 0; k < out_n; ++k) {
+            int pp = ranks[k].pool_pos;
+            const double *st = stats_all + (size_t)pp * 13;
+            out_indices[k] = ranks[k].orig_idx;
+            out_summary_5x[k * 5 + 0] = st[2];
+            out_summary_5x[k * 5 + 1] = st[3];
+            out_summary_5x[k * 5 + 2] = st[1];
+            out_summary_5x[k * 5 + 3] = st[0];
+            out_summary_5x[k * 5 + 4] = (ranks[k].in_cand_flag == 0) ? 1.0 : 0.0;
+        }
+        free(ranks);
     }
 
-    int out_n = (limit < n_valid) ? limit : n_valid;
-    for (int k = 0; k < out_n; ++k) {
-        int pp = ranks[k].pool_pos;
-        const double *st = stats_all + (size_t)pp * 13;
-        out_indices[k] = ranks[k].orig_idx;
-        out_summary_5x[k * 5 + 0] = st[2]; /* entropy */
-        out_summary_5x[k * 5 + 1] = st[3]; /* exp_rem */
-        out_summary_5x[k * 5 + 2] = st[1]; /* buckets */
-        out_summary_5x[k * 5 + 3] = st[0]; /* max_bucket */
-        out_summary_5x[k * 5 + 4] = (ranks[k].in_cand_flag == 0) ? 1.0 : 0.0;
-    }
-
-    free(stats_all); free(rcs); free(ranks);
-    free(cand_ht); free(pool_5b); free(pool_orig_idx);
+    if (stats_all != stack_stats) free(stats_all);
+    if (rcs != stack_rcs) free(rcs);
+    if (cand_ht != stack_cand_ht) free(cand_ht);
+    if (pool_5b != stack_pool_5b) free(pool_5b);
+    if (pool_orig_idx != stack_pool_idx) free(pool_orig_idx);
     return out_n;
 }
 

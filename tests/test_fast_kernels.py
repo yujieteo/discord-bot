@@ -314,6 +314,11 @@ class DifferentialOracleTests(unittest.TestCase):
             vf_fast = karaoke_dsp.extract_vocal_features(wav)
         self.assertEqual(len(vf_fast.rms), len(vf_py.rms))
         self.assertGreaterEqual(_snr_db(list(vf_py.rms), list(vf_fast.rms)), 70.0)
+        self.assertGreaterEqual(_snr_db(list(vf_py.onset), list(vf_fast.onset)), 55.0)
+        self.assertGreaterEqual(
+            _snr_db(list(vf_py.activity), list(vf_fast.activity)), 55.0
+        )
+        self.assertGreaterEqual(_snr_db(list(vf_py.f0.hz), list(vf_fast.f0.hz)), 55.0)
 
         song = parody.resolve_parody_song("clubhouse")
         assert song is not None
