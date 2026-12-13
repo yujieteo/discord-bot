@@ -144,9 +144,9 @@ static void *capy_pool_worker_main(void *arg) {
     for (;;) {
         uint64_t req = atomic_load_explicit(&s->req_gen, memory_order_acquire);
         if (req == seen) {
-            /* Brief ~20 us spin for back-to-back calls, then sleep with 0% CPU */
+            /* Brief ~8 us spin for back-to-back calls, then sleep with 0% CPU */
             int spun = 0;
-            while (spun < 4000) {
+            while (spun < 600) {
                 capy_cpu_relax();
                 req = atomic_load_explicit(&s->req_gen, memory_order_acquire);
                 if (req != seen) break;
