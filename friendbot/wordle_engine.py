@@ -790,6 +790,33 @@ def rank_live_guesses(
             )
             for i in range(min(2, limit))
         ]
+    if strategy == "avg" and fast.is_available() and allowed_guesses:
+        packed_c = fast.wordle_pack_candidates(candidates)
+        packed_a = fast.wordle_pack_candidates(allowed_guesses)
+        top_res = fast.wordle_rank_avg_top_k(
+            packed_c, n, packed_a, len(allowed_guesses), limit
+        )
+        if top_res is not None:
+            out_idx, out_sum, got = top_res
+            fast_sugg: list[LiveSuggestion] = []
+            for k in range(got):
+                raw_i = int(out_idx[k])
+                word = (
+                    allowed_guesses[raw_i] if raw_i >= 0 else candidates[-(raw_i + 1)]
+                )
+                off = k * 5
+                fast_sugg.append(
+                    LiveSuggestion(
+                        guess=word,
+                        entropy=float(out_sum[off + 0]),
+                        expected_remaining=float(out_sum[off + 1]),
+                        buckets=int(out_sum[off + 2]),
+                        max_bucket=int(out_sum[off + 3]),
+                        in_candidates=out_sum[off + 4] > 0.5,
+                    )
+                )
+            return fast_sugg
+
     cand_set = frozenset(candidates)
     inv_n = 1.0 / n
     packed = fast.wordle_pack_candidates(candidates) if fast.is_available() else None

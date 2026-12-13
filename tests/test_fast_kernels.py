@@ -316,6 +316,7 @@ class DifferentialOracleTests(unittest.TestCase):
         self.assertGreaterEqual(_snr_db(list(vf_py.rms), list(vf_fast.rms)), 70.0)
 
         song = parody.resolve_parody_song("clubhouse")
+        assert song is not None
         parody._BACKING_CACHE.clear()
         with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
             l_py, r_py = parody.render_backing_stereo(song, rate=8000)
@@ -514,6 +515,79 @@ class DifferentialOracleTests(unittest.TestCase):
             _, off_c, str_c = karaoke_dsp.align_lyrics_to_vocal_stem(parsed, feats)
         self.assertAlmostEqual(off_c, off_py, places=5)
         self.assertAlmostEqual(str_c, str_py, places=5)
+
+    def test_pass8_wordle_c_ranker_limiter_bypass_parallel_master_and_png(
+        self,
+    ) -> None:
+        # 1. Single-call C11 Wordle "avg" ranker with pool > prefilter cap (260)
+        bank = wordle_engine.default_bank()
+        cands = list(bank.words_for("nyt-3209")[:350])
+        allowed = list(bank.words_for("all-14855")[:900])
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            r_py = wordle_engine.rank_live_guesses(
+                cands, allowed, strategy="avg", limit=8
+            )
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            r_fast = wordle_engine.rank_live_guesses(
+                cands, allowed, strategy="avg", limit=8
+            )
+        self.assertEqual([x.guess for x in r_fast], [x.guess for x in r_py])
+        for x, y in zip(r_fast, r_py, strict=True):
+            self.assertEqual(x.in_candidates, y.in_candidates)
+            self.assertEqual(x.max_bucket, y.max_bucket)
+            self.assertEqual(x.buckets, y.buckets)
+            self.assertAlmostEqual(
+                x.expected_remaining, y.expected_remaining, delta=1e-9
+            )
+            self.assertAlmostEqual(x.entropy, y.entropy, delta=1e-9)
+
+        # 2. Limiter block-max SIMD bypass + 2-core L/R mastering (n >= 48000)
+        rate = 24000
+        n = 50000  # > 48000 to exercise parallel L/R mastering thread
+        l_sig = array("f", [0.0] * n)
+        r_sig = array("f", [0.0] * n)
+        for i in range(n):
+            # Alternate quiet (SIMD bypass) and loud bursts (active limiter)
+            if 8000 <= i < 12000 or 30000 <= i < 34000:
+                amp = 0.95
+            elif 12000 <= i < 12600:
+                amp = 0.45  # near-threshold transition
+            else:
+                amp = 0.15
+            l_sig[i] = amp * math.sin(2.0 * math.pi * 220.0 * i / rate)
+            r_sig[i] = amp * math.sin(2.0 * math.pi * 330.0 * i / rate)
+        raw_mono = array(
+            "h", (int(max(-32767, min(32767, round(x * 24000)))) for x in l_sig)
+        )
+        raw_bytes = raw_mono.tobytes()
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            lufs_py = kokoro_audio.measure_lufs_mono(raw_mono, rate)
+            lim_py = kokoro_audio.apply_gain_and_limiter(raw_bytes, 2.2, rate=rate)
+            pcm_py, _ = parody._normalize_and_pack_stereo(l_sig, r_sig, rate=rate)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            lufs_fast = kokoro_audio.measure_lufs_mono(raw_mono, rate)
+            lim_fast = kokoro_audio.apply_gain_and_limiter(raw_bytes, 2.2, rate=rate)
+            pcm_fast, _ = parody._normalize_and_pack_stereo(l_sig, r_sig, rate=rate)
+        self.assertAlmostEqual(lufs_fast, lufs_py, delta=1e-5)
+        la, lb = array("h"), array("h")
+        la.frombytes(lim_py)
+        lb.frombytes(lim_fast)
+        self.assertLessEqual(max(abs(x - y) for x, y in zip(la, lb, strict=True)), 1)
+        pa, pb = array("h"), array("h")
+        pa.frombytes(pcm_py)
+        pb.frombytes(pcm_fast)
+        self.assertLessEqual(max(abs(x - y) for x, y in zip(pa, pb, strict=True)), 2)
+
+        # 3. Canvas zero-temp init + C PNG scanline packing bit-for-bit identical
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            c_py = canvas.Canvas(64, 48, (18, 42, 77))
+            c_py.disc(32.0, 24.0, 14.0, (240, 200, 90))
+            png_py = c_py.png()
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            c_fast = canvas.Canvas(64, 48, (18, 42, 77))
+            c_fast.disc(32.0, 24.0, 14.0, (240, 200, 90))
+            png_fast = c_fast.png()
+        self.assertEqual(png_fast, png_py)
 
 
 class KokoroBinaryIpcTests(unittest.IsolatedAsyncioTestCase):

@@ -81,14 +81,16 @@ def chunk(kind: bytes, data: bytes) -> bytes:
 
 
 def encode_png(width: int, height: int, pixels: bytes) -> bytes:
-    stride = width * CHANNELS
-    row_stride = stride + 1
-    raw = bytearray(height * row_stride)
-    mv = memoryview(pixels)
-    for y in range(height):
-        dst = y * row_stride + 1
-        src = y * stride
-        raw[dst : dst + stride] = mv[src : src + stride]
+    raw = fast.png_pack_scanlines(pixels, width, height)
+    if raw is None:
+        stride = width * CHANNELS
+        row_stride = stride + 1
+        raw = bytearray(height * row_stride)
+        mv = memoryview(pixels)
+        for y in range(height):
+            dst = y * row_stride + 1
+            src = y * stride
+            raw[dst : dst + stride] = mv[src : src + stride]
     head = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     data = zlib.compress(raw, PNG_LEVEL)
     return PNG_HEAD + chunk(b"IHDR", head) + chunk(b"IDAT", data) + chunk(b"IEND", b"")
@@ -102,9 +104,24 @@ class Canvas:
         self.height = height
         self.wide = width * SCALE
         self.high = height * SCALE
-        self.rows = bytearray(bytes(paper) * (self.wide * self.high))
-        self._rows_view = fast.canvas_u8_view(self.rows)
         self.clip = (0, 0, self.wide, self.high)
+        if fast.is_available():
+            self.rows = bytearray(self.wide * self.high * CHANNELS)
+            self._rows_view = fast.canvas_u8_view(self.rows)
+            fast.canvas_fill_rect(
+                self.rows,
+                self.wide,
+                self.clip,
+                0,
+                self.wide,
+                0,
+                self.high,
+                paper,
+                rows_view=self._rows_view,
+            )
+        else:
+            self.rows = bytearray(bytes(paper) * (self.wide * self.high))
+            self._rows_view = None
 
     def window(self, left: float, top: float, right: float, bottom: float) -> None:
         self.clip = (

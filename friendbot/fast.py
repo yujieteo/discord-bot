@@ -25,29 +25,22 @@ _LIB: ctypes.CDLL | None = None
 _ISA: str = "python-fallback"
 _LOADED: bool = False
 
-_PF = ctypes.POINTER(ctypes.c_float)
-_PD = ctypes.POINTER(ctypes.c_double)
-_PH = ctypes.POINTER(ctypes.c_int16)
-_PI = ctypes.POINTER(ctypes.c_int32)
-_PB = ctypes.POINTER(ctypes.c_uint8)
-_PU = ctypes.POINTER(ctypes.c_uint32)
-_PQ = ctypes.POINTER(ctypes.c_int64)
-_PQQ = ctypes.POINTER(ctypes.c_uint64)
-_NULL_H = _PH()
-_NULL_F = _PF()
+_VP = ctypes.c_void_p
+_NULL_H: Any = None
+_NULL_F: Any = None
 _TLS = threading.local()
 _U8_TYPES: dict[int, type[ctypes.Array[ctypes.c_uint8]]] = {}
 
 _CTYPES: dict[str, Any] = {
-    "f*": _PF,
-    "d*": _PD,
-    "h*": _PH,
-    "i*": _PI,
-    "B*": _PB,
-    "I*": _PU,
-    "q*": _PQ,
-    "Q*": _PQQ,
-    "v*": ctypes.c_void_p,
+    "f*": _VP,
+    "d*": _VP,
+    "h*": _VP,
+    "i*": _VP,
+    "B*": _VP,
+    "I*": _VP,
+    "q*": _VP,
+    "Q*": _VP,
+    "v*": _VP,
     "i": ctypes.c_int,
     "d": ctypes.c_double,
     "f": ctypes.c_float,
@@ -80,6 +73,8 @@ _ABI_SPECS: dict[str, tuple[str, str]] = {
     "capy_wordle_filter_indices": ("B* i B* i i*", "i"),
     "capy_wordle_eval_batch": ("B* i B* i d* i*", "i"),
     "capy_wordle_prefilter_scores": ("B* i B* i d*", "i"),
+    "capy_wordle_rank_avg_top_k": ("B* i B* 2i i* d*", "i"),
+    "capy_png_pack_scanlines": ("B* B* 2i", "i"),
     "capy_hanabi_distribution": ("B* I* 2i d* d*", "i"),
     "capy_hanabi_distribution_from_pool": ("i* I* i d* d*", "i"),
     "capy_hanabi_can_match_slot": ("i* I* 2i I", "i"),
@@ -164,7 +159,11 @@ def _u8_view(rows: bytearray) -> ctypes.Array[ctypes.c_uint8]:
 
 def _env_enabled() -> bool:
     val = _ENVIRON_GET("CAPYSLOP_FAST")
-    return val is None or val.strip().casefold() not in _ENV_DISABLED
+    if val is None or val == "1":
+        return True
+    if val == "0":
+        return False
+    return val.strip().casefold() not in _ENV_DISABLED
 
 
 def _load() -> ctypes.CDLL | None:
@@ -210,36 +209,36 @@ def _f32(seq: Sequence[float]) -> array[float]:
     return seq if isinstance(seq, array) and seq.typecode == "f" else array("f", seq)
 
 
-def _pf(a: array[Any]) -> Any:
-    return ctypes.cast(a.buffer_info()[0], _PF)
+def _pf(a: array[Any]) -> int:
+    return a.buffer_info()[0]
 
 
-def _pd(a: array[Any]) -> Any:
-    return ctypes.cast(a.buffer_info()[0], _PD)
+def _pd(a: array[Any]) -> int:
+    return a.buffer_info()[0]
 
 
-def _ph(a: array[Any]) -> Any:
-    return ctypes.cast(a.buffer_info()[0], _PH)
+def _ph(a: array[Any]) -> int:
+    return a.buffer_info()[0]
 
 
-def _pi(a: array[Any]) -> Any:
-    return ctypes.cast(a.buffer_info()[0], _PI)
+def _pi(a: array[Any]) -> int:
+    return a.buffer_info()[0]
 
 
-def _pB(a: array[Any]) -> Any:
-    return ctypes.cast(a.buffer_info()[0], _PB)
+def _pB(a: array[Any]) -> int:
+    return a.buffer_info()[0]
 
 
-def _pI(a: array[Any]) -> Any:
-    return ctypes.cast(a.buffer_info()[0], _PU)
+def _pI(a: array[Any]) -> int:
+    return a.buffer_info()[0]
 
 
-def _bh(b: bytes) -> Any:
-    return ctypes.cast(ctypes.c_char_p(b), _PH)
+def _bh(b: bytes) -> bytes:
+    return b
 
 
-def _bB(b: bytes) -> Any:
-    return ctypes.cast(ctypes.c_char_p(b), _PB)
+def _bB(b: bytes) -> bytes:
+    return b
 
 
 def _f32_map(
@@ -609,6 +608,50 @@ def wordle_prefilter_scores(
     return out if rc == 0 else None
 
 
+def wordle_rank_avg_top_k(
+    packed_cands: bytes,
+    n_cands: int,
+    packed_allowed: bytes,
+    n_allowed: int,
+    limit: int,
+) -> tuple[array[int], array[float], int] | None:
+    """Single-call C11 Wordle prefilter + 32-way AVX2 SoA + exact top-K ranker."""
+    lib = _load()
+    if (
+        lib is None
+        or n_cands <= 2
+        or n_allowed <= 0
+        or limit <= 0
+        or len(packed_cands) != n_cands * 5
+        or len(packed_allowed) != n_allowed * 5
+    ):
+        return None
+    out_idx = array("i", [0]) * limit
+    out_sum = array("d", [0.0]) * (limit * 5)
+    got = _FNS["capy_wordle_rank_avg_top_k"](
+        packed_cands,
+        n_cands,
+        packed_allowed,
+        n_allowed,
+        limit,
+        out_idx.buffer_info()[0],
+        out_sum.buffer_info()[0],
+    )
+    if got < 0:
+        return None
+    return out_idx, out_sum, int(got)
+
+
+def png_pack_scanlines(pixels: bytes, width: int, height: int) -> bytearray | None:
+    lib = _load()
+    if lib is None or width <= 0 or height <= 0 or len(pixels) != width * height * 3:
+        return None
+    raw = bytearray(height * (width * 3 + 1))
+    if _FNS["capy_png_pack_scanlines"](pixels, _u8_view(raw), width, height) != 0:
+        return None
+    return raw
+
+
 def _unpack_hanabi(
     tot: float, prob_flat: array[float], hand_len: int
 ) -> tuple[float, list[list[float]]]:
@@ -640,10 +683,17 @@ def hanabi_distribution_from_pool(
     if lib is None or not (0 < hand_len <= 6) or len(pool_25) != 25:
         return None
     p_arr, m_arr = array("i", pool_25), array("I", allowed_masks)
-    prob_flat = array("d", [0.0]) * (hand_len * 25)
+    prob_flat: array[float] | None = getattr(_TLS, "hanabi_prob", None)
+    if prob_flat is None:
+        prob_flat = array("d", [0.0]) * 150
+        _TLS.hanabi_prob = prob_flat
     total = ctypes.c_double(0.0)
-    rc = lib.capy_hanabi_distribution_from_pool(
-        _pi(p_arr), _pI(m_arr), hand_len, _pd(prob_flat), ctypes.byref(total)
+    rc = _FNS["capy_hanabi_distribution_from_pool"](
+        p_arr.buffer_info()[0],
+        m_arr.buffer_info()[0],
+        hand_len,
+        prob_flat.buffer_info()[0],
+        ctypes.byref(total),
     )
     return _unpack_hanabi(float(total.value), prob_flat, hand_len) if rc == 0 else None
 
@@ -828,19 +878,18 @@ def mix_into_stereo(
     gl: float,
     gr: float,
 ) -> bool:
-    lib = _load()
-    if lib is None or not buf:
+    if _load() is None or not buf:
         return False
     return (
-        lib.capy_mix_into_stereo(
-            _pf(left),
-            _pf(right),
+        _FNS["capy_mix_into_stereo"](
+            left.buffer_info()[0],
+            right.buffer_info()[0],
             len(left),
-            _pf(buf),
+            buf.buffer_info()[0],
             len(buf),
             offset,
-            ctypes.c_float(gl),
-            ctypes.c_float(gr),
+            gl,
+            gr,
         )
         == 0
     )
@@ -862,31 +911,30 @@ def mix_and_limit_frame(
     state: array[float],
 ) -> bytes | None:
     """Single-call fused speech+music mix, cosine ramp, and 4x true-peak limiter."""
-    lib = _load()
-    if lib is None or sys.byteorder != "little":
+    if _load() is None or sys.byteorder != "little":
         return None
     need = n_pairs * 2
     out: array[int] | None = getattr(_TLS, "mix_out", None)
     if out is None or len(out) != need:
         out = array("h", [0]) * need
         _TLS.mix_out = out
-    rc = lib.capy_mix_and_limit_frame(
-        _bh(speech_pcm) if speech_pcm else _NULL_H,
+    rc = _FNS["capy_mix_and_limit_frame"](
+        speech_pcm if speech_pcm else None,
         1 if speech_pcm else 0,
-        _bh(music_pcm) if music_pcm else _NULL_H,
+        music_pcm if music_pcm else None,
         1 if music_pcm else 0,
         n_pairs,
         start_gain,
         end_gain,
         sp_gain,
         fade_in_n,
-        _pf(cos_ramp_f32),
-        _pf(fade_in_f32),
+        cos_ramp_f32.buffer_info()[0],
+        fade_in_f32.buffer_info()[0],
         ceiling,
         att,
         rel,
-        _pd(state),
-        _ph(out),
+        state.buffer_info()[0],
+        out.buffer_info()[0],
     )
     return out.tobytes() if rc == 0 else None
 
@@ -1331,16 +1379,16 @@ WC_FLAG_CAN_MANAGE = 2
 WC_FLAG_LEASED = 4
 
 
-def _pq(a: array[Any]) -> Any:
-    return ctypes.cast(a.buffer_info()[0], _PQ)
+def _pq(a: array[Any]) -> int:
+    return a.buffer_info()[0]
 
 
-def _pqq(a: array[Any]) -> Any:
-    return ctypes.cast(a.buffer_info()[0], _PQQ)
+def _pqq(a: array[Any]) -> int:
+    return a.buffer_info()[0]
 
 
-def _pb(a: array[Any]) -> Any:
-    return ctypes.cast(a.buffer_info()[0], _PB)
+def _pb(a: array[Any]) -> int:
+    return a.buffer_info()[0]
 
 
 class NativeGcraTable:
@@ -1440,7 +1488,7 @@ class NativeGcraTable:
                 u_burst_cap_ns,
                 c_emission_ns,
                 c_burst_cap_ns,
-                ctypes.cast(v_view, _PB),
+                v_view,
                 _pq(retries),
             )
         )
