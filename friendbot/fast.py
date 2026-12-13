@@ -74,7 +74,19 @@ _ABI_SPECS: dict[str, tuple[str, str]] = {
     "capy_wordle_eval_batch": ("B* i B* i d* i*", "i"),
     "capy_wordle_prefilter_scores": ("B* i B* i d*", "i"),
     "capy_wordle_rank_avg_top_k": ("B* i B* 2i i* d*", "i"),
+    "capy_wordle_rank_strategy_top_k": ("B* i B* 3i i* d*", "i"),
     "capy_png_pack_scanlines": ("B* B* 2i", "i"),
+    "capy_stream_conv_create": ("i 3d f* i", "v*"),
+    "capy_stream_conv_destroy": ("v*", "v"),
+    "capy_stream_conv_process_2x": ("v* h* i d h*", "i"),
+    "capy_resample_poly_sinc": ("h* 3i h* i", "i"),
+    "capy_waveform_rms": ("h* 2i B*", "i"),
+    "capy_active_rms": ("h* 2i d", "d"),
+    "capy_fade_mono_pcm": ("h* 3i", "i"),
+    "capy_sfx_chord_samples": ("d* 3i d i h*", "i"),
+    "capy_sfx_bitcrushed_waiting": ("2i h*", "i"),
+    "capy_damerau_levenshtein_bounded_u32": ("I* i I* 2i", "i"),
+    "capy_fuzzy_min_dist_batch_ascii": ("B* 2i B* 2i* I* i", "i"),
     "capy_hanabi_distribution": ("B* I* 2i d* d*", "i"),
     "capy_hanabi_distribution_from_pool": ("i* I* i d* d*", "i"),
     "capy_hanabi_can_match_slot": ("i* I* 2i I", "i"),
@@ -1810,3 +1822,267 @@ class NativeTimingWheel:
         if n == 0:
             return array("Q"), array("Q"), array("B")
         return self._out_ch[:n], self._out_mid[:n], self._out_fl[:n]
+
+
+_WORDLE_STRATEGY_IDS: dict[str, int] = {
+    "avg": 0,
+    "minimax": 1,
+    "greedy": 1,
+    "weighted": 2,
+    "top3": 3,
+    "p3": 4,
+}
+
+
+def wordle_rank_strategy_top_k(
+    packed_cands: bytes,
+    n_cands: int,
+    packed_allowed: bytes,
+    n_allowed: int,
+    limit: int,
+    strategy: str = "avg",
+) -> tuple[array[int], array[float], int] | None:
+    """Single-call C11 Wordle ranker for avg/minimax/greedy/weighted/top3/p3."""
+    sid = _WORDLE_STRATEGY_IDS.get(strategy)
+    if (
+        sid is None
+        or _load() is None
+        or n_cands <= 2
+        or n_allowed <= 0
+        or limit <= 0
+        or len(packed_cands) != n_cands * 5
+        or len(packed_allowed) != n_allowed * 5
+    ):
+        return None
+    out_idx = array("i", [0]) * limit
+    out_sum = array("d", [0.0]) * (limit * 5)
+    got = int(
+        _FNS["capy_wordle_rank_strategy_top_k"](
+            packed_cands,
+            n_cands,
+            packed_allowed,
+            n_allowed,
+            limit,
+            sid,
+            out_idx.buffer_info()[0],
+            out_sum.buffer_info()[0],
+        )
+    )
+    if got < 0:
+        return None
+    return out_idx, out_sum, got
+
+
+class NativeStreamConverter2x:
+    """Stateful single-call C11 gain + lookahead limiter + 2x half-band + stereo."""
+
+    __slots__ = ("_fn_destroy", "_fn_proc", "_handle", "_out_buf", "_out_cap")
+
+    def __init__(
+        self,
+        rate: int,
+        ceiling: float,
+        lookahead_ms: float,
+        release_ms: float,
+        hb_taps_f32: array[float],
+    ) -> None:
+        if _load() is None:
+            raise RuntimeError("libcapyfast unavailable")
+        handle = _FNS["capy_stream_conv_create"](
+            rate,
+            ceiling,
+            lookahead_ms,
+            release_ms,
+            hb_taps_f32.buffer_info()[0],
+            len(hb_taps_f32),
+        )
+        if not handle:
+            raise MemoryError("capy_stream_conv_create failed")
+        self._handle: Any = handle
+        self._fn_destroy = _FNS["capy_stream_conv_destroy"]
+        self._fn_proc = _FNS["capy_stream_conv_process_2x"]
+        self._out_cap = 0
+        self._out_buf: array[int] = array("h")
+
+    def process_chunk(self, raw_pcm: bytes, gain: float) -> bytes | None:
+        if not self._handle or not raw_pcm or sys.byteorder != "little":
+            return None
+        n = len(raw_pcm) // 2
+        if n <= 0:
+            return b""
+        need = 4 * n
+        if need > self._out_cap:
+            self._out_buf = array("h", [0]) * need
+            self._out_cap = need
+        rc = int(
+            self._fn_proc(
+                self._handle, raw_pcm, n, gain, self._out_buf.buffer_info()[0]
+            )
+        )
+        if rc != 0:
+            return None
+        return memoryview(self._out_buf)[:need].tobytes()
+
+    def close(self) -> None:
+        h = self._handle
+        if h:
+            self._handle = None
+            self._fn_destroy(h)
+
+    def __del__(self) -> None:
+        self.close()
+
+
+def resample_poly_sinc(
+    samples: array[int], src_rate: int, dst_rate: int
+) -> array[int] | None:
+    """256-phase L1d Blackman-sinc resampler (AVX2+FMA3/NEON 16-tap dot product)."""
+    n = len(samples)
+    if _load() is None or n <= 0 or src_rate <= 0 or dst_rate <= 0:
+        return None
+    out_len = max(1, round(n * dst_rate / src_rate))
+    out = array("h", [0]) * out_len
+    rc = int(
+        _FNS["capy_resample_poly_sinc"](
+            samples.buffer_info()[0],
+            n,
+            src_rate,
+            dst_rate,
+            out.buffer_info()[0],
+            out_len,
+        )
+    )
+    return out if rc == 0 else None
+
+
+def waveform_rms(samples: array[int], count: int) -> bytes | None:
+    """SIMD int16->uint8 RMS waveform envelope bars."""
+    n = len(samples)
+    if _load() is None or n <= 0 or count <= 0 or count > 1024:
+        return None
+    out = array("B", [0]) * count
+    rc = int(
+        _FNS["capy_waveform_rms"](
+            samples.buffer_info()[0], n, count, out.buffer_info()[0]
+        )
+    )
+    return out.tobytes() if rc == 0 else None
+
+
+def active_rms(samples: array[int], rate: int, gate_rms: float) -> float | None:
+    """SIMD active-block RMS above speech gate."""
+    n = len(samples)
+    if _load() is None or n <= 0 or rate <= 0:
+        return None
+    return float(_FNS["capy_active_rms"](samples.buffer_info()[0], n, rate, gate_rms))
+
+
+def fade_mono_pcm(samples: array[int], fi: int, fo: int) -> bool:
+    """In-place cosine-recurrence fade-in/fade-out on int16 array."""
+    n = len(samples)
+    if _load() is None or n <= 0:
+        return False
+    return int(_FNS["capy_fade_mono_pcm"](samples.buffer_info()[0], n, fi, fo)) == 0
+
+
+def sfx_chord_samples(
+    freqs: Sequence[float],
+    n_samples: int,
+    rate: int,
+    amp: float,
+    wave_kind: int,
+) -> array[int] | None:
+    """Native SFX additive chord synthesizer (0=sine, 1=saw, 2=tri)."""
+    if _load() is None or not freqs or len(freqs) > 16 or n_samples <= 0 or rate <= 0:
+        return None
+    f_arr = array("d", freqs)
+    out = array("h", [0]) * n_samples
+    rc = int(
+        _FNS["capy_sfx_chord_samples"](
+            f_arr.buffer_info()[0],
+            len(f_arr),
+            n_samples,
+            rate,
+            amp,
+            wave_kind,
+            out.buffer_info()[0],
+        )
+    )
+    return out if rc == 0 else None
+
+
+def sfx_bitcrushed_waiting(n_samples: int, rate: int) -> array[int] | None:
+    """Native 8-bit sample-and-hold thinking jingle synthesizer."""
+    if _load() is None or n_samples <= 0 or rate <= 0:
+        return None
+    out = array("h", [0]) * n_samples
+    rc = int(_FNS["capy_sfx_bitcrushed_waiting"](n_samples, rate, out.buffer_info()[0]))
+    return out if rc == 0 else None
+
+
+def damerau_levenshtein_bounded(a: str, b: str, max_dist: int = 2) -> int | None:
+    """Banded stack-resident OSA Damerau-Levenshtein distance in C11."""
+    if _load() is None:
+        return None
+    ba = a.encode("utf-32-le")
+    bb = b.encode("utf-32-le")
+    return int(
+        _FNS["capy_damerau_levenshtein_bounded_u32"](ba, len(a), bb, len(b), max_dist)
+    )
+
+
+def pack_ascii_fuzzy_tokens(
+    tokens: Sequence[str],
+) -> tuple[bytes, array[int], array[int], array[int]]:
+    """Pack ASCII tokens + 32-bit character-presence bitmasks for POPCNT pruning."""
+    parts: list[bytes] = []
+    offs: array[int] = array("i")
+    lens: array[int] = array("i")
+    masks: array[int] = array("I")
+    pos = 0
+    for tok in tokens:
+        if not tok or not tok.isascii():
+            continue
+        tb = tok.encode("ascii")
+        tl = len(tb)
+        if tl >= 126:
+            continue
+        m = 0
+        for b in tb:
+            if 97 <= b <= 122:
+                m |= 1 << (b - 97)
+            elif 48 <= b <= 57:
+                m |= 1 << (26 + (b - 48) % 6)
+        parts.append(tb)
+        offs.append(pos)
+        lens.append(tl)
+        masks.append(m)
+        pos += tl
+    return b"".join(parts), offs, lens, masks
+
+
+def fuzzy_min_dist_batch_ascii(
+    query: str,
+    max_d: int,
+    tok_buf: bytes,
+    tok_offs: array[int],
+    tok_lens: array[int],
+    tok_masks: array[int],
+) -> int | None:
+    """Single-call POPCNT-pruned banded OSA min-distance over packed ASCII tokens."""
+    n_toks = len(tok_offs)
+    if _load() is None or n_toks <= 0 or not query or not query.isascii():
+        return None
+    qb = query.encode("ascii")
+    return int(
+        _FNS["capy_fuzzy_min_dist_batch_ascii"](
+            qb,
+            len(qb),
+            max_d,
+            tok_buf,
+            tok_offs.buffer_info()[0],
+            tok_lens.buffer_info()[0],
+            tok_masks.buffer_info()[0],
+            n_toks,
+        )
+    )

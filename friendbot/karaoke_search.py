@@ -18,10 +18,12 @@ import asyncio
 import contextlib
 import sqlite3
 import time
+from array import array
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from friendbot import fast
 from friendbot.karaoke_ir import KaraokeDocument
 from friendbot.karaoke_phonetics import (
     FoldedQuery,
@@ -91,6 +93,11 @@ class _CompactRecord:
     title_phon_tokens: frozenset[str]
     artist_phon_tokens: frozenset[str]
     all_phon_tokens: frozenset[str]
+    phon_tok_buf: bytes
+    phon_tok_offs: array[int]
+    phon_tok_lens: array[int]
+    phon_tok_masks: array[int]
+    non_ascii_phon_tokens: tuple[str, ...]
 
 
 def damerau_levenshtein_bounded(a: str, b: str, max_dist: int = 2) -> int:
@@ -104,6 +111,10 @@ def damerau_levenshtein_bounded(a: str, b: str, max_dist: int = 2) -> int:
         return lb
     if lb == 0:
         return la
+    if la >= 6 and lb >= 6:
+        native = fast.damerau_levenshtein_bounded(a, b, max_dist)
+        if native is not None:
+            return native
 
     prev2 = [0] * (lb + 1)
     prev1 = list(range(lb + 1))
@@ -168,6 +179,10 @@ def _build_compact_record(
     t_ptoks = frozenset(title_fold.phonetic_tokens)
     a_ptoks = frozenset(artist_fold.phonetic_tokens)
     all_ptoks = t_ptoks | a_ptoks | frozenset(lyrics_fold.phonetic_tokens)
+    ptok_buf, ptok_offs, ptok_lens, ptok_masks = fast.pack_ascii_fuzzy_tokens(
+        tuple(all_ptoks)
+    )
+    non_ascii_ptoks = tuple(t for t in all_ptoks if t and not t.isascii())
     return _CompactRecord(
         track=track,
         raw_folded=raw_folded,
@@ -181,6 +196,11 @@ def _build_compact_record(
         title_phon_tokens=t_ptoks,
         artist_phon_tokens=a_ptoks,
         all_phon_tokens=all_ptoks,
+        phon_tok_buf=ptok_buf,
+        phon_tok_offs=ptok_offs,
+        phon_tok_lens=ptok_lens,
+        phon_tok_masks=ptok_masks,
+        non_ascii_phon_tokens=non_ascii_ptoks,
     )
 
 
@@ -191,6 +211,13 @@ class KaraokeSearchIndex:
         self._db_path = str(db_path)
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        if self._db_path != ":memory:":
+            with contextlib.suppress(sqlite3.DatabaseError):
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA synchronous=NORMAL")
+                self._conn.execute("PRAGMA cache_size=-32768")
+                self._conn.execute("PRAGMA mmap_size=268435456")
+                self._conn.execute("PRAGMA temp_store=MEMORY")
         self._compact: dict[str, _CompactRecord] = {}
         self._init_schema()
         self._warm_compact_cache()
@@ -509,14 +536,38 @@ class KaraokeSearchIndex:
                         continue
                     max_d = 1 if len(qt) <= 4 else 2
                     best_d = max_d + 1
-                    for cand_tok in rec.all_phon_tokens:
-                        if abs(len(cand_tok) - len(qt)) > max_d:
-                            continue
-                        d = damerau_levenshtein_bounded(qt, cand_tok, max_d)
-                        if d < best_d:
-                            best_d = d
-                            if best_d == 1:
-                                break
+                    native_d = (
+                        fast.fuzzy_min_dist_batch_ascii(
+                            qt,
+                            max_d,
+                            rec.phon_tok_buf,
+                            rec.phon_tok_offs,
+                            rec.phon_tok_lens,
+                            rec.phon_tok_masks,
+                        )
+                        if qt.isascii() and rec.phon_tok_offs
+                        else None
+                    )
+                    if native_d is not None:
+                        best_d = native_d
+                        if best_d > 1 and rec.non_ascii_phon_tokens:
+                            for cand_tok in rec.non_ascii_phon_tokens:
+                                if abs(len(cand_tok) - len(qt)) > max_d:
+                                    continue
+                                d = damerau_levenshtein_bounded(qt, cand_tok, max_d)
+                                if d < best_d:
+                                    best_d = d
+                                    if best_d == 1:
+                                        break
+                    else:
+                        for cand_tok in rec.all_phon_tokens:
+                            if abs(len(cand_tok) - len(qt)) > max_d:
+                                continue
+                            d = damerau_levenshtein_bounded(qt, cand_tok, max_d)
+                            if d < best_d:
+                                best_d = d
+                                if best_d == 1:
+                                    break
                     if best_d <= max_d:
                         fuzzy_hits += 0.85 if best_d == 1 else 0.55
                 if fuzzy_hits > 0.0:

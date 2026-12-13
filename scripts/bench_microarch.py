@@ -29,8 +29,10 @@ from friendbot import (  # noqa: E402
     fast,
     hanabi_engine,
     karaoke_dsp,
+    karaoke_search,
     kokoro_audio,
     parody,
+    sfx,
     voice_mixer,
     wordle_engine,
 )
@@ -270,6 +272,7 @@ def bench_all() -> dict[str, object]:
 
     # 10. Parody full song backing track synthesis (24 kHz stereo)
     song = parody.resolve_parody_song("clubhouse")
+    assert song is not None
 
     def _run_backing() -> None:
         parody._BACKING_CACHE.clear()
@@ -505,6 +508,109 @@ def bench_all() -> dict[str, object]:
         "binary_frame_ms": round(bin_ms, 3),
         "speedup_x": round(b64_ms / max(0.001, bin_ms), 1),
         "wire_bytes_saved_pct": 25.0,
+    }
+
+    # 15. Pass 10: StreamingPcmConverter (10 x 100 ms chunks = 1 s live Gemini audio)
+    st_chunks = [
+        array(
+            "h",
+            (
+                int(16000 * math.sin(2.0 * math.pi * (240.0 + c * 25.0) * i / 24000))
+                for i in range(2400)
+            ),
+        ).tobytes()
+        for c in range(10)
+    ]
+
+    def _run_stream_conv() -> None:
+        conv = kokoro_audio.StreamingPcmConverter(24000, fixed_gain=1.25)
+        for ch in st_chunks:
+            conv.convert_chunk(ch)
+
+    os.environ["CAPYSLOP_FAST"] = "0"
+    sc_py = _median_ms(_run_stream_conv, repeats=3)
+    os.environ["CAPYSLOP_FAST"] = "1"
+    sc_c = _median_ms(_run_stream_conv, repeats=9)
+    kernels["streaming_pcm_conv_1s_live"] = {
+        "python_ms": round(sc_py, 3),
+        "native_ms": round(sc_c, 3),
+        "speedup_x": round(sc_py / max(0.001, sc_c), 1),
+    }
+
+    # 16. Pass 10: Arbitrary-rate Blackman-sinc resampler (0.5 s 16 kHz -> 48 kHz)
+    s16_arr = array(
+        "h",
+        (int(14000 * math.sin(2.0 * math.pi * 440.0 * i / 16000)) for i in range(8000)),
+    )
+    os.environ["CAPYSLOP_FAST"] = "0"
+    rs_py = _median_ms(
+        lambda: kokoro_audio._resample_poly_sinc(s16_arr, 16000, 48000), repeats=2
+    )
+    os.environ["CAPYSLOP_FAST"] = "1"
+    rs_c = _median_ms(
+        lambda: kokoro_audio._resample_poly_sinc(s16_arr, 16000, 48000), repeats=9
+    )
+    kernels["resample_poly_sinc_16k_to_48k"] = {
+        "python_ms": round(rs_py, 3),
+        "native_ms": round(rs_c, 3),
+        "speedup_x": round(rs_py / max(0.001, rs_c), 1),
+    }
+
+    # 17. Pass 10: SFX 5 s bitcrushed waiting jingle synthesis (cold)
+    os.environ["CAPYSLOP_FAST"] = "0"
+    sfx_py = _median_ms(lambda: sfx._fallback_bitcrushed_waiting(5.0), repeats=2)
+    os.environ["CAPYSLOP_FAST"] = "1"
+    sfx_c = _median_ms(lambda: sfx._fallback_bitcrushed_waiting(5.0), repeats=9)
+    kernels["sfx_waiting_jingle_5s"] = {
+        "python_ms": round(sfx_py, 3),
+        "native_ms": round(sfx_c, 3),
+        "speedup_x": round(sfx_py / max(0.001, sfx_c), 1),
+    }
+
+    # 18. Pass 10: Karaoke local catalog fuzzy search (250 tracks, typo query)
+    k_idx = karaoke_search.KaraokeSearchIndex(":memory:")
+    for ti in range(250):
+        k_idx.upsert_track(
+            karaoke_search.IndexedTrack(
+                track_id=f"tr{ti}",
+                title="Yoru ni Kakeru" if ti == 123 else f"Acoustic Ballad Song {ti}",
+                artist="YOASOBI" if ti == 123 else f"Performer Band {ti}",
+                plain_lyrics=(
+                    "shizumu you ni tokete yuku you ni futari dake no sora"
+                    if ti == 123
+                    else f"midnight melody harmony rhythm chorus verse {ti} alpha beta"
+                ),
+            )
+        )
+    os.environ["CAPYSLOP_FAST"] = "0"
+    ks_py = _median_ms(lambda: k_idx.search("shizmu tokte yuku", limit=5), repeats=3)
+    os.environ["CAPYSLOP_FAST"] = "1"
+    ks_c = _median_ms(lambda: k_idx.search("shizmu tokte yuku", limit=5), repeats=9)
+    kernels["karaoke_fuzzy_search_250_tracks"] = {
+        "python_ms": round(ks_py, 3),
+        "native_ms": round(ks_c, 3),
+        "speedup_x": round(ks_py / max(0.001, ks_c), 1),
+    }
+
+    # 19. Pass 10: Wordle minimax strategy end-to-end (800 cands x 1200 allowed)
+    os.environ["CAPYSLOP_FAST"] = "0"
+    wm_py = _median_ms(
+        lambda: wordle_engine.rank_live_guesses(
+            cands, allowed, strategy="minimax", limit=5
+        ),
+        repeats=2,
+    )
+    os.environ["CAPYSLOP_FAST"] = "1"
+    wm_c = _median_ms(
+        lambda: wordle_engine.rank_live_guesses(
+            cands, allowed, strategy="minimax", limit=5
+        ),
+        repeats=7,
+    )
+    kernels["wordle_rank_minimax_strategy"] = {
+        "python_ms": round(wm_py, 3),
+        "native_ms": round(wm_c, 3),
+        "speedup_x": round(wm_py / max(0.001, wm_c), 1),
     }
 
     results["kernels"] = kernels

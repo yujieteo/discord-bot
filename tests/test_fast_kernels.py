@@ -30,9 +30,11 @@ from friendbot import (
     fast,
     hanabi_engine,
     karaoke_dsp,
+    karaoke_search,
     kokoro,
     kokoro_audio,
     parody,
+    sfx,
     voice_mixer,
     wordle_engine,
 )
@@ -593,6 +595,140 @@ class DifferentialOracleTests(unittest.TestCase):
             c_fast.disc(32.0, 24.0, 14.0, (240, 200, 90))
             png_fast = c_fast.png()
         self.assertEqual(png_fast, png_py)
+
+    def test_pass10_streaming_conv_poly_sinc_sfx_fuzzy_and_wordle_strategies(
+        self,
+    ) -> None:
+        # 1. Stateful StreamingPcmConverter (6 x 100 ms @ 24 kHz -> 48 kHz)
+        rate = 24000
+        chunk_n = 2400
+        chunks = [
+            array(
+                "h",
+                (
+                    int(
+                        18000
+                        * (1.4 if c == 2 else 0.7)
+                        * math.sin(2.0 * math.pi * (280.0 + c * 40.0) * i / rate)
+                    )
+                    for i in range(chunk_n)
+                ),
+            ).tobytes()
+            for c in range(6)
+        ]
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            conv_py = kokoro_audio.StreamingPcmConverter(rate, fixed_gain=1.35)
+            out_py = b"".join(conv_py.convert_chunk(ch) for ch in chunks)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            conv_c = kokoro_audio.StreamingPcmConverter(rate, fixed_gain=1.35)
+            out_c = b"".join(conv_c.convert_chunk(ch) for ch in chunks)
+        self.assertEqual(len(out_c), len(out_py))
+        sa, sb = array("h"), array("h")
+        sa.frombytes(out_py)
+        sb.frombytes(out_c)
+        self.assertLessEqual(max(abs(x - y) for x, y in zip(sa, sb, strict=True)), 2)
+
+        # 2. _resample_poly_sinc (16 -> 48 kHz) + waveform + active_rms + fade
+        s16 = array(
+            "h",
+            (
+                int(14000 * math.sin(2.0 * math.pi * 440.0 * i / 16000))
+                for i in range(4000)
+            ),
+        )
+        wav16 = kokoro_audio.wav_from_mono_pcm(s16.tobytes(), 16000)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            rs_py = kokoro_audio._resample_poly_sinc(s16, 16000, 48000)
+            _, wf_py = kokoro_audio.waveform(wav16)
+            arms_py = kokoro_audio.active_rms(s16, 16000)
+            fd_py = kokoro_audio.fade_mono_pcm(s16.tobytes(), 16000)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            rs_c = kokoro_audio._resample_poly_sinc(s16, 16000, 48000)
+            _, wf_c = kokoro_audio.waveform(wav16)
+            arms_c = kokoro_audio.active_rms(s16, 16000)
+            fd_c = kokoro_audio.fade_mono_pcm(s16.tobytes(), 16000)
+        self.assertEqual(len(rs_c), len(rs_py))
+        self.assertGreaterEqual(
+            _snr_db([float(x) for x in rs_py], [float(x) for x in rs_c]), 70.0
+        )
+        self.assertEqual(wf_c, wf_py)
+        self.assertAlmostEqual(arms_c, arms_py, delta=1e-4)
+        fa, fb = array("h"), array("h")
+        fa.frombytes(fd_py)
+        fb.frombytes(fd_c)
+        self.assertLessEqual(max(abs(x - y) for x, y in zip(fa, fb, strict=True)), 1)
+
+        # 3. SFX chord synth (sine, saw, tri) & bitcrushed waiting jingle
+        for wk in ("sine", "saw", "tri"):
+            with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+                ch_py = sfx._chord_samples((523.25, 659.25, 783.99), 0.25, wave_kind=wk)
+            with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+                ch_c = sfx._chord_samples((523.25, 659.25, 783.99), 0.25, wave_kind=wk)
+            self.assertEqual(len(ch_c), len(ch_py))
+            self.assertGreaterEqual(
+                _snr_db([float(x) for x in ch_py], [float(x) for x in ch_c]), 80.0
+            )
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+            wait_py = sfx._fallback_bitcrushed_waiting(1.0)
+        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+            wait_c = sfx._fallback_bitcrushed_waiting(1.0)
+        self.assertEqual(len(wait_c), len(wait_py))
+        wa, wb = array("h"), array("h")
+        wa.frombytes(wait_py)
+        wb.frombytes(wait_c)
+        self.assertGreaterEqual(
+            _snr_db([float(x) for x in wa], [float(x) for x in wb]), 70.0
+        )
+
+        # 4. Karaoke banded OSA Damerau-Levenshtein & POPCNT-pruned batch fuzzy search
+        idx = karaoke_search.KaraokeSearchIndex(":memory:")
+        for i in range(60):
+            idx.upsert_track(
+                karaoke_search.IndexedTrack(
+                    track_id=f"t{i}",
+                    title=f"Yoru ni Kakeru Track {i}"
+                    if i == 17
+                    else f"Melodic Song Number {i}",
+                    artist="YOASOBI" if i == 17 else f"Artist Group {i}",
+                    plain_lyrics="shizumu you ni tokete yuku you ni"
+                    if i == 17
+                    else f"sample lyric verse chorus {i}",
+                )
+            )
+        for q in ("yoru kakeu", "shizmu tokte", "yoasbi"):
+            with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+                h_py = idx.search(q, limit=5)
+            with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+                h_c = idx.search(q, limit=5)
+            self.assertEqual(
+                [(h.track.track_id, h.score) for h in h_c],
+                [(h.track.track_id, h.score) for h in h_py],
+            )
+        for a, b in (
+            ("yorunikakeru", "yorunikakeu"),
+            ("saranghaeyo", "saranghyeo"),
+            ("abcdef", "abdcfe"),
+        ):
+            with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+                d_py = karaoke_search.damerau_levenshtein_bounded(a, b, 2)
+            with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+                d_c = karaoke_search.damerau_levenshtein_bounded(a, b, 2)
+            self.assertEqual(d_c, d_py)
+
+        # 5. All 6 Wordle strategies bit-for-bit identical in C11
+        bank = wordle_engine.default_bank()
+        cands = list(bank.words_for("nyt-3209")[:250])
+        allowed = list(bank.words_for("all-14855")[:600])
+        for strat in ("avg", "minimax", "greedy", "weighted", "top3", "p3"):
+            with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+                r_py = wordle_engine.rank_live_guesses(
+                    cands, allowed, strategy=strat, limit=6
+                )
+            with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+                r_c = wordle_engine.rank_live_guesses(
+                    cands, allowed, strategy=strat, limit=6
+                )
+            self.assertEqual([x.guess for x in r_c], [x.guess for x in r_py], strat)
 
 
 class KokoroBinaryIpcTests(unittest.IsolatedAsyncioTestCase):

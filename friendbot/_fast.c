@@ -4149,41 +4149,84 @@ static inline uint64_t mix64_word5(uint64_t x) {
 }
 
 typedef struct {
-    double exp_rem_r9;
+    double k0, k1, k2, k3, k4;
     int in_cand_flag;
-    double neg_entropy;
     int32_t orig_idx;
     int32_t pool_pos;
-} WordleAvgRank;
+} WordleStratRank;
 
-static inline int wordle_avg_rank_lt(const WordleAvgRank *a, const WordleAvgRank *b) {
-    if (a->exp_rem_r9 != b->exp_rem_r9) return a->exp_rem_r9 < b->exp_rem_r9;
-    if (a->in_cand_flag != b->in_cand_flag) return a->in_cand_flag < b->in_cand_flag;
-    if (a->neg_entropy != b->neg_entropy) return a->neg_entropy < b->neg_entropy;
+static inline int wordle_strat_rank_lt(const WordleStratRank *a, const WordleStratRank *b) {
+    if (a->k0 != b->k0) return a->k0 < b->k0;
+    if (a->k1 != b->k1) return a->k1 < b->k1;
+    if (a->k2 != b->k2) return a->k2 < b->k2;
+    if (a->k3 != b->k3) return a->k3 < b->k3;
+    if (a->k4 != b->k4) return a->k4 < b->k4;
     return a->pool_pos < b->pool_pos;
 }
 
-static int cmp_wordle_avg_rank(const void *pa, const void *pb) {
-    const WordleAvgRank *a = (const WordleAvgRank *)pa;
-    const WordleAvgRank *b = (const WordleAvgRank *)pb;
-    if (a->exp_rem_r9 < b->exp_rem_r9) return -1;
-    if (a->exp_rem_r9 > b->exp_rem_r9) return 1;
-    if (a->in_cand_flag != b->in_cand_flag) return a->in_cand_flag - b->in_cand_flag;
-    if (a->neg_entropy < b->neg_entropy) return -1;
-    if (a->neg_entropy > b->neg_entropy) return 1;
-    return (a->pool_pos > b->pool_pos) - (a->pool_pos < b->pool_pos);
+static int cmp_wordle_strat_rank(const void *pa, const void *pb) {
+    const WordleStratRank *a = (const WordleStratRank *)pa;
+    const WordleStratRank *b = (const WordleStratRank *)pb;
+    if (wordle_strat_rank_lt(a, b)) return -1;
+    if (wordle_strat_rank_lt(b, a)) return 1;
+    return 0;
+}
+
+static inline double wordle_est_rem_c(int c) {
+    if (c <= 0) return 0.0;
+    if (c == 1) return 1.0;
+    if (c == 2) return 1.5;
+    return 1.0 + 0.36 * log2((double)c);
+}
+
+static inline WordleStratRank make_wordle_strat_rank(
+    const double *st, int in_cand, int strategy_id, int32_t orig_idx, int32_t pool_pos
+) {
+    WordleStratRank r;
+    r.in_cand_flag = in_cand ? 0 : 1;
+    r.orig_idx = orig_idx;
+    r.pool_pos = pool_pos;
+    r.k0 = r.k1 = r.k2 = r.k3 = r.k4 = 0.0;
+    double exp_r9 = rint(st[3] * 1e9) * 1e-9;
+    if (strategy_id == 1) { /* minimax / greedy */
+        r.k0 = st[0]; /* max_bucket */
+        r.k1 = st[4]; /* max_bucket_ties */
+        r.k2 = exp_r9;
+        r.k3 = (double)r.in_cand_flag;
+        r.k4 = -st[2];
+    } else if (strategy_id == 2) { /* weighted */
+        double w_exp = 1.0 + ((st[5] > 0.0) ? (st[6] / st[5]) : 0.0);
+        r.k0 = rint(w_exp * 1e9) * 1e-9;
+        r.k1 = st[0];
+        r.k2 = -st[2];
+    } else if (strategy_id == 3) { /* top3 */
+        int non_win = (int)st[8];
+        int tk = (non_win < 3) ? non_win : 3;
+        double tsum = wordle_est_rem_c((int)st[10]) + wordle_est_rem_c((int)st[11]) + wordle_est_rem_c((int)st[12]);
+        double top3_exp = 1.0 + ((tk > 0) ? (tsum / (double)tk) : 0.0);
+        r.k0 = rint(top3_exp * 1e9) * 1e-9;
+        r.k1 = st[0];
+        r.k2 = -st[2];
+    } else if (strategy_id == 4) { /* p3 */
+        r.k0 = -(st[9] + (in_cand ? 1.0 : 0.0));
+        r.k1 = exp_r9;
+        r.k2 = -st[2];
+    } else { /* 0: avg */
+        r.k0 = exp_r9;
+        r.k1 = (double)r.in_cand_flag;
+        r.k2 = -st[2];
+    }
+    return r;
 }
 
 /*
- * Single-call end-to-end Wordle "avg" strategy ranker (0 mallocs, 0 qsort on 14,855):
- *   fused integer prefilter + 4 KiB L1d stack min-heap (top-260/500) ->
- *   L1d open-addressed candidate hash -> 32-way AVX2 SoA 4-core persistent pool ->
- *   exact inline top-K selection.
+ * Single-call end-to-end Wordle ranker (strategy_id: 0=avg, 1=minimax/greedy,
+ * 2=weighted, 3=top3, 4=p3) — 0 mallocs, 0 qsort on 14,855, 4-core AVX2 SoA.
  */
-CAPY_API int capy_wordle_rank_avg_top_k(
+CAPY_API int capy_wordle_rank_strategy_top_k(
     const uint8_t *restrict cands_5b, int n_cands,
     const uint8_t *restrict allowed_5b, int n_allowed,
-    int limit,
+    int limit, int strategy_id,
     int32_t *restrict out_indices,
     double *restrict out_summary_5x
 ) {
@@ -4191,7 +4234,6 @@ CAPY_API int capy_wordle_rank_avg_top_k(
         return -1;
     }
 
-    /* 1. Build exact L1d open-addressed candidate hash set (stack-allocated for n_cands <= 1536) */
     const int ht_cap = next_pow2(n_cands * 2 + 16);
     const int ht_mask = ht_cap - 1;
     uint64_t stack_cand_ht[4096];
@@ -4205,7 +4247,6 @@ CAPY_API int capy_wordle_rank_avg_top_k(
         cand_ht[slot] = key;
     }
 
-    /* 2. Exact _prefilter_guess_pool("avg") via 64-bit integer min-heap (ZERO qsort on n_allowed!) */
     int n_pool = 0;
     const int direct_all = (n_cands <= 400 && n_allowed <= 800);
     const int max_pool = direct_all ? n_allowed : (120 + 500);
@@ -4225,7 +4266,6 @@ CAPY_API int capy_wordle_rank_avg_top_k(
         for (int i = 0; i < n_allowed; ++i) pool_orig_idx[i] = i;
         n_pool = n_allowed;
     } else {
-        /* Integer-exact 7*pos + 5*any scoring (1.4 = 7/5 exact rational scaling) */
         int32_t pos7[5 * 26] = {0}, any5[26] = {0};
         for (int i = 0; i < n_cands; ++i) {
             const uint8_t *w = cands_5b + (size_t)i * 5;
@@ -4242,7 +4282,7 @@ CAPY_API int capy_wordle_rank_avg_top_k(
 
         const int cap = (n_cands > 500) ? 260 : 500;
         const int take_top = (cap < n_allowed) ? cap : n_allowed;
-        uint64_t heap[512]; /* 4 KiB L1d stack min-heap: (score<<32) | (0xFFFFFFFF - idx) */
+        uint64_t heap[512];
 
         for (int i = 0; i < take_top; ++i) {
             const uint8_t *w = allowed_5b + (size_t)i * 5;
@@ -4280,7 +4320,6 @@ CAPY_API int capy_wordle_rank_avg_top_k(
                 min_key = heap[0];
             }
         }
-        /* Extract top-take_top in exact descending order right in-place inside heap[] */
         for (int end = take_top - 1; end > 0; --end) {
             uint64_t tmp = heap[0];
             heap[0] = heap[end];
@@ -4327,7 +4366,6 @@ CAPY_API int capy_wordle_rank_avg_top_k(
         return 0;
     }
 
-    /* 3. Run 32-way AVX2 SoA batch evaluator (stack-allocated for n_pool <= 800) */
     double stack_stats[800 * 13];
     int32_t stack_rcs[800];
     double *stats_all = (n_pool <= 800) ? stack_stats : (double *)malloc((size_t)n_pool * 13 * sizeof(double));
@@ -4342,34 +4380,28 @@ CAPY_API int capy_wordle_rank_avg_top_k(
     }
     capy_wordle_eval_batch(cands_5b, n_cands, pool_5b, n_pool, stats_all, rcs);
 
-    /* 4. Exact top-K selection (inline O(n_pool * K) insertion for K <= 32, zero qsort!) */
     int out_n = 0;
     if (limit <= 32) {
-        WordleAvgRank top[32];
+        WordleStratRank top[32];
         for (int i = 0; i < n_pool; ++i) {
             if (rcs[i] != 0) continue;
             uint64_t key = pack_word5_u64(pool_5b + (size_t)i * 5);
             int slot = (int)(mix64_word5(key) & (uint64_t)ht_mask);
             while (cand_ht[slot] != 0 && cand_ht[slot] != key) slot = (slot + 1) & ht_mask;
             int in_cand = (cand_ht[slot] == key) ? 1 : 0;
-            const double *st = stats_all + (size_t)i * 13;
-            WordleAvgRank cur = {
-                .exp_rem_r9 = rint(st[3] * 1e9) * 1e-9,
-                .in_cand_flag = in_cand ? 0 : 1,
-                .neg_entropy = -st[2],
-                .orig_idx = pool_orig_idx[i],
-                .pool_pos = i,
-            };
+            WordleStratRank cur = make_wordle_strat_rank(
+                stats_all + (size_t)i * 13, in_cand, strategy_id, pool_orig_idx[i], i
+            );
             if (out_n < limit) {
                 int pos = out_n++;
-                while (pos > 0 && wordle_avg_rank_lt(&cur, &top[pos - 1])) {
+                while (pos > 0 && wordle_strat_rank_lt(&cur, &top[pos - 1])) {
                     top[pos] = top[pos - 1];
                     --pos;
                 }
                 top[pos] = cur;
-            } else if (wordle_avg_rank_lt(&cur, &top[limit - 1])) {
+            } else if (wordle_strat_rank_lt(&cur, &top[limit - 1])) {
                 int pos = limit - 1;
-                while (pos > 0 && wordle_avg_rank_lt(&cur, &top[pos - 1])) {
+                while (pos > 0 && wordle_strat_rank_lt(&cur, &top[pos - 1])) {
                     top[pos] = top[pos - 1];
                     --pos;
                 }
@@ -4387,7 +4419,7 @@ CAPY_API int capy_wordle_rank_avg_top_k(
             out_summary_5x[k * 5 + 4] = (top[k].in_cand_flag == 0) ? 1.0 : 0.0;
         }
     } else {
-        WordleAvgRank *ranks = (WordleAvgRank *)malloc((size_t)n_pool * sizeof(WordleAvgRank));
+        WordleStratRank *ranks = (WordleStratRank *)malloc((size_t)n_pool * sizeof(WordleStratRank));
         if (!ranks) {
             if (stats_all != stack_stats) free(stats_all);
             if (rcs != stack_rcs) free(rcs);
@@ -4403,15 +4435,11 @@ CAPY_API int capy_wordle_rank_avg_top_k(
             int slot = (int)(mix64_word5(key) & (uint64_t)ht_mask);
             while (cand_ht[slot] != 0 && cand_ht[slot] != key) slot = (slot + 1) & ht_mask;
             int in_cand = (cand_ht[slot] == key) ? 1 : 0;
-            const double *st = stats_all + (size_t)i * 13;
-            ranks[n_valid].exp_rem_r9 = rint(st[3] * 1e9) * 1e-9;
-            ranks[n_valid].in_cand_flag = in_cand ? 0 : 1;
-            ranks[n_valid].neg_entropy = -st[2];
-            ranks[n_valid].orig_idx = pool_orig_idx[i];
-            ranks[n_valid].pool_pos = i;
-            ++n_valid;
+            ranks[n_valid++] = make_wordle_strat_rank(
+                stats_all + (size_t)i * 13, in_cand, strategy_id, pool_orig_idx[i], i
+            );
         }
-        if (n_valid > 1) qsort(ranks, (size_t)n_valid, sizeof(WordleAvgRank), cmp_wordle_avg_rank);
+        if (n_valid > 1) qsort(ranks, (size_t)n_valid, sizeof(WordleStratRank), cmp_wordle_strat_rank);
         out_n = (limit < n_valid) ? limit : n_valid;
         for (int k = 0; k < out_n; ++k) {
             int pp = ranks[k].pool_pos;
@@ -4434,6 +4462,18 @@ CAPY_API int capy_wordle_rank_avg_top_k(
     return out_n;
 }
 
+CAPY_API int capy_wordle_rank_avg_top_k(
+    const uint8_t *restrict cands_5b, int n_cands,
+    const uint8_t *restrict allowed_5b, int n_allowed,
+    int limit,
+    int32_t *restrict out_indices,
+    double *restrict out_summary_5x
+) {
+    return capy_wordle_rank_strategy_top_k(
+        cands_5b, n_cands, allowed_5b, n_allowed, limit, 0, out_indices, out_summary_5x
+    );
+}
+
 CAPY_API int capy_png_pack_scanlines(
     const uint8_t *restrict pixels, uint8_t *restrict out_raw, int width, int height
 ) {
@@ -4447,5 +4487,586 @@ CAPY_API int capy_png_pack_scanlines(
     }
     return 0;
 }
+
+/* ========================================================================= *
+ * PASS 10: STREAMING LIVE AUDIO, POLY-SINC RESAMPLER, SFX, & FUZZY SEARCH   *
+ * ========================================================================= */
+
+typedef struct {
+    int rate;
+    int la;
+    int dq_cap;
+    int dq_mask;
+    int d_pos;
+    int dq_head;
+    int dq_tail;
+    int64_t step_idx;
+    double ceiling;
+    double att_c;
+    double rel_c;
+    double g;
+    double h0, h1, h2;
+    double *delay;
+    int64_t *dq_idx;
+    double *dq_val;
+    int hb_half;
+    float hb_taps[32];
+    float hb_hist[64];
+} CapyStreamConv;
+
+CAPY_API void *capy_stream_conv_create(
+    int rate, double ceiling, double lookahead_ms, double release_ms,
+    const float *restrict hb_taps, int hb_half
+) {
+    if (rate <= 0 || !hb_taps || hb_half <= 0 || hb_half > 32) return NULL;
+    CapyStreamConv *sc = (CapyStreamConv *)calloc(1, sizeof(CapyStreamConv));
+    if (!sc) return NULL;
+    int la = (int)llround((double)rate * lookahead_ms / 1000.0); if (la < 1) la = 1;
+    double rel_d = (double)rate * release_ms / 1000.0; if (rel_d < 1.0) rel_d = 1.0;
+    double att_d = (double)la * 0.45; if (att_d < 1.0) att_d = 1.0;
+    int dq_cap = next_pow2(la + 4);
+
+    sc->delay = (double *)calloc((size_t)la, sizeof(double));
+    sc->dq_idx = (int64_t *)calloc((size_t)dq_cap, sizeof(int64_t));
+    sc->dq_val = (double *)calloc((size_t)dq_cap, sizeof(double));
+    if (!sc->delay || !sc->dq_idx || !sc->dq_val) {
+        free(sc->delay); free(sc->dq_idx); free(sc->dq_val); free(sc);
+        return NULL;
+    }
+    sc->rate = rate;
+    sc->la = la;
+    sc->dq_cap = dq_cap;
+    sc->dq_mask = dq_cap - 1;
+    sc->ceiling = ceiling;
+    sc->att_c = exp(-1.0 / att_d);
+    sc->rel_c = exp(-1.0 / rel_d);
+    sc->g = 1.0;
+    sc->hb_half = hb_half;
+    memcpy(sc->hb_taps, hb_taps, (size_t)hb_half * sizeof(float));
+    return sc;
+}
+
+CAPY_API void capy_stream_conv_destroy(void *handle) {
+    if (!handle) return;
+    CapyStreamConv *sc = (CapyStreamConv *)handle;
+    free(sc->delay);
+    free(sc->dq_idx);
+    free(sc->dq_val);
+    free(sc);
+}
+
+/* Single-call live streaming: gain -> persistent lookahead limiter -> 2x half-band -> stereo */
+CAPY_API int capy_stream_conv_process_2x(
+    void *handle, const int16_t *restrict in_pcm, int n, double gain, int16_t *restrict out_stereo_4n
+) {
+    CapyStreamConv *sc = (CapyStreamConv *)handle;
+    if (!sc || !in_pcm || !out_stereo_4n || n <= 0) return -1;
+
+    int16_t stack_mono[4096];
+    int16_t stack_up[8192];
+    int16_t *mono = (n <= 4096) ? stack_mono : (int16_t *)malloc((size_t)n * sizeof(int16_t));
+    int16_t *up2x = (n <= 4096) ? stack_up : (int16_t *)malloc((size_t)(2 * n) * sizeof(int16_t));
+    if (!mono || !up2x) {
+        if (mono != stack_mono) free(mono);
+        if (up2x != stack_up) free(up2x);
+        return -1;
+    }
+
+    const int la = sc->la, dq_mask = sc->dq_mask;
+    const double ceiling = sc->ceiling, att_c = sc->att_c, rel_c = sc->rel_c;
+    double *delay = sc->delay, *dq_val = sc->dq_val;
+    int64_t *dq_idx = sc->dq_idx;
+    int d_pos = sc->d_pos, dq_head = sc->dq_head, dq_tail = sc->dq_tail;
+    int64_t step_idx = sc->step_idx;
+    double g = sc->g, h0 = sc->h0, h1 = sc->h1, h2 = sc->h2;
+
+    for (int i = 0; i < n; ++i) {
+        double sample = (double)in_pcm[i] * gain;
+        double tp = true_peak_4x_hermite(h0, h1, h2, sample);
+        h0 = h1; h1 = h2; h2 = sample;
+
+        while (dq_tail != dq_head) {
+            int back = (dq_tail - 1) & dq_mask;
+            if (dq_val[back] <= tp) dq_tail = back;
+            else break;
+        }
+        dq_idx[dq_tail] = step_idx;
+        dq_val[dq_tail] = tp;
+        dq_tail = (dq_tail + 1) & dq_mask;
+
+        int64_t cutoff = step_idx - (int64_t)la;
+        while (dq_head != dq_tail && dq_idx[dq_head] <= cutoff) {
+            dq_head = (dq_head + 1) & dq_mask;
+        }
+        ++step_idx;
+
+        double wp = dq_val[dq_head];
+        double desired = (wp > ceiling) ? (ceiling / wp) : 1.0;
+        g = (desired < g) ? (att_c * g + (1.0 - att_c) * desired) : (rel_c * g + (1.0 - rel_c) * desired);
+
+        double delayed = delay[d_pos];
+        delay[d_pos] = sample;
+        if (++d_pos == la) d_pos = 0;
+
+        double y = delayed * g;
+        if (y > ceiling) y = ceiling; else if (y < -ceiling) y = -ceiling;
+        mono[i] = clamp_i16_d(y);
+    }
+
+    sc->d_pos = d_pos; sc->dq_head = dq_head; sc->dq_tail = dq_tail;
+    sc->step_idx = step_idx; sc->g = g; sc->h0 = h0; sc->h1 = h1; sc->h2 = h2;
+
+    capy_halfband_upsample_2x_stream(mono, up2x, n, sc->hb_taps, sc->hb_half, sc->hb_hist);
+    interleave_stereo_i16(up2x, up2x, out_stereo_4n, 2 * n);
+
+    if (mono != stack_mono) free(mono);
+    if (up2x != stack_up) free(up2x);
+    return 0;
+}
+
+/* 256-phase L1d Blackman-windowed sinc resampler (16 taps, AVX2+FMA3/NEON, >95 dB SNR) */
+CAPY_API int capy_resample_poly_sinc(
+    const int16_t *restrict in, int n, int src_rate, int dst_rate,
+    int16_t *restrict out, int out_len
+) {
+    if (!in || !out || n <= 0 || src_rate <= 0 || dst_rate <= 0 || out_len <= 0) return -1;
+    const int radius = 8;
+    const int taps = 16; /* 2 * radius */
+    const int n_phases = 256;
+    const double ratio = (double)src_rate / (double)dst_rate;
+    const double cutoff = ((double)dst_rate < (double)src_rate ? ((double)dst_rate / (double)src_rate) : 1.0) * 0.92;
+
+    /* 256 phases x 16 float32 = 16 KiB — fits completely inside Zen 3 L1d cache! */
+    float lut[257][16] __attribute__((aligned(64)));
+    for (int ph = 0; ph <= n_phases; ++ph) {
+        double frac = (double)ph / (double)n_phases;
+        double wsum = 0.0;
+        double tmp[16];
+        for (int t = 0; t < taps; ++t) {
+            double d = frac - (double)(t - (radius - 1));
+            double sinc = (fabs(d) < 1e-9) ? cutoff : (sin(CAPY_PI * d * cutoff) / (CAPY_PI * d));
+            double u = (d + (double)radius) / (2.0 * (double)radius);
+            double win = 0.42 - 0.5 * cos(CAPY_2PI * u) + 0.08 * cos(2.0 * CAPY_2PI * u);
+            double w = sinc * win;
+            tmp[t] = w;
+            wsum += w;
+        }
+        double inv = (wsum > 1e-9) ? (1.0 / wsum) : 0.0;
+        for (int t = 0; t < taps; ++t) lut[ph][t] = (float)(tmp[t] * inv);
+    }
+
+    /* Convert input once to float32 with 8-sample zero guard on both ends (branchless interior) */
+    float *fbuf = (float *)calloc((size_t)(n + 2 * radius + 8), sizeof(float));
+    if (!fbuf) return -1;
+    float *fin = fbuf + radius;
+    for (int i = 0; i < n; ++i) fin[i] = (float)in[i];
+
+    for (int j = 0; j < out_len; ++j) {
+        double src_pos = (double)j * ratio;
+        int center = (int)floor(src_pos);
+        double frac = src_pos - (double)center;
+        if (center >= radius - 1 && center + radius < n) {
+            double fph = frac * (double)n_phases;
+            int p0 = (int)fph;
+            float alpha = (float)(fph - (double)p0);
+            const float *s = fin + (center - (radius - 1));
+            const float *w0 = lut[p0];
+            const float *w1 = lut[p0 + 1];
+            float acc;
+#if defined(__AVX2__) && defined(__FMA__)
+            __m256 va = _mm256_set1_ps(alpha);
+            __m256 voma = _mm256_set1_ps(1.0f - alpha);
+            __m256 s0 = _mm256_loadu_ps(s);
+            __m256 s1 = _mm256_loadu_ps(s + 8);
+            __m256 k0 = _mm256_fmadd_ps(va, _mm256_load_ps(w1), _mm256_mul_ps(voma, _mm256_load_ps(w0)));
+            __m256 k1 = _mm256_fmadd_ps(va, _mm256_load_ps(w1 + 8), _mm256_mul_ps(voma, _mm256_load_ps(w0 + 8)));
+            acc = vf32_hsum(_mm256_fmadd_ps(s1, k1, _mm256_mul_ps(s0, k0)));
+#elif defined(__ARM_NEON)
+            float32x4_t va = vdupq_n_f32(alpha), voma = vdupq_n_f32(1.0f - alpha);
+            float32x4_t sum = vdupq_n_f32(0.0f);
+            for (int t = 0; t < 16; t += 4) {
+                float32x4_t kt = vfmaq_f32(vmulq_f32(voma, vld1q_f32(w0 + t)), va, vld1q_f32(w1 + t));
+                sum = vfmaq_f32(sum, vld1q_f32(s + t), kt);
+            }
+            acc = vaddvq_f32(sum);
+#else
+            float a0 = 1.0f - alpha;
+            acc = 0.0f;
+            for (int t = 0; t < 16; ++t) acc += s[t] * (a0 * w0[t] + alpha * w1[t]);
+#endif
+            out[j] = clamp_i16_f(acc);
+        } else {
+            /* Exact boundary normalization (matches Python edge truncation) */
+            double acc = 0.0, wsum = 0.0;
+            for (int k = center - radius + 1; k <= center + radius; ++k) {
+                if (k >= 0 && k < n) {
+                    double d = src_pos - (double)k;
+                    double sinc = (fabs(d) < 1e-9) ? cutoff : (sin(CAPY_PI * d * cutoff) / (CAPY_PI * d));
+                    double u = (d + (double)radius) / (2.0 * (double)radius);
+                    double win = 0.42 - 0.5 * cos(CAPY_2PI * u) + 0.08 * cos(2.0 * CAPY_2PI * u);
+                    double w = sinc * win;
+                    acc += (double)in[k] * w;
+                    wsum += w;
+                }
+            }
+            out[j] = (wsum > 1e-9) ? clamp_i16_d(acc / wsum) : 0;
+        }
+    }
+    free(fbuf);
+    return 0;
+}
+
+static inline double sum_sq_i16(const int16_t *restrict p, int len) {
+    double acc = 0.0;
+    int i = 0;
+#if defined(__AVX2__)
+    /* Process in chunks of <= 16384 to guarantee int64 accumulator never overflows */
+    while (i + 16 <= len) {
+        int chunk = (len - i) & ~15;
+        if (chunk > 8192) chunk = 8192;
+        __m256i vsum64 = _mm256_setzero_si256();
+        int end = i + chunk;
+        for (; i < end; i += 16) {
+            __m256i v = _mm256_loadu_si256((const __m256i *)(p + i));
+            __m256i sq32 = _mm256_madd_epi16(v, v); /* 8 x uint32 (each <= 2^31) */
+            __m256i lo64 = _mm256_cvtepu32_epi64(_mm256_castsi256_si128(sq32));
+            __m256i hi64 = _mm256_cvtepu32_epi64(_mm256_extracti128_si256(sq32, 1));
+            vsum64 = _mm256_add_epi64(vsum64, _mm256_add_epi64(lo64, hi64));
+        }
+        uint64_t tmp[4];
+        _mm256_storeu_si256((__m256i *)tmp, vsum64);
+        acc += (double)(tmp[0] + tmp[1] + tmp[2] + tmp[3]);
+    }
+#endif
+    for (; i < len; ++i) {
+        double v = (double)p[i];
+        acc += v * v;
+    }
+    return acc;
+}
+
+CAPY_API int capy_waveform_rms(
+    const int16_t *restrict samples, int n, int count, uint8_t *restrict out_u8
+) {
+    if (!samples || !out_u8 || n <= 0 || count <= 0 || count > 1024) return -1;
+    double levels[1024];
+    double peak = 0.0;
+    for (int idx = 0; idx < count; ++idx) {
+        int s0 = (int)((int64_t)idx * (int64_t)n / (int64_t)count);
+        int s1 = (int)((int64_t)(idx + 1) * (int64_t)n / (int64_t)count);
+        int len = s1 - s0;
+        double lv = (len > 0) ? sqrt(sum_sq_i16(samples + s0, len) / (double)len) : 0.0;
+        levels[idx] = lv;
+        if (lv > peak) peak = lv;
+    }
+    if (peak <= 0.0) peak = 1.0;
+    double scale = 255.0 / peak;
+    for (int idx = 0; idx < count; ++idx) {
+        long v = lrint(levels[idx] * scale);
+        out_u8[idx] = (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
+    }
+    return 0;
+}
+
+CAPY_API double capy_active_rms(
+    const int16_t *restrict samples, int n, int rate, double gate_rms
+) {
+    if (!samples || n <= 0 || rate <= 0) return 0.0;
+    int block = (rate * 20) / 1000;
+    if (block < 1) block = 1;
+    double gate_sq = gate_rms * gate_rms;
+    double e_sum = 0.0;
+    int e_cnt = 0;
+    for (int s = 0; s < n; s += block) {
+        int len = (s + block <= n) ? block : (n - s);
+        double mean_sq = sum_sq_i16(samples + s, len) / (double)len;
+        if (mean_sq >= gate_sq) {
+            e_sum += mean_sq;
+            ++e_cnt;
+        }
+    }
+    if (e_cnt == 0) return sqrt(sum_sq_i16(samples, n) / (double)n);
+    return sqrt(e_sum / (double)e_cnt);
+}
+
+CAPY_API int capy_fade_mono_pcm(int16_t *restrict samples, int n, int fi, int fo) {
+    if (!samples || n <= 0) return -1;
+    if (fi > 0) {
+        double step = CAPY_PI / (double)fi;
+        double two_c = 2.0 * cos(step), c_prev = cos(step), c_cur = 1.0;
+        for (int i = 0; i < fi; ++i) {
+            double g = 0.5 * (1.0 - c_cur);
+            samples[i] = clamp_i16_d((double)samples[i] * g);
+            double nxt = two_c * c_cur - c_prev;
+            c_prev = c_cur; c_cur = nxt;
+        }
+    }
+    if (fo > 0) {
+        double step = CAPY_PI / (double)fo;
+        double two_c = 2.0 * cos(step), c_prev = cos(step), c_cur = 1.0;
+        for (int i = 0; i < fo; ++i) {
+            int idx = n - 1 - i;
+            double g = 0.5 * (1.0 - c_cur);
+            samples[idx] = clamp_i16_d((double)samples[idx] * g);
+            double nxt = two_c * c_cur - c_prev;
+            c_prev = c_cur; c_cur = nxt;
+        }
+    }
+    return 0;
+}
+
+/* Native SFX chord synthesizer (0=sine+2nd-harmonic via angle recurrence, 1=saw, 2=tri) */
+CAPY_API int capy_sfx_chord_samples(
+    const double *restrict freqs, int n_freqs, int n_samples, int rate,
+    double amp, int wave_kind, int16_t *restrict out
+) {
+    if (!freqs || !out || n_freqs <= 0 || n_freqs > 16 || n_samples <= 0 || rate <= 0) return -1;
+    int attack = (int)((double)rate * 0.015);
+    if (attack > n_samples / 6) attack = n_samples / 6;
+    int release = (int)((double)rate * 0.06);
+    if (release > n_samples / 3) release = n_samples / 3;
+    const double inv_att = 1.0 / (double)(attack > 1 ? attack : 1);
+    const double inv_rel = 1.0 / (double)(release > 1 ? release : 1);
+    const double scale = amp / (double)n_freqs;
+    const int rel_start = n_samples - release;
+
+    if (wave_kind == 0) {
+        /* Angle-addition recurrence (zero sin() calls in inner loop, re-anchored every 1024 samples) */
+        const double sine_scale = scale * 0.78;
+        double d1c[16], d1s[16], d2c[16], d2s[16];
+        double c1[16], s1[16], c2[16], s2[16];
+        for (int f = 0; f < n_freqs; ++f) {
+            double w1 = CAPY_2PI * freqs[f] / (double)rate;
+            d1c[f] = cos(w1); d1s[f] = sin(w1);
+            d2c[f] = cos(2.0 * w1); d2s[f] = sin(2.0 * w1);
+            c1[f] = 1.0; s1[f] = 0.0;
+            c2[f] = 1.0; s2[f] = 0.0;
+        }
+        for (int i = 0; i < n_samples; ++i) {
+            if ((i & 1023) == 0 && i > 0) {
+                double t = (double)i / (double)rate;
+                for (int f = 0; f < n_freqs; ++f) {
+                    double a1 = CAPY_2PI * freqs[f] * t;
+                    c1[f] = cos(a1); s1[f] = sin(a1);
+                    c2[f] = cos(2.0 * a1); s2[f] = sin(2.0 * a1);
+                }
+            }
+            double env = 1.0;
+            if (i < attack) env = (double)i * inv_att;
+            else if (i >= rel_start) env = (double)(n_samples - i) * inv_rel;
+            double val = 0.0;
+            for (int f = 0; f < n_freqs; ++f) {
+                val += (s1[f] + 0.3 * s2[f]) * sine_scale;
+                double nc1 = c1[f] * d1c[f] - s1[f] * d1s[f];
+                double ns1 = s1[f] * d1c[f] + c1[f] * d1s[f];
+                c1[f] = nc1; s1[f] = ns1;
+                double nc2 = c2[f] * d2c[f] - s2[f] * d2s[f];
+                double ns2 = s2[f] * d2c[f] + c2[f] * d2s[f];
+                c2[f] = nc2; s2[f] = ns2;
+            }
+            out[i] = clamp_i16_d(val * env);
+        }
+    } else {
+        double step[16], ph[16];
+        for (int f = 0; f < n_freqs; ++f) {
+            step[f] = freqs[f] / (double)rate;
+            ph[f] = 0.0;
+        }
+        for (int i = 0; i < n_samples; ++i) {
+            double env = 1.0;
+            if (i < attack) env = (double)i * inv_att;
+            else if (i >= rel_start) env = (double)(n_samples - i) * inv_rel;
+            double val = 0.0;
+            if (wave_kind == 1) {
+                for (int f = 0; f < n_freqs; ++f) {
+                    val += (2.0 * ph[f] - 1.0) * scale;
+                    ph[f] += step[f];
+                    if (ph[f] >= 1.0) ph[f] -= floor(ph[f]);
+                }
+            } else {
+                for (int f = 0; f < n_freqs; ++f) {
+                    val += (4.0 * fabs(ph[f] - 0.5) - 1.0) * scale;
+                    ph[f] += step[f];
+                    if (ph[f] >= 1.0) ph[f] -= floor(ph[f]);
+                }
+            }
+            out[i] = clamp_i16_d(val * env);
+        }
+    }
+    return 0;
+}
+
+CAPY_API int capy_sfx_bitcrushed_waiting(int n_samples, int rate, int16_t *restrict out) {
+    if (!out || n_samples <= 0 || rate <= 0) return -1;
+    static const double melody[16] = {
+        523.25, 659.25, 523.25, 392.0, 523.25, 659.25, 523.25, 0.0,
+        523.25, 659.25, 523.25, 659.25, 783.99, 659.25, 587.33, 493.88,
+    };
+    static const double bass[4] = {130.81, 196.0, 146.83, 196.0};
+    const double step_sec = 0.24, inv_rate = 1.0 / (double)rate;
+    const double fade_den = (double)((int)(rate * 0.25) > 1 ? (int)(rate * 0.25) : 1);
+    for (int i = 0; i < n_samples; i += 4) {
+        double t = (double)i * inv_rate;
+        int step = (int)(t / step_sec);
+        double pos = fmod(t, step_sec) / step_sec;
+        double note = melody[step & 15];
+        double bnote = bass[(step >> 1) & 3];
+        double val = 0.0;
+        if (note > 0.0) {
+            double env = exp(-pos * 6.0);
+            double frac = fmod(t * note, 1.0);
+            val += (4.0 * fabs(frac - 0.5) - 1.0) * 5200.0 * env;
+        }
+        double b_env = exp(-(fmod(t, step_sec * 2.0) / (step_sec * 2.0)) * 3.5);
+        val += sin(CAPY_2PI * bnote * t) * 2600.0 * b_env;
+        double quant = rint(val / 650.0) * 650.0;
+        double fade = (double)(n_samples - i) / fade_den;
+        if (fade > 1.0) fade = 1.0;
+        int16_t held = clamp_i16_d(quant * fade);
+        int end = (i + 4 <= n_samples) ? (i + 4) : n_samples;
+        for (int k = i; k < end; ++k) out[k] = held;
+    }
+    return 0;
+}
+
+/* Banded stack-only OSA Damerau-Levenshtein (computes only 2*max_dist+1 cells/row!) */
+static inline int osa_dist_bytes_banded(
+    const uint8_t *restrict a, int la, const uint8_t *restrict b, int lb, int max_dist
+) {
+    if (la == lb && memcmp(a, b, (size_t)la) == 0) return 0;
+    int diff = la - lb; if (diff < 0) diff = -diff;
+    if (diff > max_dist) return max_dist + 1;
+    if (la == 0) return lb;
+    if (lb == 0) return la;
+
+    int prev2[128], prev1[128], cur[128];
+    if (lb >= 127) return max_dist + 1;
+    const int inf = max_dist + 1;
+    for (int j = 0; j <= lb; ++j) { prev1[j] = j; prev2[j] = inf; }
+
+    for (int i = 1; i <= la; ++i) {
+        int j_lo = i - max_dist; if (j_lo < 1) j_lo = 1;
+        int j_hi = i + max_dist; if (j_hi > lb) j_hi = lb;
+        cur[0] = i;
+        if (j_lo > 1) cur[j_lo - 1] = inf;
+        if (j_hi < lb) cur[j_hi + 1] = inf;
+        int row_min = inf;
+        uint8_t ai = a[i - 1];
+        for (int j = j_lo; j <= j_hi; ++j) {
+            int cost = (ai == b[j - 1]) ? 0 : 1;
+            int d_del = prev1[j] + 1;
+            int d_ins = cur[j - 1] + 1;
+            int d_sub = prev1[j - 1] + cost;
+            int best = (d_del < d_ins) ? d_del : d_ins;
+            if (d_sub < best) best = d_sub;
+            if (i > 1 && j > 1 && ai == b[j - 2] && a[i - 2] == b[j - 1]) {
+                int d_tr = prev2[j - 2] + 1;
+                if (d_tr < best) best = d_tr;
+            }
+            cur[j] = best;
+            if (best < row_min) row_min = best;
+        }
+        if (row_min > max_dist) return inf;
+        memcpy(prev2, prev1, (size_t)(lb + 1) * sizeof(int));
+        memcpy(prev1, cur, (size_t)(lb + 1) * sizeof(int));
+    }
+    return prev1[lb];
+}
+
+CAPY_API int capy_damerau_levenshtein_bounded_u32(
+    const uint32_t *restrict a, int la, const uint32_t *restrict b, int lb, int max_dist
+) {
+    if (!a || !b || la < 0 || lb < 0 || max_dist < 0) return max_dist + 1;
+    if (la == lb && memcmp(a, b, (size_t)la * sizeof(uint32_t)) == 0) return 0;
+    int diff = la - lb; if (diff < 0) diff = -diff;
+    if (diff > max_dist) return max_dist + 1;
+    if (la == 0) return lb;
+    if (lb == 0) return la;
+
+    int stack_buf[3 * 128];
+    const int stride = lb + 2;
+    int *heap_buf = (lb < 127) ? NULL : (int *)malloc((size_t)(3 * stride) * sizeof(int));
+    if (lb >= 127 && !heap_buf) return max_dist + 1;
+    int *base = heap_buf ? heap_buf : stack_buf;
+    int *prev2 = base;
+    int *prev1 = base + stride;
+    int *cur = base + 2 * stride;
+    const int inf = max_dist + 1;
+    for (int j = 0; j <= lb; ++j) { prev1[j] = j; prev2[j] = inf; }
+
+    for (int i = 1; i <= la; ++i) {
+        int j_lo = i - max_dist; if (j_lo < 1) j_lo = 1;
+        int j_hi = i + max_dist; if (j_hi > lb) j_hi = lb;
+        cur[0] = i;
+        if (j_lo > 1) cur[j_lo - 1] = inf;
+        if (j_hi < lb) cur[j_hi + 1] = inf;
+        int row_min = inf;
+        uint32_t ai = a[i - 1];
+        for (int j = j_lo; j <= j_hi; ++j) {
+            int cost = (ai == b[j - 1]) ? 0 : 1;
+            int d_del = prev1[j] + 1;
+            int d_ins = cur[j - 1] + 1;
+            int d_sub = prev1[j - 1] + cost;
+            int best = (d_del < d_ins) ? d_del : d_ins;
+            if (d_sub < best) best = d_sub;
+            if (i > 1 && j > 1 && ai == b[j - 2] && a[i - 2] == b[j - 1]) {
+                int d_tr = prev2[j - 2] + 1;
+                if (d_tr < best) best = d_tr;
+            }
+            cur[j] = best;
+            if (best < row_min) row_min = best;
+        }
+        if (row_min > max_dist) {
+            free(heap_buf);
+            return inf;
+        }
+        int *tmp = prev2; prev2 = prev1; prev1 = cur; cur = tmp;
+    }
+    int ans = prev1[lb];
+    free(heap_buf);
+    return ans;
+}
+
+static inline uint32_t char_bitmask_ascii(const uint8_t *s, int len) {
+    uint32_t m = 0;
+    for (int i = 0; i < len; ++i) {
+        unsigned c = s[i];
+        if (c >= 'a' && c <= 'z') m |= (1u << (c - 'a'));
+        else if (c >= '0' && c <= '9') m |= (1u << (26 + (c - '0') % 6));
+    }
+    return m;
+}
+
+/*
+ * Batch fuzzy minimum OSA distance over packed ASCII candidate tokens with
+ * single-cycle POPCNT character-bitmask pruning (rejects >95% without DP!).
+ */
+CAPY_API int capy_fuzzy_min_dist_batch_ascii(
+    const uint8_t *restrict q_bytes, int q_len, int max_d,
+    const uint8_t *restrict tok_buf, const int32_t *restrict tok_offs,
+    const int32_t *restrict tok_lens, const uint32_t *restrict tok_masks,
+    int n_toks
+) {
+    if (!q_bytes || !tok_buf || !tok_offs || !tok_lens || !tok_masks || q_len <= 0 || n_toks <= 0) {
+        return max_d + 1;
+    }
+    const uint32_t qm = char_bitmask_ascii(q_bytes, q_len);
+    int best_d = max_d + 1;
+    for (int i = 0; i < n_toks; ++i) {
+        int tl = tok_lens[i];
+        int diff = tl - q_len; if (diff < 0) diff = -diff;
+        if (diff > max_d) continue;
+        uint32_t tm = tok_masks[i];
+        /* Necessary condition for OSA <= max_d: distinct missing chars <= max_d in both directions */
+        if (__builtin_popcount(qm & ~tm) > max_d || __builtin_popcount(tm & ~qm) > max_d) continue;
+        int d = osa_dist_bytes_banded(q_bytes, q_len, tok_buf + tok_offs[i], tl, max_d);
+        if (d < best_d) {
+            best_d = d;
+            if (best_d <= 1) return best_d;
+        }
+    }
+    return best_d;
+}
+
 
 

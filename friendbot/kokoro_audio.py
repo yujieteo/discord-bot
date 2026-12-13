@@ -369,6 +369,9 @@ def _resample_poly_sinc(
         return array("h", samples)
     if dst_rate == 2 * src_rate:
         return HalfBandUpsampler2x().process_offline(samples)
+    native = fast.resample_poly_sinc(samples, src_rate, dst_rate)
+    if native is not None:
+        return native
     out_len = max(1, round(n * dst_rate / src_rate))
     ratio = src_rate / dst_rate
     cutoff = min(1.0, dst_rate / src_rate) * 0.92
@@ -435,13 +438,14 @@ def fade_mono_pcm(
         return raw
     fi = min(n // 4, max(0, round(rate * fade_in_ms / 1000.0)))
     fo = min(n // 4, max(0, round(rate * fade_out_ms / 1000.0)))
-    for i in range(fi):
-        g = 0.5 * (1.0 - math.cos(math.pi * i / fi))
-        samples[i] = round(samples[i] * g)
-    for i in range(fo):
-        idx = n - 1 - i
-        g = 0.5 * (1.0 - math.cos(math.pi * i / fo))
-        samples[idx] = round(samples[idx] * g)
+    if not fast.fade_mono_pcm(samples, fi, fo):
+        for i in range(fi):
+            g = 0.5 * (1.0 - math.cos(math.pi * i / fi))
+            samples[i] = round(samples[i] * g)
+        for i in range(fo):
+            idx = n - 1 - i
+            g = 0.5 * (1.0 - math.cos(math.pi * i / fo))
+            samples[idx] = round(samples[idx] * g)
     if sys.byteorder != "little":
         samples.byteswap()
     return samples.tobytes()
@@ -460,6 +464,9 @@ def waveform(wav: bytes) -> tuple[float, bytes]:
         msg = "Kokoro returned empty audio"
         raise ValueError(msg)
     count = min(MAX_WAVEFORM, len(samples))
+    native_bars = fast.waveform_rms(samples, count)
+    if native_bars is not None:
+        return len(samples) / rate, native_bars
     levels: list[float] = []
     for index in range(count):
         part = samples[
@@ -546,6 +553,9 @@ def pitch_options(rate: int, filters: list[str]) -> list[str]:
 
 
 def active_rms(samples: array[int], rate: int) -> float:
+    native = fast.active_rms(samples, rate, float(ACTIVE_GATE_RMS))
+    if native is not None:
+        return native
     block = max(1, rate * BLOCK_MS // 1000)
     energies: list[float] = []
     for start in range(0, len(samples), block):
@@ -652,6 +662,14 @@ class StreamingPcmConverter:
         self._limiter = LookaheadLimiter(rate, ceiling=LIMITER_CEILING)
         self._upsampler = HalfBandUpsampler2x()
         self._slew_per_sec_db = 3.0  # smooth adaptive AGC max +/- 3 dB/s
+        self._native_2x: fast.NativeStreamConverter2x | None = None
+        if 2 * rate == VOICE_RATE and fast.is_available():
+            try:
+                self._native_2x = fast.NativeStreamConverter2x(
+                    rate, LIMITER_CEILING, 2.5, 45.0, _HB_TAPS_F32
+                )
+            except Exception:
+                self._native_2x = None
 
     def convert_chunk(self, raw: bytes, rate: int | None = None) -> bytes:
         if not raw:
@@ -660,16 +678,23 @@ class StreamingPcmConverter:
             self.rate = rate
             self._limiter = LookaheadLimiter(rate, ceiling=LIMITER_CEILING)
             self._upsampler = HalfBandUpsampler2x()
-
-        samples = array("h")
-        samples.frombytes(raw)
-        if sys.byteorder != "little":
-            samples.byteswap()
-        if not samples:
-            return b""
+            if self._native_2x is not None:
+                self._native_2x.close()
+                self._native_2x = None
+            if 2 * rate == VOICE_RATE and fast.is_available():
+                try:
+                    self._native_2x = fast.NativeStreamConverter2x(
+                        rate, LIMITER_CEILING, 2.5, 45.0, _HB_TAPS_F32
+                    )
+                except Exception:
+                    self._native_2x = None
 
         if self.fixed_gain is not None:
             g = self.fixed_gain
+            if self._native_2x is not None and fast.is_available():
+                native_out = self._native_2x.process_chunk(raw, g)
+                if native_out is not None:
+                    return native_out
         else:
             measured_gain = compute_level_gain(
                 raw, self.rate, target_lufs=self.target_lufs
@@ -677,7 +702,7 @@ class StreamingPcmConverter:
             if self.gain is None:
                 self.gain = measured_gain
             else:
-                chunk_secs = len(samples) / max(1, self.rate)
+                chunk_secs = (len(raw) // 2) / max(1, self.rate)
                 max_ratio = 10.0 ** ((self._slew_per_sec_db * chunk_secs) / 20.0)
                 lo = self.gain / max_ratio
                 hi = self.gain * max_ratio
@@ -685,6 +710,17 @@ class StreamingPcmConverter:
                     MIN_GAIN, min(MAX_GAIN, max(lo, min(hi, measured_gain)))
                 )
             g = self.gain
+            if self._native_2x is not None and fast.is_available():
+                native_out = self._native_2x.process_chunk(raw, g)
+                if native_out is not None:
+                    return native_out
+
+        samples = array("h")
+        samples.frombytes(raw)
+        if sys.byteorder != "little":
+            samples.byteswap()
+        if not samples:
+            return b""
 
         scaled = [v * g for v in samples]
         limited = self._limiter.process_streaming(scaled)

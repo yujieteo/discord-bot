@@ -790,11 +790,15 @@ def rank_live_guesses(
             )
             for i in range(min(2, limit))
         ]
-    if strategy == "avg" and fast.is_available() and allowed_guesses:
+    if (
+        strategy in {"avg", "minimax", "greedy", "weighted", "top3", "p3"}
+        and fast.is_available()
+        and allowed_guesses
+    ):
         packed_c = fast.wordle_pack_candidates(candidates)
         packed_a = fast.wordle_pack_candidates(allowed_guesses)
-        top_res = fast.wordle_rank_avg_top_k(
-            packed_c, n, packed_a, len(allowed_guesses), limit
+        top_res = fast.wordle_rank_strategy_top_k(
+            packed_c, n, packed_a, len(allowed_guesses), limit, strategy
         )
         if top_res is not None:
             out_idx, out_sum, got = top_res

@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import logging
 import math
 import os
@@ -8,7 +9,7 @@ from array import array
 from collections.abc import Sequence
 from pathlib import Path
 
-from friendbot import kokoro_audio
+from friendbot import fast, kokoro_audio
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +35,10 @@ def _chord_samples(
     wave_kind: str = "sine",
 ) -> array[int]:
     n = max(1, int(SFX_RATE * seconds))
+    wk_id = 1 if wave_kind == "saw" else (2 if wave_kind == "tri" else 0)
+    native = fast.sfx_chord_samples(freqs, n, SFX_RATE, amp, wk_id)
+    if native is not None:
+        return native
     attack = min(n // 6, int(SFX_RATE * 0.015))
     release = min(n // 3, int(SFX_RATE * 0.06))
     scale = amp / max(1, len(freqs))
@@ -70,6 +75,7 @@ def _to_voice_pcm(chunks: Sequence[array[int]]) -> bytes:
     return kokoro_audio.raw_mono_to_voice_pcm(joined.tobytes(), SFX_RATE)
 
 
+@functools.lru_cache(maxsize=1)
 def intro_fanfare() -> bytes:
     return _to_voice_pcm(
         [
@@ -81,6 +87,7 @@ def intro_fanfare() -> bytes:
     )
 
 
+@functools.lru_cache(maxsize=1)
 def correct_chime() -> bytes:
     return _to_voice_pcm(
         [
@@ -90,6 +97,7 @@ def correct_chime() -> bytes:
     )
 
 
+@functools.lru_cache(maxsize=1)
 def wrong_buzzer() -> bytes:
     return _to_voice_pcm(
         [
@@ -100,6 +108,7 @@ def wrong_buzzer() -> bytes:
     )
 
 
+@functools.lru_cache(maxsize=1)
 def tick_tock() -> bytes:
     return _to_voice_pcm(
         [
@@ -112,6 +121,7 @@ def tick_tock() -> bytes:
     )
 
 
+@functools.lru_cache(maxsize=1)
 def drumroll() -> bytes:
     rng = random.Random(42)
     n = int(SFX_RATE * 0.95)
@@ -127,6 +137,7 @@ def drumroll() -> bytes:
     )
 
 
+@functools.lru_cache(maxsize=1)
 def victory_fanfare() -> bytes:
     return _to_voice_pcm(
         [
@@ -155,6 +166,9 @@ def _fallback_bitcrushed_waiting(seconds: float) -> bytes:
     """Pure-Python 8-bit style thinking jingle fallback if audio file is missing."""
     dur = max(0.5, min(seconds, 30.0))
     n = int(SFX_RATE * dur)
+    native = fast.sfx_bitcrushed_waiting(n, SFX_RATE)
+    if native is not None:
+        return _to_voice_pcm([native])
     out = array("h", (0,)) * n
     step_sec = 0.24
     melody = (
