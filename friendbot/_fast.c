@@ -941,42 +941,43 @@ CAPY_API int capy_synth_epiano_note(
 #if defined(__AVX2__) && defined(__FMA__)
     if (i + 8 <= rel_start) {
         const __m256i mask = _mm256_set1_epi32(4095);
-        const __m256 v_inv4096 = _mm256_set1_ps(1.0f / 4096.0f);
-        const __m256 v_4096 = _mm256_set1_ps(4096.0f);
         const __m256 v_c2 = _mm256_set1_ps(0.34f);
         const __m256 v_c3 = _mm256_set1_ps(0.12f);
         const __m256 v_amp = _mm256_set1_ps((float)amp);
-        const __m256 vs1_8 = _mm256_set1_ps((float)(step1 * 8.0));
-        const __m256 vs2_8 = _mm256_set1_ps((float)(step2 * 8.0));
-        const __m256 vs3_8 = _mm256_set1_ps((float)(step3 * 8.0));
+        const __m256d vs1_8 = _mm256_set1_pd(step1 * 8.0);
+        const __m256d vs2_8 = _mm256_set1_pd(step2 * 8.0);
+        const __m256d vs3_8 = _mm256_set1_pd(step3 * 8.0);
         const __m256 vd_env8 = _mm256_set1_ps((float)pow(d_env, 8.0));
         const __m256 vd_h28 = _mm256_set1_ps((float)pow(d_h2, 8.0));
         const __m256 vd_h38 = _mm256_set1_ps((float)pow(d_h3, 8.0));
 
-        float init_p1[8], init_p2[8], init_p3[8];
+        double init_p1[8], init_p2[8], init_p3[8];
         float init_ee[8], init_e2[8], init_e3[8];
-        double tp1 = fmod(p1, 4096.0), tp2 = fmod(p2, 4096.0), tp3 = fmod(p3, 4096.0);
+        double tp1 = p1, tp2 = p2, tp3 = p3;
         double tee = env_exp, te2 = e2, te3 = e3;
         for (int k = 0; k < 8; ++k) {
-            init_p1[k] = (float)tp1; tp1 += step1;
-            init_p2[k] = (float)tp2; tp2 += step2;
-            init_p3[k] = (float)tp3; tp3 += step3;
+            init_p1[k] = tp1; tp1 += step1;
+            init_p2[k] = tp2; tp2 += step2;
+            init_p3[k] = tp3; tp3 += step3;
             init_ee[k] = (float)tee; tee *= d_env;
             init_e2[k] = (float)te2; te2 *= d_h2;
             init_e3[k] = (float)te3; te3 *= d_h3;
         }
-        __m256 vp1 = _mm256_loadu_ps(init_p1);
-        __m256 vp2 = _mm256_loadu_ps(init_p2);
-        __m256 vp3 = _mm256_loadu_ps(init_p3);
+        __m256d vp1_lo = _mm256_loadu_pd(init_p1 + 0);
+        __m256d vp1_hi = _mm256_loadu_pd(init_p1 + 4);
+        __m256d vp2_lo = _mm256_loadu_pd(init_p2 + 0);
+        __m256d vp2_hi = _mm256_loadu_pd(init_p2 + 4);
+        __m256d vp3_lo = _mm256_loadu_pd(init_p3 + 0);
+        __m256d vp3_hi = _mm256_loadu_pd(init_p3 + 4);
         __m256 vee = _mm256_loadu_ps(init_ee);
         __m256 ve2 = _mm256_loadu_ps(init_e2);
         __m256 ve3 = _mm256_loadu_ps(init_e3);
 
         int vec_iters = 0;
         for (; i + 8 <= rel_start; i += 8, ++vec_iters) {
-            __m256i i1 = _mm256_and_si256(_mm256_cvttps_epi32(vp1), mask);
-            __m256i i2 = _mm256_and_si256(_mm256_cvttps_epi32(vp2), mask);
-            __m256i i3 = _mm256_and_si256(_mm256_cvttps_epi32(vp3), mask);
+            __m256i i1 = _mm256_and_si256(_mm256_set_m128i(_mm256_cvttpd_epi32(vp1_hi), _mm256_cvttpd_epi32(vp1_lo)), mask);
+            __m256i i2 = _mm256_and_si256(_mm256_set_m128i(_mm256_cvttpd_epi32(vp2_hi), _mm256_cvttpd_epi32(vp2_lo)), mask);
+            __m256i i3 = _mm256_and_si256(_mm256_set_m128i(_mm256_cvttpd_epi32(vp3_hi), _mm256_cvttpd_epi32(vp3_lo)), mask);
             __m256 s1 = _mm256_i32gather_ps(lut_4096, i1, 4);
             __m256 s2 = _mm256_i32gather_ps(lut_4096, i2, 4);
             __m256 s3 = _mm256_i32gather_ps(lut_4096, i3, 4);
@@ -984,14 +985,9 @@ CAPY_API int capy_synth_epiano_note(
             s = _mm256_fmadd_ps(_mm256_mul_ps(v_c3, s3), ve3, s);
             _mm256_storeu_ps(out + i, _mm256_mul_ps(s, _mm256_mul_ps(v_amp, vee)));
 
-            vp1 = _mm256_add_ps(vp1, vs1_8);
-            vp2 = _mm256_add_ps(vp2, vs2_8);
-            vp3 = _mm256_add_ps(vp3, vs3_8);
-            if ((vec_iters & 63) == 63) {
-                vp1 = _mm256_fnmadd_ps(_mm256_floor_ps(_mm256_mul_ps(vp1, v_inv4096)), v_4096, vp1);
-                vp2 = _mm256_fnmadd_ps(_mm256_floor_ps(_mm256_mul_ps(vp2, v_inv4096)), v_4096, vp2);
-                vp3 = _mm256_fnmadd_ps(_mm256_floor_ps(_mm256_mul_ps(vp3, v_inv4096)), v_4096, vp3);
-            }
+            vp1_lo = _mm256_add_pd(vp1_lo, vs1_8); vp1_hi = _mm256_add_pd(vp1_hi, vs1_8);
+            vp2_lo = _mm256_add_pd(vp2_lo, vs2_8); vp2_hi = _mm256_add_pd(vp2_hi, vs2_8);
+            vp3_lo = _mm256_add_pd(vp3_lo, vs3_8); vp3_hi = _mm256_add_pd(vp3_hi, vs3_8);
             vee = _mm256_mul_ps(vee, vd_env8);
             ve2 = _mm256_mul_ps(ve2, vd_h28);
             ve3 = _mm256_mul_ps(ve3, vd_h38);
@@ -1068,39 +1064,38 @@ CAPY_API int capy_synth_bass_note(
 #if defined(__AVX2__) && defined(__FMA__)
     if (i + 8 <= rel_start) {
         const __m256i mask = _mm256_set1_epi32(4095);
-        const __m256 v_inv4096 = _mm256_set1_ps(1.0f / 4096.0f);
-        const __m256 v_4096 = _mm256_set1_ps(4096.0f);
         const __m256 v_c2 = _mm256_set1_ps(0.28f);
         const __m256 v_amp = _mm256_set1_ps((float)amp);
-        const __m256 vs1_8 = _mm256_set1_ps((float)(step1 * 8.0));
-        const __m256 vs2_8 = _mm256_set1_ps((float)(step2 * 8.0));
+        const __m256d vs1_8 = _mm256_set1_pd(step1 * 8.0);
+        const __m256d vs2_8 = _mm256_set1_pd(step2 * 8.0);
         const __m256 vd_env8 = _mm256_set1_ps((float)pow(d_env, 8.0));
         const __m256 vd_h28 = _mm256_set1_ps((float)pow(d_h2, 8.0));
-        float init_p1[8], init_p2[8], init_ee[8], init_e2[8];
-        double tp1 = fmod(p1, 4096.0), tp2 = fmod(p2, 4096.0);
+        double init_p1[8], init_p2[8];
+        float init_ee[8], init_e2[8];
+        double tp1 = p1, tp2 = p2;
         double tee = env_exp, te2 = e2;
         for (int k = 0; k < 8; ++k) {
-            init_p1[k] = (float)tp1; tp1 += step1;
-            init_p2[k] = (float)tp2; tp2 += step2;
+            init_p1[k] = tp1; tp1 += step1;
+            init_p2[k] = tp2; tp2 += step2;
             init_ee[k] = (float)tee; tee *= d_env;
             init_e2[k] = (float)te2; te2 *= d_h2;
         }
-        __m256 vp1 = _mm256_loadu_ps(init_p1);
-        __m256 vp2 = _mm256_loadu_ps(init_p2);
+        __m256d vp1_lo = _mm256_loadu_pd(init_p1 + 0);
+        __m256d vp1_hi = _mm256_loadu_pd(init_p1 + 4);
+        __m256d vp2_lo = _mm256_loadu_pd(init_p2 + 0);
+        __m256d vp2_hi = _mm256_loadu_pd(init_p2 + 4);
         __m256 vee = _mm256_loadu_ps(init_ee);
         __m256 ve2 = _mm256_loadu_ps(init_e2);
         int vec_iters = 0;
         for (; i + 8 <= rel_start; i += 8, ++vec_iters) {
-            __m256 s1 = _mm256_i32gather_ps(lut_4096, _mm256_and_si256(_mm256_cvttps_epi32(vp1), mask), 4);
-            __m256 s2 = _mm256_i32gather_ps(lut_4096, _mm256_and_si256(_mm256_cvttps_epi32(vp2), mask), 4);
+            __m256i i1 = _mm256_and_si256(_mm256_set_m128i(_mm256_cvttpd_epi32(vp1_hi), _mm256_cvttpd_epi32(vp1_lo)), mask);
+            __m256i i2 = _mm256_and_si256(_mm256_set_m128i(_mm256_cvttpd_epi32(vp2_hi), _mm256_cvttpd_epi32(vp2_lo)), mask);
+            __m256 s1 = _mm256_i32gather_ps(lut_4096, i1, 4);
+            __m256 s2 = _mm256_i32gather_ps(lut_4096, i2, 4);
             __m256 s = _mm256_fmadd_ps(_mm256_mul_ps(v_c2, s2), ve2, s1);
             _mm256_storeu_ps(out + i, _mm256_mul_ps(s, _mm256_mul_ps(v_amp, vee)));
-            vp1 = _mm256_add_ps(vp1, vs1_8);
-            vp2 = _mm256_add_ps(vp2, vs2_8);
-            if ((vec_iters & 63) == 63) {
-                vp1 = _mm256_fnmadd_ps(_mm256_floor_ps(_mm256_mul_ps(vp1, v_inv4096)), v_4096, vp1);
-                vp2 = _mm256_fnmadd_ps(_mm256_floor_ps(_mm256_mul_ps(vp2, v_inv4096)), v_4096, vp2);
-            }
+            vp1_lo = _mm256_add_pd(vp1_lo, vs1_8); vp1_hi = _mm256_add_pd(vp1_hi, vs1_8);
+            vp2_lo = _mm256_add_pd(vp2_lo, vs2_8); vp2_hi = _mm256_add_pd(vp2_hi, vs2_8);
             vee = _mm256_mul_ps(vee, vd_env8);
             ve2 = _mm256_mul_ps(ve2, vd_h28);
         }
@@ -1166,36 +1161,35 @@ CAPY_API int capy_synth_bell_guide(
 #if defined(__AVX2__) && defined(__FMA__)
     if (i + 8 <= rel_start) {
         const __m256i mask = _mm256_set1_epi32(4095);
-        const __m256 v_inv4096 = _mm256_set1_ps(1.0f / 4096.0f);
-        const __m256 v_4096 = _mm256_set1_ps(4096.0f);
         const __m256 v_c2 = _mm256_set1_ps(0.18f);
         const __m256 v_amp = _mm256_set1_ps((float)amp);
-        const __m256 vs1_8 = _mm256_set1_ps((float)(step1 * 8.0));
-        const __m256 vs2_8 = _mm256_set1_ps((float)(step2 * 8.0));
+        const __m256d vs1_8 = _mm256_set1_pd(step1 * 8.0);
+        const __m256d vs2_8 = _mm256_set1_pd(step2 * 8.0);
         const __m256 vd_env8 = _mm256_set1_ps((float)pow(d_env, 8.0));
-        float init_p1[8], init_p2[8], init_ee[8];
-        double tp1 = fmod(p1, 4096.0), tp2 = fmod(p2, 4096.0);
+        double init_p1[8], init_p2[8];
+        float init_ee[8];
+        double tp1 = p1, tp2 = p2;
         double tee = env_exp;
         for (int k = 0; k < 8; ++k) {
-            init_p1[k] = (float)tp1; tp1 += step1;
-            init_p2[k] = (float)tp2; tp2 += step2;
+            init_p1[k] = tp1; tp1 += step1;
+            init_p2[k] = tp2; tp2 += step2;
             init_ee[k] = (float)tee; tee *= d_env;
         }
-        __m256 vp1 = _mm256_loadu_ps(init_p1);
-        __m256 vp2 = _mm256_loadu_ps(init_p2);
+        __m256d vp1_lo = _mm256_loadu_pd(init_p1 + 0);
+        __m256d vp1_hi = _mm256_loadu_pd(init_p1 + 4);
+        __m256d vp2_lo = _mm256_loadu_pd(init_p2 + 0);
+        __m256d vp2_hi = _mm256_loadu_pd(init_p2 + 4);
         __m256 vee = _mm256_loadu_ps(init_ee);
         int vec_iters = 0;
         for (; i + 8 <= rel_start; i += 8, ++vec_iters) {
-            __m256 s1 = _mm256_i32gather_ps(lut_4096, _mm256_and_si256(_mm256_cvttps_epi32(vp1), mask), 4);
-            __m256 s2 = _mm256_i32gather_ps(lut_4096, _mm256_and_si256(_mm256_cvttps_epi32(vp2), mask), 4);
+            __m256i i1 = _mm256_and_si256(_mm256_set_m128i(_mm256_cvttpd_epi32(vp1_hi), _mm256_cvttpd_epi32(vp1_lo)), mask);
+            __m256i i2 = _mm256_and_si256(_mm256_set_m128i(_mm256_cvttpd_epi32(vp2_hi), _mm256_cvttpd_epi32(vp2_lo)), mask);
+            __m256 s1 = _mm256_i32gather_ps(lut_4096, i1, 4);
+            __m256 s2 = _mm256_i32gather_ps(lut_4096, i2, 4);
             __m256 s = _mm256_fmadd_ps(v_c2, s2, s1);
             _mm256_storeu_ps(out + i, _mm256_mul_ps(s, _mm256_mul_ps(v_amp, vee)));
-            vp1 = _mm256_add_ps(vp1, vs1_8);
-            vp2 = _mm256_add_ps(vp2, vs2_8);
-            if ((vec_iters & 63) == 63) {
-                vp1 = _mm256_fnmadd_ps(_mm256_floor_ps(_mm256_mul_ps(vp1, v_inv4096)), v_4096, vp1);
-                vp2 = _mm256_fnmadd_ps(_mm256_floor_ps(_mm256_mul_ps(vp2, v_inv4096)), v_4096, vp2);
-            }
+            vp1_lo = _mm256_add_pd(vp1_lo, vs1_8); vp1_hi = _mm256_add_pd(vp1_hi, vs1_8);
+            vp2_lo = _mm256_add_pd(vp2_lo, vs2_8); vp2_hi = _mm256_add_pd(vp2_hi, vs2_8);
             vee = _mm256_mul_ps(vee, vd_env8);
         }
         int advanced = vec_iters * 8;
