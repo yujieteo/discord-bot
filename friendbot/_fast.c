@@ -5068,5 +5068,92 @@ CAPY_API int capy_fuzzy_min_dist_batch_ascii(
     return best_d;
 }
 
+/*
+ * Single-call catalog-wide karaoke Stage 4 fuzzy scorer (eliminates N_tracks * N_q FFI hops!):
+ * Scans all tracks' packed ASCII phonetic tokens + title/artist compact strings in one pass
+ * with POPCNT bitmask pruning and banded OSA DP.
+ * Writes fuzzy_hits[t] (float) and compact_bonus[t] (float) for each track t in 0..n_tracks-1.
+ */
+CAPY_API int capy_karaoke_fuzzy_catalog_scan(
+    const uint8_t *restrict q_buf, const int32_t *restrict q_offs,
+    const int32_t *restrict q_lens, const uint32_t *restrict q_masks,
+    const int32_t *restrict q_max_ds, int n_q,
+    const uint8_t *restrict q_comp, int q_comp_len,
+    const uint8_t *restrict tok_buf, const int32_t *restrict tok_offs,
+    const int32_t *restrict tok_lens, const uint32_t *restrict tok_masks,
+    const int32_t *restrict track_tok_start, /* len = n_tracks + 1 */
+    const uint8_t *restrict title_buf, const int32_t *restrict title_offs,
+    const int32_t *restrict title_lens, const uint32_t *restrict title_masks,
+    const uint8_t *restrict artist_buf, const int32_t *restrict artist_offs,
+    const int32_t *restrict artist_lens, const uint32_t *restrict artist_masks,
+    int n_tracks,
+    float *restrict out_fuzzy_hits,
+    float *restrict out_compact_bonus
+) {
+    if (!out_fuzzy_hits || !out_compact_bonus || n_tracks <= 0) return -1;
+    const uint32_t qcm = (q_comp && q_comp_len >= 5 && q_comp_len <= 28)
+        ? char_bitmask_ascii(q_comp, q_comp_len) : 0u;
+    const int do_comp = (q_comp && q_comp_len >= 5 && q_comp_len <= 28);
+
+    for (int t = 0; t < n_tracks; ++t) {
+        int s = track_tok_start[t], e = track_tok_start[t + 1];
+        float hits = 0.0f;
+        if (s < e && n_q > 0) {
+            for (int qi = 0; qi < n_q; ++qi) {
+                int ql = q_lens[qi];
+                if (ql < 3) continue;
+                const uint8_t *qb = q_buf + q_offs[qi];
+                uint32_t qm = q_masks[qi];
+                int max_d = q_max_ds[qi];
+                int best_d = max_d + 1;
+                for (int i = s; i < e; ++i) {
+                    int tl = tok_lens[i];
+                    int diff = tl - ql; if (diff < 0) diff = -diff;
+                    if (diff > max_d) continue;
+                    uint32_t tm = tok_masks[i];
+                    if (__builtin_popcount(qm & ~tm) > max_d || __builtin_popcount(tm & ~qm) > max_d) continue;
+                    int d = osa_dist_bytes_banded(qb, ql, tok_buf + tok_offs[i], tl, max_d);
+                    if (d < best_d) {
+                        best_d = d;
+                        if (best_d == 0) break;
+                    }
+                }
+                if (best_d == 0) hits += 1.0f;
+                else if (best_d == 1) hits += 0.85f;
+                else if (best_d <= max_d) hits += 0.55f;
+            }
+        }
+        out_fuzzy_hits[t] = hits;
+
+        float cbonus = 0.0f;
+        if (do_comp) {
+            int tl = title_lens[t];
+            if (tl > 0) {
+                int diff = tl - q_comp_len; if (diff < 0) diff = -diff;
+                if (diff <= 2) {
+                    uint32_t tm = title_masks[t];
+                    if (__builtin_popcount(qcm & ~tm) <= 2 && __builtin_popcount(tm & ~qcm) <= 2) {
+                        int d = osa_dist_bytes_banded(q_comp, q_comp_len, title_buf + title_offs[t], tl, 2);
+                        if (d <= 2) cbonus += (float)(38.0 - 8.0 * (double)d);
+                    }
+                }
+            }
+            int al = artist_lens[t];
+            if (al > 0) {
+                int diff = al - q_comp_len; if (diff < 0) diff = -diff;
+                if (diff <= 2) {
+                    uint32_t am = artist_masks[t];
+                    if (__builtin_popcount(qcm & ~am) <= 2 && __builtin_popcount(am & ~qcm) <= 2) {
+                        int d = osa_dist_bytes_banded(q_comp, q_comp_len, artist_buf + artist_offs[t], al, 2);
+                        if (d <= 2) cbonus += (float)(24.0 - 8.0 * (double)d);
+                    }
+                }
+            }
+        }
+        out_compact_bonus[t] = cbonus;
+    }
+    return 0;
+}
+
 
 

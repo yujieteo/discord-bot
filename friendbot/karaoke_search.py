@@ -219,8 +219,129 @@ class KaraokeSearchIndex:
                 self._conn.execute("PRAGMA mmap_size=268435456")
                 self._conn.execute("PRAGMA temp_store=MEMORY")
         self._compact: dict[str, _CompactRecord] = {}
+        self._cat_cache: (
+            tuple[
+                list[str],
+                list[_CompactRecord],
+                bytes,
+                array[int],
+                array[int],
+                array[int],
+                array[int],
+                bytes,
+                array[int],
+                array[int],
+                array[int],
+                bytes,
+                array[int],
+                array[int],
+                array[int],
+                bool,
+            ]
+            | None
+        ) = None
         self._init_schema()
         self._warm_compact_cache()
+
+    def _get_packed_catalog(self):
+        if self._cat_cache is not None:
+            return self._cat_cache
+        tids: list[str] = []
+        recs: list[_CompactRecord] = []
+        tok_parts: list[bytes] = []
+        tok_offs: array[int] = array("i")
+        tok_lens: array[int] = array("i")
+        tok_masks: array[int] = array("I")
+        track_tok_start: array[int] = array("i")
+        title_parts: list[bytes] = []
+        title_offs: array[int] = array("i")
+        title_lens: array[int] = array("i")
+        title_masks: array[int] = array("I")
+        artist_parts: list[bytes] = []
+        artist_offs: array[int] = array("i")
+        artist_lens: array[int] = array("i")
+        artist_masks: array[int] = array("I")
+        has_non_ascii = False
+        tok_byte_pos = 0
+        title_byte_pos = 0
+        artist_byte_pos = 0
+
+        for tid, rec in self._compact.items():
+            tids.append(tid)
+            recs.append(rec)
+            track_tok_start.append(len(tok_offs))
+            if rec.non_ascii_phon_tokens:
+                has_non_ascii = True
+            if rec.phon_tok_offs:
+                tok_parts.append(rec.phon_tok_buf)
+                for off in rec.phon_tok_offs:
+                    tok_offs.append(tok_byte_pos + off)
+                tok_lens.extend(rec.phon_tok_lens)
+                tok_masks.extend(rec.phon_tok_masks)
+                tok_byte_pos += len(rec.phon_tok_buf)
+
+            tc = rec.title_compact
+            if tc and tc.isascii() and len(tc) < 126:
+                tb = tc.encode("ascii")
+                m = 0
+                for b in tb:
+                    if 97 <= b <= 122:
+                        m |= 1 << (b - 97)
+                    elif 48 <= b <= 57:
+                        m |= 1 << (26 + (b - 48) % 6)
+                title_parts.append(tb)
+                title_offs.append(title_byte_pos)
+                title_lens.append(len(tb))
+                title_masks.append(m)
+                title_byte_pos += len(tb)
+            else:
+                if tc and not tc.isascii():
+                    has_non_ascii = True
+                title_offs.append(0)
+                title_lens.append(0)
+                title_masks.append(0)
+
+            ac = rec.artist_compact
+            if ac and ac.isascii() and len(ac) < 126:
+                ab = ac.encode("ascii")
+                m = 0
+                for b in ab:
+                    if 97 <= b <= 122:
+                        m |= 1 << (b - 97)
+                    elif 48 <= b <= 57:
+                        m |= 1 << (26 + (b - 48) % 6)
+                artist_parts.append(ab)
+                artist_offs.append(artist_byte_pos)
+                artist_lens.append(len(ab))
+                artist_masks.append(m)
+                artist_byte_pos += len(ab)
+            else:
+                if ac and not ac.isascii():
+                    has_non_ascii = True
+                artist_offs.append(0)
+                artist_lens.append(0)
+                artist_masks.append(0)
+
+        track_tok_start.append(len(tok_offs))
+        self._cat_cache = (
+            tids,
+            recs,
+            b"".join(tok_parts),
+            tok_offs,
+            tok_lens,
+            tok_masks,
+            track_tok_start,
+            b"".join(title_parts),
+            title_offs,
+            title_lens,
+            title_masks,
+            b"".join(artist_parts),
+            artist_offs,
+            artist_lens,
+            artist_masks,
+            has_non_ascii,
+        )
+        return self._cat_cache
 
     def _init_schema(self) -> None:
         with self._conn:
@@ -357,6 +478,7 @@ class KaraokeSearchIndex:
         self._compact[track.track_id] = _build_compact_record(
             track, title_fold=t_fold, artist_fold=a_fold, lyrics_fold=l_fold
         )
+        self._cat_cache = None
 
     def upsert_document(self, doc: KaraokeDocument) -> None:
         """Project a live KaraokeDocument (with pinned overrides) into the index."""
@@ -384,6 +506,7 @@ class KaraokeSearchIndex:
                 "DELETE FROM karaoke_tracks_fts WHERE track_id = ?", (track_id,)
             )
         self._compact.pop(track_id, None)
+        self._cat_cache = None
 
     def search(self, query: str, *, limit: int = 10) -> list[SearchHit]:
         """Run multi-stage FTS5 + phonetic + spaceless + bounded-typo search."""
@@ -486,6 +609,9 @@ class KaraokeSearchIndex:
         q_comp = q_fold.phonetic_compact
         q_toks = q_fold.tokens
         q_ptoks = q_fold.phonetic_tokens
+        use_q_comp = bool(q_comp and len(q_comp) >= 3)
+        n_qpt = len(q_ptoks)
+        inv_qpt = (1.0 / n_qpt) if n_qpt else 0.0
 
         for tid, rec in self._compact.items():
             # Exact raw substring match (native script or exact title)
@@ -493,7 +619,7 @@ class KaraokeSearchIndex:
                 _boost(tid, 32.0, "exact")
 
             # Compact spaceless match (e.g. "yorunikakeru", "sarangheyo")
-            if q_comp and len(q_comp) >= 3:
+            if use_q_comp:
                 if q_comp == rec.title_compact or q_comp == rec.meta_compact:
                     _boost(tid, 75.0, "compact")
                 elif q_comp in rec.title_compact:
@@ -503,63 +629,123 @@ class KaraokeSearchIndex:
                 elif q_comp in rec.lyrics_compact:
                     _boost(tid, 34.0, "compact")
 
-            # Title & artist overlap bonus (ranks title/artist above random lyric word)
-            if q_ptoks:
-                t_hits = sum(
-                    1
-                    for qt in q_ptoks
-                    if qt in rec.title_phon_tokens
-                    or any(tt.startswith(qt) for tt in rec.title_phon_tokens)
-                )
-                a_hits = sum(
-                    1
-                    for qt in q_ptoks
-                    if qt in rec.artist_phon_tokens
-                    or any(at.startswith(qt) for at in rec.artist_phon_tokens)
-                )
-                if t_hits:
-                    _boost(tid, 18.0 * (t_hits / len(q_ptoks)), "fts_phonetic")
-                if a_hits:
-                    _boost(tid, 14.0 * (a_hits / len(q_ptoks)), "fts_phonetic")
+            # Title & artist overlap bonus (no per-track generator allocations)
+            if n_qpt:
+                t_hits = 0
+                t_set = rec.title_phon_tokens
+                if t_set:
+                    for qt in q_ptoks:
+                        if qt in t_set:
+                            t_hits += 1
+                        else:
+                            for tt in t_set:
+                                if tt.startswith(qt):
+                                    t_hits += 1
+                                    break
+                    if t_hits:
+                        _boost(tid, 18.0 * (t_hits * inv_qpt), "fts_phonetic")
+                a_hits = 0
+                a_set = rec.artist_phon_tokens
+                if a_set:
+                    for qt in q_ptoks:
+                        if qt in a_set:
+                            a_hits += 1
+                        else:
+                            for at in a_set:
+                                if at.startswith(qt):
+                                    a_hits += 1
+                                    break
+                    if a_hits:
+                        _boost(tid, 14.0 * (a_hits * inv_qpt), "fts_phonetic")
 
         # Stage 4: Bounded Damerau-Levenshtein fuzzy typo fallback (edit dist <= 2)
         if q_ptoks:
-            for tid, rec in self._compact.items():
-                if not rec.all_phon_tokens:
-                    continue
-                fuzzy_hits = 0.0
-                for qt in q_ptoks:
-                    if len(qt) < 3:
+            cat = self._get_packed_catalog()
+            (
+                cat_tids,
+                cat_recs,
+                tok_buf,
+                tok_offs,
+                tok_lens,
+                tok_masks,
+                track_tok_start,
+                title_buf,
+                title_offs,
+                title_lens,
+                title_masks,
+                artist_buf,
+                artist_offs,
+                artist_lens,
+                artist_masks,
+                has_non_ascii,
+            ) = cat
+            all_q_ascii = (
+                not has_non_ascii
+                and all(qt.isascii() and len(qt) < 126 for qt in q_ptoks)
+                and (not q_comp or (q_comp.isascii() and len(q_comp) < 126))
+            )
+            cat_scan = None
+            if all_q_ascii and fast.is_available():
+                q_buf, q_offs, q_lens, q_masks = fast.pack_ascii_fuzzy_tokens(q_ptoks)
+                q_max_ds = array("i", (1 if len(qt) <= 4 else 2 for qt in q_ptoks))
+                q_comp_b = q_comp.encode("ascii") if q_comp else b""
+                cat_scan = fast.karaoke_fuzzy_catalog_scan(
+                    q_buf,
+                    q_offs,
+                    q_lens,
+                    q_masks,
+                    q_max_ds,
+                    q_comp_b,
+                    tok_buf,
+                    tok_offs,
+                    tok_lens,
+                    tok_masks,
+                    track_tok_start,
+                    title_buf,
+                    title_offs,
+                    title_lens,
+                    title_masks,
+                    artist_buf,
+                    artist_offs,
+                    artist_lens,
+                    artist_masks,
+                    len(cat_tids),
+                )
+            if cat_scan is not None:
+                c_hits, c_cbonus = cat_scan
+                q_ptoks_set = frozenset(q_ptoks)
+                for idx_t, tid in enumerate(cat_tids):
+                    fh = float(c_hits[idx_t])
+                    rec = cat_recs[idx_t]
+                    if fh < n_qpt and not q_ptoks_set.isdisjoint(rec.all_tokens):
+                        # Reconcile exact hit in raw tokens not in phonetic tokens
+                        for qt in q_ptoks:
+                            if (
+                                len(qt) >= 3
+                                and qt in rec.all_tokens
+                                and qt not in rec.all_phon_tokens
+                            ):
+                                fh += 1.0
+                    if fh > 0.0:
+                        ratio = fh * inv_qpt
+                        if ratio >= 0.5:
+                            _boost(tid, 28.0 * ratio, "fuzzy")
+                    cb = float(c_cbonus[idx_t])
+                    if cb > 0.0:
+                        _boost(tid, cb, "fuzzy")
+            else:
+                for tid, rec in self._compact.items():
+                    if not rec.all_phon_tokens:
                         continue
-                    if qt in rec.all_phon_tokens or qt in rec.all_tokens:
-                        fuzzy_hits += 1.0
-                        continue
-                    max_d = 1 if len(qt) <= 4 else 2
-                    best_d = max_d + 1
-                    native_d = (
-                        fast.fuzzy_min_dist_batch_ascii(
-                            qt,
-                            max_d,
-                            rec.phon_tok_buf,
-                            rec.phon_tok_offs,
-                            rec.phon_tok_lens,
-                            rec.phon_tok_masks,
-                        )
-                        if qt.isascii() and rec.phon_tok_offs
-                        else None
-                    )
-                    if native_d is not None:
-                        best_d = native_d
-                        if best_d > 1 and rec.non_ascii_phon_tokens:
-                            for cand_tok in rec.non_ascii_phon_tokens:
-                                if abs(len(cand_tok) - len(qt)) > max_d:
-                                    continue
-                                d = damerau_levenshtein_bounded(qt, cand_tok, max_d)
-                                if d < best_d:
-                                    best_d = d
-                                    if best_d == 1:
-                                        break
-                    else:
+                    fuzzy_hits = 0.0
+                    for qt in q_ptoks:
+                        if len(qt) < 3:
+                            continue
+                        if qt in rec.all_phon_tokens or qt in rec.all_tokens:
+                            fuzzy_hits += 1.0
+                            continue
+                        max_d = 1 if len(qt) <= 4 else 2
+                        best_d = max_d + 1
                         for cand_tok in rec.all_phon_tokens:
                             if abs(len(cand_tok) - len(qt)) > max_d:
                                 continue
@@ -568,24 +754,24 @@ class KaraokeSearchIndex:
                                 best_d = d
                                 if best_d == 1:
                                     break
-                    if best_d <= max_d:
-                        fuzzy_hits += 0.85 if best_d == 1 else 0.55
-                if fuzzy_hits > 0.0:
-                    ratio = fuzzy_hits / len(q_ptoks)
-                    if ratio >= 0.5:
-                        _boost(tid, 28.0 * ratio, "fuzzy")
-            # Compact spaceless typo fallback (e.g. "yorunikakeu", "saranghyeo")
-            if q_comp and 5 <= len(q_comp) <= 28:
-                for tid, rec in self._compact.items():
-                    for target_c, bonus in (
-                        (rec.title_compact, 38.0),
-                        (rec.artist_compact, 24.0),
-                    ):
-                        if not target_c or abs(len(target_c) - len(q_comp)) > 2:
-                            continue
-                        d = damerau_levenshtein_bounded(q_comp, target_c, 2)
-                        if d <= 2:
-                            _boost(tid, bonus - 8.0 * d, "fuzzy")
+                        if best_d <= max_d:
+                            fuzzy_hits += 0.85 if best_d == 1 else 0.55
+                    if fuzzy_hits > 0.0:
+                        ratio = fuzzy_hits * inv_qpt
+                        if ratio >= 0.5:
+                            _boost(tid, 28.0 * ratio, "fuzzy")
+                # Compact spaceless typo fallback (e.g. "yorunikakeu", "saranghyeo")
+                if q_comp and 5 <= len(q_comp) <= 28:
+                    for tid, rec in self._compact.items():
+                        for target_c, bonus in (
+                            (rec.title_compact, 38.0),
+                            (rec.artist_compact, 24.0),
+                        ):
+                            if not target_c or abs(len(target_c) - len(q_comp)) > 2:
+                                continue
+                            d = damerau_levenshtein_bounded(q_comp, target_c, 2)
+                            if d <= 2:
+                                _boost(tid, bonus - 8.0 * d, "fuzzy")
 
         if not scores:
             return []

@@ -87,6 +87,10 @@ _ABI_SPECS: dict[str, tuple[str, str]] = {
     "capy_sfx_bitcrushed_waiting": ("2i h*", "i"),
     "capy_damerau_levenshtein_bounded_u32": ("I* i I* 2i", "i"),
     "capy_fuzzy_min_dist_batch_ascii": ("B* 2i B* 2i* I* i", "i"),
+    "capy_karaoke_fuzzy_catalog_scan": (
+        "B* 2i* I* i* i B* i B* 2i* I* i* B* 2i* I* B* 2i* I* i 2f*",
+        "i",
+    ),
     "capy_hanabi_distribution": ("B* I* 2i d* d*", "i"),
     "capy_hanabi_distribution_from_pool": ("i* I* i d* d*", "i"),
     "capy_hanabi_can_match_slot": ("i* I* 2i I", "i"),
@@ -2086,3 +2090,61 @@ def fuzzy_min_dist_batch_ascii(
             n_toks,
         )
     )
+
+
+def karaoke_fuzzy_catalog_scan(
+    q_buf: bytes,
+    q_offs: array[int],
+    q_lens: array[int],
+    q_masks: array[int],
+    q_max_ds: array[int],
+    q_comp: bytes,
+    tok_buf: bytes,
+    tok_offs: array[int],
+    tok_lens: array[int],
+    tok_masks: array[int],
+    track_tok_start: array[int],
+    title_buf: bytes,
+    title_offs: array[int],
+    title_lens: array[int],
+    title_masks: array[int],
+    artist_buf: bytes,
+    artist_offs: array[int],
+    artist_lens: array[int],
+    artist_masks: array[int],
+    n_tracks: int,
+) -> tuple[array[float], array[float]] | None:
+    """Single-call catalog-wide karaoke fuzzy Stage 4 scorer."""
+    if _load() is None or n_tracks <= 0:
+        return None
+    out_hits = array("f", [0.0]) * n_tracks
+    out_cbonus = array("f", [0.0]) * n_tracks
+    rc = int(
+        _FNS["capy_karaoke_fuzzy_catalog_scan"](
+            q_buf or b"\x00",
+            q_offs.buffer_info()[0] if q_offs else 0,
+            q_lens.buffer_info()[0] if q_lens else 0,
+            q_masks.buffer_info()[0] if q_masks else 0,
+            q_max_ds.buffer_info()[0] if q_max_ds else 0,
+            len(q_offs),
+            q_comp or b"\x00",
+            len(q_comp),
+            tok_buf or b"\x00",
+            tok_offs.buffer_info()[0] if tok_offs else 0,
+            tok_lens.buffer_info()[0] if tok_lens else 0,
+            tok_masks.buffer_info()[0] if tok_masks else 0,
+            track_tok_start.buffer_info()[0],
+            title_buf or b"\x00",
+            title_offs.buffer_info()[0],
+            title_lens.buffer_info()[0],
+            title_masks.buffer_info()[0],
+            artist_buf or b"\x00",
+            artist_offs.buffer_info()[0],
+            artist_lens.buffer_info()[0],
+            artist_masks.buffer_info()[0],
+            n_tracks,
+            out_hits.buffer_info()[0],
+            out_cbonus.buffer_info()[0],
+        )
+    )
+    return (out_hits, out_cbonus) if rc == 0 else None
