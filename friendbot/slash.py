@@ -149,6 +149,25 @@ async def language_autocomplete(
     return [app_commands.Choice(name=lang, value=lang) for lang in matches[:25]]
 
 
+async def parody_song_autocomplete(
+    _interaction: discord.Interaction, current: str
+) -> list[app_commands.Choice[str]]:
+    needle = current.strip().casefold()
+    out: list[app_commands.Choice[str]] = []
+    if not needle or needle in "random surprise any":
+        out.append(app_commands.Choice(name="🎲 Random Capy Parody", value="random"))
+    for song in parody.PARODY_SONGS:
+        haystack = " ".join(
+            (song.key, song.title, song.subtitle, *song.aliases)
+        ).casefold()
+        if not needle or needle in haystack:
+            label = f"{song.emoji} {song.title} — {song.subtitle}"[:100]
+            out.append(app_commands.Choice(name=label, value=song.key))
+        if len(out) >= 25:
+            break
+    return out[:25]
+
+
 async def call_cmd(
     cmd: Any,
     cog: Any,
@@ -493,22 +512,22 @@ class Slash(commands.Cog):
 
     @app_commands.command(
         name="parody",
-        description="Play an on-key Capy kids' song parody in VC or voice note.",
+        description="Play one of 30 on-key Capy kids' song parodies in VC or note.",
     )
     @app_commands.describe(
-        song="Which Capy parody song to play",
+        song="Which Capy parody song to play (type to search or 'random')",
         voice_filter="Optional audio filter",
         output="Where to send the audio",
     )
+    @app_commands.autocomplete(song=parody_song_autocomplete)
     @app_commands.choices(
-        song=PARODY_SONG_CHOICES,
         voice_filter=FILTER_CHOICES,
         output=OUTPUT_CHOICES,
     )
     async def slash_parody(
         self,
         interaction: discord.Interaction,
-        song: app_commands.Choice[str],
+        song: str,
         voice_filter: app_commands.Choice[str] | None = None,
         output: app_commands.Choice[str] | None = None,
     ) -> None:
@@ -516,11 +535,13 @@ class Slash(commands.Cog):
             voice_filter.value if voice_filter else None,
             output.value if output else None,
         )
-        raw = f"{prefix} {song.value}".strip()
+        raw = f"{prefix} {song}".strip()
+        resolved = parody.resolve_parody_song(song)
+        label = resolved.title if resolved is not None else song
         await self._run(
             interaction,
             lambda ctx: self.tts._run_parody(ctx, raw),
-            ack=f"🎵 Playing parody: {song.name}",
+            ack=f"🎵 Playing parody: {label}",
         )
 
     @app_commands.command(

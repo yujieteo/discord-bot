@@ -1171,34 +1171,44 @@ def sing_help_card(current_voice: str) -> ui.Card:
 
 
 def parody_picker_card(*, unknown: str = "") -> ui.Card:
-    lines = ["🎵 **On-key Capy Parodies**"]
-    if unknown:
-        lines.append(f"Unknown parody `{unknown}` — pick one below:")
-    else:
-        lines.append(
-            "Use `?parody <song>` (or `?clubhouse`, `?spongebob`, `?babyshark`, "
-            "`?pokemon`) to play an on-key Capy parody in VC or as a voice note. "
-            "Supports `--vc`, `--note`, `--both`, and `--filter`."
-        )
-    lines.append("")
-    for song in parody.PARODY_SONGS:
-        aliases = ", ".join(f"`{a}`" for a in song.aliases[:2])
-        lines.append(
-            f"- {song.emoji} `?parody {song.key}` — **{song.title}** "
-            f"({song.key_name} · {round(song.bpm)} BPM; also {aliases})"
-        )
-    actions = (
-        *(
-            ui.Action(
-                f"{song.emoji} {song.title}",
-                f"parody {song.key}",
-                main=song.key == "clubhouse",
+    per_page = 15
+    songs = parody.PARODY_SONGS
+    pages: list[str] = []
+    page_actions: list[tuple[ui.Action, ...]] = []
+    for start in range(0, len(songs), per_page):
+        chunk = songs[start : start + per_page]
+        lines = [f"🎵 **On-key Capy Parodies** ({len(songs)} songs)"]
+        if unknown and start == 0:
+            lines.append(f"Unknown parody `{unknown}` — pick one below:")
+        elif start == 0:
+            lines.append(
+                "Use `?parody <song>` (or `?clubhouse`, `?spongebob`, "
+                "`?babyshark`, `?pokemon`) to play an on-key Capy parody in VC "
+                "or as a voice note. Supports `--vc`, `--note`, `--both`, "
+                "and `--filter`."
             )
-            for song in parody.PARODY_SONGS
-        ),
-        ui.Action("🎲 Surprise me", "parody random"),
-    )
-    return ui.Card(["\n".join(lines)], ui.CAPY, actions=actions)
+        lines.append("")
+        for song in chunk:
+            aliases = ", ".join(f"`{a}`" for a in song.aliases[:2])
+            lines.append(
+                f"- {song.emoji} `?parody {song.key}` — **{song.title}** "
+                f"({song.subtitle}; also {aliases})"
+            )
+        pages.append("\n".join(lines))
+        page_actions.append(
+            (
+                *(
+                    ui.Action(
+                        f"{song.emoji} {song.title}"[:80],
+                        f"parody {song.key}",
+                        main=song.key == "clubhouse",
+                    )
+                    for song in chunk
+                ),
+                ui.Action("🎲 Surprise me", "parody random"),
+            )
+        )
+    return ui.Card(pages, ui.CAPY, page_actions=page_actions)
 
 
 def parody_now_playing_card(
@@ -1239,12 +1249,22 @@ def parody_now_playing_card(
         "",
         singer_note,
     ]
-    actions = [ui.Action("🔁 Replay", f"parody {song.key}", main=True)]
-    for other in parody.PARODY_SONGS:
-        if other.key != song.key:
-            actions.append(
-                ui.Action(f"{other.emoji} {other.title}", f"parody {other.key}")
-            )
+    songs = parody.PARODY_SONGS
+    idx = next((i for i, s in enumerate(songs) if s.key == song.key), 0)
+    up_next = [
+        songs[(idx + step) % len(songs)]
+        for step in (1, 2)
+        if songs[(idx + step) % len(songs)].key != song.key
+    ]
+    actions = [
+        ui.Action("🔁 Replay", f"parody {song.key}", main=True),
+        *(
+            ui.Action(f"{other.emoji} {other.title}"[:80], f"parody {other.key}")
+            for other in up_next
+        ),
+        ui.Action("🎲 Surprise me", "parody random"),
+        ui.Action("📜 All Parodies", "parody"),
+    ]
     return ui.Card(["\n".join(lines)], ui.CAPY, actions=tuple(actions))
 
 
@@ -3498,9 +3518,9 @@ class TTS(commands.Cog):
     @commands.command(
         aliases=("parodies", "clubhouse", "spongebob", "babyshark", "pokemon"),
         help=(
-            "Play one of 20 on-key Capy children's song parodies in VC or as "
+            "Play one of 30 on-key Capy children's song parodies in VC or as "
             "a voice note (?parody to pick, ?parody random, or ?parody "
-            "spongebob|babyshark|pokemon|phineas|bluey|pawpatrol|letitgo|...). "
+            "spongebob|babyshark|pokemon|phineas|bluey|billnye|hakuna|...). "
             "Supports --vc, --note, --both, and --filter."
         ),
     )

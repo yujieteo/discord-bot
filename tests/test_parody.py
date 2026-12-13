@@ -192,7 +192,7 @@ def _make_fake_ctx(
 
 
 class ParodyScoreTests(unittest.TestCase):
-    def test_all_twenty_songs_are_strictly_diatonic_on_key(self) -> None:
+    def test_all_thirty_songs_are_strictly_diatonic_on_key(self) -> None:
         self.assertEqual(
             {s.key for s in parody.PARODY_SONGS},
             {
@@ -216,6 +216,16 @@ class ParodyScoreTests(unittest.TestCase):
                 "rowboat",
                 "happy",
                 "bingo",
+                "scooby",
+                "teentitans",
+                "arthur",
+                "billnye",
+                "hakuna",
+                "adventuretime",
+                "underthesea",
+                "hokeypokey",
+                "headshoulders",
+                "spider",
             },
         )
         for song in parody.PARODY_SONGS:
@@ -327,6 +337,16 @@ class ParodyScoreTests(unittest.TestCase):
             parody.ROWBOAT_SONG,
             parody.HAPPY_SONG,
             parody.BINGO_SONG,
+            parody.SCOOBY_SONG,
+            parody.TEENTITANS_SONG,
+            parody.ARTHUR_SONG,
+            parody.BILLNYE_SONG,
+            parody.HAKUNA_SONG,
+            parody.ADVENTURETIME_SONG,
+            parody.UNDERTHESEA_SONG,
+            parody.HOKEYPOKEY_SONG,
+            parody.HEADSHOULDERS_SONG,
+            parody.SPIDER_SONG,
         ):
             self.assertIn("capy", song.lyrics_block.casefold())
 
@@ -375,6 +395,26 @@ class ParodyScoreTests(unittest.TestCase):
         self.assertIs(parody.resolve_parody_song("row your boat"), parody.ROWBOAT_SONG)
         self.assertIs(parody.resolve_parody_song("happy"), parody.HAPPY_SONG)
         self.assertIs(parody.resolve_parody_song("bingo"), parody.BINGO_SONG)
+        self.assertIs(parody.resolve_parody_song("scooby doo"), parody.SCOOBY_SONG)
+        self.assertIs(parody.resolve_parody_song("teen titans"), parody.TEENTITANS_SONG)
+        self.assertIs(parody.resolve_parody_song("arthur"), parody.ARTHUR_SONG)
+        self.assertIs(parody.resolve_parody_song("bill nye"), parody.BILLNYE_SONG)
+        self.assertIs(parody.resolve_parody_song("hakuna matata"), parody.HAKUNA_SONG)
+        self.assertIs(
+            parody.resolve_parody_song("adventure time"), parody.ADVENTURETIME_SONG
+        )
+        self.assertIs(
+            parody.resolve_parody_song("under the sea"), parody.UNDERTHESEA_SONG
+        )
+        self.assertIs(
+            parody.resolve_parody_song("hokey pokey"), parody.HOKEYPOKEY_SONG
+        )
+        self.assertIs(
+            parody.resolve_parody_song("head shoulders"), parody.HEADSHOULDERS_SONG
+        )
+        self.assertIs(
+            parody.resolve_parody_song("itsy bitsy spider"), parody.SPIDER_SONG
+        )
         self.assertIsNone(parody.resolve_parody_song("nonexistent"))
 
         parsed = parody.parse_parody_input("--note --megaphone ily")
@@ -563,30 +603,11 @@ class ParodyCommandTests(unittest.IsolatedAsyncioTestCase):
             await tts._run_parody(ctx, "")
         show_mock.assert_awaited_once()
         card = show_mock.call_args.args[1]
-        text = card.pages[0]
-        for key in (
-            "clubhouse",
-            "iloveyou",
-            "barney",
-            "spongebob",
-            "babyshark",
-            "wheels",
-            "bob",
-            "oldmacdonald",
-            "phineas",
-            "pokemon",
-            "dora",
-            "letitgo",
-            "twinkle",
-            "pawpatrol",
-            "thomas",
-            "bluey",
-            "peppa",
-            "rowboat",
-            "happy",
-            "bingo",
-        ):
-            self.assertIn(key, text)
+        text = "\n".join(card.pages)
+        for song in parody.PARODY_SONGS:
+            self.assertIn(song.key, text)
+        for page_btns in card.page_actions:
+            self.assertLessEqual(len(page_btns) + 2, 25)
 
     async def test_clubhouse_alias_plays_in_vc_and_encourages_join(self) -> None:
         worker = FakeParodyWorker()
@@ -688,39 +709,18 @@ class ParodyCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(played), 1)
         self.assertIn("Instrumental melody", show_mock.call_args.args[1].pages[0])
 
-    def test_help_and_slash_registration(self) -> None:
+    async def test_help_and_slash_registration(self) -> None:
         self.assertIn("parody", help_mod.TOPICS["🔊 Voice"])
-        choice_values = {c.value for c in slash.PARODY_SONG_CHOICES}
-        self.assertTrue(
-            {
-                "clubhouse",
-                "iloveyou",
-                "barney",
-                "spongebob",
-                "babyshark",
-                "wheels",
-                "bob",
-                "oldmacdonald",
-                "phineas",
-                "pokemon",
-                "dora",
-                "letitgo",
-                "twinkle",
-                "pawpatrol",
-                "thomas",
-                "bluey",
-                "peppa",
-                "rowboat",
-                "happy",
-                "bingo",
-                "random",
-            }
-            <= choice_values
-        )
-        self.assertLessEqual(len(slash.PARODY_SONG_CHOICES), 25)
         self.assertTrue(hasattr(slash.Slash, "slash_parody"))
         cmd = cast(Any, slash.Slash.slash_parody)
         self.assertEqual(cmd.name, "parody")
+        default_choices = await slash.parody_song_autocomplete(MagicMock(), "")
+        self.assertLessEqual(len(default_choices), 25)
+        self.assertEqual(default_choices[0].value, "random")
+        nye_choices = await slash.parody_song_autocomplete(MagicMock(), "science")
+        self.assertIn("billnye", {c.value for c in nye_choices})
+        hakuna_choices = await slash.parody_song_autocomplete(MagicMock(), "lion")
+        self.assertIn("hakuna", {c.value for c in hakuna_choices})
 
 
 class ParodyStudioTests(unittest.IsolatedAsyncioTestCase):
@@ -745,6 +745,16 @@ class ParodyStudioTests(unittest.IsolatedAsyncioTestCase):
                 "rowboat",
                 "happy",
                 "bingo",
+                "scooby",
+                "teentitans",
+                "arthur",
+                "billnye",
+                "hakuna",
+                "adventuretime",
+                "underthesea",
+                "hokeypokey",
+                "headshoulders",
+                "spider",
             },
         )
         for key, spec in parody_studio.STUDIO_PROMPTS.items():

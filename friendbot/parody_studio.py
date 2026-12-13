@@ -70,6 +70,12 @@ FORBIDDEN_PROMPT_TERMS: tuple[str, ...] = (
     "bluey",
     "heeler",
     "peppa pig",
+    "scooby",
+    "teen titans",
+    "bill nye",
+    "lion king",
+    "little mermaid",
+    "adventure time",
 )
 
 
@@ -794,13 +800,392 @@ STUDIO_PROMPTS: dict[str, StudioPromptSpec] = {
             "And Capyslop's his name-o! Yay!"
         ),
     ),
+    "scooby": StudioPromptSpec(
+        key="scooby",
+        model=DEFAULT_LYRIA_MODEL,
+        prompt=(
+            "A groovy, retro 1969 Saturday-morning mystery cartoon bubblegum-rock "
+            "theme song in G major at 142 BPM, lasting about 60 seconds. "
+            "Instruments: swinging vintage electric guitar, bouncy Farfisa organ, "
+            "walking retro bass, punchy tambourine and snare beat, and cheeky "
+            "brass stabs. Vocals: bright, cheerful 60s pop-rock male lead with "
+            "bouncy doo-wop backing harmonies.\n\n"
+            "[0:00 - 0:06] Groovy vintage organ and surf-rock guitar intro\n"
+            "[0:06 - 0:46] Bouncy mystery-chase verses and hook\n"
+            "[0:46 - 1:00] Big swinging finale and cheeky vocal sign-off\n\n"
+            "Lyrics:\n"
+            "[Chorus]\n"
+            "Capyslop, where are you?\n"
+            "We got some soaking to do now!\n"
+            "Capyslop, where are you?\n"
+            "We need some boops from you now!\n\n"
+            "[Verse 1]\n"
+            "Come on Capyslop, I see you,\n"
+            "Pretending you got a shiver!\n"
+            "But you're not fooling me,\n"
+            "'Cause I can see that orange by the river!\n"
+            "You know we got a warm hot tub to find,\n"
+            "So Capyslop, get ready for your soak!\n"
+            "Don't hold back, and Capyslop,\n"
+            "If you come through, you're gonna get a melon snack!\n\n"
+            "[Chorus]\n"
+            "Capyslop, here are you!\n"
+            "You're ready and you're willing!\n"
+            "Grandpa, Pip, Mabel, Pebble, Karen too,\n"
+            "Hop in the voice chat chilling!\n\n"
+            "[Outro]\n"
+            "Capyslop, where are you?\n"
+            "Right in the pond, woohoo!"
+        ),
+    ),
+    "teentitans": StudioPromptSpec(
+        key="teentitans",
+        model=DEFAULT_LYRIA_MODEL,
+        prompt=(
+            "A blistering, super-catchy upbeat J-pop punk animated superhero TV "
+            "theme song in D major at 152 BPM, lasting about 60 seconds. "
+            "Instruments: fast driving pop-punk electric guitars, explosive drums, "
+            "bouncy bass, bright synth-pop leads, and crisp handclaps. Vocals: "
+            "hyper-energetic youthful female pop-rock duo singing fast tight "
+            "harmonies and shouting big call-and-response title cheers.\n\n"
+            "[0:00 - 0:06] Fast punk guitar riff and energetic count-in\n"
+            "[0:06 - 0:26] High-speed call-and-response hero verse\n"
+            "[0:26 - 0:48] Soaring power-pop chorus and rapid spell-out\n"
+            "[0:48 - 1:00] Explosive final shout and guitar crash\n\n"
+            "Lyrics:\n"
+            "[Verse 1]\n"
+            "When there's slop, you know who to call!\n"
+            "CAPYSLOP!\n"
+            "From their pond, they can see it all!\n"
+            "CAPYSLOP!\n"
+            "When there's boredom on the attack,\n"
+            "You can rest knowing they got your back!\n"
+            "'Cause when the chat needs heroes on patrol,\n"
+            "CAPYSLOP! GO!\n\n"
+            "[Chorus]\n"
+            "With their orange balanced high, they unite!\n"
+            "Never met a chilly tub they couldn't fight!\n"
+            "Grandpa, Pip, and Mabel shining bright,\n"
+            "Pebble squeaks and Karen makes it right!\n"
+            "CAPYSLOP! GO!\n\n"
+            "[Verse 2]\n"
+            "When there's slop, you know who to call!\n"
+            "CAPYSLOP!\n"
+            "From their pond, they can see it all!\n"
+            "CAPYSLOP!\n"
+            "Hop in voice chat, hear the battle cry,\n"
+            "Melons flying high across the sky!\n\n"
+            "[Outro]\n"
+            "One, two, three, four!\n"
+            "CAPYSLOP! LET'S GO!"
+        ),
+    ),
+    "arthur": StudioPromptSpec(
+        key="arthur",
+        model=DEFAULT_LYRIA_MODEL,
+        prompt=(
+            "A sunny, joyful, warm island-reggae children's educational TV theme "
+            "song in C major at 114 BPM, lasting about 60 seconds. Instruments: "
+            "relaxed offbeat reggae acoustic guitar skank, warm bouncy electric "
+            "bass, bright steel drums and marimba, cheerful brass horns, and "
+            "friendly island percussion. Vocals: a warm, smiling reggae-pop "
+            "singer joined by happy children's voices shouting 'HEY!' on the beat.\n\n"
+            "[0:00 - 0:06] Sunny reggae horn and guitar groove intro\n"
+            "[0:06 - 0:26] Warm friendly opening verse\n"
+            "[0:26 - 0:48] Uplifting sing-along 'HEY!' chorus\n"
+            "[0:48 - 1:00] Joyful island horn outro and cheerful sign-off\n\n"
+            "Lyrics:\n"
+            "[Verse 1]\n"
+            "Every day when you're walking down the stream,\n"
+            "Every capy that you meet has an orange gleam!\n\n"
+            "[Chorus]\n"
+            "And I say HEY! HEY!\n"
+            "What a wonderful kind of pond!\n"
+            "Where we can learn to soak and play,\n"
+            "And get along with each other!\n\n"
+            "[Verse 2]\n"
+            "You gotta listen to your Grandpa,\n"
+            "Listen to the splash,\n"
+            "Listen to the rhythm of the warm hot spring!\n"
+            "Open up your voice chat, open up your ears,\n"
+            "Pip and Mabel and Pebble are bringing all the cheers!\n"
+            "It's a simple message and it comes from the pond:\n"
+            "Believe in Capyslop, that's the place to start!\n\n"
+            "[Chorus]\n"
+            "And I say HEY! HEY!\n"
+            "What a wonderful kind of pond!\n"
+            "Where we can learn to soak and play,\n"
+            "And get along with each other!\n\n"
+            "[Outro]\n"
+            "HEY! What a wonderful kind of pond! Capyslop!"
+        ),
+    ),
+    "billnye": StudioPromptSpec(
+        key="billnye",
+        model=DEFAULT_LYRIA_MODEL,
+        prompt=(
+            "A super-funky, high-energy 1990s kids' science TV show chant theme "
+            "in F major at 134 BPM, lasting about 55 seconds. Instruments: punchy "
+            "funky 90s breakbeat drums, slap bass, zany synth-brass stabs, record "
+            "scratch percussion, electric guitar wah-wah riffs, and wacky cartoon "
+            "lab beeps. Vocals: an enthusiastic booming TV announcer chanting "
+            "'Pip the Science Pig!' with a pumped-up chanting crowd yelling "
+            "'PIP! PIP! PIP! PIP!' rhythmically.\n\n"
+            "[0:00 - 0:06] Funky breakbeat drum and slap-bass kick-in\n"
+            "[0:06 - 0:28] High-energy name chant and rhythmic crowd yells\n"
+            "[0:28 - 0:44] Fun spoken science-fact break over funky groove\n"
+            "[0:44 - 0:55] Explosive final chant and zany brass hit\n\n"
+            "Lyrics:\n"
+            "[Chorus]\n"
+            "Pip the Science Pig!\n"
+            "Pip the Science Pig!\n"
+            "PIP! PIP! PIP! PIP! PIP! PIP!\n"
+            "Pip the Science Pig!\n\n"
+            "[Verse 1]\n"
+            "Warm water rules!\n"
+            "Pip the Science Pig!\n"
+            "Buoyancy is a property of oranges!\n"
+            "PIP! PIP! PIP! PIP! PIP! PIP!\n"
+            "Pip the Science Pig!\n\n"
+            "[Verse 2]\n"
+            "Brass goggles gleaming, soggy notebook out!\n"
+            "Capyslop science is what it's all about!\n"
+            "Grandpa tests the steam, Mabel weighs the stones,\n"
+            "Karen checks the clipboard on the hot-spring zones!\n\n"
+            "[Outro]\n"
+            "T-minus ten seconds to splashdown!\n"
+            "PIP! PIP! PIP! PIP! PIP! PIP!\n"
+            "Pip the Science Pig! Yeah!"
+        ),
+    ),
+    "hakuna": StudioPromptSpec(
+        key="hakuna",
+        model=DEFAULT_LYRIA_MODEL,
+        prompt=(
+            "A joyful, exuberant animated-musical African-marimba Broadway show "
+            "tune in F major at 126 BPM, lasting about 65 seconds. Instruments: "
+            "bright wooden marimba, lively African djembe and shaker percussion, "
+            "warm bouncing upright bass, joyful orchestral woodwinds, brass "
+            "swells, and cheerful handclaps. Vocals: two comedic best-friend "
+            "cartoon singers — one bouncy tenor and one warm baritone — harmonizing "
+            "merrily with a joyful chorus.\n\n"
+            "[0:00 - 0:08] Joyful marimba and hand-drum rhythm intro\n"
+            "[0:08 - 0:30] Iconic upbeat show-tune chorus\n"
+            "[0:30 - 0:50] Playful buddy duet verse about pond life\n"
+            "[0:50 - 1:05] Big celebratory Broadway chorus finale\n\n"
+            "Lyrics:\n"
+            "[Chorus]\n"
+            "Hakuna Capybara! Best soak of your days!\n"
+            "Hakuna Capybara! Warm hot-spring craze!\n"
+            "Drop all your stress in the bubbly warm stream!\n"
+            "Just float with an orange and live the pond dream!\n"
+            "Hakuna Capybara!\n\n"
+            "[Verse 1]\n"
+            "When Grandpa was a young water pig,\n"
+            "He found a hot tub cozy and big!\n"
+            "With a shiny sweet melon right there in his paw,\n"
+            "The chillest little critter that the voice chat ever saw!\n"
+            "Pip and Mabel and Pebble all sing along,\n"
+            "Even Karen's tapping to our hot-spring song!\n\n"
+            "[Chorus]\n"
+            "Hakuna Capybara! Best soak of your days!\n"
+            "Hakuna Capybara! Warm hot-spring craze!\n"
+            "Zero more grumbles, just splashes and grins,\n"
+            "When Capyslop joins voice chat the party begins!\n\n"
+            "[Outro]\n"
+            "Hakuna Capybara! Hakuna Capybara!\n"
+            "Hop in voice chat — Hakuna Capybara!"
+        ),
+    ),
+    "adventuretime": StudioPromptSpec(
+        key="adventuretime",
+        model=DEFAULT_LYRIA_MODEL,
+        prompt=(
+            "A quirky, charming, sunny indie-ukulele cartoon TV theme song in "
+            "G major at 126 BPM, lasting about 55 seconds. Instruments: bright "
+            "strumming ukulele, crisp handclaps, playful toy glockenspiel, bouncy "
+            "acoustic bass, light stomping drums, and cheerful kazoo accent. "
+            "Vocals: a warm, slightly goofy, super-friendly indie singer joined "
+            "by an exuberant gang-vocal chorus shouting the title.\n\n"
+            "[0:00 - 0:06] Cheerful ukulele strum and clap-clap intro\n"
+            "[0:06 - 0:26] Iconic sing-along cartoon opener\n"
+            "[0:26 - 0:44] Cozy pond adventure verse with cast roll-call\n"
+            "[0:44 - 0:55] Big upbeat gang-vocal finale\n\n"
+            "Lyrics:\n"
+            "[Chorus]\n"
+            "Capyslop Time, come on grab your friends!\n"
+            "We'll soak to very cozy ponds!\n"
+            "With Pebble the Baby and Grandpa the Elder,\n"
+            "The fun will never end — it's Capyslop Time!\n\n"
+            "[Verse 1]\n"
+            "Pip builds a raft out of soggy brass gears,\n"
+            "Mabel brings buttons and smooth souvenirs!\n"
+            "Karen brings rules and a bright red pen,\n"
+            "Then jumps in the bubbles and grins again!\n\n"
+            "[Chorus]\n"
+            "Capyslop Time, come on grab your friends!\n"
+            "We'll float to very steamy lands!\n"
+            "With an orange on top and a melon in hand,\n"
+            "Hop right into voice chat — it's Capyslop Time!\n\n"
+            "[Outro]\n"
+            "The fun will never end — it's Capyslop Time! Yay!"
+        ),
+    ),
+    "underthesea": StudioPromptSpec(
+        key="underthesea",
+        model=DEFAULT_LYRIA_MODEL,
+        prompt=(
+            "A festive, exuberant Caribbean calypso animated-musical showstopper "
+            "in C major at 138 BPM, lasting about 65 seconds. Instruments: bright "
+            "ringing Trinidad steel drums, lively marimba, joyful calypso brass "
+            "horns, bouncy upright bass, congas, shakers, and vibrant island "
+            "percussion. Vocals: a charismatic, theatrical, upbeat Caribbean-style "
+            "musical showman singing with infectious joy and a big festive chorus.\n\n"
+            "[0:00 - 0:08] Sparkling steel-drum and brass calypso intro\n"
+            "[0:08 - 0:30] Infectious bouncing calypso chorus\n"
+            "[0:30 - 0:50] Playful rhyming verse about floating in warm water\n"
+            "[0:50 - 1:05] Huge steel-drum party chorus finale\n\n"
+            "Lyrics:\n"
+            "[Chorus]\n"
+            "Under the pond! Under the pond!\n"
+            "Darling it's better down where it's warmer, take it from me!\n"
+            "Up on the dry land they work all day,\n"
+            "Out in the sun they type away,\n"
+            "While we're devoting full time to floating under the pond!\n\n"
+            "[Verse 1]\n"
+            "Down here all the capys are happy,\n"
+            "As off through the bubbles they glide!\n"
+            "With Grandpa's big orange a-balancing,\n"
+            "And Pip making waves on the side!\n"
+            "Mabel's got stones on the percussion,\n"
+            "Pebble squeaks right in the key,\n"
+            "Even Karen drops her red clipboard,\n"
+            "And dances right next to me!\n\n"
+            "[Chorus]\n"
+            "Under the pond! Under the pond!\n"
+            "Nothing beats soaking with melons and jokes, oh can't you see!\n"
+            "Hop in the voice chat and take a dip,\n"
+            "Join Capyslop on a hot-spring trip,\n"
+            "Right here under the pond!\n\n"
+            "[Outro]\n"
+            "Under the pond! Under the pond!\n"
+            "Life is a party with Capyslop under the pond! Yeah!"
+        ),
+    ),
+    "hokeypokey": StudioPromptSpec(
+        key="hokeypokey",
+        model=DEFAULT_LYRIA_MODEL,
+        prompt=(
+            "A bouncy, classic children's circle-dance party song in G major at "
+            "122 BPM, lasting about 60 seconds. Instruments: cheerful honky-tonk "
+            "piano, bouncy tuba bass, bright accordion, playful clarinet, crisp "
+            "snare and handclaps, and joyful brass hits. Vocals: a friendly, "
+            "lively party-dance leader calling out moves with a giggling "
+            "children's choir singing every chorus line together.\n\n"
+            "[0:00 - 0:06] Cheerful accordion and piano dance pickup\n"
+            "[0:06 - 0:46] Three playful Capy Pokey verses\n"
+            "[0:46 - 1:00] Big everybody-in finale chorus and cheer\n\n"
+            "Lyrics:\n"
+            "[Verse 1]\n"
+            "You put your right paw in, you take your right paw out,\n"
+            "You put your right paw in and you splash it all about!\n"
+            "You do the Capy Pokey and you boop your nose around,\n"
+            "That's what it's all about!\n\n"
+            "[Verse 2]\n"
+            "You put your orange in, you take your orange out,\n"
+            "You put your orange in and you balance it about!\n"
+            "You do the Capy Pokey and you turn yourself around,\n"
+            "That's what it's all about!\n\n"
+            "[Verse 3]\n"
+            "You put your whole pig in, you take your whole pig out,\n"
+            "You put your whole pig in and you soak it all about!\n"
+            "You do the Capy Pokey and you hop in voice right now,\n"
+            "That's what it's all about!\n\n"
+            "[Outro]\n"
+            "Whoa, do the Capy Pokey! Whoa, do the Capy Pokey!\n"
+            "Whoa, do the Capy Pokey!\n"
+            "Capyslop — that's what it's all about! Hey!"
+        ),
+    ),
+    "headshoulders": StudioPromptSpec(
+        key="headshoulders",
+        model=DEFAULT_LYRIA_MODEL,
+        prompt=(
+            "A super-bright, giggling preschool action sing-along song in C major "
+            "starting at 120 BPM and playfully accelerating through each verse "
+            "up to a silly fast tempo, lasting about 58 seconds. Instruments: "
+            "bouncy glockenspiel, cheerful acoustic guitar, bright upright piano, "
+            "snare march, tuba bass, and comic slide-whistle accents. Vocals: an "
+            "enthusiastic kids'-show singer and excited children's chorus clearly "
+            "singing each body-part line faster and faster.\n\n"
+            "[0:00 - 0:06] Bright glockenspiel and piano pickup\n"
+            "[0:06 - 0:24] Medium-tempo clear first verse\n"
+            "[0:24 - 0:42] Faster second verse with giggles\n"
+            "[0:42 - 0:58] Super-fast silly finale verse and cheer\n\n"
+            "Lyrics:\n"
+            "[Verse 1]\n"
+            "Orange, whiskers, paws and toes, paws and toes!\n"
+            "Orange, whiskers, paws and toes, paws and toes!\n"
+            "And round little ears and a boopable nose,\n"
+            "Orange, whiskers, paws and toes, paws and toes!\n\n"
+            "[Verse 2]\n"
+            "Faster now! Ready?\n"
+            "Orange, whiskers, paws and toes, paws and toes!\n"
+            "Orange, whiskers, paws and toes, paws and toes!\n"
+            "Grandpa, Pip, Mabel, Pebble, Karen go,\n"
+            "Orange, whiskers, paws and toes, paws and toes!\n\n"
+            "[Outro]\n"
+            "Super fast! Here we go!\n"
+            "Orange, whiskers, paws and toes, paws and toes!\n"
+            "Orange, whiskers, paws and toes, paws and toes!\n"
+            "Hop in voice chat, boop that nose,\n"
+            "Capyslop from head to toes! Hooray!"
+        ),
+    ),
+    "spider": StudioPromptSpec(
+        key="spider",
+        model=DEFAULT_LYRIA_MODEL,
+        prompt=(
+            "An adorable, warm, bouncy nursery-rhyme sing-along song in G major "
+            "at 110 BPM, lasting about 60 seconds. Instruments: playful pizzicato "
+            "strings, bright glockenspiel, warm strumming ukulele, gentle acoustic "
+            "guitar, upright bass, soft raindrop marimba accents, and light "
+            "brushed drums. Vocals: a sweet, expressive storybook singer joined "
+            "by a cheerful children's chorus.\n\n"
+            "[0:00 - 0:06] Cute glockenspiel and ukulele pickup\n"
+            "[0:06 - 0:30] Classic nursery-rhyme verse about little Pebble\n"
+            "[0:30 - 0:50] Playful second verse with the whole Capyslop crew\n"
+            "[0:50 - 1:00] Happy sing-along finale and splash chime\n\n"
+            "Lyrics:\n"
+            "[Verse 1]\n"
+            "The itsy bitsy Pebble wobbled up the warm pond spout,\n"
+            "Eep, eep!\n"
+            "Down came the bubbles and splashed little Pebble out!\n"
+            "Out came the orange and warmed up all the rain,\n"
+            "And the itsy bitsy Pebble wobbled up the spout again!\n\n"
+            "[Verse 2]\n"
+            "The cozy little Grandpa climbed into the hot spring tub,\n"
+            "Pip brought a wrench and gave the leaky pipe a rub!\n"
+            "Mabel brought a button and Karen checked the heat,\n"
+            "And all the Capyslop friends made the bubbly pond complete!\n\n"
+            "[Outro]\n"
+            "The itsy bitsy Pebble wobbled up the warm pond spout,\n"
+            "Hop in voice chat, hear us splash and shout!\n"
+            "Out came the orange and warmed up all the rain,\n"
+            "And Pebble and Capyslop splashed in the pond again! Eep!"
+        ),
+    ),
 }
 
 
 def check_prompt_ip_clean(prompt: str) -> list[str]:
     """Return any forbidden copyrighted brand/character terms found in ``prompt``."""
     lowered = prompt.casefold()
-    return [term for term in FORBIDDEN_PROMPT_TERMS if term in lowered]
+    return [
+        term
+        for term in FORBIDDEN_PROMPT_TERMS
+        if re.search(rf"\b{re.escape(term)}\b", lowered)
+    ]
 
 
 def load_paid_api_keys(
