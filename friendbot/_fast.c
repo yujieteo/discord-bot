@@ -950,29 +950,36 @@ CAPY_API int capy_synth_epiano_note(
         const __m256 vd_env8 = _mm256_set1_ps((float)pow(d_env, 8.0));
         const __m256 vd_h28 = _mm256_set1_ps((float)pow(d_h2, 8.0));
         const __m256 vd_h38 = _mm256_set1_ps((float)pow(d_h3, 8.0));
+        const double d_env_512 = pow(d_env, 512.0);
+        const double d_h2_512 = pow(d_h2, 512.0);
+        const double d_h3_512 = pow(d_h3, 512.0);
 
         double init_p1[8], init_p2[8], init_p3[8];
-        float init_ee[8], init_e2[8], init_e3[8];
+        float unit_ee[8], unit_e2[8], unit_e3[8];
         double tp1 = p1, tp2 = p2, tp3 = p3;
-        double tee = env_exp, te2 = e2, te3 = e3;
+        double uee = 1.0, ue2 = 1.0, ue3 = 1.0;
         for (int k = 0; k < 8; ++k) {
             init_p1[k] = tp1; tp1 += step1;
             init_p2[k] = tp2; tp2 += step2;
             init_p3[k] = tp3; tp3 += step3;
-            init_ee[k] = (float)tee; tee *= d_env;
-            init_e2[k] = (float)te2; te2 *= d_h2;
-            init_e3[k] = (float)te3; te3 *= d_h3;
+            unit_ee[k] = (float)uee; uee *= d_env;
+            unit_e2[k] = (float)ue2; ue2 *= d_h2;
+            unit_e3[k] = (float)ue3; ue3 *= d_h3;
         }
+        const __m256 v_unit_ee = _mm256_loadu_ps(unit_ee);
+        const __m256 v_unit_e2 = _mm256_loadu_ps(unit_e2);
+        const __m256 v_unit_e3 = _mm256_loadu_ps(unit_e3);
         __m256d vp1_lo = _mm256_loadu_pd(init_p1 + 0);
         __m256d vp1_hi = _mm256_loadu_pd(init_p1 + 4);
         __m256d vp2_lo = _mm256_loadu_pd(init_p2 + 0);
         __m256d vp2_hi = _mm256_loadu_pd(init_p2 + 4);
         __m256d vp3_lo = _mm256_loadu_pd(init_p3 + 0);
         __m256d vp3_hi = _mm256_loadu_pd(init_p3 + 4);
-        __m256 vee = _mm256_loadu_ps(init_ee);
-        __m256 ve2 = _mm256_loadu_ps(init_e2);
-        __m256 ve3 = _mm256_loadu_ps(init_e3);
+        __m256 vee = _mm256_mul_ps(v_unit_ee, _mm256_set1_ps((float)env_exp));
+        __m256 ve2 = _mm256_mul_ps(v_unit_e2, _mm256_set1_ps((float)e2));
+        __m256 ve3 = _mm256_mul_ps(v_unit_e3, _mm256_set1_ps((float)e3));
 
+        double ref_ee = env_exp, ref_e2 = e2, ref_e3 = e3;
         int vec_iters = 0;
         for (; i + 8 <= rel_start; i += 8, ++vec_iters) {
             __m256i i1 = _mm256_and_si256(_mm256_set_m128i(_mm256_cvttpd_epi32(vp1_hi), _mm256_cvttpd_epi32(vp1_lo)), mask);
@@ -988,9 +995,16 @@ CAPY_API int capy_synth_epiano_note(
             vp1_lo = _mm256_add_pd(vp1_lo, vs1_8); vp1_hi = _mm256_add_pd(vp1_hi, vs1_8);
             vp2_lo = _mm256_add_pd(vp2_lo, vs2_8); vp2_hi = _mm256_add_pd(vp2_hi, vs2_8);
             vp3_lo = _mm256_add_pd(vp3_lo, vs3_8); vp3_hi = _mm256_add_pd(vp3_hi, vs3_8);
-            vee = _mm256_mul_ps(vee, vd_env8);
-            ve2 = _mm256_mul_ps(ve2, vd_h28);
-            ve3 = _mm256_mul_ps(ve3, vd_h38);
+            if ((vec_iters & 63) == 63) {
+                ref_ee *= d_env_512; ref_e2 *= d_h2_512; ref_e3 *= d_h3_512;
+                vee = _mm256_mul_ps(v_unit_ee, _mm256_set1_ps((float)ref_ee));
+                ve2 = _mm256_mul_ps(v_unit_e2, _mm256_set1_ps((float)ref_e2));
+                ve3 = _mm256_mul_ps(v_unit_e3, _mm256_set1_ps((float)ref_e3));
+            } else {
+                vee = _mm256_mul_ps(vee, vd_env8);
+                ve2 = _mm256_mul_ps(ve2, vd_h28);
+                ve3 = _mm256_mul_ps(ve3, vd_h38);
+            }
         }
         int advanced = vec_iters * 8;
         p1 += step1 * (double)advanced;
@@ -1070,22 +1084,27 @@ CAPY_API int capy_synth_bass_note(
         const __m256d vs2_8 = _mm256_set1_pd(step2 * 8.0);
         const __m256 vd_env8 = _mm256_set1_ps((float)pow(d_env, 8.0));
         const __m256 vd_h28 = _mm256_set1_ps((float)pow(d_h2, 8.0));
+        const double d_env_512 = pow(d_env, 512.0);
+        const double d_h2_512 = pow(d_h2, 512.0);
         double init_p1[8], init_p2[8];
-        float init_ee[8], init_e2[8];
+        float unit_ee[8], unit_e2[8];
         double tp1 = p1, tp2 = p2;
-        double tee = env_exp, te2 = e2;
+        double uee = 1.0, ue2 = 1.0;
         for (int k = 0; k < 8; ++k) {
             init_p1[k] = tp1; tp1 += step1;
             init_p2[k] = tp2; tp2 += step2;
-            init_ee[k] = (float)tee; tee *= d_env;
-            init_e2[k] = (float)te2; te2 *= d_h2;
+            unit_ee[k] = (float)uee; uee *= d_env;
+            unit_e2[k] = (float)ue2; ue2 *= d_h2;
         }
+        const __m256 v_unit_ee = _mm256_loadu_ps(unit_ee);
+        const __m256 v_unit_e2 = _mm256_loadu_ps(unit_e2);
         __m256d vp1_lo = _mm256_loadu_pd(init_p1 + 0);
         __m256d vp1_hi = _mm256_loadu_pd(init_p1 + 4);
         __m256d vp2_lo = _mm256_loadu_pd(init_p2 + 0);
         __m256d vp2_hi = _mm256_loadu_pd(init_p2 + 4);
-        __m256 vee = _mm256_loadu_ps(init_ee);
-        __m256 ve2 = _mm256_loadu_ps(init_e2);
+        __m256 vee = _mm256_mul_ps(v_unit_ee, _mm256_set1_ps((float)env_exp));
+        __m256 ve2 = _mm256_mul_ps(v_unit_e2, _mm256_set1_ps((float)e2));
+        double ref_ee = env_exp, ref_e2 = e2;
         int vec_iters = 0;
         for (; i + 8 <= rel_start; i += 8, ++vec_iters) {
             __m256i i1 = _mm256_and_si256(_mm256_set_m128i(_mm256_cvttpd_epi32(vp1_hi), _mm256_cvttpd_epi32(vp1_lo)), mask);
@@ -1096,8 +1115,14 @@ CAPY_API int capy_synth_bass_note(
             _mm256_storeu_ps(out + i, _mm256_mul_ps(s, _mm256_mul_ps(v_amp, vee)));
             vp1_lo = _mm256_add_pd(vp1_lo, vs1_8); vp1_hi = _mm256_add_pd(vp1_hi, vs1_8);
             vp2_lo = _mm256_add_pd(vp2_lo, vs2_8); vp2_hi = _mm256_add_pd(vp2_hi, vs2_8);
-            vee = _mm256_mul_ps(vee, vd_env8);
-            ve2 = _mm256_mul_ps(ve2, vd_h28);
+            if ((vec_iters & 63) == 63) {
+                ref_ee *= d_env_512; ref_e2 *= d_h2_512;
+                vee = _mm256_mul_ps(v_unit_ee, _mm256_set1_ps((float)ref_ee));
+                ve2 = _mm256_mul_ps(v_unit_e2, _mm256_set1_ps((float)ref_e2));
+            } else {
+                vee = _mm256_mul_ps(vee, vd_env8);
+                ve2 = _mm256_mul_ps(ve2, vd_h28);
+            }
         }
         int advanced = vec_iters * 8;
         p1 += step1 * (double)advanced;
@@ -1166,20 +1191,23 @@ CAPY_API int capy_synth_bell_guide(
         const __m256d vs1_8 = _mm256_set1_pd(step1 * 8.0);
         const __m256d vs2_8 = _mm256_set1_pd(step2 * 8.0);
         const __m256 vd_env8 = _mm256_set1_ps((float)pow(d_env, 8.0));
+        const double d_env_512 = pow(d_env, 512.0);
         double init_p1[8], init_p2[8];
-        float init_ee[8];
+        float unit_ee[8];
         double tp1 = p1, tp2 = p2;
-        double tee = env_exp;
+        double uee = 1.0;
         for (int k = 0; k < 8; ++k) {
             init_p1[k] = tp1; tp1 += step1;
             init_p2[k] = tp2; tp2 += step2;
-            init_ee[k] = (float)tee; tee *= d_env;
+            unit_ee[k] = (float)uee; uee *= d_env;
         }
+        const __m256 v_unit_ee = _mm256_loadu_ps(unit_ee);
         __m256d vp1_lo = _mm256_loadu_pd(init_p1 + 0);
         __m256d vp1_hi = _mm256_loadu_pd(init_p1 + 4);
         __m256d vp2_lo = _mm256_loadu_pd(init_p2 + 0);
         __m256d vp2_hi = _mm256_loadu_pd(init_p2 + 4);
-        __m256 vee = _mm256_loadu_ps(init_ee);
+        __m256 vee = _mm256_mul_ps(v_unit_ee, _mm256_set1_ps((float)env_exp));
+        double ref_ee = env_exp;
         int vec_iters = 0;
         for (; i + 8 <= rel_start; i += 8, ++vec_iters) {
             __m256i i1 = _mm256_and_si256(_mm256_set_m128i(_mm256_cvttpd_epi32(vp1_hi), _mm256_cvttpd_epi32(vp1_lo)), mask);
@@ -1190,7 +1218,12 @@ CAPY_API int capy_synth_bell_guide(
             _mm256_storeu_ps(out + i, _mm256_mul_ps(s, _mm256_mul_ps(v_amp, vee)));
             vp1_lo = _mm256_add_pd(vp1_lo, vs1_8); vp1_hi = _mm256_add_pd(vp1_hi, vs1_8);
             vp2_lo = _mm256_add_pd(vp2_lo, vs2_8); vp2_hi = _mm256_add_pd(vp2_hi, vs2_8);
-            vee = _mm256_mul_ps(vee, vd_env8);
+            if ((vec_iters & 63) == 63) {
+                ref_ee *= d_env_512;
+                vee = _mm256_mul_ps(v_unit_ee, _mm256_set1_ps((float)ref_ee));
+            } else {
+                vee = _mm256_mul_ps(vee, vd_env8);
+            }
         }
         int advanced = vec_iters * 8;
         p1 += step1 * (double)advanced;
