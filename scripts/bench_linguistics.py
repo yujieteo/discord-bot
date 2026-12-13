@@ -1456,6 +1456,40 @@ def main() -> int:
     else:
         _print_human(report, verbose=args.verbose)
 
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if summary_path:
+        sc = report.scannability
+        pf = report.persona_fidelity
+        md = [
+            "### Linguistic Readability Gate",
+            f"- **Objective defects:** `{report.counts.get('TOTAL_DEFECTS', 0)}`",
+            (
+                "- **Help summaries:** "
+                f"mean `{sc.get('summary_mean_chars', 0)}` chars, "
+                f"max `{sc.get('summary_max_chars', 0)}` chars, "
+                f"imperative `{sc.get('imperative_summary_ratio', 0) * 100:.0f}%` "
+                f"(slash `{sc.get('slash_imperative_ratio', 0) * 100:.0f}%`)"
+            ),
+            (
+                "- **Readability & layout:** "
+                f"Flesch `{sc.get('help_flesch_reading_ease', 0)}`, "
+                f"max line `{sc.get('help_max_line_chars', 0)}` chars, "
+                f"peak page `{sc.get('help_peak_page_chars', 0)}/3500`"
+            ),
+            (
+                "- **Persona guard:** "
+                f"lowercase `{pf.get('lowercase_cadence_ratio', 0) * 100:.0f}%`, "
+                f"lexicon `{pf.get('signature_lexicon_ratio', 0) * 100:.1f}%`, "
+                f"`{pf.get('mean_words_per_sentence', 0)}` words/sent"
+            ),
+            "",
+        ]
+        try:
+            with Path(summary_path).open("a", encoding="utf-8") as fh:
+                fh.write("\n".join(md))
+        except OSError:
+            pass
+
     if args.check:
         failed = False
         if report.counts.get("TOTAL_DEFECTS", 0) > 0:

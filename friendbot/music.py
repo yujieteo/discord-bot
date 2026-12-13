@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import importlib
 import json
 import logging
 import math
@@ -54,9 +55,7 @@ from friendbot.voice_mixer import (
 def _load_inprocess_ytdlp() -> Any:
     """Import yt_dlp directly, auto-discovering Nix wrapper site-packages if needed."""
     try:
-        import yt_dlp
-
-        return yt_dlp
+        return importlib.import_module("yt_dlp")
     except ImportError:
         pass
     bin_path = os.environ.get("YTDLP_BIN") or shutil.which("yt-dlp")
@@ -85,9 +84,7 @@ def _load_inprocess_ytdlp() -> Any:
     if not added:
         return None
     try:
-        import yt_dlp
-
-        return yt_dlp
+        return importlib.import_module("yt_dlp")
     except Exception:
         return None
 
