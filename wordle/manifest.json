@@ -22,6 +22,13 @@
       "words": 2983,
       "file": "words-nyt-2983.txt",
       "note": "NYT WordleBot filtered answer pool (excluding -ED past tenses)."
+    },
+    {
+      "id": "orig-2315",
+      "label": "Classic Wordle 2,315",
+      "words": 2315,
+      "file": "words-orig-2315.txt",
+      "note": "Original 2,315 Josh Wardle answer list (proven exact global optimum: TARSE = 7,907, 3.41555 avg)."
     }
   ],
   "trees": [
@@ -37,11 +44,11 @@
       "maxDepth": 6,
       "counts": [
         0,
-        68,
-        1464,
-        1507,
-        164,
-        6
+        81,
+        1493,
+        1415,
+        209,
+        11
       ]
     },
     {
@@ -51,16 +58,16 @@
       "hard": false,
       "word": "salet",
       "words": 3209,
-      "total": 11434,
-      "avg": 3.5631,
+      "total": 11433,
+      "avg": 3.56279,
       "maxDepth": 6,
       "counts": [
         0,
-        80,
-        1402,
-        1571,
-        152,
-        4
+        93,
+        1432,
+        1477,
+        199,
+        8
       ]
     },
     {
@@ -70,16 +77,16 @@
       "hard": false,
       "word": "caret",
       "words": 3209,
-      "total": 11440,
-      "avg": 3.56497,
+      "total": 11439,
+      "avg": 3.56466,
       "maxDepth": 6,
       "counts": [
         1,
-        76,
-        1401,
-        1574,
-        154,
-        3
+        85,
+        1442,
+        1476,
+        192,
+        13
       ]
     },
     {
@@ -94,11 +101,11 @@
       "maxDepth": 6,
       "counts": [
         1,
-        69,
-        1409,
-        1551,
-        172,
-        7
+        88,
+        1439,
+        1444,
+        220,
+        17
       ]
     },
     {
@@ -108,16 +115,16 @@
       "hard": false,
       "word": "slate",
       "words": 3209,
-      "total": 11478,
-      "avg": 3.57682,
+      "total": 11477,
+      "avg": 3.5765,
       "maxDepth": 6,
       "counts": [
         1,
-        68,
-        1410,
-        1551,
-        167,
-        12
+        86,
+        1442,
+        1442,
+        218,
+        20
       ]
     },
     {
@@ -132,11 +139,11 @@
       "maxDepth": 6,
       "counts": [
         1,
-        67,
-        1405,
-        1546,
-        183,
-        7
+        77,
+        1449,
+        1438,
+        227,
+        17
       ]
     },
     {
@@ -1423,11 +1430,11 @@
       "maxDepth": 6,
       "counts": [
         0,
-        68,
-        1438,
-        1363,
-        112,
-        2
+        81,
+        1468,
+        1266,
+        164,
+        4
       ]
     },
     {
@@ -1437,16 +1444,16 @@
       "hard": false,
       "word": "salet",
       "words": 2983,
-      "total": 10505,
-      "avg": 3.52162,
+      "total": 10504,
+      "avg": 3.52129,
       "maxDepth": 6,
       "counts": [
         0,
-        78,
-        1372,
-        1433,
-        99,
-        1
+        92,
+        1392,
+        1353,
+        144,
+        2
       ]
     },
     {
@@ -1456,16 +1463,16 @@
       "hard": false,
       "word": "slate",
       "words": 2983,
-      "total": 10505,
-      "avg": 3.52162,
+      "total": 10504,
+      "avg": 3.52129,
       "maxDepth": 6,
       "counts": [
         1,
-        69,
-        1407,
-        1390,
-        111,
-        5
+        87,
+        1426,
+        1301,
+        161,
+        7
       ]
     },
     {
@@ -1480,11 +1487,11 @@
       "maxDepth": 6,
       "counts": [
         1,
-        67,
-        1401,
-        1396,
-        115,
-        3
+        85,
+        1420,
+        1312,
+        154,
+        11
       ]
     },
     {
@@ -2093,6 +2100,62 @@
         1
       ],
       "label": "Max \u22643 wins"
+    },
+    {
+      "file": "orig-2315.avg.tarse.json",
+      "dict": "orig-2315",
+      "group": "avg",
+      "hard": false,
+      "word": "tarse",
+      "words": 2315,
+      "total": 7907,
+      "avg": 3.41555,
+      "maxDepth": 6,
+      "counts": [
+        0,
+        76,
+        1268,
+        905,
+        65,
+        1
+      ]
+    },
+    {
+      "file": "orig-2315.avg.salet.json",
+      "dict": "orig-2315",
+      "group": "avg",
+      "hard": false,
+      "word": "salet",
+      "words": 2315,
+      "total": 7917,
+      "avg": 3.41987,
+      "maxDepth": 5,
+      "counts": [
+        0,
+        90,
+        1241,
+        906,
+        78
+      ]
+    },
+    {
+      "file": "orig-2315.avg.slate.json",
+      "dict": "orig-2315",
+      "group": "avg",
+      "hard": false,
+      "word": "slate",
+      "words": 2315,
+      "total": 7922,
+      "avg": 3.42203,
+      "maxDepth": 6,
+      "counts": [
+        1,
+        82,
+        1260,
+        887,
+        81,
+        4
+      ]
     }
   ]
 }

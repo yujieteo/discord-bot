@@ -111,6 +111,27 @@
               cp libcapyfast.${ext} $out/lib/
             '';
           };
+          capywordle = pkgs.stdenv.mkDerivation {
+            pname = "capywordle";
+            version = "0.1.0";
+            src = ./friendbot/_wordle_exact.cpp;
+            dontUnpack = true;
+            buildPhase = let
+              ext = if pkgs.stdenv.hostPlatform.isDarwin then "dylib" else "so";
+              archFlags =
+                if pkgs.stdenv.hostPlatform.isx86_64 && pkgs.stdenv.hostPlatform.isLinux
+                then "-mavx2 -mpopcnt"
+                else "";
+            in ''
+              $CXX -O3 -std=c++20 ${archFlags} -shared -fPIC -o libcapywordle.${ext} $src -lpthread
+            '';
+            installPhase = let
+              ext = if pkgs.stdenv.hostPlatform.isDarwin then "dylib" else "so";
+            in ''
+              mkdir -p $out/lib
+              cp libcapywordle.${ext} $out/lib/
+            '';
+          };
           typstFonts = pkgs.symlinkJoin {
             name = "capybot-typst-fonts";
             paths = [
@@ -143,6 +164,9 @@
             CAPY_FAST_LIB =
               let ext = if pkgs.stdenv.hostPlatform.isDarwin then "dylib" else "so";
               in "${capyfast}/lib/libcapyfast.${ext}";
+            CAPY_WORDLE_EXACT_LIB =
+              let ext = if pkgs.stdenv.hostPlatform.isDarwin then "dylib" else "so";
+              in "${capywordle}/lib/libcapywordle.${ext}";
           };
         });
     };

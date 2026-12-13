@@ -60,6 +60,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           nix develop --command bash -c '
-            python -c "from friendbot import fast; assert fast.is_available(), \"libcapyfast unavailable\"; print(\"libcapyfast ISA:\", fast.isa_info())"
+            python -c "from friendbot import fast, wordle_exact; assert fast.is_available(), \"libcapyfast unavailable\"; assert wordle_exact.is_available(), \"libcapywordle unavailable\"; print(\"libcapyfast ISA:\", fast.isa_info(), \"| libcapywordle ISA:\", wordle_exact.isa_info())"
             python scripts/run_tests_parallel.py -j 4
           '

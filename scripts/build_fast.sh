@@ -51,3 +51,19 @@ else
   "${CC}" "${FLAGS[@]}" -o "${OUT}" "${SRC}" -lm -lpthread
   echo "==> Built ${OUT}"
 fi
+
+EXACT_SRC="${ROOT}/friendbot/_wordle_exact.cpp"
+if [[ -f "${EXACT_SRC}" ]]; then
+  if [[ "${OS}" == "Darwin" ]]; then
+    EXACT_OUT="${ROOT}/friendbot/libcapywordle.dylib"
+    CXX="${CXX:-clang++}"
+    EXACT_FLAGS=(-O3 -std=c++20 -flto -shared -fPIC)
+  else
+    EXACT_OUT="${ROOT}/friendbot/libcapywordle.so"
+    CXX="${CXX:-g++}"
+    EXACT_FLAGS=(-O3 -std=c++20 -shared -fPIC)
+  fi
+  echo "==> Building ${EXACT_OUT} with ${CXX} ${EXACT_FLAGS[*]}"
+  "${CXX}" "${EXACT_FLAGS[@]}" -o "${EXACT_OUT}" "${EXACT_SRC}" -lpthread
+  echo "==> Built ${EXACT_OUT}"
+fi

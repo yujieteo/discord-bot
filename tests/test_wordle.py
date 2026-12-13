@@ -1,11 +1,15 @@
+import tempfile
 import unittest
+from pathlib import Path
 
+from friendbot import wordle_exact
 from friendbot.wordle import (
     Wordle,
     apply_step,
     evaluate_session,
     parse_wordle_args,
     render_board_text,
+    undo_step,
 )
 from friendbot.wordle_engine import (
     ALL_GREEN,
@@ -61,10 +65,11 @@ class WordleEngineTests(unittest.TestCase):
         assert hard_compatible("eerie", "geese", "01002") is True
         assert hard_compatible("taste", "geese", "01002") is False
 
-    def test_packaged_dictionaries_and_97_trees(self) -> None:
-        assert len(self.bank.trees) == 97
+    def test_packaged_dictionaries_and_100_trees(self) -> None:
+        assert len(self.bank.trees) == 100
         assert len(self.bank.words_for("nyt-3209")) == 3209
         assert len(self.bank.words_for("nyt-2983")) == 2983
+        assert len(self.bank.words_for("orig-2315")) == 2315
         assert len(self.bank.words_for("all-14855")) == 14855
         assert self.bank.is_valid_guess("salet")
         assert not self.bank.is_valid_guess("zzzzz")
@@ -72,7 +77,21 @@ class WordleEngineTests(unittest.TestCase):
         t_avg = self.bank.pick_tree("nyt-3209", "avg")
         assert t_avg is not None
         assert t_avg.word == "tarse"
+        assert t_avg.total == 11412
         assert t_avg.max_depth == 6
+
+        t_salet_3209 = self.bank.pick_tree("nyt-3209", "avg", starter="salet")
+        assert t_salet_3209 is not None
+        assert t_salet_3209.total == 11433
+
+        t_salet_2983 = self.bank.pick_tree("nyt-2983", "avg", starter="salet")
+        assert t_salet_2983 is not None
+        assert t_salet_2983.total == 10504
+
+        t_orig = self.bank.pick_tree("orig-2315", "avg")
+        assert t_orig is not None
+        assert t_orig.word == "tarse"
+        assert t_orig.total == 7907
 
         t_adv = self.bank.pick_tree("nyt-3209", "minimax")
         assert t_adv is not None
@@ -83,6 +102,75 @@ class WordleEngineTests(unittest.TestCase):
         assert t_greedy is not None
         assert t_greedy.word == "layer"
         assert "4-guess" in t_greedy.label
+
+    def test_exact_minisum_oracle_cache_and_off_tree_recovery(self) -> None:
+        if not wordle_exact.is_available():
+            self.skipTest("libcapywordle native library not built")
+        with tempfile.TemporaryDirectory() as td:
+            cache_dir = Path(td)
+            bank = WordleBank(exact_cache_dir=cache_dir)
+            g_path = bank.data_dir / "words-all-14855.txt"
+            a_path = bank.data_dir / "words-orig-2315.txt"
+            assert bank.exact_cache.self_test(g_path, a_path)
+
+            # 1. Custom starter exact solve + memory hit + disk persistence
+            r1 = bank.solve_exact_starter("orig-2315", "reast")
+            assert r1 is not None
+            assert r1.total == 7919
+            assert r1.max_depth == 6
+            assert not r1.from_cache
+
+            r2 = bank.solve_exact_starter("orig-2315", "reast")
+            assert r2 is not None
+            assert r2.total == 7919
+            assert r2.from_cache
+
+            bank2 = WordleBank(exact_cache_dir=cache_dir)
+            r3 = bank2.solve_exact_starter("orig-2315", "reast")
+            assert r3 is not None
+            assert r3.total == 7919
+            assert r3.from_cache
+            assert bank2.exact_cache.cache_stats()["disk_hits"] == 1
+
+            # 2. Off-tree custom starter session attaches cached exact tree & walks O(1)
+            cog = Wordle(bank)
+            session = cog.new_session(
+                dict_id="orig-2315", strategy="avg", starter="reast"
+            )
+            assert session.tree_meta is None
+            for target in ("cigar", "jazzy", "vivid"):
+                sess = cog.new_session(
+                    dict_id="orig-2315", strategy="avg", starter="reast"
+                )
+                for _ in range(6):
+                    board = evaluate_session(bank, sess)
+                    assert board.on_tree
+                    assert board.exact_cached
+                    guess = board.recommended
+                    pat = compute_score(target, guess)
+                    assert apply_step(bank, sess, guess, pat) is None
+                    if pat == ALL_GREEN:
+                        break
+                assert evaluate_session(bank, sess).solved
+
+            # 3. Mid-game off-tree deviation recovers exact subtree & handles undo
+            dev_sess = cog.new_session(dict_id="orig-2315", strategy="avg")
+            assert apply_step(bank, dev_sess, "crane", "00000") is None
+            board_dev = evaluate_session(bank, dev_sess)
+            assert board_dev.on_tree
+            assert board_dev.exact_cached
+            assert board_dev.subtree_stats is not None
+            assert "Exact tree (cached)" in render_board_text(bank, dev_sess, board_dev)
+            assert undo_step(bank, dev_sess)
+            assert dev_sess.exact_tree is None
+
+            # 4. Hard-mode off-tree subset solves with strict hard-mode legality
+            hard_sess = cog.new_session(dict_id="orig-2315", strategy="avg", hard=True)
+            assert apply_step(bank, hard_sess, "salet", "20102") is None
+            board_hard = evaluate_session(bank, hard_sess)
+            assert board_hard.on_tree
+            assert board_hard.exact_cached
+            assert hard_compatible(board_hard.recommended, "salet", "20102")
 
     def test_tree_solves_sample_words_within_guaranteed_depth(self) -> None:
         cog = Wordle(self.bank)
