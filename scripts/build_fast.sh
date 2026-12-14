@@ -47,14 +47,23 @@ else
   fi
 fi
 
-# Query active Python include path and extension suffix for _capyfast_ext
-PY_INC="$("${TRAIN_PY}" -c 'import sysconfig; print(sysconfig.get_path("include") or "")' 2>/dev/null || true)"
-PY_EXT_SFX="$("${TRAIN_PY}" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX") or ".so")' 2>/dev/null || true)"
+# Query active Python include path and extension suffix in isolated env so
+# Nix PYTHONPATH / _PYTHON_SYSCONFIGDATA_NAME from another Python version
+# can never mix 3.13 headers with a 3.14 EXT_SUFFIX (or vice versa).
+PY_INC="$(env -u PYTHONPATH -u _PYTHON_SYSCONFIGDATA_NAME "${TRAIN_PY}" -I -c 'import sysconfig; print(sysconfig.get_path("include") or "")' 2>/dev/null || true)"
+PY_EXT_SFX="$(env -u PYTHONPATH -u _PYTHON_SYSCONFIGDATA_NAME "${TRAIN_PY}" -I -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX") or ".so")' 2>/dev/null || true)"
 BUILD_EXT=0
 EXT_OUT=""
 if [[ -n "${PY_INC}" && -f "${PY_INC}/Python.h" && -f "${EXT_SRC}" ]]; then
   BUILD_EXT=1
   EXT_OUT="${ROOT}/friendbot/_capyfast_ext${PY_EXT_SFX}"
+fi
+
+# Strip Nix's NIX_ENFORCE_NO_NATIVE / cross-version Python include injection
+# when compiling _capyfast_ext so -march=native / -mcpu=native and exact Python
+# headers are always used.
+if [[ "${OS}" != "Darwin" ]]; then
+  CC_ENV=(env -u NIX_ENFORCE_NO_NATIVE)
 fi
 
 BUILT_FAST=0
@@ -91,17 +100,23 @@ if [[ "${BUILT_FAST}" -eq 0 && "${USE_PGO}" -eq 1 && "${OS}" != "Darwin" ]]; the
   PGO_DIR="$(mktemp -d "${TMPDIR:-/tmp}/capyfast-pgo-XXXXXX")"
   trap 'rm -rf "${PGO_DIR}"' EXIT
   echo "==> GCC PGO Stage 1 (instrumented): ${OUT}"
-  "${CC}" "${FLAGS[@]}" "-fprofile-generate=${PGO_DIR}" -o "${OUT}" "${SRC}" -lm -lpthread
+  "${CC_ENV[@]}" "${CC}" "${FLAGS[@]}" "-fprofile-generate=${PGO_DIR}" -o "${OUT}" "${SRC}" -lm -lpthread
   if [[ "${BUILD_EXT}" -eq 1 ]]; then
-    "${CC}" "${FLAGS[@]}" "-I${PY_INC}" "-I${ROOT}/friendbot" "-fprofile-generate=${PGO_DIR}" \
+    echo "==> GCC PGO Stage 1 (instrumented): ${EXT_OUT}"
+    "${CC_ENV[@]}" "${CC}" "${FLAGS[@]}" "-I${PY_INC}" "-I${ROOT}/friendbot" "-fprofile-generate=${PGO_DIR}" \
       -o "${EXT_OUT}" "${EXT_SRC}" -lm -lpthread
   fi
   echo "==> GCC PGO Stage 2 (training workload)"
-  CAPYSLOP_FAST=1 CAPY_FAST_LIB="${OUT}" "${TRAIN_PY}" "${ROOT}/scripts/bench_microarch.py" >/dev/null
+  if [[ -n "${CAPY_TRAIN_PYTHON:-}" ]]; then
+    env -u PYTHONPATH -u _PYTHON_SYSCONFIGDATA_NAME CAPYSLOP_FAST=1 CAPY_FAST_LIB="${OUT}" \
+      "${TRAIN_PY}" "${ROOT}/scripts/bench_microarch.py" >/dev/null
+  else
+    CAPYSLOP_FAST=1 CAPY_FAST_LIB="${OUT}" "${TRAIN_PY}" "${ROOT}/scripts/bench_microarch.py" >/dev/null
+  fi
   echo "==> GCC PGO Stage 3 (optimized rebuild + LTO)"
-  "${CC}" "${FLAGS[@]}" "-fprofile-use=${PGO_DIR}" -fprofile-correction -o "${OUT}" "${SRC}" -lm -lpthread
+  "${CC_ENV[@]}" "${CC}" "${FLAGS[@]}" "-fprofile-use=${PGO_DIR}" -fprofile-correction -o "${OUT}" "${SRC}" -lm -lpthread
   if [[ "${BUILD_EXT}" -eq 1 ]]; then
-    "${CC}" "${FLAGS[@]}" "-I${PY_INC}" "-I${ROOT}/friendbot" "-fprofile-use=${PGO_DIR}" -fprofile-correction \
+    "${CC_ENV[@]}" "${CC}" "${FLAGS[@]}" "-I${PY_INC}" "-I${ROOT}/friendbot" "-fprofile-use=${PGO_DIR}" -fprofile-correction \
       -o "${EXT_OUT}" "${EXT_SRC}" -lm -lpthread
     echo "==> Built GCC PGO+LTO ${EXT_OUT}"
   fi
