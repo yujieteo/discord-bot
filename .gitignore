@@ -8,6 +8,7 @@ result
 .venv/
 friendbot/libcapyfast.so
 friendbot/libcapyfast.dylib
+friendbot/_capyfast_ext*.so
 friendbot/libcapywordle.so
 friendbot/libcapywordle.dylib
 wordle/.exact_cache/

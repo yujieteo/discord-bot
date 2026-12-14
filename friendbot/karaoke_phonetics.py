@@ -24,6 +24,8 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from friendbot import fast
+
 # ---------------------------------------------------------------------------
 # Data structures
 # ---------------------------------------------------------------------------
@@ -1215,6 +1217,8 @@ _PHONETIC_SUBS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 def strip_diacritics_nfkc(text: str) -> str:
     """Apply NFKC + NFD combining-mark stripping + casefold."""
+    if text.isascii():
+        return text.lower()
     norm = unicodedata.normalize("NFKC", text)
     decomposed = unicodedata.normalize("NFD", norm)
     stripped = "".join(
@@ -1225,6 +1229,10 @@ def strip_diacritics_nfkc(text: str) -> str:
 
 def phonetic_skeleton_token(token: str) -> str:
     """Fold a single ASCII romanized token into its phonetic confusion skeleton."""
+    if token.isascii():
+        native = fast.phonetic_skeleton_ascii(token)
+        if native is not None:
+            return native
     s = strip_diacritics_nfkc(token)
     s = _NON_WORD_FOLD_RE.sub("", s)
     if not s:

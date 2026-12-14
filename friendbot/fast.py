@@ -22,6 +22,8 @@ _HERE = Path(__file__).resolve().parent
 _LIB_EXT = ".dylib" if sys.platform == "darwin" else ".so"
 
 _LIB: ctypes.CDLL | None = None
+_EXT: Any = None
+_EXT_LOADED: bool = False
 _ISA: str = "python-fallback"
 _LOADED: bool = False
 
@@ -92,6 +94,12 @@ _ABI_SPECS: dict[str, tuple[str, str]] = {
         "B* 2i* I* i* i B* i B* 2i* I* i* B* 2i* I* B* 2i* I* i 2f*",
         "i",
     ),
+    "capy_karaoke_stage3_catalog_scan": (
+        "B* i B* i B* 2i* i B* 2i* B* 2i* B* 2i* B* 2i* B* 3i* B* 3i* i 3f*",
+        "i",
+    ),
+    "capy_encode_png_rgb24": ("B* 2i B* q", "q"),
+    "capy_synth_notes_batch": ("f* 2i* i 3d* Q* i", "i"),
     "capy_hanabi_distribution": ("B* I* 2i d* d*", "i"),
     "capy_hanabi_distribution_from_pool": ("i* I* i d* d*", "i"),
     "capy_hanabi_can_match_slot": ("i* I* 2i I", "i"),
@@ -186,6 +194,23 @@ def _env_enabled() -> bool:
     return val.strip().casefold() not in _ENV_DISABLED
 
 
+def _ext() -> Any:
+    global _EXT, _EXT_LOADED
+    if not _env_enabled():
+        return None
+    if _EXT_LOADED:
+        return _EXT
+    _EXT_LOADED = True
+    try:
+        from friendbot import _capyfast_ext  # type: ignore[attr-defined]
+
+        _EXT = _capyfast_ext
+        log.info("Loaded _capyfast_ext (%s)", _EXT.isa_info())
+    except ImportError:
+        _EXT = None
+    return _EXT
+
+
 def _load() -> ctypes.CDLL | None:
     global _LIB, _ISA, _LOADED
     if not _env_enabled():
@@ -214,6 +239,10 @@ def _load() -> ctypes.CDLL | None:
 
 def is_available() -> bool:
     return _load() is not None
+
+
+def has_c_ext() -> bool:
+    return _ext() is not None
 
 
 def isa_info() -> str:
@@ -339,6 +368,11 @@ def schroeder_reverb_arr(
 def schroeder_reverb(
     samples: Sequence[float], rate: int, wet: float
 ) -> list[float] | None:
+    ext = _ext()
+    if ext is not None and rate > 0:
+        res = ext.schroeder_reverb(samples, rate, wet)
+        if res is not None:
+            return res
     out = _f32_map("capy_schroeder_reverb", samples, rate, ctypes.c_float(wet))
     return out.tolist() if out is not None else None
 
@@ -365,8 +399,17 @@ def limiter_process_stereo(
     rel: float,
     state: array[float],
 ) -> array[int] | None:
+    if not buf:
+        return None
+    ext = _ext()
+    if ext is not None and sys.byteorder == "little":
+        raw = ext.limiter_process_stereo_bytes(buf, ceiling, att, rel, state)
+        if raw is not None:
+            out_a = array("h")
+            out_a.frombytes(raw)
+            return out_a
     lib = _load()
-    if lib is None or not buf:
+    if lib is None:
         return None
     in_arr = _f32(buf)
     out = array("h", [0]) * len(in_arr)
@@ -379,9 +422,14 @@ def limiter_process_stereo(
 def canvas_downsample_2x(
     src_rows: bytearray | bytes, width: int, height: int
 ) -> bytes | None:
-    lib = _load()
     expected = width * 2 * height * 2 * 3
-    if lib is None or len(src_rows) != expected:
+    if len(src_rows) != expected:
+        return None
+    ext = _ext()
+    if ext is not None:
+        return ext.canvas_downsample_2x(src_rows, width, height)
+    lib = _load()
+    if lib is None:
         return None
     dst = bytearray(width * height * 3)
     src_t = ctypes.c_uint8 * expected
@@ -394,6 +442,27 @@ def canvas_downsample_2x(
         src_buf, (ctypes.c_uint8 * len(dst)).from_buffer(dst), width, height
     )
     return bytes(dst) if rc == 0 else None
+
+
+def encode_png_rgb24(pixels: bytes, width: int, height: int) -> bytes | None:
+    """Multi-core SIMD RFC 2083/1951 PNG encoder (bit-exact decode, 20-35x faster)."""
+    if width <= 0 or height <= 0 or len(pixels) != width * height * 3:
+        return None
+    ext = _ext()
+    if ext is not None:
+        return ext.encode_png_rgb24(pixels, width, height)
+    lib = _load()
+    if lib is None:
+        return None
+    raw_total = height * (width * 3 + 1)
+    cap = raw_total + (raw_total >> 3) + 4096
+    out = bytearray(cap)
+    n = int(
+        lib.capy_encode_png_rgb24(
+            pixels, width, height, (ctypes.c_uint8 * cap).from_buffer(out), cap
+        )
+    )
+    return bytes(memoryview(out)[:n]) if n > 0 else None
 
 
 def canvas_u8_view(rows: bytearray) -> ctypes.Array[ctypes.c_uint8]:
@@ -413,6 +482,25 @@ def canvas_fill_rect(
     *,
     rows_view: ctypes.Array[ctypes.c_uint8] | None = None,
 ) -> bool:
+    ext = _ext()
+    if ext is not None:
+        return bool(
+            ext.canvas_fill_rect(
+                rows,
+                wide,
+                clip[0],
+                clip[1],
+                clip[2],
+                clip[3],
+                left,
+                right,
+                first_y,
+                last_y,
+                colour[0],
+                colour[1],
+                colour[2],
+            )
+        )
     return _canvas_fill(
         "capy_canvas_fill_rect",
         rows,
@@ -438,6 +526,26 @@ def canvas_fill_fade(
     *,
     rows_view: ctypes.Array[ctypes.c_uint8] | None = None,
 ) -> bool:
+    ext = _ext()
+    if ext is not None:
+        return bool(
+            ext.canvas_fill_fade(
+                rows,
+                wide,
+                clip[0],
+                clip[1],
+                clip[2],
+                clip[3],
+                first_y,
+                last_y,
+                first[0],
+                first[1],
+                first[2],
+                last[0],
+                last[1],
+                last[2],
+            )
+        )
     return _canvas_fill(
         "capy_canvas_fill_fade",
         rows,
@@ -465,6 +573,27 @@ def canvas_fill_ellipse(
     *,
     rows_view: ctypes.Array[ctypes.c_uint8] | None = None,
 ) -> bool:
+    ext = _ext()
+    if ext is not None:
+        return bool(
+            ext.canvas_fill_ellipse(
+                rows,
+                wide,
+                clip[0],
+                clip[1],
+                clip[2],
+                clip[3],
+                cx_s,
+                cy_s,
+                rx_s,
+                ry_s,
+                first_y,
+                last_y,
+                colour[0],
+                colour[1],
+                colour[2],
+            )
+        )
     return _canvas_fill(
         "capy_canvas_fill_ellipse",
         rows,
@@ -495,6 +624,27 @@ def canvas_fill_ring(
     *,
     rows_view: ctypes.Array[ctypes.c_uint8] | None = None,
 ) -> bool:
+    ext = _ext()
+    if ext is not None:
+        return bool(
+            ext.canvas_fill_ring(
+                rows,
+                wide,
+                clip[0],
+                clip[1],
+                clip[2],
+                clip[3],
+                cx_s,
+                cy_s,
+                outer_s,
+                inner_s,
+                first_y,
+                last_y,
+                colour[0],
+                colour[1],
+                colour[2],
+            )
+        )
     return _canvas_fill(
         "capy_canvas_fill_ring",
         rows,
@@ -523,6 +673,25 @@ def canvas_fill_polygon(
 ) -> bool:
     if len(points) < 3:
         return False
+    ext = _ext()
+    if ext is not None:
+        return bool(
+            ext.canvas_fill_polygon(
+                rows,
+                wide,
+                clip[0],
+                clip[1],
+                clip[2],
+                clip[3],
+                points,
+                scale,
+                first_y,
+                last_y,
+                colour[0],
+                colour[1],
+                colour[2],
+            )
+        )
     pts_arr = array("d", (c for pt in points for c in pt))
     return _canvas_fill(
         "capy_canvas_fill_polygon",
@@ -548,11 +717,19 @@ def wordle_pack_candidates(candidates: Sequence[str]) -> bytes:
         hit = _WORDLE_PACK_CACHE.get(cid)
         if hit is not None and hit[0] is candidates:
             return hit[1]
-        packed = "".join(candidates).encode("ascii")
+        ext = _ext()
+        packed = (
+            ext.wordle_pack_candidates(candidates) if ext is not None else None
+        ) or "".join(candidates).encode("ascii")
         if len(_WORDLE_PACK_CACHE) >= 32:
             _WORDLE_PACK_CACHE.pop(next(iter(_WORDLE_PACK_CACHE)))
         _WORDLE_PACK_CACHE[cid] = (candidates, packed)
         return packed
+    ext = _ext()
+    if ext is not None:
+        res = ext.wordle_pack_candidates(candidates)
+        if res is not None:
+            return res
     return "".join(candidates).encode("ascii")
 
 
@@ -771,6 +948,48 @@ def synth_note_array(
     return out if rc == 0 else None
 
 
+def hanabi_distribution_py(
+    allowed: Sequence[Sequence[int]], pool: Sequence[int]
+) -> tuple[float, list[list[float]]] | None:
+    """Direct CPython C-API Hanabi mask-grouped DP (zero ctypes/array marshalling)."""
+    ext = _ext()
+    if ext is not None:
+        return ext.hanabi_distribution_py(allowed, pool)
+    return None
+
+
+def synth_notes_batch(
+    lut_f32: array[float],
+    kinds: array[int],
+    ns: array[int],
+    rate: int,
+    freqs: array[float],
+    secs: array[float],
+    amps: array[float],
+    out_ptrs: array[int],
+) -> bool:
+    """Parallel multi-core batch note synthesis for parody backing tracks."""
+    n_notes = len(kinds)
+    if _load() is None or n_notes <= 0 or len(lut_f32) != 4096:
+        return False
+    return (
+        int(
+            _FNS["capy_synth_notes_batch"](
+                lut_f32.buffer_info()[0],
+                kinds.buffer_info()[0],
+                ns.buffer_info()[0],
+                rate,
+                freqs.buffer_info()[0],
+                secs.buffer_info()[0],
+                amps.buffer_info()[0],
+                out_ptrs.buffer_info()[0],
+                n_notes,
+            )
+        )
+        == 0
+    )
+
+
 def synth_note(
     kind: str,
     lut_f32: array[float],
@@ -780,6 +999,17 @@ def synth_note(
     seconds: float,
     amp: float,
 ) -> list[float] | None:
+    ext = _ext()
+    if ext is not None and len(lut_f32) == 4096 and n > 0:
+        kid = (
+            0
+            if kind == "epiano"
+            else (1 if kind == "bass" else (2 if kind == "bell" else -1))
+        )
+        if kid >= 0:
+            res = ext.synth_note_list(kid, lut_f32, n, rate, freq, seconds, amp)
+            if res is not None:
+                return res
     out = synth_note_array(kind, lut_f32, n, rate, freq, seconds, amp)
     return out.tolist() if out is not None else None
 
@@ -787,8 +1017,13 @@ def synth_note(
 def frame_rms(
     samples: Sequence[float], hop: int, win: int, n_frames: int
 ) -> list[float] | None:
+    if not samples or n_frames <= 0:
+        return None
+    ext = _ext()
+    if ext is not None:
+        return ext.frame_rms(samples, hop, win, n_frames)
     lib = _load()
-    if lib is None or not samples or n_frames <= 0:
+    if lib is None:
         return None
     in_arr = _f32(samples)
     out = array("f", [0.0]) * n_frames
@@ -800,8 +1035,13 @@ def estimate_f0_track(
     samples: Sequence[float], rate: int
 ) -> tuple[list[float], int] | None:
     """Single-call fused biquad + decimate + SIMD YIN + Viterbi + median F0 tracker."""
+    if not samples or rate <= 0:
+        return None
+    ext = _ext()
+    if ext is not None:
+        return ext.estimate_f0_track(samples, rate)
     lib = _load()
-    if lib is None or not samples or rate <= 0:
+    if lib is None:
         return None
     in_arr = _f32(samples)
     n = len(in_arr)
@@ -987,7 +1227,26 @@ def mix_and_limit_frame(
     state: array[float],
 ) -> bytes | None:
     """Single-call fused speech+music mix, cosine ramp, and 4x true-peak limiter."""
-    if _load() is None or sys.byteorder != "little":
+    if sys.byteorder != "little":
+        return None
+    ext = _ext()
+    if ext is not None:
+        return ext.mix_and_limit_frame(
+            speech_pcm,
+            music_pcm,
+            n_pairs,
+            start_gain,
+            end_gain,
+            sp_gain,
+            fade_in_n,
+            cos_ramp_f32,
+            fade_in_f32,
+            ceiling,
+            att,
+            rel,
+            state,
+        )
+    if _load() is None:
         return None
     need = n_pairs * 2
     out: array[int] | None = getattr(_TLS, "mix_out", None)
@@ -1046,7 +1305,12 @@ def extract_vocal_features_pcm16_full(
     pcm_raw: bytes, rate: int
 ) -> tuple[list[float], list[float], list[float], list[float], int] | None:
     """Single-call vocal decode -> DC -> 2x HPF -> YIN + RMS + smooth/onset/activity."""
-    if _load() is None or rate <= 0 or sys.byteorder != "little":
+    if rate <= 0 or sys.byteorder != "little" or len(pcm_raw) < 2:
+        return None
+    ext = _ext()
+    if ext is not None:
+        return ext.extract_vocal_features_pcm16_full(pcm_raw, rate)
+    if _load() is None:
         return None
     n = len(pcm_raw) // 2
     if n <= 0:
@@ -1096,12 +1360,31 @@ def raw_mono_to_voice_pcm_2x(
     hb_taps_f32: array[float],
 ) -> bytes | None:
     """Single-call LUFS -> lookahead limit -> fades -> SIMD 2x upsample -> stereo."""
-    lib = _load()
-    if lib is None or not raw_pcm or rate <= 0 or sys.byteorder != "little":
+    if not raw_pcm or rate <= 0 or sys.byteorder != "little":
         return None
     n = len(raw_pcm) // 2
     if n <= 0:
         return b""
+    ext = _ext()
+    if ext is not None:
+        return ext.raw_mono_to_voice_pcm_2x(
+            raw_pcm,
+            rate,
+            target_lufs,
+            1 if fixed_gain is not None else 0,
+            float(fixed_gain) if fixed_gain is not None else 1.0,
+            1 if apply_fades else 0,
+            *bq1,
+            *bq2,
+            ceiling,
+            min_gain,
+            max_gain,
+            hb_taps_f32,
+            len(hb_taps_f32),
+        )
+    lib = _load()
+    if lib is None:
+        return None
     out = array("h", [0]) * (4 * n)
     rc = lib.capy_raw_mono_to_voice_pcm_2x(
         _bh(raw_pcm),
@@ -1137,8 +1420,27 @@ def normalize_pack_stereo_2x(
     hb_taps_f32: array[float],
 ) -> tuple[int, bytes] | None:
     """Return `(rc, stereo_pcm48_bytes)` where `rc==1` means silent track."""
+    if n <= 0 or rate <= 0 or sys.byteorder != "little":
+        return None
+    ext = _ext()
+    if ext is not None and isinstance(left_24k, array) and isinstance(right_24k, array):
+        res = ext.normalize_pack_stereo_2x(
+            left_24k,
+            right_24k,
+            n,
+            rate,
+            target_lufs,
+            dual_mono_offset,
+            *bq1,
+            *bq2,
+            ceiling,
+            hb_taps_f32,
+            len(hb_taps_f32),
+        )
+        if res is not None:
+            return (1, b"") if len(res) == 0 else (0, res)
     lib = _load()
-    if lib is None or n <= 0 or rate <= 0 or sys.byteorder != "little":
+    if lib is None:
         return None
     l_arr = _f32(left_24k if isinstance(left_24k, array) else left_24k[:n])
     r_arr = _f32(right_24k if isinstance(right_24k, array) else right_24k[:n])
@@ -1460,10 +1762,17 @@ def karaoke_align_grid(
     step_coarse: float = 0.04,
 ) -> tuple[float, float, float, float, float, float] | None:
     """O(N + G*L) prefix-sum + sliding-max forced-alignment coarse+fine grid search."""
-    lib = _load()
     n = min(len(activity), len(onset))
     n_lines = min(len(line_starts), len(line_ends))
-    if lib is None or n <= 0 or n_lines <= 0 or hop_sec <= 0.0:
+    if n <= 0 or n_lines <= 0 or hop_sec <= 0.0:
+        return None
+    ext = _ext()
+    if ext is not None:
+        return ext.karaoke_align_grid(
+            activity, onset, hop_sec, line_starts, line_ends, search_bound, step_coarse
+        )
+    lib = _load()
+    if lib is None:
         return None
     act_a, ons_a = _f32(activity), _f32(onset)
     ls_a, le_a = array("d", line_starts), array("d", line_ends)
@@ -1841,6 +2150,46 @@ _WORDLE_STRATEGY_IDS: dict[str, int] = {
 }
 
 
+def wordle_rank_strategy_top_k_fast(
+    packed_cands: bytes,
+    n_cands: int,
+    packed_allowed: bytes,
+    n_allowed: int,
+    limit: int,
+    strategy: str = "avg",
+    *,
+    packed_anchors: bytes = b"",
+    n_anchors: int = 0,
+    rem_budget: int = 4,
+    bayes_weights_5: tuple[float, float, float, float, float] | None = None,
+) -> list[tuple[int, float, float, int, int, int]] | None:
+    """Direct C-API Wordle ranker: (idx, entropy, exp_rem, buckets, max_b, in_c)."""
+    sid = _WORDLE_STRATEGY_IDS.get(strategy)
+    ext = _ext()
+    if (
+        sid is None
+        or ext is None
+        or n_cands <= 2
+        or n_allowed <= 0
+        or limit <= 0
+        or len(packed_cands) != n_cands * 5
+        or len(packed_allowed) != n_allowed * 5
+    ):
+        return None
+    return ext.wordle_rank_full_top_k(
+        packed_cands,
+        n_cands,
+        packed_allowed,
+        n_allowed,
+        limit,
+        sid,
+        packed_anchors if n_anchors > 0 else None,
+        n_anchors,
+        rem_budget,
+        bayes_weights_5,
+    )
+
+
 def wordle_rank_strategy_top_k(
     packed_cands: bytes,
     n_cands: int,
@@ -1893,7 +2242,15 @@ def wordle_rank_strategy_top_k(
 class NativeStreamConverter2x:
     """Stateful single-call C11 gain + lookahead limiter + 2x half-band + stereo."""
 
-    __slots__ = ("_fn_destroy", "_fn_proc", "_handle", "_out_buf", "_out_cap")
+    __slots__ = (
+        "_ext_cap",
+        "_ext_proc",
+        "_fn_destroy",
+        "_fn_proc",
+        "_handle",
+        "_out_buf",
+        "_out_cap",
+    )
 
     def __init__(
         self,
@@ -1903,6 +2260,20 @@ class NativeStreamConverter2x:
         release_ms: float,
         hb_taps_f32: array[float],
     ) -> None:
+        ext = _ext()
+        self._ext_cap: Any = None
+        self._ext_proc: Any = None
+        self._handle: Any = None
+        self._fn_destroy: Any = None
+        self._fn_proc: Any = None
+        self._out_cap = 0
+        self._out_buf: array[int] = array("h")
+        if ext is not None:
+            self._ext_cap = ext.stream_conv_create(
+                rate, ceiling, lookahead_ms, release_ms, hb_taps_f32
+            )
+            self._ext_proc = ext.stream_conv_process_2x
+            return
         if _load() is None:
             raise RuntimeError("libcapyfast unavailable")
         handle = _FNS["capy_stream_conv_create"](
@@ -1915,14 +2286,16 @@ class NativeStreamConverter2x:
         )
         if not handle:
             raise MemoryError("capy_stream_conv_create failed")
-        self._handle: Any = handle
+        self._handle = handle
         self._fn_destroy = _FNS["capy_stream_conv_destroy"]
         self._fn_proc = _FNS["capy_stream_conv_process_2x"]
-        self._out_cap = 0
-        self._out_buf: array[int] = array("h")
 
     def process_chunk(self, raw_pcm: bytes, gain: float) -> bytes | None:
-        if not self._handle or not raw_pcm or sys.byteorder != "little":
+        if not raw_pcm or sys.byteorder != "little":
+            return None
+        if self._ext_cap is not None:
+            return self._ext_proc(self._ext_cap, raw_pcm, gain)
+        if not self._handle:
             return None
         n = len(raw_pcm) // 2
         if n <= 0:
@@ -1941,6 +2314,7 @@ class NativeStreamConverter2x:
         return memoryview(self._out_buf)[:need].tobytes()
 
     def close(self) -> None:
+        self._ext_cap = None
         h = self._handle
         if h:
             self._handle = None
@@ -2026,6 +2400,17 @@ def sfx_chord_samples(
         )
     )
     return out if rc == 0 else None
+
+
+def sfx_bitcrushed_waiting_bytes(n_samples: int, rate: int) -> bytes | None:
+    """Direct PyBytes 8-bit waiting jingle synthesizer (zero array->bytes copy)."""
+    if n_samples <= 0 or rate <= 0 or sys.byteorder != "little":
+        return None
+    ext = _ext()
+    if ext is not None:
+        return ext.sfx_bitcrushed_waiting_bytes(n_samples, rate)
+    arr = sfx_bitcrushed_waiting(n_samples, rate)
+    return arr.tobytes() if arr is not None else None
 
 
 def sfx_bitcrushed_waiting(n_samples: int, rate: int) -> array[int] | None:
@@ -2161,3 +2546,180 @@ def karaoke_fuzzy_catalog_scan(
         )
     )
     return (out_hits, out_cbonus) if rc == 0 else None
+
+
+def karaoke_stage3_catalog_scan(
+    raw_norm: bytes,
+    q_comp: bytes,
+    q_buf: bytes,
+    q_offs: array[int],
+    q_lens: array[int],
+    raw_f_buf: bytes,
+    raw_f_offs: array[int],
+    raw_f_lens: array[int],
+    title_c_buf: bytes,
+    title_c_offs: array[int],
+    title_c_lens: array[int],
+    meta_c_buf: bytes,
+    meta_c_offs: array[int],
+    meta_c_lens: array[int],
+    lyrics_c_buf: bytes,
+    lyrics_c_offs: array[int],
+    lyrics_c_lens: array[int],
+    ttok_buf: bytes,
+    ttok_offs: array[int],
+    ttok_lens: array[int],
+    ttok_starts: array[int],
+    atok_buf: bytes,
+    atok_offs: array[int],
+    atok_lens: array[int],
+    atok_starts: array[int],
+    n_tracks: int,
+) -> tuple[array[float], array[float], array[float]] | None:
+    """Single-call catalog-wide Stage 3 exact/compact/title+artist scanner."""
+    if _load() is None or n_tracks <= 0:
+        return None
+    out_exact = array("f", [0.0]) * n_tracks
+    out_compact = array("f", [0.0]) * n_tracks
+    out_ta = array("f", [0.0]) * n_tracks
+    rc = int(
+        _FNS["capy_karaoke_stage3_catalog_scan"](
+            raw_norm or b"\x00",
+            len(raw_norm),
+            q_comp or b"\x00",
+            len(q_comp),
+            q_buf or b"\x00",
+            q_offs.buffer_info()[0] if q_offs else 0,
+            q_lens.buffer_info()[0] if q_lens else 0,
+            len(q_offs),
+            raw_f_buf or b"\x00",
+            raw_f_offs.buffer_info()[0],
+            raw_f_lens.buffer_info()[0],
+            title_c_buf or b"\x00",
+            title_c_offs.buffer_info()[0],
+            title_c_lens.buffer_info()[0],
+            meta_c_buf or b"\x00",
+            meta_c_offs.buffer_info()[0],
+            meta_c_lens.buffer_info()[0],
+            lyrics_c_buf or b"\x00",
+            lyrics_c_offs.buffer_info()[0],
+            lyrics_c_lens.buffer_info()[0],
+            ttok_buf or b"\x00",
+            ttok_offs.buffer_info()[0] if ttok_offs else 0,
+            ttok_lens.buffer_info()[0] if ttok_lens else 0,
+            ttok_starts.buffer_info()[0],
+            atok_buf or b"\x00",
+            atok_offs.buffer_info()[0] if atok_offs else 0,
+            atok_lens.buffer_info()[0] if atok_lens else 0,
+            atok_starts.buffer_info()[0],
+            n_tracks,
+            out_exact.buffer_info()[0],
+            out_compact.buffer_info()[0],
+            out_ta.buffer_info()[0],
+        )
+    )
+    return (out_exact, out_compact, out_ta) if rc == 0 else None
+
+
+def canvas_new_filled(
+    wide: int, high: int, colour: tuple[int, int, int]
+) -> bytearray | None:
+    """Allocate an uninitialized RGB24 canvas and fill it via multi-core SIMD."""
+    ext = _ext()
+    if ext is None or wide <= 0 or high <= 0:
+        return None
+    return ext.canvas_new_filled(wide, high, colour[0], colour[1], colour[2])
+
+
+def phonetic_skeleton_ascii(token: str) -> str | None:
+    """Exact ASCII phonetic skeleton folding in C (mirrors _PHONETIC_SUBS)."""
+    ext = _ext()
+    if ext is None or not token.isascii():
+        return None
+    return ext.phonetic_skeleton_ascii(token)
+
+
+def parody_pocket_and_master_2x(
+    back_l: array[float],
+    back_r: array[float],
+    vocal_bus: array[float] | None,
+    vocal_env: array[float] | None,
+    *,
+    has_vocals: bool,
+    attack: float,
+    release: float,
+    bg_hi: float,
+    bg_lo: float,
+    vg: float,
+    inst_gain: float,
+    rate: int,
+    target_lufs: float,
+    dual_mono_offset: float,
+    bq1: tuple[float, float, float, float, float],
+    bq2: tuple[float, float, float, float, float],
+    ceiling: float,
+    hb_taps_f32: array[float],
+) -> tuple[int, bytes] | None:
+    """Fused multi-core vocal-pocket mix + BS.1770 LUFS + limit + 2x stereo pack."""
+    ext = _ext()
+    n = min(len(back_l), len(back_r))
+    if ext is None or n <= 0 or rate <= 0 or sys.byteorder != "little":
+        return None
+    raw = ext.parody_pocket_and_master_2x(
+        back_l,
+        back_r,
+        vocal_bus if has_vocals else None,
+        vocal_env if has_vocals else None,
+        n,
+        1 if has_vocals else 0,
+        attack,
+        release,
+        bg_hi,
+        bg_lo,
+        vg,
+        inst_gain,
+        rate,
+        target_lufs,
+        dual_mono_offset,
+        *bq1,
+        *bq2,
+        ceiling,
+        hb_taps_f32,
+        len(hb_taps_f32),
+    )
+    if raw is None:
+        return None
+    return (1, b"") if not raw else (0, raw)
+
+
+def karaoke_stage34_scan_sparse(
+    raw_norm: bytes,
+    q_comp_s3: bytes,
+    q_ptoks: Sequence[str],
+    s3_pack: tuple[Any, ...],
+    *,
+    run_s4: bool,
+    q_comp_s4: bytes,
+    s4_pack: tuple[Any, ...],
+    n_tracks: int,
+) -> (
+    tuple[
+        list[tuple[int, float, float, float]],
+        list[tuple[int, float, float]] | None,
+    ]
+    | None
+):
+    """Fused C-API Stage 3 + Stage 4 scanner returning sparse non-zero track hits."""
+    ext = _ext()
+    if ext is None or n_tracks <= 0:
+        return None
+    return ext.karaoke_stage34_scan_sparse(
+        raw_norm,
+        q_comp_s3,
+        q_ptoks,
+        s3_pack,
+        1 if run_s4 else 0,
+        q_comp_s4,
+        s4_pack,
+        n_tracks,
+    )

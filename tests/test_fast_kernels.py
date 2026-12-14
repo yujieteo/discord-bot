@@ -585,16 +585,49 @@ class DifferentialOracleTests(unittest.TestCase):
         pb.frombytes(pcm_fast)
         self.assertLessEqual(max(abs(x - y) for x, y in zip(pa, pb, strict=True)), 2)
 
-        # 3. Canvas zero-temp init + C PNG scanline packing bit-for-bit identical
-        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
-            c_py = canvas.Canvas(64, 48, (18, 42, 77))
-            c_py.disc(32.0, 24.0, 14.0, (240, 200, 90))
-            png_py = c_py.png()
-        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
-            c_fast = canvas.Canvas(64, 48, (18, 42, 77))
-            c_fast.disc(32.0, 24.0, 14.0, (240, 200, 90))
-            png_fast = c_fast.png()
-        self.assertEqual(png_fast, png_py)
+        # 3. Canvas zero-temp init + C PNG scanline packing + SIMD RFC 2083 PNG encoder
+        import zlib
+
+        def _decode_png_rgb(png: bytes) -> tuple[int, int, bytes]:
+            self.assertEqual(png[:8], canvas.PNG_HEAD)
+            pos = 8
+            w_p = h_p = 0
+            idats: list[bytes] = []
+            saw_iend = False
+            while pos < len(png):
+                clen = struct.unpack(">I", png[pos : pos + 4])[0]
+                ctype = png[pos + 4 : pos + 8]
+                cdata = png[pos + 8 : pos + 8 + clen]
+                ccrc = struct.unpack(">I", png[pos + 8 + clen : pos + 12 + clen])[0]
+                self.assertEqual(zlib.crc32(ctype + cdata) & 0xFFFFFFFF, ccrc)
+                pos += 12 + clen
+                if ctype == b"IHDR":
+                    w_p, h_p, bd, ct, comp, flt, itl = struct.unpack(">IIBBBBB", cdata)
+                    self.assertEqual((bd, ct, comp, flt, itl), (8, 2, 0, 0, 0))
+                elif ctype == b"IDAT":
+                    idats.append(cdata)
+                elif ctype == b"IEND":
+                    saw_iend = True
+            self.assertTrue(saw_iend)
+            return w_p, h_p, zlib.decompress(b"".join(idats))
+
+        for gw, gh in ((64, 48), (200, 160)):
+            with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+                c_py = canvas.Canvas(gw, gh, (18, 42, 77))
+                c_py.disc(gw * 0.5, gh * 0.5, min(gw, gh) * 0.3, (240, 200, 90))
+                png_py = c_py.png()
+                px_py = c_py.shrunk()
+            with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+                c_fast = canvas.Canvas(gw, gh, (18, 42, 77))
+                c_fast.disc(gw * 0.5, gh * 0.5, min(gw, gh) * 0.3, (240, 200, 90))
+                png_fast = c_fast.png()
+                px_fast = c_fast.shrunk()
+                raw_fast = fast.png_pack_scanlines(px_fast, gw, gh)
+            self.assertEqual(px_fast, px_py)
+            dec_py = _decode_png_rgb(png_py)
+            dec_fast = _decode_png_rgb(png_fast)
+            self.assertEqual(dec_fast, dec_py)
+            self.assertEqual(bytes(raw_fast or b""), dec_py[2])
 
     def test_pass10_streaming_conv_poly_sinc_sfx_fuzzy_and_wordle_strategies(
         self,

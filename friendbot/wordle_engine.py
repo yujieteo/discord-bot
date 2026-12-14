@@ -814,6 +814,30 @@ def rank_live_guesses(
                 float(bw["greedy"]),
             )
             packed_anc = fast.wordle_pack_candidates(BAYES_ANCHOR_GUESSES)
+            fast_rows = fast.wordle_rank_strategy_top_k_fast(
+                packed_c,
+                n,
+                packed_a,
+                len(allowed_guesses),
+                limit,
+                strategy,
+                packed_anchors=packed_anc,
+                n_anchors=len(BAYES_ANCHOR_GUESSES),
+                rem_budget=remaining_guesses,
+                bayes_weights_5=bw5,
+            )
+            if fast_rows is not None:
+                return [
+                    LiveSuggestion(
+                        guess=allowed_guesses[ri] if ri >= 0 else candidates[-(ri + 1)],
+                        entropy=ent,
+                        expected_remaining=er,
+                        buckets=bk,
+                        max_bucket=mb,
+                        in_candidates=bool(ic),
+                    )
+                    for ri, ent, er, bk, mb, ic in fast_rows
+                ]
             top_res = fast.wordle_rank_strategy_top_k(
                 packed_c,
                 n,
@@ -827,6 +851,21 @@ def rank_live_guesses(
                 bayes_weights_5=bw5,
             )
         else:
+            fast_rows = fast.wordle_rank_strategy_top_k_fast(
+                packed_c, n, packed_a, len(allowed_guesses), limit, strategy
+            )
+            if fast_rows is not None:
+                return [
+                    LiveSuggestion(
+                        guess=allowed_guesses[ri] if ri >= 0 else candidates[-(ri + 1)],
+                        entropy=ent,
+                        expected_remaining=er,
+                        buckets=bk,
+                        max_bucket=mb,
+                        in_candidates=bool(ic),
+                    )
+                    for ri, ent, er, bk, mb, ic in fast_rows
+                ]
             top_res = fast.wordle_rank_strategy_top_k(
                 packed_c, n, packed_a, len(allowed_guesses), limit, strategy
             )

@@ -166,6 +166,9 @@ def _fallback_bitcrushed_waiting(seconds: float) -> bytes:
     """Pure-Python 8-bit style thinking jingle fallback if audio file is missing."""
     dur = max(0.5, min(seconds, 30.0))
     n = int(SFX_RATE * dur)
+    native_bytes = fast.sfx_bitcrushed_waiting_bytes(n, SFX_RATE)
+    if native_bytes is not None:
+        return kokoro_audio.raw_mono_to_voice_pcm(native_bytes, SFX_RATE)
     native = fast.sfx_bitcrushed_waiting(n, SFX_RATE)
     if native is not None:
         return _to_voice_pcm([native])

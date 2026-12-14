@@ -17,6 +17,7 @@ import logging
 import math
 import os
 import random
+import struct
 import sys
 import wave
 from array import array
@@ -1664,27 +1665,48 @@ def render_backing_stereo(
     )
 
     note_cache: dict[tuple[str, int, int], list[float] | array[float]] = {}
+    pending_kinds: array[int] = array("i")
+    pending_ns: array[int] = array("i")
+    pending_freqs: array[float] = array("d")
+    pending_secs: array[float] = array("d")
+    pending_amps: array[float] = array("d")
+    pending_ptrs: array[int] = array("Q")
     ev_ptrs: array[int] = array("Q")
     ev_lens: array[int] = array("i")
     ev_offs: array[int] = array("i")
     ev_gls: array[float] = array("f")
     ev_grs: array[float] = array("f")
     pan_cache: dict[float, tuple[float, float]] = {}
+    ptr_cache: dict[int, tuple[int, int]] = {}
+    ev_ptrs_append = ev_ptrs.append
+    ev_lens_append = ev_lens.append
+    ev_offs_append = ev_offs.append
+    ev_gls_append = ev_gls.append
+    ev_grs_append = ev_grs.append
 
     def queue_mix(buf: Sequence[float], offset: int, pan: float = 0.0) -> None:
         if offset >= total_samples or not buf:
             return
-        if use_fast_arr and isinstance(buf, array) and buf.typecode == "f":
+        if use_fast_arr:
+            bid = id(buf)
+            meta = ptr_cache.get(bid)
+            if meta is None:
+                if isinstance(buf, array) and buf.typecode == "f":
+                    meta = (buf.buffer_info()[0], len(buf))
+                    ptr_cache[bid] = meta
+                else:
+                    _mix_into(left, right, buf, offset, pan=pan)
+                    return
             gains = pan_cache.get(pan)
             if gains is None:
                 theta = (max(-1.0, min(1.0, pan)) + 1.0) * (math.pi * 0.25)
                 gains = (math.cos(theta), math.sin(theta))
                 pan_cache[pan] = gains
-            ev_ptrs.append(buf.buffer_info()[0])
-            ev_lens.append(len(buf))
-            ev_offs.append(offset)
-            ev_gls.append(gains[0])
-            ev_grs.append(gains[1])
+            ev_ptrs_append(meta[0])
+            ev_lens_append(meta[1])
+            ev_offs_append(offset)
+            ev_gls_append(gains[0])
+            ev_grs_append(gains[1])
             return
         _mix_into(left, right, buf, offset, pan=pan)
 
@@ -1698,13 +1720,16 @@ def render_backing_stereo(
             return hit
         if use_fast_arr:
             n_samp = max(1, round((dur_ms / 1000.0) * rate))
-            freq = autotune.midi_to_hz(midi)
-            arr_note = fast.synth_note_array(
-                kind, _SINE_LUT_F32, n_samp, rate, freq, dur_ms / 1000.0, amp
-            )
-            if arr_note is not None:
-                note_cache[key] = arr_note
-                return arr_note
+            arr_note = array("f", [0.0]) * n_samp
+            kid = 0 if kind == "epiano" else (1 if kind == "bass" else 2)
+            pending_kinds.append(kid)
+            pending_ns.append(n_samp)
+            pending_freqs.append(autotune.midi_to_hz(midi))
+            pending_secs.append(dur_ms / 1000.0)
+            pending_amps.append(amp)
+            pending_ptrs.append(arr_note.buffer_info()[0])
+            note_cache[key] = arr_note
+            return arr_note
         if kind == "epiano":
             hit = _synth_epiano_note(midi, dur_ms / 1000.0, rate, amp)
         elif kind == "bass":
@@ -1794,6 +1819,18 @@ def render_backing_stereo(
                     bell = get_note("bell", note.midi, note.beats * spb * 0.92, 0.14)
                     queue_mix(bell, off, pan=0.18)
                 cursor += note.beats
+
+    if use_fast_arr and pending_kinds:
+        fast.synth_notes_batch(
+            _SINE_LUT_F32,
+            pending_kinds,
+            pending_ns,
+            rate,
+            pending_freqs,
+            pending_secs,
+            pending_amps,
+            pending_ptrs,
+        )
 
     if (
         use_fast_arr
@@ -2020,13 +2057,27 @@ def _normalize_and_pack_stereo(
 
 
 def _stereo_pcm48_to_wav(pcm48: bytes) -> bytes:
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wf:
-        wf.setnchannels(2)
-        wf.setsampwidth(kokoro_audio.PCM_BYTES)
-        wf.setframerate(kokoro_audio.VOICE_RATE)
-        wf.writeframes(pcm48)
-    return buf.getvalue()
+    n = len(pcm48)
+    sr = kokoro_audio.VOICE_RATE
+    sw = kokoro_audio.PCM_BYTES
+    ch = 2
+    hdr = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        36 + n,
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,
+        ch,
+        sr,
+        sr * ch * sw,
+        ch * sw,
+        sw * 8,
+        b"data",
+        n,
+    )
+    return hdr + pcm48
 
 
 def mix_parody_tracks(
@@ -2086,6 +2137,37 @@ def mix_parody_tracks(
 
         attack = 1.0 - math.exp(-1.0 / max(1.0, rate * 0.012))
         release = 1.0 - math.exp(-1.0 / max(1.0, rate * 0.065))
+        if rate * 2 == kokoro_audio.VOICE_RATE:
+            bq1, bq2 = kokoro_audio._k_weight_biquads(rate)
+            fused_all = fast.parody_pocket_and_master_2x(
+                back_l,
+                back_r,
+                vocal_bus_arr if has_vocals else None,
+                vocal_env_arr if has_vocals else None,
+                has_vocals=has_vocals,
+                attack=attack,
+                release=release,
+                bg_hi=PARODY_BACKING_GAIN,
+                bg_lo=PARODY_BACKING_POCKET_GAIN,
+                vg=PARODY_VOCAL_GAIN,
+                inst_gain=PARODY_INSTRUMENTAL_ONLY_GAIN,
+                rate=rate,
+                target_lufs=PARODY_TARGET_LUFS,
+                dual_mono_offset=kokoro_audio.DUAL_MONO_LUFS_OFFSET,
+                bq1=bq1,
+                bq2=bq2,
+                ceiling=kokoro_audio.LIMITER_CEILING,
+                hb_taps_f32=kokoro_audio._HB_TAPS_F32,
+            )
+            if fused_all is not None:
+                rc, pcm_bytes = fused_all
+                if rc == 1:
+                    zeros = b"\x00" * kokoro_audio.VOICE_FRAME_BYTES
+                    return zeros, _stereo_pcm48_to_wav(zeros), has_vocals
+                rem = len(pcm_bytes) % kokoro_audio.VOICE_FRAME_BYTES
+                if rem:
+                    pcm_bytes += b"\x00" * (kokoro_audio.VOICE_FRAME_BYTES - rem)
+                return pcm_bytes, _stereo_pcm48_to_wav(pcm_bytes), has_vocals
         mixed = fast.parody_mix_vocal_pocket(
             back_l,
             back_r,

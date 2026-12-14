@@ -81,6 +81,9 @@ def chunk(kind: bytes, data: bytes) -> bytes:
 
 
 def encode_png(width: int, height: int, pixels: bytes) -> bytes:
+    native_png = fast.encode_png_rgb24(pixels, width, height)
+    if native_png is not None:
+        return native_png
     raw = fast.png_pack_scanlines(pixels, width, height)
     if raw is None:
         stride = width * CHANNELS
@@ -105,9 +108,15 @@ class Canvas:
         self.wide = width * SCALE
         self.high = height * SCALE
         self.clip = (0, 0, self.wide, self.high)
-        if fast.is_available():
+        filled = fast.canvas_new_filled(self.wide, self.high, paper)
+        if filled is not None:
+            self.rows = filled
+            self._rows_view = None
+        elif fast.is_available():
             self.rows = bytearray(self.wide * self.high * CHANNELS)
-            self._rows_view = fast.canvas_u8_view(self.rows)
+            self._rows_view = (
+                None if fast.has_c_ext() else fast.canvas_u8_view(self.rows)
+            )
             fast.canvas_fill_rect(
                 self.rows,
                 self.wide,
