@@ -10,6 +10,7 @@ from discord.ext import commands
 from friendbot import parody, ui
 from friendbot.adventure import Adventure
 from friendbot.ask import Ask
+from friendbot.capywordle import CAPYWORDLE_MODE_OPTIONS, CapyWordle
 from friendbot.channel_governor import ChannelGovernor
 from friendbot.clips import (
     ClipPermissionError,
@@ -92,6 +93,9 @@ PARODY_SONG_CHOICES = _choices(
 )
 VOICE_PRESET_CHOICES = _choices((p.label, p.key) for p in PRESETS)
 WORDLE_PRESET_CHOICES = _choices((label, key) for key, label, _, _, _ in PRESET_OPTIONS)
+CAPYWORDLE_MODE_CHOICES = _choices(
+    (label, key) for key, label, _, _ in CAPYWORDLE_MODE_OPTIONS
+)
 _MATH_THEME_CHOICES = _choices((th.name, th.key) for th in MATH_THEMES.values())
 _MATH_FONT_CHOICES = _choices((f.label, f.key) for f in MATH_FONTS.values())
 _TEXT_FONT_CHOICES = _choices((f.label, f.key) for f in TEXT_FONTS.values())
@@ -233,6 +237,7 @@ class Slash(commands.Cog):
         karaoke: Karaoke | None = None,
         gameshow: GameShow,
         wordle: Wordle,
+        capywordle: CapyWordle | None = None,
         adventure: Adventure | None = None,
         clips: Clips | None = None,
         search: Search | None = None,
@@ -247,6 +252,7 @@ class Slash(commands.Cog):
         self.karaoke = karaoke
         self.gameshow = gameshow
         self.wordle = wordle
+        self.capywordle = capywordle
         self.adventure = adventure
         self.clips = clips
         self.search = search
@@ -830,6 +836,42 @@ class Slash(commands.Cog):
         await self._run(
             interaction,
             lambda ctx: call_cmd(self.wordle.wordle, self.wordle, ctx, args=args),
+            guild_only=False,
+        )
+
+    @app_commands.command(
+        name="capywordle",
+        description="Play Capybara Adversarial Wordle (Normal/Hard toggles + hints).",
+    )
+    @app_commands.describe(
+        mode="Choose Adversarial or Classic, Normal or Hard Mode",
+        guess="Optional 5-letter word to guess right away",
+    )
+    @app_commands.choices(mode=CAPYWORDLE_MODE_CHOICES)
+    async def slash_capywordle(
+        self,
+        interaction: discord.Interaction,
+        mode: app_commands.Choice[str] | None = None,
+        guess: str = "",
+    ) -> None:
+        if self.capywordle is None:
+            await _ephemeral(interaction, "CapyWordle is not enabled on this bot.")
+            return
+        parts: list[str] = []
+        if mode is not None:
+            for key, _label, adv, hard in CAPYWORDLE_MODE_OPTIONS:
+                if key == mode.value:
+                    parts.append("adversarial" if adv else "classic")
+                    parts.append("hard" if hard else "normal")
+                    break
+        cleaned_guess = guess.strip()
+        if cleaned_guess:
+            parts.append(cleaned_guess)
+        args = " ".join(parts)
+        cw = self.capywordle
+        await self._run(
+            interaction,
+            lambda ctx: call_cmd(cw.capywordle, cw, ctx, args=args),
             guild_only=False,
         )
 

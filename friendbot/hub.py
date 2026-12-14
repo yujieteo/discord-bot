@@ -44,7 +44,9 @@ def menu_card(
                 "with the 5 capybaras",
                 "- **🎵 Play Music / 🎤 Game Show** — YouTube music + live VC Trivia, "
                 "WYR & Quiplash",
-                "- **🟩 Wordle Solver** — interactive Bellman-optimal Wordle helper",
+                "- **🦫 CapyWordle (`?cw` / `/capywordle`)** — play Adversarial Wordle "
+                "vs. Capy with Normal/Hard toggles & friendly hints\n"
+                "- **🟩 Wordle Solver (`?wordle`)** — Bellman-optimal Wordle helper",
                 "",
                 status_line,
             ]
@@ -96,8 +98,10 @@ def menu_card(
                 "- **💬 Ask (`?ask` / `/ask`)** — talk to Grandpa, Pip, Mabel, "
                 "Pebble, or Karen",
                 "- **🎨 Draw (`?draw` / `/draw`)** — draw anything in a capy's style",
-                "- **🟩 Wordle (`?wordle` / `/wordle`)** — Bellman-optimal solver + "
-                "Bayes adversary tracker",
+                "- **🦫 CapyWordle (`?cw` / `/capywordle`)** — play Adversarial Wordle "
+                "vs. Capy (Normal/Hard toggles + friendly Capy clues)\n"
+                "- **🟩 Wordle Solver (`?wordle` / `/wordle`)** — Bellman-optimal "
+                "solver + Bayes adversary tracker",
                 "- **⚖️ Court (`?court @friend <claim>`)** — put a friend on trial",
                 "- **♟️ Review (`?review`)** — reply to a message to grade it",
             ]
@@ -189,8 +193,8 @@ def menu_card(
                 main=True,
             ),
             ui.Action("🎨 Draw", "draw"),
-            ui.Action("🟩 Wordle", "wordle"),
-            ui.Action("🦫 Meet Capys", "capys"),
+            ui.Action("🦫 CapyWordle", "capywordle"),
+            ui.Action("🟩 Wordle Solver", "wordle"),
             ui.Action("🔮 Tarot", "tarot"),
         ],
         [
@@ -236,6 +240,8 @@ def menu_card(
             menus.AUTOTTS,
         ],
         [
+            ui.Action("🦫 Play CapyWordle (Adversarial)", "capywordle"),
+            ui.Action("🔥 Play CapyWordle (Hard Mode)", "capywordle hard"),
             ui.Action("🟩 Wordle (Fastest Avg)", "wordle"),
             ui.Action("🛡️ Wordle (Strict Minimax)", "wordle adv"),
             ui.Action("🧠 Wordle (Bayes Opponent)", "wordle bayes"),

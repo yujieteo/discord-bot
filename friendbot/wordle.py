@@ -2,12 +2,15 @@ import asyncio
 import contextlib
 import logging
 from dataclasses import dataclass, field
-from typing import override
+from typing import TYPE_CHECKING, override
 
 import discord
 from discord.ext import commands
 
 from friendbot import ui
+
+if TYPE_CHECKING:
+    from friendbot.capywordle import CapyWordle
 from friendbot.limits import can_post
 from friendbot.wordle_engine import (
     ADVERSARY_HYPOTHESES,
@@ -821,6 +824,7 @@ class Wordle(commands.Cog):
     def __init__(self, bank: WordleBank | None = None) -> None:
         super().__init__()
         self.bank = bank or default_bank()
+        self.capywordle: CapyWordle | None = None
         self.sessions: dict[tuple[int, int], WordleSession] = {}
         self._locks: dict[tuple[int, int], asyncio.Lock] = {}
 
@@ -909,18 +913,24 @@ class Wordle(commands.Cog):
 
     @commands.command(
         aliases=("ws", "wsolve"),
-        usage="[guess pattern | classic | adv | bayes | trees]",
+        usage="[guess pattern | play | classic | adv | bayes | trees]",
         brief="Solve NYT Wordle and Absurdle with exact and Bellman trees.",
         help=(
             "Solve NYT 2026 Wordle and Absurdle with 100 exact and Bellman trees, "
             "an on-demand exact solver cache, and a Bayesian opponent tracker.\n"
             "Try: `?wordle`, `?wordle tarse 01200`, `?wordle classic`, "
-            "`?wordle adv hard`, `?wordle greedy`, `?wordle trees`."
+            "`?wordle adv hard`, `?wordle greedy`, `?wordle trees`, or "
+            "`?wordle play` (`?cw`) to play CapyWordle."
         ),
     )
     async def wordle(
         self, ctx: commands.Context[commands.Bot], *, args: str = ""
     ) -> None:
+        parts = args.strip().split(maxsplit=1)
+        if parts and parts[0].casefold() == "play" and self.capywordle is not None:
+            rest = parts[1] if len(parts) > 1 else ""
+            await self.capywordle.handle_command(ctx, args=rest)
+            return
         key = (ctx.channel.id, ctx.author.id)
         existing = self.sessions.get(key)
         action, data = parse_wordle_args(self.bank, args, existing)

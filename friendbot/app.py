@@ -17,6 +17,7 @@ from friendbot.ask import Ask
 from friendbot.aura import Aura
 from friendbot.awards import Awards
 from friendbot.capy import Capy
+from friendbot.capywordle import CapyWordle
 from friendbot.channel_governor import ChannelGovernor
 from friendbot.clips import Clips
 from friendbot.court import Court
@@ -184,7 +185,10 @@ class FriendBot(commands.Bot):
         adventure = Adventure(self.store, rng)
         await self.add_cog(adventure)
         wordle = Wordle()
+        capywordle = CapyWordle(wordle.bank, rng=rng)
+        wordle.capywordle = capywordle
         await self.add_cog(wordle)
+        await self.add_cog(capywordle)
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
         ask.dream = capy.reply_ask_dream
@@ -218,6 +222,7 @@ class FriendBot(commands.Bot):
                 karaoke=karaoke,
                 gameshow=gameshow,
                 wordle=wordle,
+                capywordle=capywordle,
                 adventure=adventure,
                 clips=clips,
                 search=search,
