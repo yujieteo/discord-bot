@@ -34,15 +34,17 @@ if ! ssh -o BatchMode=yes "${HOST}" "
 fi
 
 echo "==> [4/5] Graceful restart of ${SERVICE} (triggers VC/music session checkpoint & auto-resume)"
-RESTART_TS="$(date '+%Y-%m-%d %H:%M:%S')"
-ssh -t "${HOST}" "sudo systemctl restart ${SERVICE}"
+PREV_INVOCATION="$(ssh -o BatchMode=yes "${HOST}" "systemctl show -p InvocationID --value ${SERVICE}")"
+ssh -o BatchMode=yes "${HOST}" "systemctl --no-ask-password restart ${SERVICE}"
 
 echo "==> [5/5] Verifying ${SERVICE} readiness (rolling back to ${PREV_REV} on failure)"
 READY=0
 for _ in $(seq 1 20); do
   if ssh -o BatchMode=yes "${HOST}" "
+    inv=\$(systemctl show -p InvocationID --value ${SERVICE})
+    [ -n \"\${inv}\" ] && [ \"\${inv}\" != '${PREV_INVOCATION}' ] && \
     systemctl is-active --quiet ${SERVICE} && \
-    journalctl -u ${SERVICE} --since '${RESTART_TS}' --no-pager | grep -q 'online as '
+    journalctl _SYSTEMD_INVOCATION_ID=\"\${inv}\" --no-pager | grep -q 'online as '
   "; then
     READY=1
     break
@@ -52,7 +54,7 @@ done
 
 if [[ "${READY}" -ne 1 ]]; then
   echo "!! ${SERVICE} failed readiness check; rolling back to ${PREV_REV}" >&2
-  ssh -t "${HOST}" "cd ${REMOTE_DIR} && git reset --hard ${PREV_REV} && sudo systemctl restart ${SERVICE}"
+  ssh -o BatchMode=yes "${HOST}" "cd ${REMOTE_DIR} && git reset --hard ${PREV_REV} && systemctl --no-ask-password restart ${SERVICE}"
   exit 1
 fi
 
