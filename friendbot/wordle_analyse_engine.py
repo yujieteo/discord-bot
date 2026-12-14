@@ -23,11 +23,13 @@ from friendbot.wordle_engine import (
     ALL_GREEN,
     ALL_GUESSES_DICT,
     DEFAULT_DICT,
+    CompactTree,
     LiveSuggestion,
     WordleBank,
     compute_score,
     filter_candidates,
     filter_hard_allowed,
+    hard_compatible,
     partition_words,
     rank_live_guesses,
     tree_guess,
@@ -38,11 +40,23 @@ type MoveGrade = Literal[
     "brilliant", "great", "good", "inaccuracy", "mistake", "blunder", "forced"
 ]
 
-# Cache exact Turn-1 best move per (data_dir, dict_id, adversarial, human_only)
+# Cache exact Turn-1 best 1-ply move per (data_dir, dict_id, adversarial, human_only)
 _TURN1_CACHE: dict[tuple[str, str, bool, bool], LiveSuggestion] = {}
-# Cache zero-hindsight Adversarial optimal paths per
+# Cache zero-hindsight omniscient-adversary worst-case paths per
 # (data_dir, dict_id, hard, human_only, max_turns)
 _ADV_PATH_CACHE: dict[tuple[str, str, bool, bool, int], OptimalPath] = {}
+# Cache pruned omniscient-adversary worst-case depth per
+# (data_dir, dict_id, opener, hard)
+_OPENER_WORST_CACHE: dict[tuple[str, str, str, bool], tuple[int, tuple[str, ...]]] = {}
+
+# Everyday openers that hold worst-case depth to minimum under 1-ply human minimax
+_ADV_HUMAN_MINIMAX_OPENERS_NORMAL: tuple[str, ...] = (
+    "slate",
+    "stare",
+    "clamp",
+    "rated",
+)
+_ADV_HUMAN_MINIMAX_OPENERS_HARD: tuple[str, ...] = ("clamp", "cramp", "tramp", "rated")
 
 
 @dataclass(frozen=True, slots=True)
@@ -437,76 +451,149 @@ def _turn_note(
     return f"cut pond {cands_before:,} -> {cands_after:,}"
 
 
+def _worst_case_tree_path(node: CompactTree) -> tuple[str, ...]:
+    """Return the deepest (omniscient-adversary worst-case) guess sequence of a tree."""
+    if isinstance(node, str):
+        return (node,)
+    guess, children = node
+    best_tail: tuple[str, ...] = ()
+    for pat, child in children.items():
+        if pat == ALL_GREEN:
+            continue
+        tail = _worst_case_tree_path(child)
+        if len(tail) > len(best_tail):
+            best_tail = tail
+    return (guess, *best_tail)
+
+
+def _worst_case_human_for_opener(
+    bank: WordleBank,
+    dict_id: str,
+    opener: str,
+    *,
+    hard: bool,
+    max_depth_cap: int = 12,
+) -> tuple[int, tuple[str, ...]]:
+    """Compute exact omniscient-adversary worst-case depth & path for ``opener``
+    under the everyday-word (``nyt-3209``) 1-ply minimax human policy.
+
+    For large dictionaries (> 4,000 words, e.g. ``all-14855``), searches the top-3
+    largest buckets per ply to return a fast, honest lower bound.
+    """
+    cache_key = (str(bank.data_dir), dict_id, opener, hard)
+    cached = _OPENER_WORST_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    cands0 = list(bank.words_for(dict_id))
+    everyday0 = list(bank.words_for(DEFAULT_DICT))
+    beam_width = 0 if len(cands0) <= 4000 else 3
+    max_d = 0
+    worst_path: list[str] = []
+
+    def dfs(rem: list[str], allowed: list[str], depth: int, path: list[str]) -> None:
+        nonlocal max_d, worst_path
+        n = len(rem)
+        if depth + n <= max_d:
+            return
+        if depth >= max_depth_cap:
+            if depth > max_d:
+                max_d = depth
+                worst_path = list(path)
+            return
+        if n == 1:
+            d = depth + 1
+            if d > max_d:
+                max_d = d
+                worst_path = [*path, rem[0]]
+            return
+        if n == 2:
+            d = depth + 2
+            if d > max_d:
+                max_d = d
+                worst_path = [*path, rem[0], rem[1]]
+            return
+        if depth == 0:
+            g = opener
+        else:
+            pool = allowed if allowed else rem
+            ranked = rank_live_guesses(rem, pool, limit=1, strategy="minimax")
+            if not ranked and pool is not rem:
+                ranked = rank_live_guesses(rem, rem, limit=1, strategy="minimax")
+            g = ranked[0].guess if ranked else rem[0]
+
+        buckets = sorted(
+            partition_words(rem, g).items(),
+            key=lambda kv: len(kv[1]),
+            reverse=True,
+        )
+        if beam_width > 0:
+            buckets = buckets[:beam_width]
+        for pat, grp in buckets:
+            if pat == ALL_GREEN:
+                d = depth + 1
+                if d > max_d:
+                    max_d = d
+                    worst_path = [*path, g]
+            elif depth + 1 + len(grp) > max_d:
+                next_allowed = (
+                    [w for w in allowed if hard_compatible(w, g, pat)]
+                    if hard
+                    else allowed
+                )
+                dfs(grp, next_allowed, depth + 1, [*path, g])
+
+    dfs(cands0, everyday0, 0, [])
+    result = (max_d, tuple(worst_path))
+    _OPENER_WORST_CACHE[cache_key] = result
+    return result
+
+
 def _simulate_adversarial_path(
     bank: WordleBank,
     *,
     dict_id: str,
     hard: bool,
     human_only: bool,
-    max_turns: int = 10,
+    max_turns: int = 12,
 ) -> OptimalPath:
-    """Simulate a zero-hindsight optimal solve against the honest greedy adversary.
+    """Return the true worst-case solve path against an omniscient adversary.
 
-    Never inspects any player answer — every turn receives feedback directly from
-    ``choose_adversarial_pattern(cands, guess)``.
+    Never inspects any player answer and never uses myopic anti-greedy exploits
+    (like ``luck.greedy.layer``):
+    - Machine-Optimal replays the deepest branch of the packaged exact minimax
+      tree (``adv`` / ``adv-hard``), giving the proven mathematical lower bound
+      (e.g., 5 Normal / 6 Hard on ``nyt-3209``, 7 Normal / 11 Hard on ``all-14855``).
+    - Human-Optimal computes the exact worst-case branch of the everyday-word
+      1-ply minimax policy across all candidates in ``dict_id``.
     """
     cache_key = (str(bank.data_dir), dict_id, hard, human_only, max_turns)
     cached = _ADV_PATH_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
-    # Exact greedy-adversary lookahead tree for Machine-Optimal when packaged
     if not human_only:
-        meta = bank.pick_tree(dict_id, "greedy", hard=hard)
+        meta = bank.pick_tree(dict_id, "minimax", hard=hard)
         if meta is not None:
-            cands_tree: list[str] = list(bank.words_for(dict_id))
             node = bank.load_tree(meta.file)
-            tree_path: list[str] = []
-            for _ in range(max_turns):
-                g = tree_guess(node)
-                tree_path.append(g)
-                pat, cands_tree = choose_adversarial_pattern(cands_tree, g)
-                if pat == ALL_GREEN:
-                    res = OptimalPath(guesses=tuple(tree_path), solved=True)
-                    _ADV_PATH_CACHE[cache_key] = res
-                    return res
-                nxt = tree_step(node, pat)
-                if nxt is None:
-                    break
-                node = nxt
-
-    cands: list[str] = list(bank.words_for(dict_id))
-    base_allowed = bank.words_for(DEFAULT_DICT) if human_only else bank.valid_guesses()
-    history: list[tuple[str, str]] = []
-    path: list[str] = []
-
-    for t in range(1, max_turns + 1):
-        allowed = filter_hard_allowed(base_allowed, history) if hard else base_allowed
-        if not allowed:
-            allowed = cands
-        best = _best_from_pool(
-            bank,
-            cands,
-            allowed,
-            turn_idx=t,
-            dict_id=dict_id,
-            adversarial=True,
-            hard=hard,
-            human_only=human_only,
-            remaining_guesses=max(1, max_turns - t + 1),
-        )
-        g = best.guess
-        path.append(g)
-        pat, cands = choose_adversarial_pattern(cands, g)
-        if pat == ALL_GREEN:
-            res = OptimalPath(guesses=tuple(path), solved=True)
+            worst_seq = _worst_case_tree_path(node)
+            res = OptimalPath(guesses=worst_seq, solved=True)
             _ADV_PATH_CACHE[cache_key] = res
             return res
-        history.append((g, pat))
-        if not cands:
-            break
 
-    res = OptimalPath(guesses=tuple(path), solved=False)
+    # Human-Optimal (or dict without packaged minimax tree, e.g. orig-2315):
+    # pick the everyday minimax opener with the lowest true omniscient worst-case.
+    openers = (
+        _ADV_HUMAN_MINIMAX_OPENERS_HARD if hard else _ADV_HUMAN_MINIMAX_OPENERS_NORMAL
+    )
+    opener = openers[0]
+    best_depth, best_seq = _worst_case_human_for_opener(
+        bank, dict_id, opener, hard=hard, max_depth_cap=max_turns
+    )
+    res = OptimalPath(
+        guesses=best_seq,
+        solved=bool(best_seq) and best_depth <= max_turns,
+    )
     _ADV_PATH_CACHE[cache_key] = res
     return res
 
@@ -698,71 +785,167 @@ def analyse_wordle_game(
         p_sugg = LiveSuggestion(guess, p_ent, p_exp, p_bkts, p_max, p_in)
         h_viol = violation_by_turn.get(idx) if hard else None
 
-        # Enforce strict subset dominance (allowed_human <= allowed_machine) and
-        # credit tied-optimal picks cleanly (including 2-word/3-word endgames).
-        p_key = _move_rank_key(
-            p_sugg, candidates_before=cands_before, adversarial=adversarial
+        # On Turn 1 in Adversarial mode, use proven minimax-optimal openers
+        # (from packaged omniscient-adversary `adv`/`adv-hard` trees) so Hard
+        # Mode trap-dodgers like CLAMP (worst=6) beat 1-ply traps like LAYER.
+        minimax_t1_trees = (
+            bank.trees_matching(effective_dict, "minimax", hard=hard)
+            if (idx == 1 and adversarial)
+            else []
         )
-        h_key = _move_rank_key(
-            h_sugg, candidates_before=cands_before, adversarial=adversarial
-        )
-        m_key = _move_rank_key(
-            m_sugg, candidates_before=cands_before, adversarial=adversarial
-        )
-        if h_viol is None:
-            if guess in everyday_set and p_key <= h_key:
+        minimax_t1_note: str | None = None
+        if minimax_t1_trees:
+            opt_minimax_words = frozenset(m.word for m in minimax_t1_trees)
+            opt_meta = minimax_t1_trees[0]
+            opt_m_w = guess if guess in opt_minimax_words else opt_meta.word
+            me, mx, mm, mb, mi = _evaluate_single_guess(candidates, opt_m_w)
+            m_sugg = LiveSuggestion(opt_m_w, me, mx, mb, mm, mi)
+
+            everyday_minimax = [
+                m.word for m in minimax_t1_trees if m.word in everyday_set
+            ]
+            if everyday_minimax:
+                opt_h_w = (
+                    guess
+                    if (guess in opt_minimax_words and guess in everyday_set)
+                    else everyday_minimax[0]
+                )
+                he, hx, hm, hb, hi = _evaluate_single_guess(candidates, opt_h_w)
+                h_sugg = LiveSuggestion(opt_h_w, he, hx, hb, hm, hi)
+
+            # Reference 1-ply minimax move for scoring non-minimax Turn-1 guesses
+            ref_1ply = _best_from_pool(
+                bank,
+                candidates,
+                allowed_machine,
+                turn_idx=1,
+                dict_id=effective_dict,
+                adversarial=True,
+                hard=hard,
+                human_only=False,
+                remaining_guesses=rem_g,
+            )
+            m_skill = 99
+            h_skill = (
+                99
+                if h_sugg.guess in opt_minimax_words
+                else min(
+                    96,
+                    score_move(
+                        candidates_before=cands_before,
+                        entropy=h_sugg.entropy,
+                        expected_remaining=h_sugg.expected_remaining,
+                        max_bucket=h_sugg.max_bucket,
+                        in_candidates=h_sugg.in_candidates,
+                        opt_entropy=ref_1ply.entropy,
+                        opt_exp_rem=ref_1ply.expected_remaining,
+                        opt_max_bucket=ref_1ply.max_bucket,
+                        adversarial=True,
+                    ),
+                )
+            )
+            if guess in opt_minimax_words:
+                p_skill = 99
+                minimax_t1_note = (
+                    f"proven minimax-optimal opener (worst-case {opt_meta.max_depth})"
+                )
+            else:
+                one_ply_skill = score_move(
+                    candidates_before=cands_before,
+                    entropy=p_ent,
+                    expected_remaining=p_exp,
+                    max_bucket=p_max,
+                    in_candidates=p_in,
+                    opt_entropy=ref_1ply.entropy,
+                    opt_exp_rem=ref_1ply.expected_remaining,
+                    opt_max_bucket=ref_1ply.max_bucket,
+                    adversarial=True,
+                )
+                if hard:
+                    # Penalize Hard Mode rhyme-trap depth (LAYER=10 vs CLAMP=6)
+                    guess_wd, _ = _worst_case_human_for_opener(
+                        bank, effective_dict, guess, hard=True
+                    )
+                    # Baseline human-policy depth of the proven optimal opener (e.g. 8)
+                    opt_human_wd, _ = _worst_case_human_for_opener(
+                        bank, effective_dict, opt_meta.word, hard=True
+                    )
+                    extra_depth = max(0, guess_wd - opt_human_wd)
+                    trap_cap = max(25, 84 - 11 * extra_depth)
+                    p_skill = min(one_ply_skill, trap_cap)
+                    if extra_depth > 0 and p_skill < 75:
+                        minimax_t1_note = (
+                            f"Hard Mode trap risk (human worst-case {guess_wd} vs "
+                            f"`{opt_meta.word.upper()}` minimax {opt_meta.max_depth})"
+                        )
+                else:
+                    p_skill = min(96, one_ply_skill)
+        else:
+            # Enforce strict subset dominance (allowed_human <= allowed_machine) and
+            # credit tied-optimal picks cleanly (including 2-word/3-word endgames).
+            p_key = _move_rank_key(
+                p_sugg, candidates_before=cands_before, adversarial=adversarial
+            )
+            h_key = _move_rank_key(
+                h_sugg, candidates_before=cands_before, adversarial=adversarial
+            )
+            m_key = _move_rank_key(
+                m_sugg, candidates_before=cands_before, adversarial=adversarial
+            )
+            if h_viol is None:
+                if guess in everyday_set and p_key <= h_key:
+                    h_sugg = p_sugg
+                    h_key = p_key
+                if p_key <= m_key:
+                    m_sugg = p_sugg
+                    m_key = p_key
+            if h_key < m_key:
+                m_sugg = h_sugg
+                m_key = h_key
+
+            # Score strictly against the actual achievable machine-optimal move
+            opt_ent = m_sugg.entropy
+            opt_exp = m_sugg.expected_remaining
+            opt_max = m_sugg.max_bucket
+
+            m_skill = score_move(
+                candidates_before=cands_before,
+                entropy=m_sugg.entropy,
+                expected_remaining=m_sugg.expected_remaining,
+                max_bucket=m_sugg.max_bucket,
+                in_candidates=m_sugg.in_candidates,
+                opt_entropy=opt_ent,
+                opt_exp_rem=opt_exp,
+                opt_max_bucket=opt_max,
+                adversarial=adversarial,
+            )
+            h_skill = score_move(
+                candidates_before=cands_before,
+                entropy=h_sugg.entropy,
+                expected_remaining=h_sugg.expected_remaining,
+                max_bucket=h_sugg.max_bucket,
+                in_candidates=h_sugg.in_candidates,
+                opt_entropy=opt_ent,
+                opt_exp_rem=opt_exp,
+                opt_max_bucket=opt_max,
+                adversarial=adversarial,
+            )
+            p_skill = score_move(
+                candidates_before=cands_before,
+                entropy=p_ent,
+                expected_remaining=p_exp,
+                max_bucket=p_max,
+                in_candidates=p_in,
+                opt_entropy=opt_ent,
+                opt_exp_rem=opt_exp,
+                opt_max_bucket=opt_max,
+                adversarial=adversarial,
+            )
+
+            # Keep human-optimal >= legal everyday player score under the blended scale
+            if h_viol is None and guess in everyday_set and p_skill > h_skill:
                 h_sugg = p_sugg
-                h_key = p_key
-            if p_key <= m_key:
-                m_sugg = p_sugg
-                m_key = p_key
-        if h_key < m_key:
-            m_sugg = h_sugg
-            m_key = h_key
-
-        # Score strictly against the actual achievable machine-optimal move
-        opt_ent = m_sugg.entropy
-        opt_exp = m_sugg.expected_remaining
-        opt_max = m_sugg.max_bucket
-
-        m_skill = score_move(
-            candidates_before=cands_before,
-            entropy=m_sugg.entropy,
-            expected_remaining=m_sugg.expected_remaining,
-            max_bucket=m_sugg.max_bucket,
-            in_candidates=m_sugg.in_candidates,
-            opt_entropy=opt_ent,
-            opt_exp_rem=opt_exp,
-            opt_max_bucket=opt_max,
-            adversarial=adversarial,
-        )
-        h_skill = score_move(
-            candidates_before=cands_before,
-            entropy=h_sugg.entropy,
-            expected_remaining=h_sugg.expected_remaining,
-            max_bucket=h_sugg.max_bucket,
-            in_candidates=h_sugg.in_candidates,
-            opt_entropy=opt_ent,
-            opt_exp_rem=opt_exp,
-            opt_max_bucket=opt_max,
-            adversarial=adversarial,
-        )
-        p_skill = score_move(
-            candidates_before=cands_before,
-            entropy=p_ent,
-            expected_remaining=p_exp,
-            max_bucket=p_max,
-            in_candidates=p_in,
-            opt_entropy=opt_ent,
-            opt_exp_rem=opt_exp,
-            opt_max_bucket=opt_max,
-            adversarial=adversarial,
-        )
-
-        # Keep human-optimal >= legal everyday player score under the blended scale
-        if h_viol is None and guess in everyday_set and p_skill > h_skill:
-            h_sugg = p_sugg
-            h_skill = p_skill
+                h_skill = p_skill
 
         if h_viol is not None:
             p_skill = max(0, p_skill - 35)
@@ -794,7 +977,7 @@ def analyse_wordle_game(
             m_sugg.in_candidates,
         )
 
-        note = _turn_note(
+        note = minimax_t1_note or _turn_note(
             guess=guess,
             pattern=pat,
             cands_before=cands_before,

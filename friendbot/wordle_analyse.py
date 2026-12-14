@@ -121,6 +121,8 @@ def render_analysis_report(analysis: GameAnalysis, *, show_details: bool = True)
         else f"Missed after **{len(analysis.guesses)}**"
     )
 
+    m_len = len(analysis.machine_path.guesses)
+    h_len = len(analysis.human_path.guesses)
     lines: list[str] = [
         f"## 📊 Wordle Analysis · `{analysis.answer.upper()}`",
         (
@@ -131,16 +133,20 @@ def render_analysis_report(analysis: GameAnalysis, *, show_details: bool = True)
         "",
         (
             f"**Your Skill:** `{analysis.overall_skill}/99` · "
-            f"**Luck:** `{analysis.overall_luck}/99` · "
             f"**Human Opt:** `{analysis.human_skill_avg}/99` · "
-            f"**Machine Opt:** `{analysis.machine_skill_avg}/99`"
+            f"**Luck:** `{analysis.overall_luck}/99`"
         ),
     ]
     if analysis.adversarial:
         pct = analysis.adversarial_dodge_rate * 100
         lines.append(
-            f"-# Adversarial dodge match: **{pct:.0f}%** "
-            "of non-win turns matched worst-case dodging"
+            f"-# Omniscient adversary worst-case floor: Machine **{m_len}** · "
+            f"Human **{h_len}** · Greedy dodge match: **{pct:.0f}%**"
+        )
+    else:
+        lines.append(
+            f"-# Benchmark vs `{analysis.answer.upper()}`: Machine **{m_len}** · "
+            f"Human **{h_len}**"
         )
 
     lines.append("")
@@ -190,10 +196,26 @@ def render_analysis_report(analysis: GameAnalysis, *, show_details: bool = True)
     h_path_s = _format_path(analysis.human_path.guesses, analysis.human_path.solved)
     m_path_s = _format_path(analysis.machine_path.guesses, analysis.machine_path.solved)
     target_tag = (
-        "vs Adversary" if analysis.adversarial else f"vs {analysis.answer.upper()}"
+        "worst-case vs Omniscient Adversary"
+        if analysis.adversarial
+        else f"vs {analysis.answer.upper()}"
     )
     lines.append(f"🧠 **Human-Optimal ({target_tag}):** {h_path_s}")
     lines.append(f"🤖 **Machine-Optimal ({target_tag}):** {m_path_s}")
+    if analysis.adversarial:
+        lines.append(
+            "-# **Scoring rationale:** Skill (`0-99`) rates move efficiency vs the "
+            "best minimax move on each turn (Turn 1 uses proven worst-case depth; "
+            "later turns weight worst-bucket cut 75% + entropy 25%) — even `99/99` "
+            f"play still takes **{m_len}** guesses vs an omniscient adversary. "
+            "Luck (`0-99`) = percentile of bucket shrinkage received."
+        )
+    else:
+        lines.append(
+            "-# **Scoring rationale:** Skill (`0-99`) grades each turn vs the best "
+            "legal move (65% expected remaining guesses + 35% Shannon entropy H). "
+            "Luck (`0-99`) = percentile of candidate reduction from tiles revealed."
+        )
     lines.append("")
     lines.append(capy_verdict(analysis))
 

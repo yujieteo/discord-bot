@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 from friendbot import help as help_mod
 from friendbot.capywordle import CapyWordle
-from friendbot.capywordle_engine import choose_adversarial_pattern, submit_guess
+from friendbot.capywordle_engine import submit_guess
 from friendbot.wordle import Wordle
 from friendbot.wordle_analyse import (
     WordleAnalyse,
@@ -20,7 +20,7 @@ from friendbot.wordle_analyse_engine import (
     analyse_wordle_game,
     detect_hard_mode,
 )
-from friendbot.wordle_engine import ALL_GREEN, DEFAULT_DICT, WordleBank
+from friendbot.wordle_engine import DEFAULT_DICT, WordleBank
 from tests.test_super import make_ctx
 
 
@@ -85,10 +85,13 @@ class WordleAnalyseEngineTests(unittest.TestCase):
         assert "Machine-Optimal (vs CRISP)" in rendered
         assert len(rendered) <= 1950
 
-    def test_adversarial_paths_have_zero_hindsight_and_obey_adversary(self) -> None:
-        # Even if the player's answer happens to be RATED, CRIMP, or KIDDO,
-        # adversarial optimal paths must play against the real adversary (never
-        # peeking at the player's final answer!) and must never solve in < 4.
+    def test_adversarial_paths_have_zero_hindsight_and_obey_minimax_bounds(
+        self,
+    ) -> None:
+        # Even if the player's answer happens to be RATED, CRIMP, or BOXER,
+        # adversarial optimal paths must use true omniscient-adversary minimax
+        # (never peeking at the player's answer and never exploiting a myopic
+        # greedy bot with LAYER -> 4!).
         a_rated, err1 = analyse_wordle_game(
             self.bank, ("audio", "stern", "clamp", "rated"), adversarial=True
         )
@@ -107,30 +110,53 @@ class WordleAnalyseEngineTests(unittest.TestCase):
         assert a_rated.human_path == a_crimp.human_path == a_boxer.human_path
         assert a_rated.machine_path == a_crimp.machine_path == a_boxer.machine_path
 
-        # Adversarial lower bound on nyt-3209: >= 4 guesses (never 1, 2, or 3!)
-        assert a_rated.human_path.solved
+        # Omniscient adversary minimax bounds on nyt-3209 Normal Mode:
+        # Machine proven minimum is 5 (RATED opener, NEVER LAYER and NEVER 4!).
+        # Human (everyday 1-ply minimax) worst-case is >= 6.
         assert a_rated.machine_path.solved
-        assert len(a_rated.human_path.guesses) >= 4
-        assert len(a_rated.machine_path.guesses) >= 4
-
-        # Verify EVERY step of both optimal paths matches choose_adversarial_pattern
-        for path in (a_rated.human_path, a_rated.machine_path):
-            cands = list(self.bank.words_for(DEFAULT_DICT))
-            for idx, guess in enumerate(path.guesses, start=1):
-                pat, cands = choose_adversarial_pattern(cands, guess)
-                if idx < len(path.guesses):
-                    assert pat != ALL_GREEN
-                else:
-                    assert pat == ALL_GREEN
-                    assert cands == [guess]
-
-        # Every word in Human-Optimal path must be an everyday nyt-3209 word
+        assert a_rated.human_path.solved
+        assert len(a_rated.machine_path.guesses) == 5
+        assert a_rated.machine_path.guesses[0] == "rated"
+        assert a_rated.machine_path.guesses[0] != "layer"
+        assert len(a_rated.human_path.guesses) >= 6
         for w in a_rated.human_path.guesses:
             assert w in self.everyday
 
+        # Hard Mode omniscient adversary minimax bounds on nyt-3209:
+        # Machine proven minimum is 6 (CLAMP opener, NEVER LAYER and NEVER <= 5!).
+        # Human (everyday 1-ply minimax) worst-case is >= 8.
+        a_hard, err_h = analyse_wordle_game(
+            self.bank,
+            ("clamp", "rents", "fried", "bower", "hover", "joker"),
+            adversarial=True,
+            hard_override=True,
+        )
+        assert err_h is None and a_hard is not None
+        assert a_hard.machine_path.solved
+        assert len(a_hard.machine_path.guesses) == 6
+        assert a_hard.machine_path.guesses[0] == "clamp"
+        assert len(a_hard.human_path.guesses) >= 8
+        for w in a_hard.human_path.guesses:
+            assert w in self.everyday
+
+        # Hard Mode Turn-1 scoring: proven optimal CLAMP gets 99/99 while
+        # greedy-trap opener LAYER (worst-case 10 in Hard Mode) is penalized!
+        assert a_hard.turns[0].skill == 99
+        a_layer_hard, err_lh = analyse_wordle_game(
+            self.bank,
+            ("layer", "tonus", "whomp", "kiddo"),
+            adversarial=True,
+            hard_override=True,
+        )
+        assert err_lh is None and a_layer_hard is not None
+        assert a_layer_hard.turns[0].skill <= 70
+        assert a_layer_hard.turns[0].machine_best.word == "clamp"
+
         rendered = render_analysis_report(a_rated)
-        assert "Human-Optimal (vs Adversary)" in rendered
-        assert "Machine-Optimal (vs Adversary)" in rendered
+        assert "Human-Optimal (worst-case vs Omniscient Adversary)" in rendered
+        assert "Machine-Optimal (worst-case vs Omniscient Adversary)" in rendered
+        assert "Scoring rationale:" in rendered
+        assert len(rendered) <= 1950
 
     def test_strict_dominance_invariants_no_score_inversions(self) -> None:
         cases = [
