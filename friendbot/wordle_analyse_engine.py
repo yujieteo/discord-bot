@@ -1,0 +1,789 @@
+"""Post-game Wordle & Adversarial Wordle analysis engine.
+
+Grades every turn (0-99 Skill, 0-99 Luck, chess-style move verdict),
+auto-detects NYT Hard Mode from the guess sequence, and computes both
+human-optimal (everyday ``nyt-3209`` words) and machine-optimal (full
+``all-14855`` pool / Bellman trees) alternatives and full replay paths.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from friendbot import fast
+from friendbot.capywordle_engine import (
+    HARD_FRIENDLY_OPENERS,
+    NORMAL_FRIENDLY_OPENERS,
+    GuessTurn,
+    choose_adversarial_pattern,
+    explain_hard_mode_violation,
+)
+from friendbot.wordle_engine import (
+    ALL_GREEN,
+    ALL_GUESSES_DICT,
+    DEFAULT_DICT,
+    LiveSuggestion,
+    WordleBank,
+    compute_score,
+    filter_candidates,
+    filter_hard_allowed,
+    partition_words,
+    rank_live_guesses,
+    tree_guess,
+    tree_step,
+)
+
+type MoveGrade = Literal[
+    "brilliant", "great", "good", "inaccuracy", "mistake", "blunder", "forced"
+]
+
+# Pre-evaluated fast Turn-1 everyday human openers (all in nyt-3209)
+_CLASSIC_HUMAN_OPENERS_NORMAL: tuple[str, ...] = (
+    "stare",
+    "slate",
+    "crane",
+    "trace",
+    "crate",
+    "irate",
+    "arise",
+    "ratio",
+)
+_CLASSIC_HUMAN_OPENERS_HARD: tuple[str, ...] = (
+    "slate",
+    "stare",
+    "crane",
+    "trace",
+    "crate",
+    "trail",
+    "stone",
+    "clamp",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class MoveOption:
+    word: str
+    skill: int
+    entropy: float
+    expected_remaining: float
+    max_bucket: int
+    buckets: int
+    in_candidates: bool
+
+
+@dataclass(frozen=True, slots=True)
+class HardModeDetection:
+    hard: bool
+    source: Literal["explicit", "auto"]
+    reason: str
+    violations: tuple[tuple[int, str, str], ...]  # (1-based turn, word, detail)
+
+
+@dataclass(frozen=True, slots=True)
+class TurnAnalysis:
+    turn_index: int  # 1-based
+    guess: str
+    pattern: str
+    candidates_before: int
+    candidates_after: int
+    skill: int
+    luck: int
+    grade: MoveGrade
+    player_option: MoveOption
+    human_best: MoveOption
+    machine_best: MoveOption
+    hard_violation: str | None
+    matched_adversary_dodge: bool
+    note: str
+
+
+@dataclass(frozen=True, slots=True)
+class OptimalPath:
+    guesses: tuple[str, ...]
+    solved: bool
+
+
+@dataclass(frozen=True, slots=True)
+class GameAnalysis:
+    answer: str
+    guesses: tuple[str, ...]
+    won: bool
+    adversarial: bool
+    dict_id: str
+    hard_info: HardModeDetection
+    turns: tuple[TurnAnalysis, ...]
+    overall_skill: int
+    overall_luck: int
+    human_skill_avg: int
+    machine_skill_avg: int
+    human_path: OptimalPath
+    machine_path: OptimalPath
+    blunders: int
+    brilliant_moves: int
+    adversarial_dodge_rate: float
+
+
+def _evaluate_single_guess(
+    candidates: Sequence[str], guess: str
+) -> tuple[float, float, int, int, bool]:
+    """Return ``(entropy, expected_remaining, max_bucket, buckets, in_cands)``."""
+    n = len(candidates)
+    if n <= 0:
+        return 0.0, 0.0, 0, 0, False
+    in_cands = guess in candidates
+    if n == 1:
+        return 0.0, 1.0 if in_cands else 2.0, 1, 1, in_cands
+
+    if n >= 32 and len(guess) == 5 and fast.is_available():
+        packed = fast.wordle_pack_candidates(candidates)
+        ev = fast.wordle_eval_stats(packed, n, guess)
+        if ev is not None:
+            rc, _counts, stats = ev
+            if rc == 0:
+                return (
+                    float(stats[2]),
+                    float(stats[3]),
+                    int(stats[0]),
+                    int(stats[1]),
+                    in_cands,
+                )
+            # rc == 1: useless guess (all candidates in one non-win bucket)
+            return 0.0, 2.0 + 0.36 * math.log2(n), n, 1, in_cands
+
+    buckets_map = partition_words(candidates, guess)
+    inv_n = 1.0 / n
+    entropy = 0.0
+    exp_rem = 0.0
+    max_b = 0
+    for pat, grp in buckets_map.items():
+        c = len(grp)
+        if c > max_b:
+            max_b = c
+        p = c * inv_n
+        entropy -= p * math.log2(p)
+        if pat == ALL_GREEN:
+            exp_rem += p * 1.0
+        elif c == 1:
+            exp_rem += p * 2.0
+        elif c == 2:
+            exp_rem += p * 2.5
+        else:
+            exp_rem += p * (2.0 + 0.36 * math.log2(c))
+    return entropy, exp_rem, max_b, len(buckets_map), in_cands
+
+
+def _compute_turn_luck(
+    candidates: Sequence[str], guess: str, observed_pattern: str
+) -> int:
+    """Return exact 0-99 luck percentile for the observed bucket size."""
+    n = len(candidates)
+    if n <= 1:
+        return 50
+    if observed_pattern == ALL_GREEN:
+        return 99
+    buckets_map = partition_words(candidates, guess)
+    obs_size = len(buckets_map.get(observed_pattern, ()))
+    if obs_size <= 0:
+        return 0
+    worse_answers = 0
+    tied_answers = 0
+    for pat, grp in buckets_map.items():
+        sz = len(grp)
+        if pat == ALL_GREEN:
+            continue
+        if sz > obs_size:
+            worse_answers += sz
+        elif sz == obs_size:
+            tied_answers += sz
+    # Answers in larger buckets would have been worse luck than ours
+    pct = (worse_answers + 0.5 * tied_answers) / n
+    return max(0, min(99, round(99.0 * pct)))
+
+
+def score_move(
+    *,
+    candidates_before: int,
+    entropy: float,
+    expected_remaining: float,
+    max_bucket: int,
+    in_candidates: bool,
+    opt_entropy: float,
+    opt_exp_rem: float,
+    opt_max_bucket: int,
+    adversarial: bool,
+) -> int:
+    """Score any candidate move on a 0-99 Skill scale against machine-optimal."""
+    if candidates_before <= 1:
+        return 99 if in_candidates else 0
+    if candidates_before == 2:
+        return 99 if in_candidates else 25
+
+    h_ratio = min(1.0, entropy / max(1e-6, opt_entropy)) if opt_entropy > 1e-6 else 1.0
+
+    if adversarial:
+        if max_bucket <= opt_max_bucket and entropy >= opt_entropy - 1e-5:
+            return 99
+        log_n = math.log2(candidates_before)
+        log_opt = math.log2(max(1, opt_max_bucket))
+        log_ply = math.log2(max(1, max_bucket))
+        denom = max(1e-6, log_n - log_opt)
+        worst_cut = max(0.0, min(1.0, (log_n - log_ply) / denom))
+        raw = 0.75 * worst_cut + 0.25 * h_ratio
+        return max(0, min(99, round(99.0 * raw)))
+
+    if expected_remaining <= opt_exp_rem + 1e-6 and entropy >= opt_entropy - 1e-5:
+        return 99
+    gap = max(0.0, expected_remaining - opt_exp_rem)
+    exp_part = max(0.0, 1.0 - min(1.0, gap / 0.85))
+    raw = 0.65 * exp_part + 0.35 * h_ratio
+    return max(0, min(99, round(99.0 * raw)))
+
+
+def classify_move(
+    skill: int, *, candidates_before: int, in_candidates: bool
+) -> MoveGrade:
+    if candidates_before <= 1 and in_candidates:
+        return "forced"
+    if skill >= 95:
+        return "brilliant"
+    if skill >= 85:
+        return "great"
+    if skill >= 70:
+        return "good"
+    if skill >= 50:
+        return "inaccuracy"
+    if skill >= 25:
+        return "mistake"
+    return "blunder"
+
+
+def detect_hard_mode(
+    guesses: Sequence[str],
+    answer: str,
+    *,
+    hard_override: bool | None = None,
+) -> HardModeDetection:
+    """Auto-detect NYT Hard Mode from ``guesses`` unless explicitly overridden."""
+    turns_so_far: list[GuessTurn] = []
+    violations: list[tuple[int, str, str]] = []
+    had_constraints = False
+
+    for idx, word in enumerate(guesses, start=1):
+        if turns_so_far:
+            v_msg = explain_hard_mode_violation(word, turns_so_far)
+            if v_msg is not None:
+                violations.append((idx, word, v_msg))
+        pat = compute_score(answer, word)
+        if idx < len(guesses) and ("1" in pat or "2" in pat):
+            had_constraints = True
+        turns_so_far.append(GuessTurn(word=word, pattern=pat, remaining_after=0))
+
+    if hard_override is not None:
+        if hard_override:
+            if violations:
+                reason = (
+                    f"Hard Mode (forced; {len(violations)} violation"
+                    f"{'s' if len(violations) != 1 else ''} flagged)"
+                )
+            else:
+                reason = "Hard Mode (explicit flag)"
+        else:
+            reason = "Normal Mode (explicit flag)"
+        return HardModeDetection(
+            hard=hard_override,
+            source="explicit",
+            reason=reason,
+            violations=tuple(violations),
+        )
+
+    if violations:
+        first_t, first_w, _ = violations[0]
+        return HardModeDetection(
+            hard=False,
+            source="auto",
+            reason=(
+                f"Auto-detected Normal Mode "
+                f"(turn {first_t} `{first_w.upper()}` broke Hard Mode clues)"
+            ),
+            violations=tuple(violations),
+        )
+    if len(guesses) >= 2 and had_constraints:
+        return HardModeDetection(
+            hard=True,
+            source="auto",
+            reason="Auto-detected Hard Mode (every turn obeyed all clues)",
+            violations=(),
+        )
+    return HardModeDetection(
+        hard=False,
+        source="auto",
+        reason="Auto-detected Normal Mode (no prior coloured clues constrained turns)",
+        violations=(),
+    )
+
+
+def _best_from_pool(
+    bank: WordleBank,
+    candidates: Sequence[str],
+    allowed: Sequence[str],
+    *,
+    turn_idx: int,
+    dict_id: str,
+    adversarial: bool,
+    hard: bool,
+    human_only: bool,
+    remaining_guesses: int,
+) -> LiveSuggestion:
+    n = len(candidates)
+    if n == 1:
+        only = candidates[0]
+        return LiveSuggestion(only, 0.0, 1.0, 1, 1, True)
+    if n == 2:
+        first = candidates[0]
+        ent, exp_r, max_b, bkts, in_c = _evaluate_single_guess(candidates, first)
+        return LiveSuggestion(first, ent, exp_r, bkts, max_b, in_c)
+
+    # Fast exact/curated Turn-1 lookup to keep analysis instant (< 20 ms!)
+    if turn_idx == 1:
+        if not human_only:
+            strat = "minimax" if adversarial else "avg"
+            meta = bank.pick_tree(dict_id, strat, hard=hard)
+            if meta is not None:
+                w = meta.word
+                ent, exp_r, max_b, bkts, in_c = _evaluate_single_guess(candidates, w)
+                return LiveSuggestion(w, ent, exp_r, bkts, max_b, in_c)
+        else:
+            if adversarial:
+                pool = tuple(
+                    w
+                    for w, _ in (
+                        HARD_FRIENDLY_OPENERS if hard else NORMAL_FRIENDLY_OPENERS
+                    )
+                )
+            else:
+                pool = (
+                    _CLASSIC_HUMAN_OPENERS_HARD
+                    if hard
+                    else _CLASSIC_HUMAN_OPENERS_NORMAL
+                )
+            best_s: LiveSuggestion | None = None
+            for w in pool:
+                ent, exp_r, max_b, bkts, in_c = _evaluate_single_guess(candidates, w)
+                cand_s = LiveSuggestion(w, ent, exp_r, bkts, max_b, in_c)
+                if best_s is None:
+                    best_s = cand_s
+                elif adversarial:
+                    if (cand_s.max_bucket, -cand_s.entropy) < (
+                        best_s.max_bucket,
+                        -best_s.entropy,
+                    ):
+                        best_s = cand_s
+                elif (cand_s.expected_remaining, -cand_s.entropy) < (
+                    best_s.expected_remaining,
+                    -best_s.entropy,
+                ):
+                    best_s = cand_s
+            if best_s is not None:
+                return best_s
+
+    strat_live = "minimax" if adversarial else "avg"
+    ranked = rank_live_guesses(
+        candidates,
+        allowed,
+        limit=1,
+        strategy=strat_live,
+        remaining_guesses=remaining_guesses,
+    )
+    if ranked:
+        return ranked[0]
+    fallback = candidates[0]
+    ent, exp_r, max_b, bkts, in_c = _evaluate_single_guess(candidates, fallback)
+    return LiveSuggestion(fallback, ent, exp_r, bkts, max_b, in_c)
+
+
+def _turn_note(
+    *,
+    guess: str,
+    pattern: str,
+    cands_before: int,
+    cands_after: int,
+    skill: int,
+    luck: int,
+    grade: MoveGrade,
+    human_best: MoveOption,
+    machine_best: MoveOption,
+    hard_violation: str | None,
+    adversarial: bool,
+    matched_dodge: bool,
+) -> str:
+    if hard_violation is not None:
+        return "broke Hard Mode constraints"
+    if pattern == ALL_GREEN:
+        if cands_before == 1:
+            return "clean forced finish!"
+        if cands_before == 2:
+            return "50/50 guess landed!"
+        return f"sniped the answer out of {cands_before:,} words!"
+    if cands_before == 2 and guess != human_best.word:
+        return "wasted turn on 2-word endgame (pick one of the 2 answers)"
+    if grade == "brilliant":
+        if adversarial:
+            return f"top adversarial cut (worst case <= {human_best.max_bucket})"
+        return "near-optimal split!"
+    if grade == "great":
+        if adversarial and matched_dodge:
+            return f"strong play even against capy's dodge ({cands_after} left)"
+        return f"strong info gain ({cands_before:,} -> {cands_after:,})"
+    if grade in {"mistake", "blunder"} and human_best.word != guess:
+        return (
+            f"`{human_best.word.upper()}` (human) or "
+            f"`{machine_best.word.upper()}` (machine) split the pond much better"
+        )
+    if luck <= 18 and cands_after >= 5:
+        return f"unlucky bucket ({cands_after} left) despite decent move"
+    if luck >= 85 and cands_after <= 3:
+        return f"lucky break cut the pond to {cands_after}!"
+    return f"cut pond {cands_before:,} -> {cands_after:,}"
+
+
+def simulate_optimal_path(
+    bank: WordleBank,
+    answer: str,
+    *,
+    dict_id: str,
+    adversarial: bool,
+    hard: bool,
+    human_only: bool,
+    max_turns: int = 8,
+) -> OptimalPath:
+    """Simulate a full Human-Optimal or Machine-Optimal solve for ``answer``."""
+    # Fast exact tree replay for Machine-Optimal when packaged tree exists
+    if not human_only:
+        strat = "minimax" if adversarial else "avg"
+        meta = bank.pick_tree(dict_id, strat, hard=hard)
+        if meta is not None and answer in bank.words_for(dict_id):
+            node = bank.load_tree(meta.file)
+            path: list[str] = []
+            for _ in range(max_turns):
+                g = tree_guess(node)
+                path.append(g)
+                pat = compute_score(answer, g)
+                if pat == ALL_GREEN:
+                    return OptimalPath(guesses=tuple(path), solved=True)
+                nxt = tree_step(node, pat)
+                if nxt is None:
+                    break
+                node = nxt
+
+    cands: list[str] = list(bank.words_for(dict_id))
+    if answer not in cands:
+        cands.append(answer)
+    base_allowed = bank.words_for(DEFAULT_DICT) if human_only else bank.valid_guesses()
+    history: list[tuple[str, str]] = []
+    path = []
+
+    for t in range(1, max_turns + 1):
+        allowed = filter_hard_allowed(base_allowed, history) if hard else base_allowed
+        if not allowed:
+            allowed = cands
+        best = _best_from_pool(
+            bank,
+            cands,
+            allowed,
+            turn_idx=t,
+            dict_id=dict_id,
+            adversarial=adversarial,
+            hard=hard,
+            human_only=human_only,
+            remaining_guesses=max(1, max_turns - t + 1),
+        )
+        g = best.guess
+        path.append(g)
+        pat = compute_score(answer, g)
+        if pat == ALL_GREEN:
+            return OptimalPath(guesses=tuple(path), solved=True)
+        history.append((g, pat))
+        cands = filter_candidates(cands, g, pat)
+        if not cands:
+            break
+    return OptimalPath(guesses=tuple(path), solved=False)
+
+
+def analyse_wordle_game(
+    bank: WordleBank,
+    words: Sequence[str],
+    *,
+    adversarial: bool = False,
+    hard_override: bool | None = None,
+    dict_id: str = DEFAULT_DICT,
+    is_loss: bool = False,
+) -> tuple[GameAnalysis | None, str | None]:
+    """Analyse a completed Wordle game where the last word in ``words`` is the answer.
+
+    Returns ``(GameAnalysis, None)`` on success or ``(None, error_message)``.
+    """
+    cleaned = [w.strip().lower() for w in words if w.strip()]
+    if not cleaned:
+        return None, (
+            "Provide at least 1 five-letter word (last word = answer), e.g. "
+            "`?wordle_analyse CRANE SLOTH CRISP`."
+        )
+    if is_loss and len(cleaned) < 2:
+        return None, (
+            "With `--loss`, pass your guesses followed by the missed answer, e.g. "
+            "`?wordle_analyse --loss CRANE SLOTH DUMPY CRISP`."
+        )
+    if len(cleaned) > 12:
+        return None, "Please pass at most 12 words to analyse."
+
+    for w in cleaned:
+        if len(w) != 5 or not (w.isascii() and w.isalpha()):
+            return None, f"`{w}` is not a 5-letter English word."
+        if not bank.is_valid_guess(w):
+            return None, f"`{w.upper()}` is not in the NYT 14,855 valid word list."
+
+    answer = cleaned[-1]
+    guesses = tuple(cleaned[:-1]) if is_loss else tuple(cleaned)
+    won = bool(guesses and guesses[-1] == answer)
+
+    # Auto-widen dictionary if the answer is outside the chosen answer list
+    effective_dict = dict_id
+    if answer not in bank.words_for(effective_dict):
+        effective_dict = ALL_GUESSES_DICT
+
+    hard_info = detect_hard_mode(guesses, answer, hard_override=hard_override)
+    hard = hard_info.hard
+    violation_by_turn = {t: msg for t, _w, msg in hard_info.violations}
+
+    candidates: list[str] = list(bank.words_for(effective_dict))
+    everyday_pool = bank.words_for(DEFAULT_DICT)
+    all_guesses_pool = bank.valid_guesses()
+    history_pairs: list[tuple[str, str]] = []
+    turns_out: list[TurnAnalysis] = []
+
+    max_budget = 8 if adversarial else 6
+    dodge_checks = 0
+    dodge_matches = 0
+
+    for idx, guess in enumerate(guesses, start=1):
+        cands_before = len(candidates)
+        pat = compute_score(answer, guess)
+
+        # Check whether this turn's actual pattern matched greedy adversarial dodging
+        matched_dodge = False
+        if cands_before >= 2 and pat != ALL_GREEN:
+            dodge_checks += 1
+            adv_pat, _ = choose_adversarial_pattern(candidates, guess)
+            matched_dodge = pat == adv_pat
+            if matched_dodge:
+                dodge_matches += 1
+
+        allowed_machine = (
+            filter_hard_allowed(all_guesses_pool, history_pairs)
+            if hard
+            else all_guesses_pool
+        )
+        if not allowed_machine:
+            allowed_machine = candidates
+        allowed_human = (
+            filter_hard_allowed(everyday_pool, history_pairs) if hard else everyday_pool
+        )
+        if not allowed_human:
+            allowed_human = [w for w in candidates if w in everyday_pool] or candidates
+
+        rem_g = max(1, max_budget - idx + 1)
+        m_sugg = _best_from_pool(
+            bank,
+            candidates,
+            allowed_machine,
+            turn_idx=idx,
+            dict_id=effective_dict,
+            adversarial=adversarial,
+            hard=hard,
+            human_only=False,
+            remaining_guesses=rem_g,
+        )
+        h_sugg = _best_from_pool(
+            bank,
+            candidates,
+            allowed_human,
+            turn_idx=idx,
+            dict_id=effective_dict,
+            adversarial=adversarial,
+            hard=hard,
+            human_only=True,
+            remaining_guesses=rem_g,
+        )
+
+        p_ent, p_exp, p_max, p_bkts, p_in = _evaluate_single_guess(candidates, guess)
+
+        # Ensure machine-optimal is never worse than player or human (heuristic tie)
+        opt_ent = max(m_sugg.entropy, h_sugg.entropy, p_ent)
+        opt_exp = min(m_sugg.expected_remaining, h_sugg.expected_remaining, p_exp)
+        opt_max = min(m_sugg.max_bucket, h_sugg.max_bucket, p_max)
+
+        m_skill = score_move(
+            candidates_before=cands_before,
+            entropy=m_sugg.entropy,
+            expected_remaining=m_sugg.expected_remaining,
+            max_bucket=m_sugg.max_bucket,
+            in_candidates=m_sugg.in_candidates,
+            opt_entropy=opt_ent,
+            opt_exp_rem=opt_exp,
+            opt_max_bucket=opt_max,
+            adversarial=adversarial,
+        )
+        h_skill = score_move(
+            candidates_before=cands_before,
+            entropy=h_sugg.entropy,
+            expected_remaining=h_sugg.expected_remaining,
+            max_bucket=h_sugg.max_bucket,
+            in_candidates=h_sugg.in_candidates,
+            opt_entropy=opt_ent,
+            opt_exp_rem=opt_exp,
+            opt_max_bucket=opt_max,
+            adversarial=adversarial,
+        )
+        p_skill = score_move(
+            candidates_before=cands_before,
+            entropy=p_ent,
+            expected_remaining=p_exp,
+            max_bucket=p_max,
+            in_candidates=p_in,
+            opt_entropy=opt_ent,
+            opt_exp_rem=opt_exp,
+            opt_max_bucket=opt_max,
+            adversarial=adversarial,
+        )
+
+        h_viol = violation_by_turn.get(idx) if hard else None
+        if h_viol is not None:
+            p_skill = max(0, p_skill - 35)
+
+        luck = _compute_turn_luck(candidates, guess, pat)
+        next_candidates = filter_candidates(candidates, guess, pat)
+        cands_after = len(next_candidates)
+        grade = classify_move(
+            p_skill, candidates_before=cands_before, in_candidates=p_in
+        )
+
+        p_opt = MoveOption(guess, p_skill, p_ent, p_exp, p_max, p_bkts, p_in)
+        h_opt = MoveOption(
+            h_sugg.guess,
+            h_skill,
+            h_sugg.entropy,
+            h_sugg.expected_remaining,
+            h_sugg.max_bucket,
+            h_sugg.buckets,
+            h_sugg.in_candidates,
+        )
+        m_opt = MoveOption(
+            m_sugg.guess,
+            m_skill,
+            m_sugg.entropy,
+            m_sugg.expected_remaining,
+            m_sugg.max_bucket,
+            m_sugg.buckets,
+            m_sugg.in_candidates,
+        )
+
+        note = _turn_note(
+            guess=guess,
+            pattern=pat,
+            cands_before=cands_before,
+            cands_after=cands_after,
+            skill=p_skill,
+            luck=luck,
+            grade=grade,
+            human_best=h_opt,
+            machine_best=m_opt,
+            hard_violation=h_viol,
+            adversarial=adversarial,
+            matched_dodge=matched_dodge,
+        )
+
+        turns_out.append(
+            TurnAnalysis(
+                turn_index=idx,
+                guess=guess,
+                pattern=pat,
+                candidates_before=cands_before,
+                candidates_after=cands_after,
+                skill=p_skill,
+                luck=luck,
+                grade=grade,
+                player_option=p_opt,
+                human_best=h_opt,
+                machine_best=m_opt,
+                hard_violation=h_viol,
+                matched_adversary_dodge=matched_dodge,
+                note=note,
+            )
+        )
+        history_pairs.append((guess, pat))
+        candidates = next_candidates
+        if pat == ALL_GREEN:
+            break
+
+    decision_turns = [t for t in turns_out if t.candidates_before >= 2]
+    if decision_turns:
+        overall_skill = round(
+            sum(t.skill for t in decision_turns) / len(decision_turns)
+        )
+        overall_luck = round(sum(t.luck for t in decision_turns) / len(decision_turns))
+        human_skill_avg = round(
+            sum(t.human_best.skill for t in decision_turns) / len(decision_turns)
+        )
+        machine_skill_avg = round(
+            sum(t.machine_best.skill for t in decision_turns) / len(decision_turns)
+        )
+    else:
+        overall_skill = turns_out[0].skill if turns_out else 0
+        overall_luck = turns_out[0].luck if turns_out else 50
+        human_skill_avg = 99
+        machine_skill_avg = 99
+
+    human_path = simulate_optimal_path(
+        bank,
+        answer,
+        dict_id=effective_dict,
+        adversarial=adversarial,
+        hard=hard,
+        human_only=True,
+    )
+    machine_path = simulate_optimal_path(
+        bank,
+        answer,
+        dict_id=effective_dict,
+        adversarial=adversarial,
+        hard=hard,
+        human_only=False,
+    )
+    blunders = sum(1 for t in turns_out if t.grade in {"mistake", "blunder"})
+    brilliants = sum(1 for t in turns_out if t.grade == "brilliant")
+    dodge_rate = (dodge_matches / dodge_checks) if dodge_checks > 0 else 0.0
+
+    return (
+        GameAnalysis(
+            answer=answer,
+            guesses=guesses,
+            won=won,
+            adversarial=adversarial,
+            dict_id=effective_dict,
+            hard_info=hard_info,
+            turns=tuple(turns_out),
+            overall_skill=overall_skill,
+            overall_luck=overall_luck,
+            human_skill_avg=human_skill_avg,
+            machine_skill_avg=machine_skill_avg,
+            human_path=human_path,
+            machine_path=machine_path,
+            blunders=blunders,
+            brilliant_moves=brilliants,
+            adversarial_dodge_rate=dodge_rate,
+        ),
+        None,
+    )

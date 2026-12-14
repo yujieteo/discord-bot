@@ -12,7 +12,7 @@ import asyncio
 import contextlib
 import logging
 import random
-from typing import override
+from typing import Any, override
 
 import discord
 from discord.ext import commands
@@ -308,6 +308,14 @@ class CapyWordleView(discord.ui.View):
             )
             share_btn.callback = self._on_share  # type: ignore[method-assign]
             self.add_item(share_btn)
+            if game.history and cog.wordle_analyse is not None:
+                analyse_btn: discord.ui.Button[CapyWordleView] = discord.ui.Button(
+                    label="📊 Analyse Game",
+                    style=discord.ButtonStyle.primary,
+                    row=0,
+                )
+                analyse_btn.callback = self._on_analyse  # type: ignore[method-assign]
+                self.add_item(analyse_btn)
         else:
             giveup_btn: discord.ui.Button[CapyWordleView] = discord.ui.Button(
                 label="🏳️ Give Up",
@@ -491,6 +499,19 @@ class CapyWordleView(discord.ui.View):
                 grid, ephemeral=False, allowed_mentions=ui.NONE
             )
 
+    async def _on_analyse(self, interaction: discord.Interaction) -> None:
+        if not can_post(interaction.channel):
+            return
+        game = self.cog.games.get(self.channel_id)
+        analyser = self.cog.wordle_analyse
+        if game is None or not game.history or analyser is None:
+            await _safe_ephemeral(interaction, "No finished game to analyse yet!")
+            return
+        with contextlib.suppress(discord.HTTPException):
+            if not interaction.response.is_done():
+                await interaction.response.defer()
+        await analyser.post_analysis_for_game(interaction, game)
+
 
 def parse_capywordle_args(raw: str) -> tuple[str, dict[str, object]]:
     """Parse ``?capywordle`` / ``?cw`` arguments into an action + options."""
@@ -562,6 +583,7 @@ class CapyWordle(commands.Cog):
         super().__init__()
         self.bank = bank or default_bank()
         self.rng = rng or random.Random()
+        self.wordle_analyse: Any = None
         self.games: dict[int, CapyWordleGame] = {}
         self._locks: dict[int, asyncio.Lock] = {}
         self._board_messages: dict[int, discord.Message] = {}

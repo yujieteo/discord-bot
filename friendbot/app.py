@@ -50,6 +50,7 @@ from friendbot.tts import TTS
 from friendbot.vc_stage import VCStageHub
 from friendbot.voice_mixer import GuildAudioHub
 from friendbot.wordle import Wordle
+from friendbot.wordle_analyse import WordleAnalyse
 
 if TYPE_CHECKING:
     from discord.guild import GuildChannel
@@ -186,9 +187,13 @@ class FriendBot(commands.Bot):
         await self.add_cog(adventure)
         wordle = Wordle()
         capywordle = CapyWordle(wordle.bank, rng=rng)
+        wordle_analyse = WordleAnalyse(wordle.bank, capywordle=capywordle)
         wordle.capywordle = capywordle
+        wordle.wordle_analyse = wordle_analyse
+        capywordle.wordle_analyse = wordle_analyse
         await self.add_cog(wordle)
         await self.add_cog(capywordle)
+        await self.add_cog(wordle_analyse)
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
         ask.dream = capy.reply_ask_dream
@@ -223,6 +228,7 @@ class FriendBot(commands.Bot):
                 gameshow=gameshow,
                 wordle=wordle,
                 capywordle=capywordle,
+                wordle_analyse=wordle_analyse,
                 adventure=adventure,
                 clips=clips,
                 search=search,

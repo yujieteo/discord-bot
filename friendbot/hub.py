@@ -242,6 +242,11 @@ def menu_card(
         [
             ui.Action("🦫 Play CapyWordle (Adversarial)", "capywordle"),
             ui.Action("🔥 Play CapyWordle (Hard Mode)", "capywordle hard"),
+            ui.Action(
+                "📊 Analyse a Wordle Game",
+                "wordle_analyse",
+                (ui.Field("Words (last = answer)", "CRANE SLOTH DUMPY CRISP"),),
+            ),
             ui.Action("🟩 Wordle (Fastest Avg)", "wordle"),
             ui.Action("🛡️ Wordle (Strict Minimax)", "wordle adv"),
             ui.Action("🧠 Wordle (Bayes Opponent)", "wordle bayes"),

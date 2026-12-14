@@ -32,6 +32,7 @@ from friendbot.storage_clips import ClipStorageError
 from friendbot.tts import PRESETS, TTS
 from friendbot.voice_filters import VOICE_FILTERS
 from friendbot.wordle import PRESET_OPTIONS, Wordle
+from friendbot.wordle_analyse import WordleAnalyse
 
 log = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -95,6 +96,13 @@ VOICE_PRESET_CHOICES = _choices((p.label, p.key) for p in PRESETS)
 WORDLE_PRESET_CHOICES = _choices((label, key) for key, label, _, _, _ in PRESET_OPTIONS)
 CAPYWORDLE_MODE_CHOICES = _choices(
     (label, key) for key, label, _, _ in CAPYWORDLE_MODE_OPTIONS
+)
+ANALYSE_HARD_CHOICES = _choices(
+    (
+        ("Auto-detect from guesses (default)", "auto"),
+        ("Force Hard Mode", "hard"),
+        ("Force Normal Mode", "normal"),
+    )
 )
 _MATH_THEME_CHOICES = _choices((th.name, th.key) for th in MATH_THEMES.values())
 _MATH_FONT_CHOICES = _choices((f.label, f.key) for f in MATH_FONTS.values())
@@ -238,6 +246,7 @@ class Slash(commands.Cog):
         gameshow: GameShow,
         wordle: Wordle,
         capywordle: CapyWordle | None = None,
+        wordle_analyse: WordleAnalyse | None = None,
         adventure: Adventure | None = None,
         clips: Clips | None = None,
         search: Search | None = None,
@@ -253,6 +262,7 @@ class Slash(commands.Cog):
         self.gameshow = gameshow
         self.wordle = wordle
         self.capywordle = capywordle
+        self.wordle_analyse = wordle_analyse
         self.adventure = adventure
         self.clips = clips
         self.search = search
@@ -872,6 +882,45 @@ class Slash(commands.Cog):
         await self._run(
             interaction,
             lambda ctx: call_cmd(cw.capywordle, cw, ctx, args=args),
+            guild_only=False,
+        )
+
+    @app_commands.command(
+        name="wordle_analyse",
+        description="Grade a Wordle game with human and machine optimal scores.",
+    )
+    @app_commands.describe(
+        words="Space-separated 5-letter guesses with the last word as the answer",
+        adversarial="Score against adversarial dodging (Absurdle / CapyWordle)",
+        hard_mode="Auto-detect Hard Mode from guesses, or force Hard / Normal",
+        loss="Check if you ran out of guesses (last word is the missed answer)",
+    )
+    @app_commands.choices(hard_mode=ANALYSE_HARD_CHOICES)
+    async def slash_wordle_analyse(
+        self,
+        interaction: discord.Interaction,
+        words: str = "",
+        adversarial: bool = False,
+        hard_mode: app_commands.Choice[str] | None = None,
+        loss: bool = False,
+    ) -> None:
+        if self.wordle_analyse is None:
+            await _ephemeral(interaction, "Wordle analysis is not enabled on this bot.")
+            return
+        parts: list[str] = []
+        if adversarial:
+            parts.append("--adv")
+        if hard_mode is not None and hard_mode.value in {"hard", "normal"}:
+            parts.append(f"--{hard_mode.value}")
+        if loss:
+            parts.append("--loss")
+        if words.strip():
+            parts.append(words.strip())
+        args = " ".join(parts)
+        wa = self.wordle_analyse
+        await self._run(
+            interaction,
+            lambda ctx: call_cmd(wa.wordle_analyse, wa, ctx, args=args),
             guild_only=False,
         )
 

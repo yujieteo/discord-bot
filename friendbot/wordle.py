@@ -11,6 +11,7 @@ from friendbot import ui
 
 if TYPE_CHECKING:
     from friendbot.capywordle import CapyWordle
+    from friendbot.wordle_analyse import WordleAnalyse
 from friendbot.limits import can_post
 from friendbot.wordle_engine import (
     ADVERSARY_HYPOTHESES,
@@ -825,6 +826,7 @@ class Wordle(commands.Cog):
         super().__init__()
         self.bank = bank or default_bank()
         self.capywordle: CapyWordle | None = None
+        self.wordle_analyse: WordleAnalyse | None = None
         self.sessions: dict[tuple[int, int], WordleSession] = {}
         self._locks: dict[tuple[int, int], asyncio.Lock] = {}
 
@@ -930,6 +932,14 @@ class Wordle(commands.Cog):
         if parts and parts[0].casefold() == "play" and self.capywordle is not None:
             rest = parts[1] if len(parts) > 1 else ""
             await self.capywordle.handle_command(ctx, args=rest)
+            return
+        if (
+            parts
+            and parts[0].casefold() in {"analyse", "analyze"}
+            and self.wordle_analyse is not None
+        ):
+            rest = parts[1] if len(parts) > 1 else ""
+            await self.wordle_analyse.handle_command(ctx, args=rest)
             return
         key = (ctx.channel.id, ctx.author.id)
         existing = self.sessions.get(key)
