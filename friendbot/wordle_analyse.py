@@ -189,8 +189,11 @@ def render_analysis_report(analysis: GameAnalysis, *, show_details: bool = True)
     lines.append("")
     h_path_s = _format_path(analysis.human_path.guesses, analysis.human_path.solved)
     m_path_s = _format_path(analysis.machine_path.guesses, analysis.machine_path.solved)
-    lines.append(f"🧠 **Human-Optimal path:** {h_path_s}")
-    lines.append(f"🤖 **Machine-Optimal path:** {m_path_s}")
+    target_tag = (
+        "vs Adversary" if analysis.adversarial else f"vs {analysis.answer.upper()}"
+    )
+    lines.append(f"🧠 **Human-Optimal ({target_tag}):** {h_path_s}")
+    lines.append(f"🤖 **Machine-Optimal ({target_tag}):** {m_path_s}")
     lines.append("")
     lines.append(capy_verdict(analysis))
 

@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 from friendbot import help as help_mod
 from friendbot.capywordle import CapyWordle
-from friendbot.capywordle_engine import submit_guess
+from friendbot.capywordle_engine import choose_adversarial_pattern, submit_guess
 from friendbot.wordle import Wordle
 from friendbot.wordle_analyse import (
     WordleAnalyse,
@@ -20,7 +20,7 @@ from friendbot.wordle_analyse_engine import (
     analyse_wordle_game,
     detect_hard_mode,
 )
-from friendbot.wordle_engine import DEFAULT_DICT, WordleBank
+from friendbot.wordle_engine import ALL_GREEN, DEFAULT_DICT, WordleBank
 from tests.test_super import make_ctx
 
 
@@ -81,9 +81,92 @@ class WordleAnalyseEngineTests(unittest.TestCase):
 
         rendered = render_analysis_report(good)
         assert "Wordle Analysis" in rendered
-        assert "Human-Optimal path" in rendered
-        assert "Machine-Optimal path" in rendered
+        assert "Human-Optimal (vs CRISP)" in rendered
+        assert "Machine-Optimal (vs CRISP)" in rendered
         assert len(rendered) <= 1950
+
+    def test_adversarial_paths_have_zero_hindsight_and_obey_adversary(self) -> None:
+        # Even if the player's answer happens to be RATED, CRIMP, or KIDDO,
+        # adversarial optimal paths must play against the real adversary (never
+        # peeking at the player's final answer!) and must never solve in < 4.
+        a_rated, err1 = analyse_wordle_game(
+            self.bank, ("audio", "stern", "clamp", "rated"), adversarial=True
+        )
+        a_crimp, err2 = analyse_wordle_game(
+            self.bank, ("layer", "shunt", "crimp"), adversarial=True
+        )
+        a_boxer, err3 = analyse_wordle_game(
+            self.bank, ("crane", "sloth", "dumpy", "boxer"), adversarial=True
+        )
+        assert err1 is None and a_rated is not None
+        assert err2 is None and a_crimp is not None
+        assert err3 is None and a_boxer is not None
+
+        # Zero hindsight: identical (dict_id, adversarial=True, hard=False)
+        # must produce identical optimal paths regardless of player's final word
+        assert a_rated.human_path == a_crimp.human_path == a_boxer.human_path
+        assert a_rated.machine_path == a_crimp.machine_path == a_boxer.machine_path
+
+        # Adversarial lower bound on nyt-3209: >= 4 guesses (never 1, 2, or 3!)
+        assert a_rated.human_path.solved
+        assert a_rated.machine_path.solved
+        assert len(a_rated.human_path.guesses) >= 4
+        assert len(a_rated.machine_path.guesses) >= 4
+
+        # Verify EVERY step of both optimal paths matches choose_adversarial_pattern
+        for path in (a_rated.human_path, a_rated.machine_path):
+            cands = list(self.bank.words_for(DEFAULT_DICT))
+            for idx, guess in enumerate(path.guesses, start=1):
+                pat, cands = choose_adversarial_pattern(cands, guess)
+                if idx < len(path.guesses):
+                    assert pat != ALL_GREEN
+                else:
+                    assert pat == ALL_GREEN
+                    assert cands == [guess]
+
+        # Every word in Human-Optimal path must be an everyday nyt-3209 word
+        for w in a_rated.human_path.guesses:
+            assert w in self.everyday
+
+        rendered = render_analysis_report(a_rated)
+        assert "Human-Optimal (vs Adversary)" in rendered
+        assert "Machine-Optimal (vs Adversary)" in rendered
+
+    def test_strict_dominance_invariants_no_score_inversions(self) -> None:
+        cases = [
+            (("audio", "stern", "clamp", "rated"), True, None),
+            (("layer", "tonus", "whomp", "kiddo"), True, None),
+            (("crane", "sloth", "dumpy", "boxer"), True, None),
+            (("stare", "cloud", "nymph", "fuzzy"), True, None),
+            (("clamp", "rents", "fried", "bower", "hover", "joker"), True, True),
+            (("crane", "sloth", "dumpy", "crisp"), False, None),
+            (("trace", "crane"), False, True),
+        ]
+        for words, adv, hard in cases:
+            res, err = analyse_wordle_game(
+                self.bank, words, adversarial=adv, hard_override=hard
+            )
+            assert err is None and res is not None
+            assert res.machine_skill_avg == 99
+            assert res.machine_skill_avg >= res.human_skill_avg
+            assert res.machine_skill_avg >= res.overall_skill
+            for t in res.turns:
+                assert t.machine_best.skill == 99
+                assert t.machine_best.skill >= t.human_best.skill
+                assert t.machine_best.skill >= t.skill
+                if t.hard_violation is None and t.guess in self.everyday:
+                    assert t.human_best.skill >= t.skill
+
+        # Exact tied-optimal endgame: player's own optimal pick ("fuzzy") is credited
+        fuz, err_f = analyse_wordle_game(
+            self.bank, ("stare", "cloud", "nymph", "fuzzy"), adversarial=True
+        )
+        assert err_f is None and fuz is not None
+        last_turn = fuz.turns[-1]
+        assert last_turn.candidates_before == 3
+        assert last_turn.guess == "fuzzy"
+        assert last_turn.human_best.word == "fuzzy"
+        assert last_turn.machine_best.word == "fuzzy"
 
     def test_adversarial_flag_scoring_and_loss_mode(self) -> None:
         # Adversarial mode: LAYER is top-tier opener; AUDIO leaves a huge max_bucket

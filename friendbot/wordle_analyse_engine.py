@@ -15,8 +15,6 @@ from typing import Literal
 
 from friendbot import fast
 from friendbot.capywordle_engine import (
-    HARD_FRIENDLY_OPENERS,
-    NORMAL_FRIENDLY_OPENERS,
     GuessTurn,
     choose_adversarial_pattern,
     explain_hard_mode_violation,
@@ -40,27 +38,11 @@ type MoveGrade = Literal[
     "brilliant", "great", "good", "inaccuracy", "mistake", "blunder", "forced"
 ]
 
-# Pre-evaluated fast Turn-1 everyday human openers (all in nyt-3209)
-_CLASSIC_HUMAN_OPENERS_NORMAL: tuple[str, ...] = (
-    "stare",
-    "slate",
-    "crane",
-    "trace",
-    "crate",
-    "irate",
-    "arise",
-    "ratio",
-)
-_CLASSIC_HUMAN_OPENERS_HARD: tuple[str, ...] = (
-    "slate",
-    "stare",
-    "crane",
-    "trace",
-    "crate",
-    "trail",
-    "stone",
-    "clamp",
-)
+# Cache exact Turn-1 best move per (data_dir, dict_id, adversarial, human_only)
+_TURN1_CACHE: dict[tuple[str, str, bool, bool], LiveSuggestion] = {}
+# Cache zero-hindsight Adversarial optimal paths per
+# (data_dir, dict_id, hard, human_only, max_turns)
+_ADV_PATH_CACHE: dict[tuple[str, str, bool, bool, int], OptimalPath] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,6 +307,23 @@ def detect_hard_mode(
     )
 
 
+def _move_rank_key(
+    sugg: LiveSuggestion,
+    *,
+    candidates_before: int,
+    adversarial: bool,
+) -> tuple[float, ...]:
+    """Strict total-order comparison key aligned with ``score_move``."""
+    in_pen = 0.0 if sugg.in_candidates else 1.0
+    ent = round(sugg.entropy, 9)
+    exp = round(sugg.expected_remaining, 9)
+    if candidates_before <= 2:
+        return (in_pen, float(sugg.max_bucket), exp, -ent)
+    if adversarial:
+        return (float(sugg.max_bucket), -ent, exp, in_pen)
+    return (exp, -ent, float(sugg.max_bucket), in_pen)
+
+
 def _best_from_pool(
     bank: WordleBank,
     candidates: Sequence[str],
@@ -337,6 +336,7 @@ def _best_from_pool(
     human_only: bool,
     remaining_guesses: int,
 ) -> LiveSuggestion:
+    del hard  # Hard Mode constraints are already encoded in `allowed`
     n = len(candidates)
     if n == 1:
         only = candidates[0]
@@ -346,50 +346,25 @@ def _best_from_pool(
         ent, exp_r, max_b, bkts, in_c = _evaluate_single_guess(candidates, first)
         return LiveSuggestion(first, ent, exp_r, bkts, max_b, in_c)
 
-    # Fast exact/curated Turn-1 lookup to keep analysis instant (< 20 ms!)
-    if turn_idx == 1:
-        if not human_only:
-            strat = "minimax" if adversarial else "avg"
-            meta = bank.pick_tree(dict_id, strat, hard=hard)
-            if meta is not None:
-                w = meta.word
-                ent, exp_r, max_b, bkts, in_c = _evaluate_single_guess(candidates, w)
-                return LiveSuggestion(w, ent, exp_r, bkts, max_b, in_c)
-        else:
-            if adversarial:
-                pool = tuple(
-                    w
-                    for w, _ in (
-                        HARD_FRIENDLY_OPENERS if hard else NORMAL_FRIENDLY_OPENERS
-                    )
-                )
-            else:
-                pool = (
-                    _CLASSIC_HUMAN_OPENERS_HARD
-                    if hard
-                    else _CLASSIC_HUMAN_OPENERS_NORMAL
-                )
-            best_s: LiveSuggestion | None = None
-            for w in pool:
-                ent, exp_r, max_b, bkts, in_c = _evaluate_single_guess(candidates, w)
-                cand_s = LiveSuggestion(w, ent, exp_r, bkts, max_b, in_c)
-                if best_s is None:
-                    best_s = cand_s
-                elif adversarial:
-                    if (cand_s.max_bucket, -cand_s.entropy) < (
-                        best_s.max_bucket,
-                        -best_s.entropy,
-                    ):
-                        best_s = cand_s
-                elif (cand_s.expected_remaining, -cand_s.entropy) < (
-                    best_s.expected_remaining,
-                    -best_s.entropy,
-                ):
-                    best_s = cand_s
-            if best_s is not None:
-                return best_s
-
     strat_live = "minimax" if adversarial else "avg"
+
+    # Cached Turn-1 evaluation using the exact same objective as score_move
+    if turn_idx == 1 and n == len(bank.words_for(dict_id)):
+        cache_key = (str(bank.data_dir), dict_id, adversarial, human_only)
+        cached = _TURN1_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        ranked_t1 = rank_live_guesses(
+            candidates,
+            allowed,
+            limit=1,
+            strategy=strat_live,
+            remaining_guesses=remaining_guesses,
+        )
+        if ranked_t1:
+            _TURN1_CACHE[cache_key] = ranked_t1[0]
+            return ranked_t1[0]
+
     ranked = rank_live_guesses(
         candidates,
         allowed,
@@ -399,6 +374,16 @@ def _best_from_pool(
     )
     if ranked:
         return ranked[0]
+    # If every word in `allowed` fails to split `candidates`, search `candidates` itself
+    ranked_fb = rank_live_guesses(
+        candidates,
+        candidates,
+        limit=1,
+        strategy=strat_live,
+        remaining_guesses=remaining_guesses,
+    )
+    if ranked_fb:
+        return ranked_fb[0]
     fallback = candidates[0]
     ent, exp_r, max_b, bkts, in_c = _evaluate_single_guess(candidates, fallback)
     return LiveSuggestion(fallback, ent, exp_r, bkts, max_b, in_c)
@@ -413,6 +398,7 @@ def _turn_note(
     skill: int,
     luck: int,
     grade: MoveGrade,
+    player_option: MoveOption,
     human_best: MoveOption,
     machine_best: MoveOption,
     hard_violation: str | None,
@@ -427,17 +413,19 @@ def _turn_note(
         if cands_before == 2:
             return "50/50 guess landed!"
         return f"sniped the answer out of {cands_before:,} words!"
-    if cands_before == 2 and guess != human_best.word:
+    if cands_before == 2 and not player_option.in_candidates:
         return "wasted turn on 2-word endgame (pick one of the 2 answers)"
     if grade == "brilliant":
         if adversarial:
-            return f"top adversarial cut (worst case <= {human_best.max_bucket})"
+            return f"top adversarial cut (worst case <= {player_option.max_bucket})"
         return "near-optimal split!"
     if grade == "great":
         if adversarial and matched_dodge:
             return f"strong play even against capy's dodge ({cands_after} left)"
         return f"strong info gain ({cands_before:,} -> {cands_after:,})"
     if grade in {"mistake", "blunder"} and human_best.word != guess:
+        if human_best.word == machine_best.word:
+            return f"`{human_best.word.upper()}` split the pond much better"
         return (
             f"`{human_best.word.upper()}` (human) or "
             f"`{machine_best.word.upper()}` (machine) split the pond much better"
@@ -449,6 +437,80 @@ def _turn_note(
     return f"cut pond {cands_before:,} -> {cands_after:,}"
 
 
+def _simulate_adversarial_path(
+    bank: WordleBank,
+    *,
+    dict_id: str,
+    hard: bool,
+    human_only: bool,
+    max_turns: int = 10,
+) -> OptimalPath:
+    """Simulate a zero-hindsight optimal solve against the honest greedy adversary.
+
+    Never inspects any player answer — every turn receives feedback directly from
+    ``choose_adversarial_pattern(cands, guess)``.
+    """
+    cache_key = (str(bank.data_dir), dict_id, hard, human_only, max_turns)
+    cached = _ADV_PATH_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    # Exact greedy-adversary lookahead tree for Machine-Optimal when packaged
+    if not human_only:
+        meta = bank.pick_tree(dict_id, "greedy", hard=hard)
+        if meta is not None:
+            cands_tree: list[str] = list(bank.words_for(dict_id))
+            node = bank.load_tree(meta.file)
+            tree_path: list[str] = []
+            for _ in range(max_turns):
+                g = tree_guess(node)
+                tree_path.append(g)
+                pat, cands_tree = choose_adversarial_pattern(cands_tree, g)
+                if pat == ALL_GREEN:
+                    res = OptimalPath(guesses=tuple(tree_path), solved=True)
+                    _ADV_PATH_CACHE[cache_key] = res
+                    return res
+                nxt = tree_step(node, pat)
+                if nxt is None:
+                    break
+                node = nxt
+
+    cands: list[str] = list(bank.words_for(dict_id))
+    base_allowed = bank.words_for(DEFAULT_DICT) if human_only else bank.valid_guesses()
+    history: list[tuple[str, str]] = []
+    path: list[str] = []
+
+    for t in range(1, max_turns + 1):
+        allowed = filter_hard_allowed(base_allowed, history) if hard else base_allowed
+        if not allowed:
+            allowed = cands
+        best = _best_from_pool(
+            bank,
+            cands,
+            allowed,
+            turn_idx=t,
+            dict_id=dict_id,
+            adversarial=True,
+            hard=hard,
+            human_only=human_only,
+            remaining_guesses=max(1, max_turns - t + 1),
+        )
+        g = best.guess
+        path.append(g)
+        pat, cands = choose_adversarial_pattern(cands, g)
+        if pat == ALL_GREEN:
+            res = OptimalPath(guesses=tuple(path), solved=True)
+            _ADV_PATH_CACHE[cache_key] = res
+            return res
+        history.append((g, pat))
+        if not cands:
+            break
+
+    res = OptimalPath(guesses=tuple(path), solved=False)
+    _ADV_PATH_CACHE[cache_key] = res
+    return res
+
+
 def simulate_optimal_path(
     bank: WordleBank,
     answer: str,
@@ -457,13 +519,26 @@ def simulate_optimal_path(
     adversarial: bool,
     hard: bool,
     human_only: bool,
-    max_turns: int = 8,
+    max_turns: int = 10,
 ) -> OptimalPath:
-    """Simulate a full Human-Optimal or Machine-Optimal solve for ``answer``."""
-    # Fast exact tree replay for Machine-Optimal when packaged tree exists
+    """Simulate a full Human-Optimal or Machine-Optimal solve.
+
+    In Adversarial mode, plays strictly against ``choose_adversarial_pattern``
+    with zero hindsight (never uses ``answer``). In Classic mode, plays a fixed
+    no-hindsight solver against ``answer``'s tiles.
+    """
+    if adversarial:
+        return _simulate_adversarial_path(
+            bank,
+            dict_id=dict_id,
+            hard=hard,
+            human_only=human_only,
+            max_turns=max_turns,
+        )
+
+    # Fast exact Bellman tree replay for Classic Machine-Optimal when packaged
     if not human_only:
-        strat = "minimax" if adversarial else "avg"
-        meta = bank.pick_tree(dict_id, strat, hard=hard)
+        meta = bank.pick_tree(dict_id, "avg", hard=hard)
         if meta is not None and answer in bank.words_for(dict_id):
             node = bank.load_tree(meta.file)
             path: list[str] = []
@@ -495,7 +570,7 @@ def simulate_optimal_path(
             allowed,
             turn_idx=t,
             dict_id=dict_id,
-            adversarial=adversarial,
+            adversarial=False,
             hard=hard,
             human_only=human_only,
             remaining_guesses=max(1, max_turns - t + 1),
@@ -560,6 +635,7 @@ def analyse_wordle_game(
 
     candidates: list[str] = list(bank.words_for(effective_dict))
     everyday_pool = bank.words_for(DEFAULT_DICT)
+    everyday_set = frozenset(everyday_pool)
     all_guesses_pool = bank.valid_guesses()
     history_pairs: list[tuple[str, str]] = []
     turns_out: list[TurnAnalysis] = []
@@ -619,11 +695,35 @@ def analyse_wordle_game(
         )
 
         p_ent, p_exp, p_max, p_bkts, p_in = _evaluate_single_guess(candidates, guess)
+        p_sugg = LiveSuggestion(guess, p_ent, p_exp, p_bkts, p_max, p_in)
+        h_viol = violation_by_turn.get(idx) if hard else None
 
-        # Ensure machine-optimal is never worse than player or human (heuristic tie)
-        opt_ent = max(m_sugg.entropy, h_sugg.entropy, p_ent)
-        opt_exp = min(m_sugg.expected_remaining, h_sugg.expected_remaining, p_exp)
-        opt_max = min(m_sugg.max_bucket, h_sugg.max_bucket, p_max)
+        # Enforce strict subset dominance (allowed_human <= allowed_machine) and
+        # credit tied-optimal picks cleanly (including 2-word/3-word endgames).
+        p_key = _move_rank_key(
+            p_sugg, candidates_before=cands_before, adversarial=adversarial
+        )
+        h_key = _move_rank_key(
+            h_sugg, candidates_before=cands_before, adversarial=adversarial
+        )
+        m_key = _move_rank_key(
+            m_sugg, candidates_before=cands_before, adversarial=adversarial
+        )
+        if h_viol is None:
+            if guess in everyday_set and p_key <= h_key:
+                h_sugg = p_sugg
+                h_key = p_key
+            if p_key <= m_key:
+                m_sugg = p_sugg
+                m_key = p_key
+        if h_key < m_key:
+            m_sugg = h_sugg
+            m_key = h_key
+
+        # Score strictly against the actual achievable machine-optimal move
+        opt_ent = m_sugg.entropy
+        opt_exp = m_sugg.expected_remaining
+        opt_max = m_sugg.max_bucket
 
         m_skill = score_move(
             candidates_before=cands_before,
@@ -659,7 +759,11 @@ def analyse_wordle_game(
             adversarial=adversarial,
         )
 
-        h_viol = violation_by_turn.get(idx) if hard else None
+        # Keep human-optimal >= legal everyday player score under the blended scale
+        if h_viol is None and guess in everyday_set and p_skill > h_skill:
+            h_sugg = p_sugg
+            h_skill = p_skill
+
         if h_viol is not None:
             p_skill = max(0, p_skill - 35)
 
@@ -698,6 +802,7 @@ def analyse_wordle_game(
             skill=p_skill,
             luck=luck,
             grade=grade,
+            player_option=p_opt,
             human_best=h_opt,
             machine_best=m_opt,
             hard_violation=h_viol,
