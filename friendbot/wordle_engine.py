@@ -103,6 +103,7 @@ class TreeMeta:
     counts: tuple[int, ...]
     stoch_exp: float | None = None
     p4: float | None = None
+    exact: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1029,6 +1030,7 @@ class WordleBank:
             (data_dir / "manifest.json").read_text(encoding="utf-8")
         )
         self.as_of: str = str(manifest_raw.get("asOf", ""))
+        self.updated_at: str = str(manifest_raw.get("updatedAt", ""))
         self.dictionaries: dict[str, DictionaryMeta] = {}
         for item in manifest_raw.get("dictionaries", ()):
             meta = DictionaryMeta(
@@ -1056,6 +1058,7 @@ class WordleBank:
                     float(t["stochExp"]) if t.get("stochExp") is not None else None
                 ),
                 p4=float(t["p4"]) if t.get("p4") is not None else None,
+                exact=bool(t.get("exact", False)),
             )
             for t in manifest_raw.get("trees", ())
         )

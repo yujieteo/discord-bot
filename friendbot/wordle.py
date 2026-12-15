@@ -887,9 +887,13 @@ class Wordle(commands.Cog):
 
     def _trees_summary(self, dict_id: str) -> str:
         dict_meta = self.bank.dictionaries[dict_id]
+        updated = (
+            f" · Updated `{self.bank.updated_at[:10]}`" if self.bank.updated_at else ""
+        )
         lines = [
             f"## 🌲 Verified Optimal Trees · {dict_meta.label}",
-            f"-# Snapshot `{self.bank.as_of}` · {len(self.bank.trees)} total trees",
+            f"-# Snapshot `{self.bank.as_of}`{updated} · "
+            f"{len(self.bank.trees)} total trees",
         ]
         groups: tuple[tuple[LiveStrategy, bool, str], ...] = (
             ("avg", False, "Fastest Average (Normal)"),
@@ -918,7 +922,7 @@ class Wordle(commands.Cog):
         usage="[guess pattern | play | classic | adv | bayes | trees]",
         brief="Solve NYT Wordle and Absurdle with exact and Bellman trees.",
         help=(
-            "Solve NYT 2026 Wordle and Absurdle with 100 exact and Bellman trees, "
+            "Solve NYT 2026 Wordle and Absurdle with 108 exact and Bellman trees, "
             "an on-demand exact solver cache, and a Bayesian opponent tracker.\n"
             "Try: `?wordle`, `?wordle tarse 01200`, `?wordle classic`, "
             "`?wordle adv hard`, `?wordle greedy`, `?wordle trees`, or "

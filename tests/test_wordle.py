@@ -65,8 +65,9 @@ class WordleEngineTests(unittest.TestCase):
         assert hard_compatible("eerie", "geese", "01002") is True
         assert hard_compatible("taste", "geese", "01002") is False
 
-    def test_packaged_dictionaries_and_100_trees(self) -> None:
-        assert len(self.bank.trees) == 100
+    def test_packaged_dictionaries_and_108_trees(self) -> None:
+        assert len(self.bank.trees) == 108
+        assert self.bank.updated_at != ""
         assert len(self.bank.words_for("nyt-3209")) == 3209
         assert len(self.bank.words_for("nyt-2983")) == 2983
         assert len(self.bank.words_for("orig-2315")) == 2315
@@ -79,6 +80,14 @@ class WordleEngineTests(unittest.TestCase):
         assert t_avg.word == "tarse"
         assert t_avg.total == 11412
         assert t_avg.max_depth == 6
+        assert t_avg.exact
+
+        t_hard_3209 = self.bank.pick_tree("nyt-3209", "avg", hard=True)
+        assert t_hard_3209 is not None
+        assert t_hard_3209.word == "tarse"
+        assert t_hard_3209.total == 11832
+        assert t_hard_3209.max_depth == 6
+        assert t_hard_3209.exact
 
         t_salet_3209 = self.bank.pick_tree("nyt-3209", "avg", starter="salet")
         assert t_salet_3209 is not None
@@ -88,15 +97,54 @@ class WordleEngineTests(unittest.TestCase):
         assert t_salet_2983 is not None
         assert t_salet_2983.total == 10504
 
+        t_hard_2983 = self.bank.pick_tree("nyt-2983", "avg", hard=True)
+        assert t_hard_2983 is not None
+        assert t_hard_2983.word == "least"
+        assert t_hard_2983.total == 10789
+        assert t_hard_2983.max_depth == 6
+        assert t_hard_2983.exact
+
+        t_hard5_2983 = self.bank.pick_tree("nyt-2983", "minimax", hard=True)
+        assert t_hard5_2983 is not None
+        assert t_hard5_2983.word == "ploat"
+        assert t_hard5_2983.total == 11028
+        assert t_hard5_2983.max_depth == 5
+        assert t_hard5_2983.exact
+
         t_orig = self.bank.pick_tree("orig-2315", "avg")
         assert t_orig is not None
         assert t_orig.word == "tarse"
         assert t_orig.total == 7907
+        assert t_orig.exact
+
+        t_orig_hard = self.bank.pick_tree("orig-2315", "avg", hard=True)
+        assert t_orig_hard is not None
+        assert t_orig_hard.word == "salet"
+        assert t_orig_hard.total == 8120
+        assert t_orig_hard.max_depth == 6
+        assert t_orig_hard.exact
+
+        t_orig_hard5 = self.bank.pick_tree("orig-2315", "minimax", hard=True)
+        assert t_orig_hard5 is not None
+        assert t_orig_hard5.word == "palet"
+        assert t_orig_hard5.total == 8199
+        assert t_orig_hard5.max_depth == 5
+        assert t_orig_hard5.exact
 
         t_adv = self.bank.pick_tree("nyt-3209", "minimax")
         assert t_adv is not None
         assert t_adv.word == "rated"
         assert t_adv.max_depth == 5
+
+        t_adv_tarse = self.bank.pick_tree("nyt-3209", "minimax", starter="tarse")
+        assert t_adv_tarse is not None
+        assert t_adv_tarse.total == 11425
+        assert t_adv_tarse.max_depth == 5
+
+        t_adv_14k = self.bank.pick_tree("all-14855", "minimax")
+        assert t_adv_14k is not None
+        assert t_adv_14k.word == "larnt"
+        assert t_adv_14k.max_depth == 6
 
         t_greedy = self.bank.pick_tree("nyt-3209", "greedy")
         assert t_greedy is not None
@@ -165,12 +213,14 @@ class WordleEngineTests(unittest.TestCase):
             assert dev_sess.exact_tree is None
 
             # 4. Hard-mode off-tree subset solves with strict hard-mode legality
-            hard_sess = cog.new_session(dict_id="orig-2315", strategy="avg", hard=True)
-            assert apply_step(bank, hard_sess, "salet", "20102") is None
+            hard_sess = cog.new_session(
+                dict_id="orig-2315", strategy="avg", hard=True, starter="crane"
+            )
+            assert apply_step(bank, hard_sess, "crane", "00102") is None
             board_hard = evaluate_session(bank, hard_sess)
             assert board_hard.on_tree
             assert board_hard.exact_cached
-            assert hard_compatible(board_hard.recommended, "salet", "20102")
+            assert hard_compatible(board_hard.recommended, "crane", "00102")
 
     def test_tree_solves_sample_words_within_guaranteed_depth(self) -> None:
         cog = Wordle(self.bank)

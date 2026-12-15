@@ -36,6 +36,12 @@ Set `DISCORD_BOT_DB` to a scratch file before a test or script calls `build_bot(
 
 If you change the steps of a game, update [docs/state-machines.md](docs/state-machines.md) in the same change.
 
+## Wordle solver
+
+`?wordle`, `?wordle_analyse`, and `?capywordle` use the native C++20 NEON/AVX2 exact minisum solver (`friendbot/_wordle_exact.cpp` -> `libcapywordle`, wrapped with a two-tier memory/disk cache in `friendbot/wordle_exact.py`) together with the packaged decision trees in `wordle/trees.zip` and `wordle/manifest.json`.
+
+Last synced from `yujieteo/wordle-solver` on `2026-12-15` (NYT dictionary snapshot `2026-06-03`): 4 dictionaries (`nyt-3209`, `nyt-2983`, `orig-2315`, `all-14855`) and 108 verified trees, including 28 proven-exact minisum trees (9 exhaustively proven global optima across all 14,855 starting words: Normal max-6 & max-5 `TARSE` on 3,209 / 2,983 / 2,315, Hard max-6 `LEAST` on 2,983, Hard max-6 `SALET` & max-5 `PALET` on 2,315), verified max-6 Normal trees on all 14,855 words (`TARNS`, `LANTS`, `LARNT`, matching the proven exact minimax = 6), and 10 audited Bellman `P(<=4)` trees. Exhaustive proof certificates and checksums live in `yujieteo/wordle-solver` at `proofs/PROOF_SUMMARY.md`.
+
 CI (`.github/workflows/checks.yml`) checks every `*.py` file with `ruff check`, `ruff format --check` and `basedpyright` targeting Python 3.13 (Python 3.12 under `speech/`).
 
 ## Versions
