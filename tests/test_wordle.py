@@ -65,8 +65,8 @@ class WordleEngineTests(unittest.TestCase):
         assert hard_compatible("eerie", "geese", "01002") is True
         assert hard_compatible("taste", "geese", "01002") is False
 
-    def test_packaged_dictionaries_and_108_trees(self) -> None:
-        assert len(self.bank.trees) == 108
+    def test_packaged_dictionaries_and_115_trees(self) -> None:
+        assert len(self.bank.trees) == 115
         assert self.bank.updated_at != ""
         assert len(self.bank.words_for("nyt-3209")) == 3209
         assert len(self.bank.words_for("nyt-2983")) == 2983
@@ -106,8 +106,8 @@ class WordleEngineTests(unittest.TestCase):
 
         t_hard5_2983 = self.bank.pick_tree("nyt-2983", "minimax", hard=True)
         assert t_hard5_2983 is not None
-        assert t_hard5_2983.word == "ploat"
-        assert t_hard5_2983.total == 11028
+        assert t_hard5_2983.word == "slipt"
+        assert t_hard5_2983.total == 10965
         assert t_hard5_2983.max_depth == 5
         assert t_hard5_2983.exact
 
@@ -145,6 +145,16 @@ class WordleEngineTests(unittest.TestCase):
         assert t_adv_14k is not None
         assert t_adv_14k.word == "larnt"
         assert t_adv_14k.max_depth == 6
+
+        t_hard_14k = self.bank.pick_tree("all-14855", "avg", hard=True)
+        assert t_hard_14k is not None
+        assert t_hard_14k.word == "tromp"
+        assert t_hard_14k.max_depth == 12
+
+        t_adv_hard_14k = self.bank.pick_tree("all-14855", "minimax", hard=True)
+        assert t_adv_hard_14k is not None
+        assert t_adv_hard_14k.word == "thumb"
+        assert t_adv_hard_14k.max_depth == 11
 
         t_greedy = self.bank.pick_tree("nyt-3209", "greedy")
         assert t_greedy is not None

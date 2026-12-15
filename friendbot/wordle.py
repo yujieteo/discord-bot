@@ -922,7 +922,7 @@ class Wordle(commands.Cog):
         usage="[guess pattern | play | classic | adv | bayes | trees]",
         brief="Solve NYT Wordle and Absurdle with exact and Bellman trees.",
         help=(
-            "Solve NYT 2026 Wordle and Absurdle with 108 exact and Bellman trees, "
+            "Solve NYT 2026 Wordle and Absurdle with 115 exact and Bellman trees, "
             "an on-demand exact solver cache, and a Bayesian opponent tracker.\n"
             "Try: `?wordle`, `?wordle tarse 01200`, `?wordle classic`, "
             "`?wordle adv hard`, `?wordle greedy`, `?wordle trees`, or "
