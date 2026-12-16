@@ -10,7 +10,9 @@ from __future__ import annotations
 import gzip
 import json
 import math
+import random
 import re
+import secrets
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -611,10 +613,13 @@ def select_next_clue(
     *,
     focus_node: str | None = None,
     now_ms: int | None = None,
+    rng: random.Random | None = None,
+    exclude_ids: set[str] | frozenset[str] = frozenset(),
 ) -> CrypticClue:
-    """Pick the next clue tailored to this user's mastery and optional filter."""
+    """Pick a randomised clue tailored to this user's mastery and optional filter."""
     ts = int(time.time() * 1000) if now_ms is None else now_ms
-    recent_ids = set(state.recent_clue_ids[:10])
+    picker = rng if rng is not None else secrets.SystemRandom()
+    recent_ids = set(state.recent_clue_ids[:16]) | set(exclude_ids)
     solved_ids = set(state.solved_clue_ids)
     last_node = state.recent_nodes[0] if state.recent_nodes else None
     last_setter = state.recent_setters[0] if state.recent_setters else None
@@ -627,13 +632,15 @@ def select_next_clue(
         varied = [c for c in pool if c.setter != last_setter]
         final = varied if varied else pool
 
-        def sort_key(c: CrypticClue) -> tuple[int, int, str]:
-            reps = state.nodes[c.node].reps
-            # Scale difficulty smoothly with the player's demonstrated mastery
-            target_diff = 1 if reps < 1.2 else (2 if reps < 2.6 else 3)
-            return (abs(c.difficulty - target_diff), 0 if c.proven else 1, c.id)
+        reps = state.nodes[final[0].node].reps
+        target_diff = 1 if reps < 1.2 else (2 if reps < 2.6 else 3)
+        min_dist = min(abs(c.difficulty - target_diff) for c in final)
+        band = [c for c in final if abs(c.difficulty - target_diff) == min_dist]
 
-        return min(final, key=sort_key)
+        proven_band = [c for c in band if c.proven]
+        if proven_band and (len(proven_band) == len(band) or picker.random() < 0.75):
+            return picker.choice(proven_band)
+        return picker.choice(band)
 
     if focus_node is not None:
         focused = [c for c in corpus if c.node == focus_node]
@@ -657,7 +664,7 @@ def select_next_clue(
         ]
     )
     if rem:
-        return pick_from(by_node[rem[0]])
+        return pick_from(by_node[picker.choice(rem)])
 
     # 2. Due reviews (prefer compound nodes compressing multiple prerequisites)
     due = [
@@ -687,22 +694,25 @@ def select_next_clue(
             ]
         )
         if compressors:
-            best_comp = max(
-                compressors,
-                key=lambda nid: (
+            scored = [
+                (
                     (1.0 if nid in due_set else 0.0)
                     + sum(
                         w
                         for cid, w in downward_encompassings(nid).items()
                         if cid in due_set
-                    )
-                ),
-            )
-            return pick_from(by_node[best_comp])
+                    ),
+                    nid,
+                )
+                for nid in compressors
+            ]
+            max_score = max(s for s, _ in scored)
+            top_comp = [nid for s, nid in scored if s >= max_score - 0.15]
+            return pick_from(by_node[picker.choice(top_comp)])
         due_ordered = sorted(
             interleave(due), key=lambda nid: recall_at(state.nodes[nid], ts)
         )
-        return pick_from(by_node[due_ordered[0]])
+        return pick_from(by_node[picker.choice(due_ordered[:3])])
 
     # 3. Unlocked frontier: move from Tier 1 -> Tier 2 -> Tier 3 as mastered
     frontier_nodes = [
@@ -712,10 +722,14 @@ def select_next_clue(
         and state.nodes[n.id].reps < 1.5
         and by_node.get(n.id)
     ]
-    frontier_nodes.sort(key=lambda n: (n.tier, state.nodes[n.id].reps))
-    frontier = interleave([n.id for n in frontier_nodes])
-    if frontier:
-        return pick_from(by_node[frontier[0]])
+    if frontier_nodes:
+        min_tier = min(n.tier for n in frontier_nodes)
+        tier_nodes = [n for n in frontier_nodes if n.tier == min_tier]
+        min_reps = min(state.nodes[n.id].reps for n in tier_nodes)
+        top_tier_ids = interleave(
+            [n.id for n in tier_nodes if state.nodes[n.id].reps <= min_reps + 0.35]
+        )
+        return pick_from(by_node[picker.choice(top_tier_ids)])
 
     # 4. Interleaved maintenance across unlocked nodes (stronger players get Tier 3)
     unlocked = interleave(
@@ -725,10 +739,12 @@ def select_next_clue(
             if is_node_unlocked(state, n.id) and by_node.get(n.id)
         ]
     )
+    if not unlocked:
+        return pick_from(list(corpus))
     unlocked.sort(
         key=lambda nid: (recall_at(state.nodes[nid], ts), -NODE_BY_ID[nid].tier)
     )
-    chosen = unlocked[0] if unlocked else corpus[0].node
+    chosen = picker.choice(unlocked[:4])
     return pick_from(by_node[chosen])
 
 

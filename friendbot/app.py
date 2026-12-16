@@ -195,7 +195,7 @@ class FriendBot(commands.Bot):
         await self.add_cog(wordle)
         await self.add_cog(capywordle)
         await self.add_cog(wordle_analyse)
-        cryptic = Cryptic(self.store)
+        cryptic = Cryptic(self.store, rng=rng)
         await self.add_cog(cryptic)
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for

@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import random
+import secrets
 from typing import TYPE_CHECKING, override
 
 import discord
@@ -389,11 +391,14 @@ class Cryptic(commands.Cog):
         self,
         store: Store,
         corpus: tuple[CrypticClue, ...] | None = None,
+        *,
+        rng: random.Random | None = None,
     ) -> None:
         self.store = store
         self.corpus: tuple[CrypticClue, ...] = (
             corpus if corpus is not None else load_corpus()
         )
+        self.rng: random.Random = rng if rng is not None else secrets.SystemRandom()
         counts: dict[str, int] = {}
         for c in self.corpus:
             counts[c.node] = counts.get(c.node, 0) + 1
@@ -401,6 +406,7 @@ class Cryptic(commands.Cog):
         self.rounds: dict[int, CrypticRound] = {}
         self._locks: dict[int, asyncio.Lock] = {}
         self._boards: dict[int, discord.Message] = {}
+        self._channel_recent: dict[int, list[str]] = {}
 
     def lock_for(self, channel_id: int) -> asyncio.Lock:
         lock = self._locks.get(channel_id)
@@ -437,7 +443,18 @@ class Cryptic(commands.Cog):
         focus_node: str | None = None,
     ) -> CrypticRound:
         progress = self.load_progress(user_id)
-        clue = select_next_clue(progress, self.corpus, focus_node=focus_node)
+        recent = self._channel_recent.get(channel_id, [])
+        clue = select_next_clue(
+            progress,
+            self.corpus,
+            focus_node=focus_node,
+            rng=self.rng,
+            exclude_ids=frozenset(recent),
+        )
+        self._channel_recent[channel_id] = [
+            clue.id,
+            *[cid for cid in recent if cid != clue.id],
+        ][:64]
         rnd = CrypticRound(
             clue=clue,
             channel_id=channel_id,
@@ -451,6 +468,7 @@ class Cryptic(commands.Cog):
             del self.rounds[oldest]
             self._locks.pop(oldest, None)
             self._boards.pop(oldest, None)
+            self._channel_recent.pop(oldest, None)
         return rnd
 
     def track_board(

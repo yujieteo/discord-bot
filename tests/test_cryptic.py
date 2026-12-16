@@ -98,15 +98,45 @@ class CrypticEngineTests(unittest.TestCase):
         )
 
     def test_interleaving_avoids_consecutive_same_trick(self) -> None:
+        import random
+
         state = UserProgress()
         now = 1_765_000_000_000
+        rng = random.Random(42)
         prev: str | None = None
         for _ in range(10):
-            clue = select_next_clue(state, self.corpus, now_ms=now)
+            clue = select_next_clue(state, self.corpus, now_ms=now, rng=rng)
             self.assertNotEqual(clue.node, prev)
             prev = clue.node
             record_outcome(state, clue, passed=True, quality=1.0, now_ms=now)
             now += 60_000
+
+    def test_random_selection_varies_clues_and_avoids_fixed_order(self) -> None:
+        import random
+
+        now = 1_765_000_000_000
+        fresh_picks = {
+            select_next_clue(
+                UserProgress(),
+                self.corpus,
+                focus_node="anagram",
+                now_ms=now,
+                rng=random.Random(seed),
+            ).id
+            for seed in range(25)
+        }
+        self.assertGreater(len(fresh_picks), 15)
+
+        start_nodes = {
+            select_next_clue(
+                UserProgress(),
+                self.corpus,
+                now_ms=now,
+                rng=random.Random(seed),
+            ).node
+            for seed in range(30)
+        }
+        self.assertGreater(len(start_nodes), 4)
 
     def test_user_facing_text_omits_distracting_framework_names(self) -> None:
         from friendbot.cryptic_engine import CrypticRound
