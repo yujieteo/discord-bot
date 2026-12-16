@@ -35,9 +35,10 @@ class CrypticEngineTests(unittest.TestCase):
         cls.corpus = load_corpus()
 
     def test_corpus_covers_all_18_syllabus_nodes(self) -> None:
-        self.assertEqual(len(self.corpus), 192)
+        self.assertEqual(len(self.corpus), 10_000)
         nodes_present = {c.node for c in self.corpus}
         self.assertEqual(nodes_present, {n.id for n in SYLLABUS_NODES})
+        self.assertGreater(sum(1 for c in self.corpus if c.proven), 4000)
 
     def test_trick_name_resolution_and_arg_parser(self) -> None:
         self.assertEqual(resolve_trick_name("anagram"), "anagram")

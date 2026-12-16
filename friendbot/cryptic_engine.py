@@ -7,6 +7,7 @@ User-facing strings stay concise and never name pedagogical frameworks.
 
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import re
@@ -15,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-CORPUS_PATH = Path(__file__).resolve().parent.parent / "cryptic" / "clues.json"
+CORPUS_PATH = Path(__file__).resolve().parent.parent / "cryptic" / "clues.json.gz"
 
 MS_PER_DAY = 86_400_000
 BASE_STABILITY_DAYS = 1.0
@@ -260,7 +261,9 @@ class CrypticClue:
     clue_number: str
     date: str
     explanation: str
-    parse: dict[str, Any]
+    parse: dict[str, Any] = field(default_factory=dict)
+    parse_equation: str = ""
+    proven: bool = False
 
 
 def letters_only(text: str) -> str:
@@ -315,8 +318,38 @@ def format_parse_equation(op: dict[str, Any]) -> str:
 
 
 def load_corpus(path: Path = CORPUS_PATH) -> tuple[CrypticClue, ...]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    else:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+
     clues: list[CrypticClue] = []
+    if "rows" in raw:
+        nodes: list[str] = raw["nodes"]
+        def_positions: list[str] = raw["defPositions"]
+        setters: list[str] = raw["setters"]
+        for r in raw["rows"]:
+            clues.append(
+                CrypticClue(
+                    id=str(r[0]),
+                    clue=str(r[1]),
+                    answer=str(r[2]).upper(),
+                    definition=str(r[3]),
+                    def_position=def_positions[int(r[4])],
+                    node=nodes[int(r[5])],
+                    difficulty=int(r[6]),
+                    setter=setters[int(r[7])],
+                    puzzle_name=str(r[8]),
+                    clue_number=str(r[9]),
+                    date=str(r[10]),
+                    explanation=str(r[13]),
+                    parse_equation=str(r[12]),
+                    proven=bool(r[14]),
+                )
+            )
+        return tuple(clues)
+
     for item in raw.get("clues", []):
         clues.append(
             CrypticClue(
@@ -332,7 +365,8 @@ def load_corpus(path: Path = CORPUS_PATH) -> tuple[CrypticClue, ...]:
                 clue_number=str(item["clueNumber"]),
                 date=str(item["date"]),
                 explanation=str(item["explanation"]),
-                parse=dict(item["parse"]),
+                parse=dict(item.get("parse", {})),
+                proven=True,
             )
         )
     return tuple(clues)
@@ -593,11 +627,11 @@ def select_next_clue(
         varied = [c for c in pool if c.setter != last_setter]
         final = varied if varied else pool
 
-        def sort_key(c: CrypticClue) -> tuple[int, str]:
+        def sort_key(c: CrypticClue) -> tuple[int, int, str]:
             reps = state.nodes[c.node].reps
             # Scale difficulty smoothly with the player's demonstrated mastery
             target_diff = 1 if reps < 1.2 else (2 if reps < 2.6 else 3)
-            return (abs(c.difficulty - target_diff), c.id)
+            return (abs(c.difficulty - target_diff), 0 if c.proven else 1, c.id)
 
         return min(final, key=sort_key)
 
@@ -781,7 +815,7 @@ def render_round(rnd: CrypticRound, *, notice: str = "") -> str:
         lines.append(f"**Definition:** {clue.definition} · **Trick:** {node.title}")
         lines.append(f"**Rule:** {node.rule}")
         lines.append(clue.explanation)
-        eq = format_parse_equation(clue.parse)
+        eq = format_parse_equation(clue.parse) if clue.parse else clue.parse_equation
         if eq:
             lines.append(f"`{eq}`")
         if notice:
