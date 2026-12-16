@@ -21,6 +21,7 @@ from friendbot.capywordle import CapyWordle
 from friendbot.channel_governor import ChannelGovernor
 from friendbot.clips import Clips
 from friendbot.court import Court
+from friendbot.cryptic import Cryptic
 from friendbot.execute import Execute
 from friendbot.fortune import Fortune
 from friendbot.gameshow import GameShow
@@ -194,6 +195,8 @@ class FriendBot(commands.Bot):
         await self.add_cog(wordle)
         await self.add_cog(capywordle)
         await self.add_cog(wordle_analyse)
+        cryptic = Cryptic(self.store)
+        await self.add_cog(cryptic)
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
         ask.dream = capy.reply_ask_dream
@@ -229,6 +232,7 @@ class FriendBot(commands.Bot):
                 wordle=wordle,
                 capywordle=capywordle,
                 wordle_analyse=wordle_analyse,
+                cryptic=cryptic,
                 adventure=adventure,
                 clips=clips,
                 search=search,

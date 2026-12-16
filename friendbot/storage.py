@@ -13,6 +13,7 @@ from friendbot.storage_clips import (
     MediaBlobRecord,
     NewClipAttachment,
 )
+from friendbot.storage_cryptic import CrypticStorage
 from friendbot.storage_memory import MemoryStorage
 from friendbot.storage_models import (
     AuraTitle,
@@ -70,6 +71,7 @@ class Store(
     AwardStorage,
     CapyStorage,
     ClipStorage,
+    CrypticStorage,
     ActivityStorage,
     SceneStorage,
     MemoryStorage,

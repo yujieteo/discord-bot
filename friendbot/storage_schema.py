@@ -328,6 +328,11 @@ CREATE TABLE IF NOT EXISTS channel_gc_queue (
 );
 CREATE INDEX IF NOT EXISTS idx_channel_gc_due
     ON channel_gc_queue (leased, expire_at, channel_id);
+CREATE TABLE IF NOT EXISTS cryptic_progress (
+    user_id INTEGER PRIMARY KEY,
+    state_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
 """
 NEW_COLUMNS = {
     "capy": {

@@ -100,6 +100,8 @@ def menu_card(
                 "- **🎨 Draw (`?draw` / `/draw`)** — draw anything in a capy's style",
                 "- **🦫 CapyWordle (`?cw` / `/capywordle`)** — play Adversarial Wordle "
                 "vs. Capy (Normal/Hard toggles + friendly Capy clues)\n"
+                "- **🧩 Cryptic (`?cryptic` / `/cryptic`)** — single-word cryptic "
+                "clues with Definition, Trick, Rule & trick picker\n"
                 "- **🟩 Wordle Solver (`?wordle` / `/wordle`)** — Bellman-optimal "
                 "solver + Bayes adversary tracker",
                 "- **⚖️ Court (`?court @friend <claim>`)** — put a friend on trial",
@@ -241,6 +243,7 @@ def menu_card(
         ],
         [
             ui.Action("🦫 Play CapyWordle (Adversarial)", "capywordle"),
+            ui.Action("🧩 Play Cryptic Clue", "cryptic"),
             ui.Action("🔥 Play CapyWordle (Hard Mode)", "capywordle hard"),
             ui.Action(
                 "📊 Analyse a Wordle Game",

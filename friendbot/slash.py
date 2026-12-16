@@ -20,6 +20,7 @@ from friendbot.clips import (
     parse_message_target,
 )
 from friendbot.clips_media import MediaError
+from friendbot.cryptic import CRYPTIC_TRICK_CHOICES, Cryptic
 from friendbot.gameshow import GameShow
 from friendbot.hub import Hub
 from friendbot.imagegen import Draw
@@ -247,6 +248,7 @@ class Slash(commands.Cog):
         wordle: Wordle,
         capywordle: CapyWordle | None = None,
         wordle_analyse: WordleAnalyse | None = None,
+        cryptic: Cryptic | None = None,
         adventure: Adventure | None = None,
         clips: Clips | None = None,
         search: Search | None = None,
@@ -263,6 +265,7 @@ class Slash(commands.Cog):
         self.wordle = wordle
         self.capywordle = capywordle
         self.wordle_analyse = wordle_analyse
+        self.cryptic = cryptic
         self.adventure = adventure
         self.clips = clips
         self.search = search
@@ -846,6 +849,38 @@ class Slash(commands.Cog):
         await self._run(
             interaction,
             lambda ctx: call_cmd(self.wordle.wordle, self.wordle, ctx, args=args),
+            guild_only=False,
+        )
+
+    @app_commands.command(
+        name="cryptic",
+        description="Play single-word cryptic clues with definition, trick, and rule.",
+    )
+    @app_commands.describe(
+        trick="Optional trick to practice (defaults to adaptive difficulty)",
+        answer="Optional answer guess for the active clue",
+    )
+    @app_commands.choices(trick=_choices(CRYPTIC_TRICK_CHOICES))
+    async def slash_cryptic(
+        self,
+        interaction: discord.Interaction,
+        trick: app_commands.Choice[str] | None = None,
+        answer: str = "",
+    ) -> None:
+        if self.cryptic is None:
+            await _ephemeral(interaction, "Cryptic clues are not enabled on this bot.")
+            return
+        cleaned_answer = answer.strip()
+        if trick is not None:
+            args = trick.value
+        elif cleaned_answer:
+            args = cleaned_answer
+        else:
+            args = ""
+        cr = self.cryptic
+        await self._run(
+            interaction,
+            lambda ctx: call_cmd(cr.cryptic, cr, ctx, args=args),
             guild_only=False,
         )
 
