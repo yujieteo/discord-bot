@@ -764,6 +764,8 @@ class CrypticRound:
     solver_name: str = ""
     attempts: int = 0
     message_id: int | None = None
+    messages_since_board: int = 0
+    last_activity: float = field(default_factory=time.monotonic)
 
     @property
     def over(self) -> bool:

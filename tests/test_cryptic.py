@@ -6,11 +6,18 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
+
+import discord
 
 from friendbot import help as help_mod
 from friendbot import hub
-from friendbot.cryptic import Cryptic, parse_cryptic_args
+from friendbot.cryptic import (
+    AUTO_BUMP_MESSAGES,
+    Cryptic,
+    CrypticView,
+    parse_cryptic_args,
+)
 from friendbot.cryptic_engine import (
     NODE_BY_ID,
     SYLLABUS_NODES,
@@ -208,22 +215,71 @@ class CrypticCogTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("**Trick:**", rendered)
                 self.assertIn("**Rule:**", rendered)
 
-                # 3. Normal unrelated chat message is ignored
+                # 3. Wrong ?cryptic <guess> reacts X on the command message
+                wrong_word = (
+                    "Z" * len(rnd.clue.answer)
+                    if rnd.clue.answer != "Z" * len(rnd.clue.answer)
+                    else "A" * len(rnd.clue.answer)
+                )
+                await cog.handle_command(ctx, args=wrong_word.lower())
+                ctx.message.add_reaction.assert_awaited_with("❌")
+                self.assertFalse(rnd.over)
+
+                # 4. Different-length casual chat is ignored (no X, no reply)
                 chatter = SimpleNamespace(
                     author=SimpleNamespace(
                         bot=False, id=1002, display_name="Bob", name="bob"
                     ),
                     channel=ctx.channel,
-                    content="hello",
+                    content="hi",
                     reference=None,
                     reply=AsyncMock(),
                     add_reaction=AsyncMock(),
                 )
                 await cog.on_chat_answer(chatter)  # type: ignore[arg-type]
                 self.assertFalse(rnd.over)
+                self.assertEqual(rnd.messages_since_board, 1)
+                chatter.add_reaction.assert_not_awaited()
                 chatter.reply.assert_not_awaited()
 
-                # 4. Direct chat answer solves and persists Bob's mastery in SQLite
+                # 5. Same-length wrong single-word chat guess gets ❌ (no reply spam)
+                wrong_chat = SimpleNamespace(
+                    author=SimpleNamespace(
+                        bot=False, id=1002, display_name="Bob", name="bob"
+                    ),
+                    channel=ctx.channel,
+                    content=wrong_word.lower(),
+                    reference=None,
+                    reply=AsyncMock(),
+                    add_reaction=AsyncMock(),
+                )
+                await cog.on_chat_answer(wrong_chat)  # type: ignore[arg-type]
+                self.assertFalse(rnd.over)
+                wrong_chat.add_reaction.assert_awaited_once_with("❌")
+                wrong_chat.reply.assert_not_awaited()
+
+                # 6. Direct reply to the card with wrong length gets ❌ + length note
+                wrong_reply = SimpleNamespace(
+                    author=SimpleNamespace(
+                        bot=False, id=1002, display_name="Bob", name="bob"
+                    ),
+                    channel=ctx.channel,
+                    content="hi",
+                    reference=SimpleNamespace(message_id=sent_msg.id),
+                    reply=AsyncMock(),
+                    add_reaction=AsyncMock(),
+                )
+                await cog.on_chat_answer(wrong_reply)  # type: ignore[arg-type]
+                wrong_reply.add_reaction.assert_awaited_once_with("❌")
+                wrong_reply.reply.assert_awaited_once()
+                self.assertIn(
+                    f"`{len(rnd.clue.answer)}` letters",
+                    wrong_reply.reply.call_args.args[0],
+                )
+
+                # 7. Direct chat answer solves, detaches old board buttons, and posts
+                # the solved card + parse at the bottom as a reply
+                solved_board = SimpleNamespace(id=55502, edit=AsyncMock())
                 answer_msg = SimpleNamespace(
                     author=SimpleNamespace(
                         bot=False, id=1002, display_name="Bob", name="bob"
@@ -231,19 +287,28 @@ class CrypticCogTests(unittest.IsolatedAsyncioTestCase):
                     channel=ctx.channel,
                     content=rnd.clue.answer.lower(),
                     reference=None,
-                    reply=AsyncMock(),
+                    reply=AsyncMock(return_value=solved_board),
                     add_reaction=AsyncMock(),
                 )
+                sent_msg.edit.reset_mock()
                 await cog.on_chat_answer(answer_msg)  # type: ignore[arg-type]
                 self.assertTrue(rnd.solved)
                 self.assertEqual(rnd.solver_name, "Bob")
-                sent_msg.edit.assert_awaited()
+                answer_msg.add_reaction.assert_awaited_once_with("✅")
+                sent_msg.edit.assert_awaited_once()
+                self.assertIsNone(sent_msg.edit.call_args.kwargs.get("view"))
+                answer_msg.reply.assert_awaited_once()
+                self.assertIn(
+                    rnd.clue.answer, answer_msg.reply.call_args.kwargs["content"]
+                )
+                self.assertEqual(rnd.message_id, solved_board.id)
+                self.assertEqual(rnd.messages_since_board, 0)
 
                 saved = cog.load_progress(1002)
                 self.assertIn(rnd.clue.id, saved.solved_clue_ids)
                 self.assertGreater(saved.nodes["anagram"].reps, 0.0)
 
-                # 5. Help & Hub wiring
+                # 8. Help & Hub wiring
                 self.assertIn("cryptic", help_mod.TOPICS["🎲 Games"])
                 card = hub.menu_card(
                     voice_label="Grandpa",
@@ -252,6 +317,111 @@ class CrypticCogTests(unittest.IsolatedAsyncioTestCase):
                     super_on=False,
                 )
                 self.assertIn("?cryptic", "\n".join(card.pages))
+            finally:
+                store.close()
+
+    async def test_sticky_bottom_repost_and_auto_bump(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "bot.db")
+            try:
+                cog = Cryptic(store)
+                channel_id = CAPYSLOP_ONLY
+
+                ch = MagicMock(spec=discord.TextChannel)
+                ch.id = channel_id
+                ch.guild = SimpleNamespace(id=123456)
+                ch.send = AsyncMock()
+
+                rnd = cog.start_round(
+                    channel_id, user_id=1001, user_name="Alice", focus_node="anagram"
+                )
+                board1 = SimpleNamespace(id=70001, edit=AsyncMock())
+                cog.track_board(channel_id, rnd, board1)  # type: ignore[arg-type]
+
+                # In-place edit when board is already at bottom (repost=False)
+                interaction = SimpleNamespace(
+                    channel=ch,
+                    message=board1,
+                    response=SimpleNamespace(
+                        is_done=lambda: True,
+                        edit_message=AsyncMock(),
+                    ),
+                    edit_original_response=AsyncMock(),
+                )
+                view = CrypticView(cog, channel_id, rnd)
+                await cog.publish_board(
+                    interaction,  # type: ignore[arg-type]
+                    rnd,
+                    content=render_round(rnd),
+                    view=view,
+                    repost=False,
+                    old_board=board1,  # type: ignore[arg-type]
+                )
+                ch.send.assert_not_awaited()
+                board1.edit.assert_awaited_once()
+                view.stop()
+
+                # Repost at bottom when scrolled (repost=True) detaches old board
+                board2 = SimpleNamespace(id=70002, edit=AsyncMock())
+                ch.send.return_value = board2
+                board1.edit.reset_mock()
+                view2 = CrypticView(cog, channel_id, rnd)
+                await cog.publish_board(
+                    interaction,  # type: ignore[arg-type]
+                    rnd,
+                    content=render_round(rnd),
+                    view=view2,
+                    repost=True,
+                    old_board=board1,  # type: ignore[arg-type]
+                )
+                board1.edit.assert_awaited_once()
+                self.assertIsNone(board1.edit.call_args.kwargs.get("view"))
+                ch.send.assert_awaited_once()
+                self.assertEqual(rnd.message_id, board2.id)
+                self.assertEqual(rnd.messages_since_board, 0)
+                view2.stop()
+
+                # After AUTO_BUMP_MESSAGES chat messages, an active wrong guess
+                # marks ❌ and auto-bumps the clue card to the bottom
+                board3 = SimpleNamespace(id=70003, edit=AsyncMock())
+                ch.send.reset_mock()
+                ch.send.return_value = board3
+                for _ in range(AUTO_BUMP_MESSAGES - 1):
+                    noise = SimpleNamespace(
+                        author=SimpleNamespace(
+                            bot=False, id=1002, display_name="Bob", name="bob"
+                        ),
+                        channel=ch,
+                        content="still thinking about this one",
+                        reference=None,
+                        reply=AsyncMock(),
+                        add_reaction=AsyncMock(),
+                    )
+                    await cog.on_chat_answer(noise)  # type: ignore[arg-type]
+                ch.send.assert_not_awaited()
+
+                wrong_word = (
+                    "Q" * len(rnd.clue.answer)
+                    if rnd.clue.answer != "Q" * len(rnd.clue.answer)
+                    else "M" * len(rnd.clue.answer)
+                )
+                late_guess = SimpleNamespace(
+                    author=SimpleNamespace(
+                        bot=False, id=1002, display_name="Bob", name="bob"
+                    ),
+                    channel=ch,
+                    content=wrong_word.lower(),
+                    reference=None,
+                    reply=AsyncMock(),
+                    add_reaction=AsyncMock(),
+                )
+                await cog.on_chat_answer(late_guess)  # type: ignore[arg-type]
+                late_guess.add_reaction.assert_awaited_once_with("❌")
+                board2.edit.assert_awaited_once()
+                self.assertIsNone(board2.edit.call_args.kwargs.get("view"))
+                ch.send.assert_awaited_once()
+                self.assertEqual(rnd.message_id, board3.id)
+                self.assertEqual(rnd.messages_since_board, 0)
             finally:
                 store.close()
 
