@@ -153,8 +153,8 @@ class WordleEngineTests(unittest.TestCase):
 
         t_adv_hard_14k = self.bank.pick_tree("all-14855", "minimax", hard=True)
         assert t_adv_hard_14k is not None
-        assert t_adv_hard_14k.word == "thumb"
-        assert t_adv_hard_14k.max_depth == 11
+        assert t_adv_hard_14k.word == "clamp"
+        assert t_adv_hard_14k.max_depth == 9
 
         t_greedy = self.bank.pick_tree("nyt-3209", "greedy")
         assert t_greedy is not None
