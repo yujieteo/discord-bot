@@ -379,6 +379,7 @@ class FriendBot(commands.Bot):
     async def on_ready(self) -> None:
         line = f"online as {self.user}\n"
         sys.stdout.write(line)
+        sys.stdout.flush()
         self.governor.replay_persisted_gc()
         self.governor.start()
         if not self._synced_commands:
