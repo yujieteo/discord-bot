@@ -34,6 +34,7 @@ These live in memory and are lost when the bot restarts.
 | Nibble | `tabletop.py`, `Word` | guessing → solved, or out of slices, or timed out | The channel is in `Tabletop.words`. `Word.done` reads the found letters and the misses. |
 | Capy play | `capgames.py`, `minigames.py`, `capy_commands.py` | started → answered (won or lost) or too slow | The player is in `Capy.players`. Each answer returns a `Step` with `done` and `won`. |
 | Wordle | `wordle.py`, `WordleSession` | guessing → solved or out of guesses | `Wordle.sessions[(guild_id, user_id)]` with LRU cap `MAX_SESSIONS` and `WordleView` |
+| Maths games | `mathgames.py`, `MathRound` | open (probing & MCQ guesses) → solved or revealed | `MathGames.rounds[channel_id]` with LRU cap `MAX_ROUNDS`, per-channel `asyncio.Lock`, `MathRound.over` / `revealed`, and `MathGameView` |
 
 Notes:
 

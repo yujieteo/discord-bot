@@ -34,6 +34,7 @@ from friendbot.imagegen import Draw
 from friendbot.karaoke import Karaoke
 from friendbot.kokoro import Kokoro
 from friendbot.limits import can_post
+from friendbot.mathgames import MathGames
 from friendbot.music import Music
 from friendbot.party import Party
 from friendbot.profiles import Profiles
@@ -197,6 +198,8 @@ class FriendBot(commands.Bot):
         await self.add_cog(wordle_analyse)
         cryptic = Cryptic(self.store, rng=rng)
         await self.add_cog(cryptic)
+        mathgames = MathGames(rng=rng)
+        await self.add_cog(mathgames)
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
         ask.dream = capy.reply_ask_dream
@@ -233,6 +236,7 @@ class FriendBot(commands.Bot):
                 capywordle=capywordle,
                 wordle_analyse=wordle_analyse,
                 cryptic=cryptic,
+                mathgames=mathgames,
                 adventure=adventure,
                 clips=clips,
                 search=search,

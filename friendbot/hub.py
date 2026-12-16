@@ -102,6 +102,8 @@ def menu_card(
                 "vs. Capy (Normal/Hard toggles + friendly Capy clues)\n"
                 "- **🧩 Cryptic (`?cryptic` / `/cryptic`)** — single-word cryptic "
                 "clues with Definition, Trick, Rule & trick picker\n"
+                "- **📐 Maths Games (`?mathgame` / `/mathgame`)** — 1-tap advanced "
+                "maths MCQs with probes & charts\n"
                 "- **🟩 Wordle Solver (`?wordle` / `/wordle`)** — Bellman-optimal "
                 "solver + Bayes adversary tracker",
                 "- **⚖️ Court (`?court @friend <claim>`)** — put a friend on trial",

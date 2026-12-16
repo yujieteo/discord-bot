@@ -27,6 +27,7 @@ from friendbot.imagegen import Draw
 from friendbot.karaoke import Karaoke
 from friendbot.limits import can_post
 from friendbot.math_themes import MATH_FONTS, MATH_THEMES, TEXT_FONTS
+from friendbot.mathgames import MATHGAME_CHOICES, MathGames
 from friendbot.music import Music
 from friendbot.search import SEARCH_SOURCE_CHOICES, Search
 from friendbot.storage_clips import ClipStorageError
@@ -249,6 +250,7 @@ class Slash(commands.Cog):
         capywordle: CapyWordle | None = None,
         wordle_analyse: WordleAnalyse | None = None,
         cryptic: Cryptic | None = None,
+        mathgames: MathGames | None = None,
         adventure: Adventure | None = None,
         clips: Clips | None = None,
         search: Search | None = None,
@@ -266,6 +268,7 @@ class Slash(commands.Cog):
         self.capywordle = capywordle
         self.wordle_analyse = wordle_analyse
         self.cryptic = cryptic
+        self.mathgames = mathgames
         self.adventure = adventure
         self.clips = clips
         self.search = search
@@ -881,6 +884,30 @@ class Slash(commands.Cog):
         await self._run(
             interaction,
             lambda ctx: call_cmd(cr.cryptic, cr, ctx, args=args),
+            guild_only=False,
+        )
+
+    @app_commands.command(
+        name="mathgame",
+        description="Play curated advanced maths MCQ games with probes and plots.",
+    )
+    @app_commands.describe(
+        game="Pick a specific maths game or rotate across all of them",
+    )
+    @app_commands.choices(game=_choices(MATHGAME_CHOICES))
+    async def slash_mathgame(
+        self,
+        interaction: discord.Interaction,
+        game: app_commands.Choice[str] | None = None,
+    ) -> None:
+        if self.mathgames is None:
+            await _ephemeral(interaction, "Maths games are not enabled on this bot.")
+            return
+        args = game.value if game is not None else ""
+        mg = self.mathgames
+        await self._run(
+            interaction,
+            lambda ctx: call_cmd(mg.mathgame, mg, ctx, args=args),
             guild_only=False,
         )
 

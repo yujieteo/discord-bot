@@ -45,6 +45,7 @@ TOPICS: dict[str, tuple[str, ...]] = {
         "four",
         "hanabi",
         "cryptic",
+        "mathgame",
         "capywordle",
         "wordle",
         "wordle_analyse",
