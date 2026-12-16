@@ -3,12 +3,11 @@
 
 from __future__ import annotations
 
+import cmath
 import math
 import random
 from collections.abc import Callable
 from dataclasses import dataclass
-
-import sympy as sp
 
 from friendbot.mathgames_types import (
     CHOICE_KEYS,
@@ -55,18 +54,35 @@ def _make_cfinite(a0: int, a1: int, c1: int, c2: int) -> Callable[[int], int]:
     return f
 
 
+def _format_quad_expr(a: int, b: int, c: int) -> str:
+    """Format exact integer-coefficient polynomial a*n^2 + b*n + c."""
+    parts: list[str] = []
+    for coef, sym in ((a, "n^2"), (b, "n"), (c, "")):
+        if coef == 0:
+            continue
+        mag = abs(coef)
+        sign = (
+            ("-" if coef < 0 else "") if not parts else (" - " if coef < 0 else " + ")
+        )
+        if not sym:
+            parts.append(f"{sign}{mag}")
+        elif mag == 1:
+            parts.append(f"{sign}{sym}")
+        else:
+            parts.append(f"{sign}{mag}·{sym}")
+    return "".join(parts) or "0"
+
+
 def _make_quad_interp(
     a0: int, a1: int, a2: int
 ) -> tuple[str, str, Callable[[int], int]]:
     """Exact quadratic passing through (0, a0), (1, a1), (2, a2)."""
-    n_sym = sp.Symbol("n", integer=True)
     # p(n) = a0 + (a1 - a0)n + (a2 - 2a1 + a0) n(n-1)/2
-    poly = sp.simplify(
-        a0 + (a1 - a0) * n_sym + sp.Rational(a2 - 2 * a1 + a0, 2) * n_sym * (n_sym - 1)
-    )
-    expr_str = str(poly).replace("**", "^").replace("*", "·")
-    # Ensure integer output for all n >= 0
+    #      = (num_a/2) n^2 + ((a1 - a0) - num_a/2) n + a0
     num_a = a2 - 2 * a1 + a0
+    qa = num_a // 2
+    qb = (a1 - a0) - qa
+    expr_str = _format_quad_expr(qa, qb, a0)
 
     def f(k: int) -> int:
         return a0 + (a1 - a0) * k + (num_a * k * (k - 1)) // 2
@@ -96,10 +112,10 @@ def _build_procedural_round(rng: random.Random) -> MathRound:
     true_fn = _make_cfinite(a0, a1, c1, c2)
     a2 = true_fn(2)
 
-    # Compute exact dominant characteristic root via SymPy
-    x = sp.Symbol("x")
-    roots = sp.solve(x**2 - c1 * x - c2, x)
-    dom_root = max((abs(complex(r.evalf())) for r in roots), default=1.0)
+    # Exact dominant characteristic root of x^2 - c1*x - c2 = 0
+    disc = cmath.sqrt(c1 * c1 + 4 * c2)
+    roots = ((c1 + disc) / 2, (c1 - disc) / 2)
+    dom_root = max((abs(r) for r in roots), default=1.0)
     sign_c2 = f"+ {c2}" if c2 >= 0 else f"− {abs(c2)}"
     true_lbl = f"`a(n) = {c1}·a(n−1) {sign_c2}·a(n−2)`"
     true_short = f"{c1}a(n-1) {sign_c2}a(n-2)"
@@ -213,15 +229,21 @@ def _schroder(n: int) -> int:
 
 
 def _tau(n: int) -> int:
-    return int(sp.divisor_count(n))
+    return sum(1 for d in range(1, n + 1) if n % d == 0)
 
 
 def _sigma(n: int) -> int:
-    return int(sp.divisor_sigma(n, 1))
+    return sum(d for d in range(1, n + 1) if n % d == 0)
 
 
 def _totient(n: int) -> int:
-    return int(sp.totient(n))
+    return sum(1 for k in range(1, n + 1) if math.gcd(k, n) == 1)
+
+
+def _is_prime(n: int) -> bool:
+    if n < 2:
+        return False
+    return all(n % d != 0 for d in range(2, math.isqrt(n) + 1))
 
 
 def _fib_shift(n: int) -> int:
@@ -308,7 +330,7 @@ _CLASSIC_CLUSTERS: tuple[tuple[SeqRule, ...], ...] = (
             "Prime-indicator `1` if prime else `0`",
             "Prime indicator",
             "Bounded {0, 1}",
-            lambda n: 1 if sp.isprime(n) else 0,
+            lambda n: 1 if _is_prime(n) else 0,
             1,
         ),
     ),

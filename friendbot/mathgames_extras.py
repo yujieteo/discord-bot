@@ -7,8 +7,7 @@ import cmath
 import math
 import random
 from dataclasses import dataclass
-
-import sympy as sp
+from fractions import Fraction
 
 from friendbot.canvas import Canvas, Colour
 from friendbot.mathgames_types import (
@@ -384,6 +383,73 @@ def set_str(nums: tuple[int, ...]) -> str:
     return "{" + ", ".join(str(x) for x in nums) + "}"
 
 
+def _exact_det(mat: list[list[int]]) -> int:
+    """Exact integer determinant via Fraction Gaussian elimination."""
+    n = len(mat)
+    a = [[Fraction(x) for x in row] for row in mat]
+    det = Fraction(1)
+    for col in range(n):
+        piv = next((r for r in range(col, n) if a[r][col] != 0), None)
+        if piv is None:
+            return 0
+        if piv != col:
+            a[col], a[piv] = a[piv], a[col]
+            det = -det
+        pv = a[col][col]
+        det *= pv
+        for r in range(col + 1, n):
+            fac = a[r][col] / pv
+            if fac != 0:
+                for c in range(col, n):
+                    a[r][c] -= fac * a[col][c]
+    return int(det)
+
+
+def _exact_inv_3x3(mat: list[list[int]]) -> list[list[int]]:
+    """Exact integer inverse for a unimodular 3x3 matrix (|det| == 1)."""
+    d = _exact_det(mat)
+    assert abs(d) == 1
+    cof = [[0] * 3 for _ in range(3)]
+    for i in range(3):
+        for j in range(3):
+            rows = [r for r in range(3) if r != i]
+            cols = [c for c in range(3) if c != j]
+            minor = (
+                mat[rows[0]][cols[0]] * mat[rows[1]][cols[1]]
+                - mat[rows[0]][cols[1]] * mat[rows[1]][cols[0]]
+            )
+            sign = -1 if (i + j) % 2 else 1
+            cof[j][i] = (sign * minor) // d
+    return cof
+
+
+def _exact_nullity(mat: list[list[int]]) -> int:
+    """Exact nullity (n - rank) over Q via Fraction Gaussian elimination."""
+    n = len(mat)
+    a = [[Fraction(x) for x in row] for row in mat]
+    rank = 0
+    for col in range(n):
+        piv = next((r for r in range(rank, n) if a[r][col] != 0), None)
+        if piv is None:
+            continue
+        a[rank], a[piv] = a[piv], a[rank]
+        pv = a[rank][col]
+        for r in range(rank + 1, n):
+            fac = a[r][col] / pv
+            if fac != 0:
+                for c in range(col, n):
+                    a[r][c] -= fac * a[rank][c]
+        rank += 1
+    return n - rank
+
+
+def _mat_mul_int(a: list[list[int]], b: list[list[int]]) -> list[list[int]]:
+    n = len(a)
+    return [
+        [sum(a[i][k] * b[k][j] for k in range(n)) for j in range(n)] for i in range(n)
+    ]
+
+
 def _generate_hadamard_or_lattice_round(rng: random.Random) -> MathRound:
     if rng.random() < 0.5:
         # Exact Hadamard / ±1 determinant bound for n=3 or n=4
@@ -391,7 +457,7 @@ def _generate_hadamard_or_lattice_round(rng: random.Random) -> MathRound:
             (
                 3,
                 4,
-                sp.Matrix([[1, 1, -1], [1, -1, 1], [-1, 1, 1]]),
+                [[1, 1, -1], [1, -1, 1], [-1, 1, 1]],
                 (
                     "Hadamard gives `3^(3/2) ≈ 5.19`, unattainable since `det` of a "
                     "`±1` matrix is divisible by `2^(3−1) = 4`."
@@ -417,14 +483,12 @@ def _generate_hadamard_or_lattice_round(rng: random.Random) -> MathRound:
             (
                 4,
                 16,
-                sp.Matrix(
-                    [
-                        [1, 1, 1, 1],
-                        [1, -1, 1, -1],
-                        [1, 1, -1, -1],
-                        [1, -1, -1, 1],
-                    ]
-                ),
+                [
+                    [1, 1, 1, 1],
+                    [1, -1, 1, -1],
+                    [1, 1, -1, -1],
+                    [1, -1, -1, 1],
+                ],
                 (
                     "Hadamard's bound `4^(4/2) = 16` is tight — achieved by the "
                     "Sylvester Hadamard matrix `H₄`."
@@ -443,7 +507,7 @@ def _generate_hadamard_or_lattice_round(rng: random.Random) -> MathRound:
             ),
         ]
         n, ans, witness, note, foils = rng.choice(cases)
-        assert abs(int(str(witness.det()))) == ans
+        assert abs(_exact_det(witness)) == ans
         raw = [
             (
                 f"`{ans}`",
@@ -1133,15 +1197,15 @@ def _generate_krylov_matrix_round(rng: random.Random) -> MathRound:
     """Hidden 3x3 real matrix conjugated by unimodular P; probe Krylov & trace/det."""
     # Clean unimodular basis changes P in SL_3(Z) with small entries
     p_choices = [
-        sp.Matrix([[1, 1, 0], [0, 1, 1], [0, 0, 1]]),
-        sp.Matrix([[1, 0, 1], [1, 1, 0], [0, 1, 1]]),  # det = 2? check below!
-        sp.Matrix([[1, 1, 0], [0, 1, 0], [1, 0, 1]]),
-        sp.Matrix([[1, 0, 1], [0, 1, -1], [0, 0, 1]]),
-        sp.Matrix([[1, -1, 0], [0, 1, 1], [0, 0, 1]]),
+        [[1, 1, 0], [0, 1, 1], [0, 0, 1]],
+        [[1, 0, 1], [1, 1, 0], [0, 1, 1]],  # det = 2; filtered out below
+        [[1, 1, 0], [0, 1, 0], [1, 0, 1]],
+        [[1, 0, 1], [0, 1, -1], [0, 0, 1]],
+        [[1, -1, 0], [0, 1, 1], [0, 0, 1]],
     ]
-    valid_p = [p for p in p_choices if abs(int(str(p.det()))) == 1]
+    valid_p = [p for p in p_choices if abs(_exact_det(p)) == 1]
     p_mat = rng.choice(valid_p)
-    p_inv = p_mat.inv()
+    p_inv = _exact_inv_3x3(p_mat)
 
     # Choose 4 competing spectral profiles sharing trace or similar range!
     # Pick a base spectrum triple (l1, l2, l3) with clear dominant |l1|
@@ -1200,11 +1264,11 @@ def _generate_krylov_matrix_round(rng: random.Random) -> MathRound:
     key_id, (l1, l2, l3), defective, full_lbl, short_lbl = target_arch
 
     if defective:
-        j_mat = sp.Matrix([[l1, 1, 0], [0, l2, 0], [0, 0, l3]])
+        j_mat = [[l1, 1, 0], [0, l2, 0], [0, 0, l3]]
     else:
-        j_mat = sp.Matrix([[l1, 0, 0], [0, l2, 0], [0, 0, l3]])
-    a_sym = p_mat * j_mat * p_inv
-    a_flt = [[float(a_sym[i, j]) for j in range(3)] for i in range(3)]
+        j_mat = [[l1, 0, 0], [0, l2, 0], [0, 0, l3]]
+    a_int = _mat_mul_int(_mat_mul_int(p_mat, j_mat), p_inv)
+    a_flt = [[float(a_int[i][j]) for j in range(3)] for i in range(3)]
 
     tr_val = l1 + l2 + l3
     det_val = l1 * l2 * l3
@@ -1225,12 +1289,17 @@ def _generate_krylov_matrix_round(rng: random.Random) -> MathRound:
         res_hist.append(res)
         v = [x / nrm for x in av]
 
-    # Exact geometric multiplicity of dominant eigenvalue via SymPy nullity
-    nullity = len((a_sym - dom_ev * sp.eye(3)).nullspace())
+    # Exact geometric multiplicity of dominant eigenvalue via Q-nullity
+    shifted = [
+        [a_int[i][j] - (dom_ev if i == j else 0) for j in range(3)] for i in range(3)
+    ]
+    nullity = _exact_nullity(shifted)
     geom_msg = (
         f"`dim ker(A − ({dom_ev})I) = {nullity}` (defective Jordan block!)"
         if defective
-        else "(full eigenspace; diagonalisable)."
+        else (
+            f"`dim ker(A − ({dom_ev})I) = {nullity}` (full eigenspace; diagonalisable)."
+        )
     )
 
     # Pick 3 sharp foils (always include the diagonalisable/defective twin if it
