@@ -333,6 +333,34 @@ CREATE TABLE IF NOT EXISTS cryptic_progress (
     state_json TEXT NOT NULL,
     updated_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS music_playlists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    owner_id INTEGER NOT NULL,
+    owner_name TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    play_count INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (guild_id, slug)
+);
+CREATE INDEX IF NOT EXISTS idx_music_playlists_guild
+    ON music_playlists (guild_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS music_playlist_tracks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    playlist_id INTEGER NOT NULL REFERENCES music_playlists(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    webpage_url TEXT NOT NULL,
+    duration INTEGER NOT NULL DEFAULT 0,
+    added_by_id INTEGER NOT NULL DEFAULT 0,
+    added_by_name TEXT NOT NULL DEFAULT '',
+    added_at INTEGER NOT NULL,
+    UNIQUE (playlist_id, position)
+);
+CREATE INDEX IF NOT EXISTS idx_music_playlist_tracks_pl
+    ON music_playlist_tracks (playlist_id, position);
 """
 NEW_COLUMNS = {
     "capy": {

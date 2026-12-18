@@ -397,7 +397,7 @@ class MusicParserAndCogTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(MusicError):
             parse_ytdlp_json(json.dumps({"is_live": True, "url": "x"}), "Alice")
         with self.assertRaises(MusicError):
-            parse_ytdlp_json(json.dumps({"duration": 9999, "url": "x"}), "Alice")
+            parse_ytdlp_json(json.dumps({"duration": 25000, "url": "x"}), "Alice")
 
         # Smart flat-playlist picker skips livestreams and 6-hour compilations
         flat_json = json.dumps(

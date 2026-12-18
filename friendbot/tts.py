@@ -1143,7 +1143,11 @@ class TTS(commands.Cog):
         self.super_gameshow: (
             Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
         ) = None
-        self.music_skip: Callable[[discord.Guild, bool], bool] | None = None
+        self.music_skip: Callable[..., bool] | None = None
+        self.music_on_skip: (
+            Callable[[discord.Guild, discord.abc.Messageable | None], Awaitable[None]]
+            | None
+        ) = None
         self.music_stop: Callable[[discord.Guild], None] | None = None
         self.karaoke_skip: Callable[[int, bool], bool] | None = None
         self.karaoke_stop: Callable[[int], bool] | None = None
@@ -3620,12 +3624,25 @@ class TTS(commands.Cog):
             active = True
         if mixer.stop_speech():
             active = True
-        if (
-            (clear_all or not active)
-            and self.music_skip is not None
-            and self.music_skip(guild, clear_all)
-        ):
-            active = True
+        music_skipped = False
+        if (clear_all or not active) and self.music_skip is not None:
+            actor_name = str(getattr(ctx.author, "display_name", "") or "")
+            actor_id = int(getattr(ctx.author, "id", 0) or 0)
+            via_label = f"?{invoked or 'skip'}"
+            try:
+                music_skipped = bool(
+                    self.music_skip(
+                        guild,
+                        clear_all,
+                        skipped_by=actor_name,
+                        skipped_by_id=actor_id,
+                        via=via_label,
+                    )
+                )
+            except TypeError:
+                music_skipped = bool(self.music_skip(guild, clear_all))
+            if music_skipped:
+                active = True
         if (
             (clear_all or not active)
             and self.karaoke_skip is not None
@@ -3640,6 +3657,9 @@ class TTS(commands.Cog):
             vc.stop()
             active = True
         if active:
+            if music_skipped and self.music_on_skip is not None:
+                with contextlib.suppress(Exception):
+                    await self.music_on_skip(guild, ctx.channel)
             with contextlib.suppress(discord.HTTPException):
                 await ctx.message.add_reaction(SKIP_EMOJI)
             return

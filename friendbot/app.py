@@ -144,7 +144,7 @@ class FriendBot(commands.Bot):
             stage=self.vc_stage,
         )
         await self.add_cog(tts)
-        music = Music(tts, hub, stage=self.vc_stage)
+        music = Music(tts, hub, stage=self.vc_stage, store=self.store)
         self.music = music
         await self.add_cog(music)
         karaoke = Karaoke(tts, hub, stage=self.vc_stage)
@@ -153,6 +153,7 @@ class FriendBot(commands.Bot):
         gameshow = GameShow(tts, ask, rng, stage=self.vc_stage)
         await self.add_cog(gameshow)
         tts.music_skip = music.skip_track
+        tts.music_on_skip = music.notify_external_skip
         tts.music_stop = music.stop_guild
         tts.karaoke_skip = karaoke.skip_track
         tts.karaoke_stop = karaoke.stop_guild

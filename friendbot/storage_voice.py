@@ -1,7 +1,26 @@
+import re
 import time
+import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from friendbot.storage_database import Database
+
+MAX_GUILD_PLAYLISTS = 50
+MAX_PLAYLIST_TRACKS = 100
+_SLUG_SEP_RE = re.compile(r"[\s\-_/]+")
+_SLUG_STRIP_RE = re.compile(r"[^\w\-]+")
+
+
+def normalize_playlist_slug(name: str) -> str:
+    cleaned = " ".join(name.split()).strip()
+    if not cleaned:
+        return ""
+    norm = unicodedata.normalize("NFKD", cleaned)
+    stripped = "".join(ch for ch in norm if not unicodedata.combining(ch)).casefold()
+    slug = _SLUG_SEP_RE.sub("-", stripped)
+    slug = _SLUG_STRIP_RE.sub("", slug).strip("-")
+    return slug[:64] or cleaned.casefold()[:64]
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +63,34 @@ class SavedMusicSession:
     paused: bool
     autotts_json: str
     saved_at: float
+
+
+@dataclass(frozen=True, slots=True)
+class MusicPlaylist:
+    id: int
+    guild_id: int
+    name: str
+    slug: str
+    owner_id: int
+    owner_name: str
+    created_at: int
+    updated_at: int
+    play_count: int
+    track_count: int = 0
+    total_duration: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class PlaylistTrackRecord:
+    id: int
+    playlist_id: int
+    position: int
+    title: str
+    webpage_url: str
+    duration: int
+    added_by_id: int
+    added_by_name: str
+    added_at: int
 
 
 class VoiceStorage(Database):
@@ -225,3 +272,322 @@ class VoiceStorage(Database):
             )
             for r in rows
         ]
+
+    def _playlist_from_row(self, r: tuple[object, ...]) -> MusicPlaylist:
+        return MusicPlaylist(
+            id=int(str(r[0])),
+            guild_id=int(str(r[1])),
+            name=str(r[2]),
+            slug=str(r[3]),
+            owner_id=int(str(r[4])),
+            owner_name=str(r[5] or ""),
+            created_at=int(str(r[6])),
+            updated_at=int(str(r[7])),
+            play_count=int(str(r[8])),
+            track_count=int(str(r[9])),
+            total_duration=int(str(r[10])),
+        )
+
+    def list_playlists(
+        self, guild_id: int, *, limit: int = MAX_GUILD_PLAYLISTS
+    ) -> list[MusicPlaylist]:
+        rows = self.db.execute(
+            "SELECT p.id, p.guild_id, p.name, p.slug, p.owner_id, p.owner_name, "
+            "p.created_at, p.updated_at, p.play_count, "
+            "COUNT(t.id) AS track_count, COALESCE(SUM(t.duration), 0) AS total_dur "
+            "FROM music_playlists p "
+            "LEFT JOIN music_playlist_tracks t ON t.playlist_id = p.id "
+            "WHERE p.guild_id = ? "
+            "GROUP BY p.id "
+            "ORDER BY p.play_count DESC, p.updated_at DESC, p.name ASC "
+            "LIMIT ?",
+            (guild_id, limit),
+        ).fetchall()
+        return [self._playlist_from_row(tuple(r)) for r in rows]
+
+    def get_playlist(self, guild_id: int, name_or_slug: str) -> MusicPlaylist | None:
+        slug = normalize_playlist_slug(name_or_slug)
+        if not slug:
+            return None
+        row = self.db.execute(
+            "SELECT p.id, p.guild_id, p.name, p.slug, p.owner_id, p.owner_name, "
+            "p.created_at, p.updated_at, p.play_count, "
+            "COUNT(t.id) AS track_count, COALESCE(SUM(t.duration), 0) AS total_dur "
+            "FROM music_playlists p "
+            "LEFT JOIN music_playlist_tracks t ON t.playlist_id = p.id "
+            "WHERE p.guild_id = ? AND p.slug = ? "
+            "GROUP BY p.id",
+            (guild_id, slug),
+        ).fetchone()
+        if row is None:
+            return None
+        return self._playlist_from_row(tuple(row))
+
+    def get_playlist_by_id(
+        self, guild_id: int, playlist_id: int
+    ) -> MusicPlaylist | None:
+        row = self.db.execute(
+            "SELECT p.id, p.guild_id, p.name, p.slug, p.owner_id, p.owner_name, "
+            "p.created_at, p.updated_at, p.play_count, "
+            "COUNT(t.id) AS track_count, COALESCE(SUM(t.duration), 0) AS total_dur "
+            "FROM music_playlists p "
+            "LEFT JOIN music_playlist_tracks t ON t.playlist_id = p.id "
+            "WHERE p.guild_id = ? AND p.id = ? "
+            "GROUP BY p.id",
+            (guild_id, playlist_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return self._playlist_from_row(tuple(row))
+
+    def playlist_tracks(self, playlist_id: int) -> list[PlaylistTrackRecord]:
+        rows = self.db.execute(
+            "SELECT id, playlist_id, position, title, webpage_url, duration, "
+            "added_by_id, added_by_name, added_at "
+            "FROM music_playlist_tracks "
+            "WHERE playlist_id = ? ORDER BY position ASC, id ASC",
+            (playlist_id,),
+        ).fetchall()
+        return [
+            PlaylistTrackRecord(
+                id=int(r[0]),
+                playlist_id=int(r[1]),
+                position=int(r[2]),
+                title=str(r[3]),
+                webpage_url=str(r[4]),
+                duration=int(r[5]),
+                added_by_id=int(r[6]),
+                added_by_name=str(r[7] or ""),
+                added_at=int(r[8]),
+            )
+            for r in rows
+        ]
+
+    def create_playlist(
+        self,
+        guild_id: int,
+        name: str,
+        owner_id: int,
+        owner_name: str,
+        *,
+        now: int | None = None,
+    ) -> MusicPlaylist:
+        cleaned = " ".join(name.split()).strip()[:64]
+        slug = normalize_playlist_slug(cleaned)
+        if not cleaned or not slug:
+            msg = "Playlist name cannot be empty."
+            raise ValueError(msg)
+        if self.get_playlist(guild_id, slug) is not None:
+            msg = f"A playlist named **{cleaned}** already exists."
+            raise ValueError(msg)
+        count_row = self.db.execute(
+            "SELECT COUNT(*) FROM music_playlists WHERE guild_id = ?",
+            (guild_id,),
+        ).fetchone()
+        if count_row is not None and int(count_row[0]) >= MAX_GUILD_PLAYLISTS:
+            msg = f"This server reached the limit of {MAX_GUILD_PLAYLISTS} playlists."
+            raise ValueError(msg)
+        ts = int(time.time()) if now is None else int(now)
+        with self.db:
+            cur = self.db.execute(
+                "INSERT INTO music_playlists "
+                "(guild_id, name, slug, owner_id, owner_name, created_at, "
+                "updated_at, play_count) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
+                (guild_id, cleaned, slug, owner_id, owner_name[:60], ts, ts),
+            )
+            pl_id = int(cur.lastrowid or 0)
+            cur.close()
+        return MusicPlaylist(
+            id=pl_id,
+            guild_id=guild_id,
+            name=cleaned,
+            slug=slug,
+            owner_id=owner_id,
+            owner_name=owner_name[:60],
+            created_at=ts,
+            updated_at=ts,
+            play_count=0,
+            track_count=0,
+            total_duration=0,
+        )
+
+    def get_or_create_playlist(
+        self,
+        guild_id: int,
+        name: str,
+        owner_id: int,
+        owner_name: str,
+    ) -> tuple[MusicPlaylist, bool]:
+        existing = self.get_playlist(guild_id, name)
+        if existing is not None:
+            return existing, False
+        return self.create_playlist(guild_id, name, owner_id, owner_name), True
+
+    def delete_playlist(self, guild_id: int, name_or_slug: str) -> bool:
+        pl = self.get_playlist(guild_id, name_or_slug)
+        if pl is None:
+            return False
+        with self.db:
+            self.db.execute(
+                "DELETE FROM music_playlist_tracks WHERE playlist_id = ?",
+                (pl.id,),
+            ).close()
+            cur = self.db.execute(
+                "DELETE FROM music_playlists WHERE id = ? AND guild_id = ?",
+                (pl.id, guild_id),
+            )
+            deleted = cur.rowcount > 0
+            cur.close()
+        return deleted
+
+    def rename_playlist(
+        self, guild_id: int, old_name: str, new_name: str
+    ) -> MusicPlaylist | None:
+        pl = self.get_playlist(guild_id, old_name)
+        if pl is None:
+            return None
+        cleaned = " ".join(new_name.split()).strip()[:64]
+        new_slug = normalize_playlist_slug(cleaned)
+        if not cleaned or not new_slug:
+            msg = "New playlist name cannot be empty."
+            raise ValueError(msg)
+        other = self.get_playlist(guild_id, new_slug)
+        if other is not None and other.id != pl.id:
+            msg = f"A playlist named **{cleaned}** already exists."
+            raise ValueError(msg)
+        ts = int(time.time())
+        with self.db:
+            self.db.execute(
+                "UPDATE music_playlists SET name = ?, slug = ?, updated_at = ? "
+                "WHERE id = ?",
+                (cleaned, new_slug, ts, pl.id),
+            ).close()
+        return self.get_playlist_by_id(guild_id, pl.id)
+
+    def add_playlist_tracks(
+        self,
+        playlist_id: int,
+        tracks: Sequence[tuple[str, str, int]],
+        *,
+        added_by_id: int = 0,
+        added_by_name: str = "",
+        max_tracks: int = MAX_PLAYLIST_TRACKS,
+        now: int | None = None,
+    ) -> int:
+        if not tracks:
+            return 0
+        row = self.db.execute(
+            "SELECT COUNT(*), COALESCE(MAX(position), -1) "
+            "FROM music_playlist_tracks WHERE playlist_id = ?",
+            (playlist_id,),
+        ).fetchone()
+        existing_count = int(row[0]) if row is not None else 0
+        next_pos = (int(row[1]) + 1) if row is not None else 0
+        slots = max(0, max_tracks - existing_count)
+        if slots <= 0:
+            return 0
+        ts = int(time.time()) if now is None else int(now)
+        added = 0
+        with self.db:
+            for title, url, dur in tracks[:slots]:
+                clean_title = title.strip()[:120] or "Untitled track"
+                clean_url = url.strip()
+                if not clean_url:
+                    continue
+                self.db.execute(
+                    "INSERT INTO music_playlist_tracks "
+                    "(playlist_id, position, title, webpage_url, duration, "
+                    "added_by_id, added_by_name, added_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        playlist_id,
+                        next_pos,
+                        clean_title,
+                        clean_url,
+                        max(0, int(dur)),
+                        added_by_id,
+                        added_by_name[:60],
+                        ts,
+                    ),
+                ).close()
+                next_pos += 1
+                added += 1
+            if added:
+                self.db.execute(
+                    "UPDATE music_playlists SET updated_at = ? WHERE id = ?",
+                    (ts, playlist_id),
+                ).close()
+        return added
+
+    def remove_playlist_track(
+        self, playlist_id: int, index_0: int
+    ) -> PlaylistTrackRecord | None:
+        items = self.playlist_tracks(playlist_id)
+        if index_0 < 0 or index_0 >= len(items):
+            return None
+        removed = items[index_0]
+        remaining = [t for i, t in enumerate(items) if i != index_0]
+        ts = int(time.time())
+        with self.db:
+            self.db.execute(
+                "DELETE FROM music_playlist_tracks WHERE id = ?",
+                (removed.id,),
+            ).close()
+            # Shift via negative positions to avoid UNIQUE(playlist_id, position) clash
+            for idx, item in enumerate(remaining):
+                self.db.execute(
+                    "UPDATE music_playlist_tracks SET position = ? WHERE id = ?",
+                    (-(idx + 1), item.id),
+                ).close()
+            for idx, item in enumerate(remaining):
+                self.db.execute(
+                    "UPDATE music_playlist_tracks SET position = ? WHERE id = ?",
+                    (idx, item.id),
+                ).close()
+            self.db.execute(
+                "UPDATE music_playlists SET updated_at = ? WHERE id = ?",
+                (ts, playlist_id),
+            ).close()
+        return removed
+
+    def move_playlist_track(
+        self, playlist_id: int, from_index_0: int, to_index_0: int
+    ) -> bool:
+        items = self.playlist_tracks(playlist_id)
+        if (
+            from_index_0 < 0
+            or from_index_0 >= len(items)
+            or to_index_0 < 0
+            or to_index_0 >= len(items)
+            or from_index_0 == to_index_0
+        ):
+            return False
+        moved = items.pop(from_index_0)
+        items.insert(to_index_0, moved)
+        ts = int(time.time())
+        with self.db:
+            for idx, item in enumerate(items):
+                self.db.execute(
+                    "UPDATE music_playlist_tracks SET position = ? WHERE id = ?",
+                    (-(idx + 1), item.id),
+                ).close()
+            for idx, item in enumerate(items):
+                self.db.execute(
+                    "UPDATE music_playlist_tracks SET position = ? WHERE id = ?",
+                    (idx, item.id),
+                ).close()
+            self.db.execute(
+                "UPDATE music_playlists SET updated_at = ? WHERE id = ?",
+                (ts, playlist_id),
+            ).close()
+        return True
+
+    def bump_playlist_plays(self, playlist_id: int) -> None:
+        ts = int(time.time())
+        with self.db:
+            self.db.execute(
+                "UPDATE music_playlists SET play_count = play_count + 1, "
+                "updated_at = ? WHERE id = ?",
+                (ts, playlist_id),
+            ).close()

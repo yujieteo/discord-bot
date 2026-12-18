@@ -33,10 +33,13 @@ from friendbot.storage_tidy import (
     TidyStorage,
 )
 from friendbot.storage_voice import (
+    MusicPlaylist,
+    PlaylistTrackRecord,
     SavedMusicSession,
     VoiceIntro,
     VoicePrefs,
     VoiceStorage,
+    normalize_playlist_slug,
 )
 
 __all__ = [
@@ -57,12 +60,15 @@ __all__ = [
     "GuildClipSettings",
     "GuildClipStats",
     "MediaBlobRecord",
+    "MusicPlaylist",
     "NewClipAttachment",
     "PersistedGcEntry",
+    "PlaylistTrackRecord",
     "SavedMusicSession",
     "Store",
     "VoiceIntro",
     "VoicePrefs",
+    "normalize_playlist_slug",
 ]
 
 

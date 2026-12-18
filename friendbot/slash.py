@@ -710,17 +710,53 @@ class Slash(commands.Cog):
     @app_commands.describe(
         song="Song name, YouTube URL/playlist, or leave empty to open controls",
         play_next="Insert at the front of the queue to play right after this song",
+        pick="Show top matches so you can pick the exact version",
     )
     async def slash_play(
-        self, interaction: discord.Interaction, song: str = "", play_next: bool = False
+        self,
+        interaction: discord.Interaction,
+        song: str = "",
+        play_next: bool = False,
+        pick: bool = False,
     ) -> None:
         cleaned = song.strip()
         runner = (
-            (lambda ctx: self.music.play_track(ctx, cleaned, play_next=play_next))
+            (
+                lambda ctx: self.music.play_track(
+                    ctx, cleaned, play_next=play_next, force_picker=pick
+                )
+            )
             if cleaned
             else (lambda ctx: self.music.open_controller(ctx))
         )
         await self._run(interaction, runner)
+
+    @app_commands.command(
+        name="playlist",
+        description="Browse, save, edit, or play saved server music playlists.",
+    )
+    @app_commands.describe(
+        action="What to do with playlists (leave default to open the interactive hub)",
+        name="Playlist name",
+        song_or_url="Optional song name or YouTube URL (for add / import)",
+    )
+    async def slash_playlist(
+        self,
+        interaction: discord.Interaction,
+        action: Literal[
+            "browse", "play", "shuffle", "save", "add", "show", "create", "delete"
+        ] = "browse",
+        name: str = "",
+        song_or_url: str = "",
+    ) -> None:
+        if action == "browse":
+            raw = ""
+        else:
+            raw = " ".join(p for p in (action, name.strip(), song_or_url.strip()) if p)
+        await self._run(
+            interaction,
+            lambda ctx: call_cmd(self.music.playlist, self.music, ctx, action=raw),
+        )
 
     @app_commands.command(name="queue", description="Show the VC music queue.")
     async def slash_queue(self, interaction: discord.Interaction) -> None:
@@ -779,7 +815,7 @@ class Slash(commands.Cog):
         await self._run(
             interaction,
             lambda ctx: call_cmd(self.tts.skip, self.tts, ctx, mode),
-            ack="⏭️ Skipped!",
+            ack=f"⏭️ **{interaction.user.display_name}** skipped!",
         )
 
     @app_commands.command(

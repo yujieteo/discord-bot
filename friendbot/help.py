@@ -74,6 +74,7 @@ TOPICS: dict[str, tuple[str, ...]] = {
         "gameshow",
         "stage",
         "karaoke",
+        "playlist",
         "queue",
         "loop",
         "shuffle",
