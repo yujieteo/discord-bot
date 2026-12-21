@@ -25,6 +25,12 @@ if ! ssh -o BatchMode=yes "${HOST}" "
   set -euo pipefail
   cd ${REMOTE_DIR}
   git pull --ff-only origin main
+  mkdir -p ~/.local/share/discord-bot/gcroots
+  nix develop . --profile ~/.local/share/discord-bot/gcroots/devshell --command true
+  nix develop .#speech --profile ~/.local/share/discord-bot/gcroots/speech --command true
+  nix build .#stable-diffusion-cpp -o ~/.local/share/discord-bot/gcroots/stable-diffusion-cpp
+  nix-env -p ~/.local/share/discord-bot/gcroots/devshell --delete-generations +1 >/dev/null 2>&1 || true
+  nix-env -p ~/.local/share/discord-bot/gcroots/speech --delete-generations +1 >/dev/null 2>&1 || true
   nix develop . -c python -m py_compile bot.py friendbot/*.py
   nix develop . -c python -m unittest tests/test_super.py tests/test_vc_features.py >/dev/null
 "; then

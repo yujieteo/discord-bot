@@ -1166,57 +1166,91 @@ def tex_to_typst_math(tex: str) -> str:
 
 
 _TYPST_ENV_CACHE: tuple[str, str] | None = None
+_TYPST_ENV_LOCK = asyncio.Lock()
 
 
-async def _resolve_typst_env() -> tuple[str | None, str | None]:
+def _typst_env_is_live(cached: tuple[str, str]) -> bool:
+    tb, fd = cached
+    if not tb or not os.access(tb, os.X_OK):
+        return False
+    return not (fd and not Path(fd).is_dir())
+
+
+def invalidate_typst_env_cache() -> None:
+    global _TYPST_ENV_CACHE
+    _TYPST_ENV_CACHE = None
+
+
+async def _resolve_typst_env(*, force: bool = False) -> tuple[str | None, str | None]:
     """Resolve `(typst_bin, font_dir)` from PATH/env or Nix flake devShell."""
     global _TYPST_ENV_CACHE
-    if _TYPST_ENV_CACHE is not None:
+    if (
+        not force
+        and _TYPST_ENV_CACHE is not None
+        and _typst_env_is_live(_TYPST_ENV_CACHE)
+    ):
         tb, fd = _TYPST_ENV_CACHE
         return (tb or None), (fd or None)
 
-    found_bin = shutil.which("typst")
-    found_fonts = os.environ.get("CAPY_TYPST_FONTS", "").strip()
-    if found_bin and found_fonts and Path(found_fonts).is_dir():
-        _TYPST_ENV_CACHE = (found_bin, found_fonts)
-        return found_bin, found_fonts
+    async with _TYPST_ENV_LOCK:
+        if (
+            not force
+            and _TYPST_ENV_CACHE is not None
+            and _typst_env_is_live(_TYPST_ENV_CACHE)
+        ):
+            tb, fd = _TYPST_ENV_CACHE
+            return (tb or None), (fd or None)
 
-    nix_bin = shutil.which("nix")
-    if nix_bin:
-        repo_root = Path(__file__).resolve().parent.parent
-        for extra in (("--offline",), ()):
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    nix_bin,
-                    "develop",
-                    str(repo_root),
-                    *extra,
-                    "--command",
-                    "sh",
-                    "-c",
-                    'printf "%s\n%s\n" "$(command -v typst)" "$CAPY_TYPST_FONTS"',
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL,
-                    start_new_session=True,
-                )
-                out, _ = await communicate_cancel_safe(proc, timeout_s=20.0)
-                lines = out.decode("utf-8", "replace").splitlines()
-                cand_bin = lines[0].strip() if len(lines) > 0 else ""
-                cand_fonts = lines[1].strip() if len(lines) > 1 else ""
-                if proc.returncode == 0 and cand_bin and os.access(cand_bin, os.X_OK):
-                    fdir = (
-                        cand_fonts if cand_fonts and Path(cand_fonts).is_dir() else ""
+        found_bin = shutil.which("typst")
+        found_fonts = os.environ.get("CAPY_TYPST_FONTS", "").strip()
+        if found_bin and found_fonts and Path(found_fonts).is_dir():
+            _TYPST_ENV_CACHE = (found_bin, found_fonts)
+            return found_bin, found_fonts
+
+        nix_bin = shutil.which("nix")
+        if nix_bin:
+            repo_root = Path(__file__).resolve().parent.parent
+            for extra, probe_timeout in ((("--offline",), 20.0), ((), 120.0)):
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        nix_bin,
+                        "develop",
+                        str(repo_root),
+                        *extra,
+                        "--command",
+                        "sh",
+                        "-c",
+                        'printf "%s\n%s\n" "$(command -v typst)" "$CAPY_TYPST_FONTS"',
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.DEVNULL,
+                        start_new_session=True,
                     )
-                    _TYPST_ENV_CACHE = (cand_bin, fdir)
-                    return cand_bin, (fdir or None)
-            except (OSError, TimeoutError):
-                continue
+                    out, _ = await communicate_cancel_safe(
+                        proc, timeout_s=probe_timeout
+                    )
+                    lines = out.decode("utf-8", "replace").splitlines()
+                    cand_bin = lines[0].strip() if len(lines) > 0 else ""
+                    cand_fonts = lines[1].strip() if len(lines) > 1 else ""
+                    if (
+                        proc.returncode == 0
+                        and cand_bin
+                        and os.access(cand_bin, os.X_OK)
+                    ):
+                        fdir = (
+                            cand_fonts
+                            if cand_fonts and Path(cand_fonts).is_dir()
+                            else ""
+                        )
+                        _TYPST_ENV_CACHE = (cand_bin, fdir)
+                        return cand_bin, (fdir or None)
+                except (OSError, TimeoutError):
+                    continue
 
-    if found_bin:
-        _TYPST_ENV_CACHE = (found_bin, "")
-        return found_bin, None
-    _TYPST_ENV_CACHE = ("", "")
-    return None, None
+        if found_bin and os.access(found_bin, os.X_OK):
+            _TYPST_ENV_CACHE = (found_bin, "")
+            return found_bin, None
+        _TYPST_ENV_CACHE = None
+        return None, None
 
 
 def _latex_body_to_typst(raw_latex: str) -> str:
@@ -1381,34 +1415,49 @@ async def _compile_typst_doc(
         src_path = Path(tmp) / "math.typ"
         out_path = Path(tmp) / "math.png"
         src_path.write_text(doc, encoding="utf-8")
-        cmd = [typst_bin, "compile", "--format", "png", "--ppi", "288"]
-        if font_dir:
-            cmd.extend(["--ignore-system-fonts", "--font-path", font_dir])
-        cmd.extend(["--root", tmp, str(src_path), str(out_path)])
         gov = default_governor()
-        try:
-            async with gov.gate_current("math_compiler", feature="search.typst"):
-                with gov.spans.span(
-                    "search.typst", "compute", priority=current_priority()
-                ):
-                    proc = await asyncio.create_subprocess_exec(
-                        *cmd,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                        start_new_session=True,
-                    )
-                    _, stderr = await communicate_cancel_safe(proc, timeout_s=timeout_s)
-        except TimeoutError as exc:
-            if raise_on_error:
-                raise MathRenderError(
-                    f"Typst render timed out (>{timeout_s:.1f}s limit)."
-                ) from exc
-            return None
-        except OSError as exc:
-            if raise_on_error:
-                raise MathRenderError(f"Typst failed to launch: {exc}") from exc
-            return None
-        if proc.returncode != 0 or not out_path.is_file():
+        proc: asyncio.subprocess.Process | None = None
+        stderr = b""
+        for attempt in range(2):
+            cmd = [typst_bin, "compile", "--format", "png", "--ppi", "288"]
+            if font_dir:
+                cmd.extend(["--ignore-system-fonts", "--font-path", font_dir])
+            cmd.extend(["--root", tmp, str(src_path), str(out_path)])
+            try:
+                async with gov.gate_current("math_compiler", feature="search.typst"):
+                    with gov.spans.span(
+                        "search.typst", "compute", priority=current_priority()
+                    ):
+                        proc = await asyncio.create_subprocess_exec(
+                            *cmd,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE,
+                            start_new_session=True,
+                        )
+                        _, stderr = await communicate_cancel_safe(
+                            proc, timeout_s=timeout_s
+                        )
+                break
+            except TimeoutError as exc:
+                if raise_on_error:
+                    raise MathRenderError(
+                        f"Typst render timed out (>{timeout_s:.1f}s limit)."
+                    ) from exc
+                return None
+            except FileNotFoundError as exc:
+                invalidate_typst_env_cache()
+                if attempt == 0:
+                    typst_bin, font_dir = await _resolve_typst_env(force=True)
+                    if typst_bin:
+                        continue
+                if raise_on_error:
+                    raise MathRenderError(f"Typst failed to launch: {exc}") from exc
+                return None
+            except OSError as exc:
+                if raise_on_error:
+                    raise MathRenderError(f"Typst failed to launch: {exc}") from exc
+                return None
+        if proc is None or proc.returncode != 0 or not out_path.is_file():
             if raise_on_error:
                 err_lines = [
                     ln.strip()

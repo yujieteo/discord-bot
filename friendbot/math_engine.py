@@ -173,6 +173,24 @@ class RenderResult:
 
 
 _TOOLCHAIN_CACHE: RenderToolchain | None = None
+_TOOLCHAIN_LOCK = asyncio.Lock()
+
+
+def _toolchain_is_live(tc: RenderToolchain) -> bool:
+    """Return True iff every resolved path in `tc` still exists on disk."""
+    bins = (tc.typst_bin, tc.xelatex_bin, tc.pdftoppm_bin, tc.pdfinfo_bin)
+    if not (tc.typst_bin or tc.xelatex_bin):
+        return False
+    for binary in bins:
+        if binary is not None and not os.access(binary, os.X_OK):
+            return False
+    return not (tc.font_dir is not None and not Path(tc.font_dir).is_dir())
+
+
+def invalidate_render_toolchain_cache() -> None:
+    """Clear the cached render toolchain so the next lookup re-probes disk/Nix."""
+    global _TOOLCHAIN_CACHE
+    _TOOLCHAIN_CACHE = None
 
 
 async def _probe_binary_version(binary: str | None) -> str:
@@ -199,44 +217,67 @@ async def _probe_binary_version(binary: str | None) -> str:
         return ""
 
 
-async def resolve_render_toolchain() -> RenderToolchain:
+async def resolve_render_toolchain(*, force: bool = False) -> RenderToolchain:
     """Resolve `typst`, `CAPY_TYPST_FONTS`, `xelatex`, `pdftoppm`, and `pdfinfo`."""
     global _TOOLCHAIN_CACHE
-    if _TOOLCHAIN_CACHE is not None:
+    if (
+        not force
+        and _TOOLCHAIN_CACHE is not None
+        and _toolchain_is_live(_TOOLCHAIN_CACHE)
+    ):
         return _TOOLCHAIN_CACHE
 
-    typst_bin = shutil.which("typst")
-    font_dir = os.environ.get("CAPY_TYPST_FONTS", "").strip() or None
-    xelatex_bin = shutil.which("xelatex")
-    pdftoppm_bin = shutil.which("pdftoppm")
-    pdfinfo_bin = shutil.which("pdfinfo")
-    if font_dir and not Path(font_dir).is_dir():
-        font_dir = None
+    async with _TOOLCHAIN_LOCK:
+        if (
+            not force
+            and _TOOLCHAIN_CACHE is not None
+            and _toolchain_is_live(_TOOLCHAIN_CACHE)
+        ):
+            return _TOOLCHAIN_CACHE
 
-    if not (typst_bin and font_dir and xelatex_bin and pdftoppm_bin and pdfinfo_bin):
+        typst_bin = shutil.which("typst")
+        font_dir = os.environ.get("CAPY_TYPST_FONTS", "").strip() or None
+        xelatex_bin = shutil.which("xelatex")
+        pdftoppm_bin = shutil.which("pdftoppm")
+        pdfinfo_bin = shutil.which("pdfinfo")
+        if font_dir and not Path(font_dir).is_dir():
+            font_dir = None
+
         nix_bin = shutil.which("nix")
-        repo_root = Path(__file__).resolve().parent.parent
-        if nix_bin and (repo_root / "flake.nix").is_file():
-            for extra in (("--offline",), ()):
-                try:
-                    proc = await asyncio.create_subprocess_exec(
-                        nix_bin,
-                        "develop",
-                        str(repo_root),
-                        *extra,
-                        "--command",
-                        "sh",
-                        "-c",
-                        'printf "%s\n%s\n%s\n%s\n%s\n" '
-                        '"$(command -v typst || true)" '
-                        '"$CAPY_TYPST_FONTS" '
-                        '"$(command -v xelatex || true)" '
-                        '"$(command -v pdftoppm || true)" '
-                        '"$(command -v pdfinfo || true)"',
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.DEVNULL,
-                    )
-                    out, _ = await asyncio.wait_for(proc.communicate(), timeout=25.0)
+        have_all = bool(
+            typst_bin and font_dir and xelatex_bin and pdftoppm_bin and pdfinfo_bin
+        )
+        if not have_all:
+            repo_root = Path(__file__).resolve().parent.parent
+            if nix_bin and (repo_root / "flake.nix").is_file():
+                for extra, probe_timeout in ((("--offline",), 25.0), ((), 120.0)):
+                    proc: asyncio.subprocess.Process | None = None
+                    try:
+                        proc = await asyncio.create_subprocess_exec(
+                            nix_bin,
+                            "develop",
+                            str(repo_root),
+                            *extra,
+                            "--command",
+                            "sh",
+                            "-c",
+                            'printf "%s\n%s\n%s\n%s\n%s\n" '
+                            '"$(command -v typst || true)" '
+                            '"$CAPY_TYPST_FONTS" '
+                            '"$(command -v xelatex || true)" '
+                            '"$(command -v pdftoppm || true)" '
+                            '"$(command -v pdfinfo || true)"',
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.DEVNULL,
+                            start_new_session=True,
+                        )
+                        out, _ = await asyncio.wait_for(
+                            proc.communicate(), timeout=probe_timeout
+                        )
+                    except (OSError, TimeoutError):
+                        if proc is not None:
+                            await kill_process_group(proc)
+                        continue
                     lines = out.decode("utf-8", "replace").splitlines()
                     if proc.returncode == 0 and len(lines) >= 4:
                         tb = lines[0].strip() or typst_bin
@@ -257,25 +298,26 @@ async def resolve_render_toolchain() -> RenderToolchain:
                         pdfinfo_bin = (
                             pi if pi and os.access(pi, os.X_OK) else pdfinfo_bin
                         )
-                        break
-                except (OSError, TimeoutError):
-                    continue
+                        if typst_bin or xelatex_bin:
+                            break
 
-    typst_ver, xelatex_ver = await asyncio.gather(
-        _probe_binary_version(typst_bin),
-        _probe_binary_version(xelatex_bin),
-    )
+        typst_ver, xelatex_ver = await asyncio.gather(
+            _probe_binary_version(typst_bin),
+            _probe_binary_version(xelatex_bin),
+        )
 
-    _TOOLCHAIN_CACHE = RenderToolchain(
-        typst_bin=typst_bin,
-        font_dir=font_dir,
-        xelatex_bin=xelatex_bin,
-        pdftoppm_bin=pdftoppm_bin,
-        pdfinfo_bin=pdfinfo_bin,
-        typst_version=typst_ver,
-        xelatex_version=xelatex_ver,
-    )
-    return _TOOLCHAIN_CACHE
+        resolved = RenderToolchain(
+            typst_bin=typst_bin,
+            font_dir=font_dir,
+            xelatex_bin=xelatex_bin,
+            pdftoppm_bin=pdftoppm_bin,
+            pdfinfo_bin=pdfinfo_bin,
+            typst_version=typst_ver,
+            xelatex_version=xelatex_ver,
+        )
+        # Only cache a live toolchain (never permanently pin a transient probe failure)
+        _TOOLCHAIN_CACHE = resolved if _toolchain_is_live(resolved) else None
+        return resolved
 
 
 # ── Input Cleaning, Code-Fence Unwrapping & Full-Document Splitting ──────
@@ -1246,14 +1288,30 @@ async def _compile_typst_traced(
         env["HOME"] = tmp
         env["RAYON_NUM_THREADS"] = "2"
         async with _COMPILE_SEMAPHORE:
-            rc, stdout, stderr, elapsed_ms, timed_out = await _run_sandboxed_traced(
-                cmd,
-                cwd=tmp,
-                env=env,
-                timeout_s=timeout_s,
-                cpu_secs=6,
-                mem_mb=2048,
-            )
+            try:
+                rc, stdout, stderr, elapsed_ms, timed_out = await _run_sandboxed_traced(
+                    cmd,
+                    cwd=tmp,
+                    env=env,
+                    timeout_s=timeout_s,
+                    cpu_secs=6,
+                    mem_mb=2048,
+                )
+            except FileNotFoundError:
+                invalidate_render_toolchain_cache()
+                msg = "Typst compiler binary disappeared (re-probing toolchain failed)."
+                return _CompileOutcome(
+                    diagnostics=(_err_diag("sandbox", "toolchain-missing", msg),),
+                    stages=(
+                        StageTiming(
+                            stage=stage_name, ms=0, ok=False, detail="missing binary"
+                        ),
+                    ),
+                    argv=safe_argv,
+                    dpi=ppi,
+                    fault_stage="compile",
+                    error_message=msg,
+                )
 
         redacted_stderr = redact_debug_text(
             stderr, sandbox_dir=tmp, font_dir=toolchain.font_dir
@@ -1540,14 +1598,36 @@ async def _compile_xelatex_traced(
         stages: list[StageTiming] = []
         pdf_boxes: tuple[str, ...] = ()
         async with _COMPILE_SEMAPHORE:
-            rc, stdout, stderr, tex_ms, tex_timed_out = await _run_sandboxed_traced(
-                cmd,
-                cwd=tmp,
-                env=env,
-                timeout_s=timeout_s,
-                cpu_secs=9,
-                mem_mb=2048,
-            )
+            try:
+                rc, stdout, stderr, tex_ms, tex_timed_out = await _run_sandboxed_traced(
+                    cmd,
+                    cwd=tmp,
+                    env=env,
+                    timeout_s=timeout_s,
+                    cpu_secs=9,
+                    mem_mb=2048,
+                )
+            except FileNotFoundError:
+                invalidate_render_toolchain_cache()
+                msg = (
+                    "XeLaTeX compiler binary disappeared (re-probing toolchain failed)."
+                )
+                return (
+                    tex_doc,
+                    line_map,
+                    _CompileOutcome(
+                        diagnostics=(_err_diag("sandbox", "toolchain-missing", msg),),
+                        stages=(
+                            StageTiming(
+                                stage="xelatex", ms=0, ok=False, detail="missing binary"
+                            ),
+                        ),
+                        argv=safe_argv,
+                        dpi=dpi,
+                        fault_stage="compile",
+                        error_message=msg,
+                    ),
+                )
 
             log_path = tdir / "doc.log"
             raw_log = ""
@@ -1697,14 +1777,18 @@ async def _compile_xelatex_traced(
 
             # Inspect PDF page boxes before rasterization
             if toolchain.pdfinfo_bin:
-                rc_pi, pi_out, _, pi_ms, pi_to = await _run_sandboxed_traced(
-                    [toolchain.pdfinfo_bin, str(pdf_path)],
-                    cwd=tmp,
-                    env=env,
-                    timeout_s=2.0,
-                    cpu_secs=2,
-                    mem_mb=512,
-                )
+                try:
+                    rc_pi, pi_out, _, pi_ms, pi_to = await _run_sandboxed_traced(
+                        [toolchain.pdfinfo_bin, str(pdf_path)],
+                        cwd=tmp,
+                        env=env,
+                        timeout_s=2.0,
+                        cpu_secs=2,
+                        mem_mb=512,
+                    )
+                except FileNotFoundError:
+                    invalidate_render_toolchain_cache()
+                    rc_pi, pi_out, pi_ms, pi_to = -1, "", 0, False
                 if not pi_to and rc_pi == 0:
                     pdf_boxes = _parse_pdfinfo_boxes(pi_out)
                     stages.append(
@@ -1717,25 +1801,50 @@ async def _compile_xelatex_traced(
                         )
                     )
 
-            rc_ppm, _, err_ppm, ppm_ms, ppm_to = await _run_sandboxed_traced(
-                [
-                    toolchain.pdftoppm_bin,
-                    "-png",
-                    "-r",
-                    str(dpi),
-                    "-f",
-                    "1",
-                    "-l",
-                    str(MAX_PAGES),
-                    str(pdf_path),
-                    str(tdir / "page"),
-                ],
-                cwd=tmp,
-                env=env,
-                timeout_s=6.0,
-                cpu_secs=5,
-                mem_mb=1536,
-            )
+            try:
+                rc_ppm, _, err_ppm, ppm_ms, ppm_to = await _run_sandboxed_traced(
+                    [
+                        toolchain.pdftoppm_bin,
+                        "-png",
+                        "-r",
+                        str(dpi),
+                        "-f",
+                        "1",
+                        "-l",
+                        str(MAX_PAGES),
+                        str(pdf_path),
+                        str(tdir / "page"),
+                    ],
+                    cwd=tmp,
+                    env=env,
+                    timeout_s=6.0,
+                    cpu_secs=5,
+                    mem_mb=1536,
+                )
+            except FileNotFoundError:
+                invalidate_render_toolchain_cache()
+                msg = (
+                    "pdftoppm rasterizer binary disappeared "
+                    "(re-probing toolchain failed)."
+                )
+                stages.append(
+                    StageTiming(
+                        stage="pdftoppm", ms=0, ok=False, detail="missing binary"
+                    )
+                )
+                return (
+                    tex_doc,
+                    line_map,
+                    _CompileOutcome(
+                        diagnostics=(_err_diag("sandbox", "toolchain-missing", msg),),
+                        stages=tuple(stages),
+                        redacted_log=combined_log,
+                        argv=safe_argv,
+                        dpi=dpi,
+                        fault_stage="rasterize",
+                        error_message=msg,
+                    ),
+                )
 
         redacted_ppm_err = redact_debug_text(
             err_ppm, sandbox_dir=tmp, font_dir=toolchain.font_dir
@@ -2228,6 +2337,18 @@ async def render_math_pipeline(
             ppi=220 if paginated else 288,
             stage_name="typst",
         )
+        if out.diagnostics and out.diagnostics[0].code == "toolchain-missing":
+            toolchain = await resolve_render_toolchain(force=True)
+            if toolchain.typst_bin:
+                out = await _compile_typst_traced(
+                    doc,
+                    user_text=validated,
+                    user_preamble=clean_user_preamble,
+                    line_map=lmap,
+                    toolchain=toolchain,
+                    ppi=220 if paginated else 288,
+                    stage_name="typst",
+                )
         trace = _make_base_trace(
             engine="Typst",
             status="ok" if out.fault_stage == "none" else "error",
@@ -2347,6 +2468,17 @@ async def render_math_pipeline(
             toolchain=toolchain,
             stage_name="mitex",
         )
+        if out.diagnostics and out.diagnostics[0].code == "toolchain-missing":
+            toolchain = await resolve_render_toolchain(force=True)
+            if toolchain.typst_bin:
+                out = await _compile_typst_traced(
+                    doc,
+                    user_text=body,
+                    user_preamble="",
+                    line_map=lmap,
+                    toolchain=toolchain,
+                    stage_name="mitex",
+                )
         if out.fault_stage == "none":
             trace = _make_base_trace(
                 engine="Typst · MiTeX",
@@ -2433,6 +2565,20 @@ async def render_math_pipeline(
         toolchain=toolchain,
         visual_debug=visual_debug,
     )
+    if tex_out.diagnostics and tex_out.diagnostics[0].code == "toolchain-missing":
+        toolchain = await resolve_render_toolchain(force=True)
+        if toolchain.xelatex_bin and toolchain.pdftoppm_bin:
+            tex_doc, tex_lmap, tex_out = await _compile_xelatex_traced(
+                body,
+                style=st,
+                macros=macro_map,
+                user_preamble=clean_user_preamble,
+                doc_preamble=doc_preamble,
+                header_tag=header_tag,
+                paginated=paginated,
+                toolchain=toolchain,
+                visual_debug=visual_debug,
+            )
     full_log = "\n\n".join(p for p in (*prior_logs, tex_out.redacted_log) if p.strip())
     trace = _make_base_trace(
         engine="XeLaTeX",

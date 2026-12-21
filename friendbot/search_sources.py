@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import logging
+import os
 import re
 import shutil
 import time
@@ -216,49 +217,64 @@ ALL_SYNC_SOURCES: tuple[str, ...] = (
 )
 
 _PDFTOTEXT_CACHE: str | None = None
+_PDFTOTEXT_LOCK = asyncio.Lock()
 
 
-async def _resolve_pdftotext() -> str | None:
+async def _resolve_pdftotext(*, force: bool = False) -> str | None:
     """Resolve `pdftotext` from PATH or Nix devShell (works under systemd)."""
     global _PDFTOTEXT_CACHE
-    if _PDFTOTEXT_CACHE is not None:
+    if (
+        not force
+        and _PDFTOTEXT_CACHE is not None
+        and os.access(_PDFTOTEXT_CACHE, os.X_OK)
+    ):
         return _PDFTOTEXT_CACHE
-    found = shutil.which("pdftotext")
-    if found:
-        _PDFTOTEXT_CACHE = found
-        return found
-    nix_bin = shutil.which("nix")
-    repo_root = Path(__file__).resolve().parent.parent
-    if nix_bin and (repo_root / "flake.nix").is_file():
-        for extra in (("--offline",), ()):
-            proc = await asyncio.create_subprocess_exec(
-                nix_bin,
-                "develop",
-                str(repo_root),
-                *extra,
-                "-c",
-                "sh",
-                "-c",
-                "command -v pdftotext",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            try:
-                out, _ = await asyncio.wait_for(proc.communicate(), timeout=20.0)
-            except TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-                continue
-            if proc.returncode == 0:
-                lines = [
-                    ln.strip()
-                    for ln in out.decode("utf-8", "replace").splitlines()
-                    if ln.strip()
-                ]
-                if lines and Path(lines[-1]).is_file():
-                    _PDFTOTEXT_CACHE = lines[-1]
-                    return _PDFTOTEXT_CACHE
-    return None
+    async with _PDFTOTEXT_LOCK:
+        if (
+            not force
+            and _PDFTOTEXT_CACHE is not None
+            and os.access(_PDFTOTEXT_CACHE, os.X_OK)
+        ):
+            return _PDFTOTEXT_CACHE
+        found = shutil.which("pdftotext")
+        if found and os.access(found, os.X_OK):
+            _PDFTOTEXT_CACHE = found
+            return found
+        nix_bin = shutil.which("nix")
+        repo_root = Path(__file__).resolve().parent.parent
+        if nix_bin and (repo_root / "flake.nix").is_file():
+            for extra, probe_timeout in ((("--offline",), 20.0), ((), 120.0)):
+                proc = await asyncio.create_subprocess_exec(
+                    nix_bin,
+                    "develop",
+                    str(repo_root),
+                    *extra,
+                    "-c",
+                    "sh",
+                    "-c",
+                    "command -v pdftotext",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                try:
+                    out, _ = await asyncio.wait_for(
+                        proc.communicate(), timeout=probe_timeout
+                    )
+                except TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                    continue
+                if proc.returncode == 0:
+                    lines = [
+                        ln.strip()
+                        for ln in out.decode("utf-8", "replace").splitlines()
+                        if ln.strip()
+                    ]
+                    if lines and os.access(lines[-1], os.X_OK):
+                        _PDFTOTEXT_CACHE = lines[-1]
+                        return _PDFTOTEXT_CACHE
+        _PDFTOTEXT_CACHE = None
+        return None
 
 
 class SearchError(Exception):

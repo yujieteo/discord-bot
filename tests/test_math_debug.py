@@ -592,6 +592,60 @@ class MathDebugTests(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_stale_toolchain_caches_recover_after_gc(self) -> None:
+        from friendbot import math_engine, search_cas, search_math, search_sources
+
+        async def _run() -> None:
+            # 1. Stale _TOOLCHAIN_CACHE at vanished /nix/store paths re-resolves
+            stale = math_engine.RenderToolchain(
+                typst_bin="/nix/store/00000000000000000000000000000000-typst/bin/typst",
+                font_dir="/nix/store/00000000000000000000000000000000-fonts/share/fonts",
+                xelatex_bin="/nix/store/00000000000000000000000000000000-texlive/bin/xelatex",
+                pdftoppm_bin="/nix/store/00000000000000000000000000000000-poppler/bin/pdftoppm",
+                pdfinfo_bin="/nix/store/00000000000000000000000000000000-poppler/bin/pdfinfo",
+            )
+            assert not math_engine._toolchain_is_live(stale)
+            math_engine._TOOLCHAIN_CACHE = stale
+            fresh = await resolve_render_toolchain()
+            assert fresh is not stale
+            assert fresh.typst_bin != stale.typst_bin
+            assert fresh.typst_bin is not None
+
+            # 2. TOCTOU FileNotFoundError triggers force re-resolve + retry
+            nord = resolve_math_style(theme="nord")
+            orig_run = math_engine._run_sandboxed_traced
+            calls = 0
+
+            async def _fail_once(cmd, **kwargs):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise FileNotFoundError(2, "No such file or directory", cmd[0])
+                return await orig_run(cmd, **kwargs)
+
+            with patch("friendbot.math_engine._run_sandboxed_traced", new=_fail_once):
+                res = await render_math_pipeline(
+                    "$x + 1$", mode="typst", style=nord, bypass_cache=True
+                )
+            assert calls == 2
+            assert res.pages and res.pages[0].startswith(b"\x89PNG\r\n\x1a\n")
+
+            # 3. Stale _TYPST_ENV_CACHE, _PDFTOTEXT_CACHE, and _CAS_PYTHON_CACHE recover
+            vanished = "/nix/store/00000000000000000000000000000000-vanished/bin/tool"
+            search_math._TYPST_ENV_CACHE = (vanished, "")
+            tb, _ = await search_math._resolve_typst_env()
+            assert tb != vanished
+
+            search_sources._PDFTOTEXT_CACHE = vanished
+            p2t = await search_sources._resolve_pdftotext()
+            assert p2t != vanished
+
+            search_cas._CAS_PYTHON_CACHE = vanished
+            cas_py = await search_cas._resolve_cas_python()
+            assert cas_py != vanished
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()
