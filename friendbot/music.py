@@ -4099,9 +4099,9 @@ class Music(commands.Cog):
                                 resume_at,
                             )
                             try:
-                                use_hls_fallback = (
-                                    elapsed < 1.5
-                                    and "c=VISIONOS" in track.stream_url
+                                use_hls_fallback = elapsed < 1.5 and (
+                                    "googlevideo.com/videoplayback" in track.stream_url
+                                    or "c=VISIONOS" in track.stream_url
                                 )
                                 use_cli_fallback = use_hls_fallback or (
                                     elapsed < 1.5
