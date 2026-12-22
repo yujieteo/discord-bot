@@ -553,8 +553,8 @@ async def extract_best_matched_track(lrc: LrcCandidate, requester: str) -> music
     return await music.extract_track(search_q, requester)
 
 
-async def download_stream_to_wav(track: music.Track, dest_path: Path) -> None:
-    """Decode the extracted stream URL directly into a local 48 kHz stereo WAV."""
+async def _ffmpeg_download_to_wav(track: music.Track, dest_path: Path) -> None:
+    """Run one FFmpeg pass decoding ``track.stream_url`` to 48 kHz stereo WAV."""
     args = [
         FFMPEG_BIN,
         "-y",
@@ -595,10 +595,69 @@ async def download_stream_to_wav(track: music.Track, dest_path: Path) -> None:
     except TimeoutError as exc:
         msg = "Downloading audio timed out."
         raise RuntimeError(msg) from exc
-    if proc.returncode != 0 or not dest_path.exists():
+    if proc.returncode != 0 or not dest_path.exists() or dest_path.stat().st_size <= 44:
         detail = stderr.decode("utf-8", errors="replace").strip().splitlines()
         msg = f"Audio download failed: {detail[-1] if detail else proc.returncode}"
         raise RuntimeError(msg)
+
+
+async def download_stream_to_wav(track: music.Track, dest_path: Path) -> None:
+    """Decode the extracted stream URL into a local 48 kHz stereo WAV.
+
+    Automatically recovers from transient/403 direct-stream failures (such as
+    YouTube VISIONOS HTTPS 403s) by resetting the in-process yt-dlp pool and
+    retrying with fresh CLI yt-dlp extraction (preferring HLS manifests, then
+    the default audio format).
+    """
+    try:
+        await _ffmpeg_download_to_wav(track, dest_path)
+        return
+    except RuntimeError as first_err:
+        if not track.webpage_url:
+            raise
+        log.warning(
+            "Karaoke audio download failed for %r (%s); retrying via fresh CLI yt-dlp",
+            track.title,
+            first_err,
+        )
+        last_err: RuntimeError = first_err
+
+    music.reset_inprocess_ytdlp()
+    fallback_selectors: tuple[str | None, ...] = (music.HLS_AUDIO_FORMAT, None)
+    for fmt_selector in fallback_selectors:
+        dest_path.unlink(missing_ok=True)
+        try:
+            refreshed = await music.refresh_track(
+                track, force_cli=True, format_selector=fmt_selector
+            )
+        except music.MusicError as exc:
+            log.warning(
+                "Karaoke yt-dlp refresh failed for %r (fmt=%s): %s",
+                track.title,
+                fmt_selector or "default",
+                exc,
+            )
+            continue
+        if not refreshed.stream_url:
+            continue
+        try:
+            await _ffmpeg_download_to_wav(refreshed, dest_path)
+            log.info(
+                "Karaoke audio download recovered for %r (fmt=%s)",
+                track.title,
+                refreshed.format_desc or fmt_selector or "default",
+            )
+            return
+        except RuntimeError as exc:
+            log.warning(
+                "Karaoke fallback download failed for %r (fmt=%s): %s",
+                track.title,
+                refreshed.format_desc or fmt_selector or "default",
+                exc,
+            )
+            last_err = exc
+    dest_path.unlink(missing_ok=True)
+    raise last_err
 
 
 def wav_to_pcm48_stereo(wav_bytes: bytes) -> bytes:

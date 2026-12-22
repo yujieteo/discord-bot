@@ -626,6 +626,10 @@ def pick_playable_search_urls(raw_json: str) -> list[str]:
     return [c.url for c in pick_playable_search_candidates(raw_json)]
 
 
+DEFAULT_AUDIO_FORMAT = "bestaudio[acodec=opus]/bestaudio/best"
+HLS_AUDIO_FORMAT = "bestaudio[protocol^=m3u8]/bestaudio/best"
+
+
 class _InProcessYtDlp:
     """Warm in-process yt-dlp pool: avoids cold startups and captures loudnessDb."""
 
@@ -659,7 +663,7 @@ class _InProcessYtDlp:
                     "no_warnings": True,
                     "ignoreconfig": True,
                     "noplaylist": True,
-                    "format": "bestaudio[acodec=opus]/bestaudio/best",
+                    "format": DEFAULT_AUDIO_FORMAT,
                     "skip_download": True,
                 }
             )
@@ -713,6 +717,11 @@ class _InProcessYtDlp:
 
 
 _INPROC_YTDLP = _InProcessYtDlp()
+
+
+def reset_inprocess_ytdlp() -> None:
+    """Clear the warm in-process yt-dlp pool so the next call starts fresh."""
+    _INPROC_YTDLP.reset()
 
 
 def _use_inprocess_ytdlp(ytdlp: str | None) -> bool:
@@ -982,6 +991,7 @@ async def extract_track(
     *,
     ytdlp: str | None = None,
     force_cli: bool = False,
+    format_selector: str | None = None,
     allow_disambiguate: bool = False,
     force_picker: bool = False,
     requested_movement: int | None = None,
@@ -990,7 +1000,12 @@ async def extract_track(
     target = sanitize_query(query)
     candidates: list[str] = [target]
     alternatives: tuple[SearchCandidate, ...] = ()
-    use_inproc = False if force_cli else _use_inprocess_ytdlp(ytdlp)
+    effective_format = format_selector or DEFAULT_AUDIO_FORMAT
+    use_inproc = (
+        False
+        if (force_cli or format_selector is not None)
+        else _use_inprocess_ytdlp(ytdlp)
+    )
     search_ms = 0.0
     mvt_req = requested_movement
     top_is_single_mvt = False
@@ -1076,7 +1091,7 @@ async def extract_track(
                         "--no-warnings",
                         "--ignore-config",
                         "-f",
-                        "bestaudio[acodec=opus]/bestaudio/best",
+                        effective_format,
                         "--dump-single-json",
                         "--",
                         candidate,
@@ -1168,12 +1183,20 @@ async def _call_extract_track(
 
 
 async def refresh_track(
-    track: Track, *, ytdlp: str | None = None, force_cli: bool = False
+    track: Track,
+    *,
+    ytdlp: str | None = None,
+    force_cli: bool = False,
+    format_selector: str | None = None,
 ) -> Track:
     if not track.webpage_url:
         return track
     return await extract_track(
-        track.webpage_url, track.requester, ytdlp=ytdlp, force_cli=force_cli
+        track.webpage_url,
+        track.requester,
+        ytdlp=ytdlp,
+        force_cli=force_cli,
+        format_selector=format_selector,
     )
 
 
@@ -4076,21 +4099,32 @@ class Music(commands.Cog):
                                 resume_at,
                             )
                             try:
-                                use_cli_fallback = elapsed < 1.5 and bool(
-                                    track.timing and track.timing.in_process
+                                use_hls_fallback = (
+                                    elapsed < 1.5
+                                    and "c=VISIONOS" in track.stream_url
+                                )
+                                use_cli_fallback = use_hls_fallback or (
+                                    elapsed < 1.5
+                                    and bool(track.timing and track.timing.in_process)
                                 )
                                 if use_cli_fallback:
                                     _INPROC_YTDLP.reset()
                                     log.info(
                                         "Music retrying %r with fresh CLI yt-dlp "
-                                        "after early drop",
+                                        "after early drop%s",
                                         track.title,
+                                        " (HLS fallback)" if use_hls_fallback else "",
                                     )
-                                track = (
-                                    await refresh_track(track, force_cli=True)
-                                    if use_cli_fallback
-                                    else await refresh_track(track)
-                                )
+                                if use_hls_fallback:
+                                    track = await refresh_track(
+                                        track,
+                                        force_cli=True,
+                                        format_selector=HLS_AUDIO_FORMAT,
+                                    )
+                                elif use_cli_fallback:
+                                    track = await refresh_track(track, force_cli=True)
+                                else:
+                                    track = await refresh_track(track)
                                 if state.worker_gen != my_gen:
                                     return
                                 state.current = track
