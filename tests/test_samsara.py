@@ -354,7 +354,8 @@ class SamsaraCogAndUiTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(len(body), 20)
             self.assertLessEqual(len(body), 4000)
 
-        # Advance by 67 minutes and verify decree renders and respects channel gate.
+        # Advance by 67 minutes and verify the wave reconciles silently without posting.
+        prev_epoch = cog._load_or_init_world(TEXACKERS, clock_now[0]).epoch
         clock_now[0] += se.EPOCH_SECONDS
         fake_text_ch = MagicMock(spec=discord.TextChannel)
         fake_text_ch.id = CAPYSLOP_ONLY
@@ -362,9 +363,13 @@ class SamsaraCogAndUiTests(unittest.IsolatedAsyncioTestCase):
         fake_text_ch.send = AsyncMock()
         bot.get_channel = MagicMock(return_value=fake_text_ch)
 
-        announced = await cog.poll_nirvana_waves()
-        self.assertEqual(announced, 1)
-        fake_text_ch.send.assert_awaited_once()
+        reconciled = await cog.poll_nirvana_waves()
+        self.assertEqual(reconciled, 1)
+        fake_text_ch.send.assert_not_awaited()
+        rec = store.load_samsara_guild(TEXACKERS)
+        self.assertIsNotNone(rec)
+        assert rec is not None
+        self.assertEqual(rec.epoch, prev_epoch + 1)
 
         # Help registration parity check.
         self.assertIn("samsara", help_mod.TOPICS["🎲 Games"])

@@ -409,11 +409,11 @@ class Samsara(commands.Cog):
         await self.bot.wait_until_ready()
 
     async def poll_nirvana_waves(self) -> int:
-        """Reconcile any elapsed 67-minute Nirvana waves for recently active guilds."""
+        """Silently reconcile elapsed 67-minute Nirvana waves for active guilds."""
         now = self.clock()
         current_epoch = engine.epoch_for(now)
         active = self.store.list_active_samsara_guilds(now - ACTIVE_GUILD_WINDOW)
-        announced = 0
+        reconciled = 0
         for rec in active:
             if rec.epoch >= current_epoch:
                 continue
@@ -430,45 +430,8 @@ class Samsara(commands.Cog):
                     world.to_blob(),
                     now=now,
                 )
-            if rec.announce_channel_id is not None:
-                sent = await self._announce_decree(
-                    rec.guild_id, rec.announce_channel_id, reports, now
-                )
-                if sent:
-                    announced += 1
-        return announced
-
-    async def _announce_decree(
-        self,
-        guild_id: int,
-        channel_id: int,
-        reports: tuple[engine.EpochReport, ...],
-        now: int,
-    ) -> bool:
-        channel = self.bot.get_channel(channel_id)
-        if channel is None or not can_post(channel):
-            return False
-        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
-            return False
-        guild = self.bot.get_guild(guild_id)
-        decree = text.render_epoch_decree(
-            reports,
-            owner_lookup=self._owner_lookup(guild),
-            now=now,
-        )
-        if not decree:
-            return False
-        card = ui.card(decree, text.MESSIAH_COLOUR)
-        try:
-            await channel.send(view=card, allowed_mentions=ui.NONE)
-            return True
-        except discord.HTTPException:
-            log.warning(
-                "Could not post Samsara Nirvana decree to channel %s",
-                channel_id,
-                exc_info=True,
-            )
-            return False
+                reconciled += 1
+        return reconciled
 
     async def _render_inspection_text(
         self,
@@ -714,19 +677,11 @@ class Samsara(commands.Cog):
             )
             return
 
-        view, reports = await self._dispatch_mission(
+        view, _reports = await self._dispatch_mission(
             guild=ctx.guild,
             channel_id=ctx.channel.id,
             user=ctx.author,
         )
-        if reports:
-            decree = text.render_epoch_decree(
-                reports,
-                owner_lookup=self._owner_lookup(ctx.guild),
-                now=self.clock(),
-            )
-            if decree:
-                await ui.show(ctx, ui.card(decree, text.MESSIAH_COLOUR), reply=False)
         await self._send_view_ctx(ctx, view)
 
     async def open_from_slash(
@@ -752,23 +707,11 @@ class Samsara(commands.Cog):
 
         with contextlib.suppress(discord.NotFound, discord.HTTPException):
             await interaction.response.defer()
-        view, reports = await self._dispatch_mission(
+        view, _reports = await self._dispatch_mission(
             guild=interaction.guild,
             channel_id=interaction.channel.id,
             user=interaction.user,
         )
-        if reports:
-            decree = text.render_epoch_decree(
-                reports,
-                owner_lookup=self._owner_lookup(interaction.guild),
-                now=self.clock(),
-            )
-            if decree:
-                with contextlib.suppress(discord.HTTPException):
-                    await interaction.followup.send(
-                        view=ui.card(decree, text.MESSIAH_COLOUR),
-                        allowed_mentions=ui.NONE,
-                    )
         with contextlib.suppress(discord.HTTPException):
             sent = await interaction.followup.send(
                 view=view, allowed_mentions=ui.NONE, wait=True
