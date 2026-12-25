@@ -83,8 +83,8 @@ def menu_card(
                 "- **📜 Queue / ⏸️ Pause / ⏭️ Skip (`?skip` or `?skip all`) / ⏹️ Stop** "
                 "— live player & TTS queue controls",
                 "- **🎤 Game Show (`?gameshow` / `/gameshow`)** — Trivia, Would You "
-                "Rather & Quiplash (add `bots=N` for AI capy players, `?stage` for "
-                "TV board)",
+                "Rather, Quiplash & Priorities (add `bots=N` for AI capy players, "
+                "`?stage` for TV board)",
                 "- **🚪 VC Intro (`?intro`) & 🎙️ Auto-TTS (`?autotts`)** — custom join "
                 "greeting & auto-read VC chat (`?autotts off` to stop)",
             ]
@@ -237,6 +237,7 @@ def menu_card(
             ui.Action("🧠 Start VC Trivia (3 rounds)", "gameshow trivia 3"),
             ui.Action("🤔 Start VC Would You Rather", "gameshow wyr 3"),
             ui.Action("🎭 Start VC Quiplash", "gameshow quip 3"),
+            ui.Action("🎴 Start VC Priorities", "gameshow priorities"),
             menus.STAGE,
             ui.Action("⏭️ Skip Song / TTS", "skip"),
             menus.SKIP_ALL,

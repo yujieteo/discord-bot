@@ -27,6 +27,14 @@ class HanabiPhase(StrEnum):
     ENDED = "ended"
 
 
+class PrioritiesPhase(StrEnum):
+    LOBBY = "lobby"
+    RANKING = "ranking"
+    DISCUSSING = "discussing"
+    REVEALING = "revealing"
+    ENDED = "ended"
+
+
 def case_phase(defence: asyncio.Future[str], *, closed: bool) -> CasePhase:
     if closed or defence.cancelled():
         return CasePhase.CLOSED

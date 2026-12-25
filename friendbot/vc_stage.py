@@ -10,7 +10,9 @@ from typing import Any, Literal
 
 import discord
 
-StageActivity = Literal["idle", "music", "karaoke", "trivia", "wyr", "quip"]
+StageActivity = Literal[
+    "idle", "music", "karaoke", "trivia", "wyr", "quip", "priorities"
+]
 
 DEFAULT_DISCORD_EDIT_INTERVAL = 1.5
 
@@ -180,6 +182,38 @@ def render_discord_stage(snap: StageSnapshot) -> str:
         if scores:
             top = ", ".join(f"**{row['name']}** {row['score']:,}" for row in scores[:6])
             lines.append(f"🏆 {top}")
+    elif snap.activity == "priorities":
+        players_board = str(p.get("players_board") or "")
+        capy_board = str(p.get("capy_board") or "")
+        if players_board:
+            lines.append(f"👥 Players: {players_board}")
+        if capy_board:
+            lines.append(f"🦫 Capyslop: {capy_board}")
+        roster = p.get("players") or []
+        if snap.phase == "lobby" and roster:
+            lines.append("Team: " + ", ".join(f"**{n}**" for n in roster))
+        ranker = str(p.get("ranker") or "")
+        captain = str(p.get("captain") or "")
+        if ranker and snap.phase in ("ranking", "discussing"):
+            cap_note = f" · Captain: **{captain}**" if captain else ""
+            lines.append(f"🎯 Ranker: **{ranker}**{cap_note}")
+        draft = p.get("draft") or []
+        if draft:
+            for pos, card_txt in enumerate(draft[:5], start=1):
+                lines.append(f"**#{pos}.** {card_txt}")
+        cards = p.get("cards") or []
+        if cards and not draft and snap.phase in ("ranking", "discussing"):
+            for idx, card_txt in enumerate(cards[:5], start=1):
+                lines.append(f"{idx}. {card_txt}")
+        revealed = p.get("revealed") or []
+        for row in revealed[:5]:
+            lines.append(str(row))
+        banter = str(p.get("banter") or "")
+        if banter:
+            lines.append(f"🦫 {banter}")
+        banner = str(p.get("banner") or "")
+        if banner:
+            lines.append(banner)
 
     lines.append(f"-# Stage #{snap.seq} • {snap.activity.upper()} ({snap.phase})")
     return "\n".join(lines)[:1950]

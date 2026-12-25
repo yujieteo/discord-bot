@@ -832,25 +832,30 @@ class Slash(commands.Cog):
         name="gameshow",
         description=(
             "Host a live voice game show in VC "
-            "(Trivia, WYR, Quiplash; supports bots=N)."
+            "(Trivia, WYR, Quiplash, Priorities; supports bots=N)."
         ),
     )
     @app_commands.describe(
         mode="Game mode to start (or stop)",
-        rounds="Number of rounds (1 to 20)",
+        rounds="Number of rounds (1 to 20; Trivia/WYR/Quiplash)",
         bots="Optional AI capybara bot players (0 to 5, e.g. bots=2)",
         topic="Optional trivia topic (Trivia mode only)",
     )
     async def slash_gameshow(
         self,
         interaction: discord.Interaction,
-        mode: Literal["trivia", "wyr", "quip", "stop", "menu"] = "menu",
+        mode: Literal["trivia", "wyr", "quip", "priorities", "stop", "menu"] = "menu",
         rounds: app_commands.Range[int, 1, 20] = 3,
         bots: app_commands.Range[int, 0, 5] | None = None,
         topic: str = "",
     ) -> None:
         if mode in ("menu", "stop"):
             args = "" if mode == "menu" else "stop"
+        elif mode == "priorities":
+            parts = ["priorities"]
+            if bots is not None:
+                parts.append(f"bots={bots}")
+            args = " ".join(parts)
         else:
             parts = [mode, str(rounds)]
             if bots is not None:

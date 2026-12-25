@@ -37,6 +37,7 @@ from friendbot.limits import can_post
 from friendbot.mathgames import MathGames
 from friendbot.music import Music
 from friendbot.party import Party
+from friendbot.priorities import Priorities
 from friendbot.profiles import Profiles
 from friendbot.purge import Purge
 from friendbot.quips import Quips
@@ -181,6 +182,7 @@ class FriendBot(commands.Bot):
         await self.add_cog(review)
         await self.add_cog(Execute(rng))
         await self.add_cog(Party(self.store, rng, ask))
+        await self.add_cog(Priorities(self.store, rng, ask))
         await self.add_cog(Fortune(rng, ask))
         await self.add_cog(Art(rng))
         await self.add_cog(Arcade(self.store, rng))

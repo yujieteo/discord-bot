@@ -40,6 +40,7 @@ TOPICS: dict[str, tuple[str, ...]] = {
     "🎲 Games": (
         "adventure",
         "quip",
+        "priorities",
         "wyr",
         "ducks",
         "four",

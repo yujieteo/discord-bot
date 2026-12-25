@@ -12,7 +12,16 @@ from typing import override
 import discord
 from discord.ext import commands
 
-from friendbot import bot_players, party_text, quip_engine, quip_text, sfx, ui
+from friendbot import (
+    bot_players,
+    party_text,
+    priorities_engine,
+    priorities_ui,
+    quip_engine,
+    quip_text,
+    sfx,
+    ui,
+)
 from friendbot.ask import Ask
 from friendbot.ask_errors import LlmError
 from friendbot.limits import can_post
@@ -35,6 +44,11 @@ QUIP_ANSWER_SECONDS = 45.0
 QUIP_LAST_LASH_SECONDS = 35.0
 QUIP_VOTE_SECONDS = 20.0
 QUIP_LAST_LASH_VOTE_SECONDS = 28.0
+PRIORITIES_LOBBY_SECONDS = 25.0
+PRIORITIES_RANK_SECONDS = 75.0
+PRIORITIES_DISCUSS_SECONDS = 120.0
+PRIORITIES_REVEAL_BEAT_SECONDS = 0.8
+PRIORITIES_MAX_ROUNDS = 18
 LETTERS = ("A", "B", "C", "D")
 MEDAL_ICONS = ("🥇", "🥈", "🥉")
 MEDAL_NAMES = ("Gold", "Silver", "Bronze")
@@ -308,7 +322,9 @@ def parse_gameshow_args(raw: str) -> tuple[str, int, str]:
         return "stop", 0, ""
     if mode in {"quiplash", "quips"}:
         mode = "quip"
-    if mode not in {"trivia", "wyr", "quip"}:
+    if mode in {"priority", "prio"}:
+        mode = "priorities"
+    if mode not in {"trivia", "wyr", "quip", "priorities"}:
         return "menu", DEFAULT_ROUNDS, ""
     rounds = DEFAULT_ROUNDS
     if rest and rest[0].isdigit():
@@ -1046,10 +1062,12 @@ def gameshow_lobby_card() -> ui.Card:
             "Would You Rather + capy hot-takes",
             "- `?gameshow quip [rounds] [bots=N] [host=deadpan]` — "
             "1v1 Quiplash + The Last Lash",
+            "- `?gameshow priorities [bots=N] [host=deadpan]` — "
+            "cooperative Priorities: spell P-R-I-O-R-I-T-I-E-S before Capy!",
             "- Host styles: `host=hype` (default), `deadpan`, `chill`, "
             "`dramatic`, `chaotic`",
             "- `?stage` — pin a live-updating VC Stage card in this chat",
-            "- Prefix with `?super` (`?super ?gameshow trivia`) for Gemini Live!",
+            "- Prefix with `?super` (`?super ?gameshow priorities`) for Gemini Live!",
             "- Use `?gameshow stop` to end an active show.",
         ]
     )
@@ -1057,6 +1075,7 @@ def gameshow_lobby_card() -> ui.Card:
         ui.Action("🧠 Trivia", "gameshow trivia 3", main=True),
         ui.Action("🤔 Would You Rather", "gameshow wyr 3"),
         ui.Action("🎭 Quiplash", "gameshow quip 3"),
+        ui.Action("🎴 Priorities", "gameshow priorities"),
         ui.Action("📺 Open Stage", "stage"),
     )
     return ui.Card([body], ui.FRIENDS, actions=actions)
@@ -1128,10 +1147,13 @@ class GameShow(commands.Cog):
     def _close_guild_views(self, guild_id: int) -> None:
         entries = self._active_views.pop(guild_id, ())
         for view, msg in entries:
-            if hasattr(view, "closed"):
-                with contextlib.suppress(Exception):
-                    view.closed = True  # type: ignore[attr-defined]
-            view.stop()
+            if isinstance(view, priorities_ui.RankerOpenView):
+                view.close_all()
+            else:
+                if hasattr(view, "closed"):
+                    with contextlib.suppress(Exception):
+                        view.closed = True  # type: ignore[attr-defined]
+                view.stop()
             if msg is not None:
                 with contextlib.suppress(RuntimeError):
                     loop = asyncio.get_running_loop()
@@ -2992,6 +3014,614 @@ class GameShow(commands.Cog):
         finally:
             await self._cancel_pending(pending)
 
+    def _priorities_stage_payload(
+        self,
+        state: priorities_engine.PrioritiesState,
+        names: dict[int, str],
+        *,
+        revealed_count: int = 0,
+        banter: str = "",
+        banner: str = "",
+    ) -> dict[str, object]:
+        pub = priorities_engine.public_view(state)
+        payload: dict[str, object] = {
+            "players_board": pub.players_board.render(),
+            "capy_board": pub.capy_board.render(),
+            "ranker": names.get(pub.ranker_id or 0, ""),
+            "captain": names.get(pub.captain_id or 0, ""),
+            "cards": list(pub.card_texts),
+            "draft": [pub.card_texts[i] for i in pub.team_draft],
+        }
+        if pub.last_outcome is not None and revealed_count > 0:
+            rows: list[str] = []
+            for rev in pub.last_outcome.reveals[:revealed_count]:
+                if rev.matched:
+                    rows.append(
+                        f"#{rev.rank} **{rev.card_text}** — ✅ Players `[{rev.letter}]`"
+                    )
+                else:
+                    rows.append(
+                        f"#{rev.rank} **{rev.card_text}** "
+                        f"*(guessed {rev.team_card_text})* — ❌ Capy `[{rev.letter}]`"
+                    )
+            payload["revealed"] = rows
+        if banter:
+            payload["banter"] = banter
+        if banner:
+            payload["banner"] = banner
+        return payload
+
+    async def _run_priorities(
+        self,
+        ctx: commands.Context[commands.Bot],
+        guild: discord.Guild,
+        *,
+        use_super: bool,
+        bot_count: int | None = None,
+    ) -> None:
+        host_id = ctx.author.id
+        host_name = clean_answer(ctx.author.display_name) or "Host"
+        vc_humans = self._vc_human_members(guild)
+        initial_humans: dict[int, str] = {**vc_humans, host_id: host_name}
+        initial_bots: list[bot_players.BotContestant]
+        if bot_count is not None:
+            initial_bots = bot_players.pick_bots(bot_count, rng=self.rng)
+        elif len(initial_humans) == 1:
+            initial_bots = bot_players.pick_bots(2, rng=self.rng)
+        else:
+            initial_bots = []
+
+        pending: list[asyncio.Task[object]] = []
+        try:
+            intro_line = (
+                "Welcome to Capyslop Live Priorities! "
+                "It is all of you versus me — first to spell "
+                "P, R, I, O, R, I, T, I, E, S wins! "
+                "Every card you rank right goes to your pile. "
+                "Every card you miss goes straight to mine!"
+            )
+            intro_task = self._prepare_host_say(
+                intro_line, use_super=use_super, guild_id=guild.id
+            )
+            pending.append(intro_task)
+            await self.tts.play_sfx(guild, sfx.intro_fanfare())
+
+            if len(initial_humans) > 1 or bot_count is not None:
+
+                def _pub_lobby(roster_map: dict[int, str]) -> None:
+                    self._publish_stage(
+                        guild.id,
+                        activity="priorities",
+                        phase="lobby",
+                        title="🎴 Priorities Lobby",
+                        subtitle="Join the team or add bot Rankers!",
+                        payload={"players": list(roster_map.values())},
+                    )
+
+                lobby = priorities_ui.PrioritiesLobbyView(
+                    host_id=host_id,
+                    host_name=host_name,
+                    initial_humans=initial_humans,
+                    initial_bots=initial_bots,
+                    timeout=PRIORITIES_LOBBY_SECONDS + 10.0,
+                    on_update=_pub_lobby,
+                )
+                _pub_lobby(lobby.all_players())
+                lobby_msg = await ctx.send(
+                    lobby.render_text(), view=lobby, allowed_mentions=ui.NONE
+                )
+                lobby.message = lobby_msg
+                self._track_view(guild.id, lobby, lobby_msg)
+                await self._host_say(
+                    guild, intro_line, use_super=use_super, prepared=intro_task
+                )
+                await self._wait_with_music(
+                    guild, PRIORITIES_LOBBY_SECONDS, early_done=lobby.ready
+                )
+                lobby.closed = True
+                lobby.stop()
+                self._untrack_view(guild.id, lobby)
+                humans = dict(lobby.humans)
+                bots = list(lobby.bots)
+                if len(humans) == 1 and not bots:
+                    bots = list(bot_players.pick_bots(2, rng=self.rng))
+                with contextlib.suppress(discord.HTTPException):
+                    locked_names = ", ".join(
+                        f"**{n}**"
+                        for n in [*humans.values(), *(b.display_name for b in bots)]
+                    )
+                    await lobby_msg.edit(
+                        content=f"## 🎴 Priorities Locked In!\nTeam: {locked_names}",
+                        view=None,
+                    )
+            else:
+                humans = dict(initial_humans)
+                bots = list(initial_bots) or list(
+                    bot_players.pick_bots(2, rng=self.rng)
+                )
+                self._publish_stage(
+                    guild.id,
+                    activity="priorities",
+                    phase="lobby",
+                    title="🎴 Priorities Stage",
+                    subtitle="Solo vs Capyslop with bot Rankers!",
+                    payload={
+                        "players": [
+                            *humans.values(),
+                            *(b.display_name for b in bots),
+                        ]
+                    },
+                )
+                await self._host_say(
+                    guild, intro_line, use_super=use_super, prepared=intro_task
+                )
+
+            names: dict[int, str] = {
+                **humans,
+                **{b.bot_id: b.display_name for b in bots},
+            }
+            bots_by_id = {b.bot_id: b for b in bots}
+            roster = [*humans.keys(), *(b.bot_id for b in bots)]
+            state = priorities_engine.create_game(
+                roster, human_ids=humans.keys(), rng=self.rng
+            )
+
+            for _ in range(PRIORITIES_MAX_ROUNDS):
+                if state.phase == priorities_engine.PrioritiesPhase.ENDED:
+                    break
+                state = priorities_engine.start_next_round(state, self.rng)
+                next_state = await self._run_priorities_round(
+                    ctx,
+                    guild,
+                    state=state,
+                    host_id=host_id,
+                    names=names,
+                    bots_by_id=bots_by_id,
+                    use_super=use_super,
+                    pending=pending,
+                )
+                if next_state is None:
+                    return
+                state = next_state
+                if state.winner is not None:
+                    return
+
+            await self._host_say(
+                guild,
+                "That hits the round cap for tonight — rematch anytime!",
+                use_super=use_super,
+            )
+        finally:
+            await self._cancel_pending(pending)
+
+    async def _run_priorities_round(
+        self,
+        ctx: commands.Context[commands.Bot],
+        guild: discord.Guild,
+        *,
+        state: priorities_engine.PrioritiesState,
+        host_id: int,
+        names: dict[int, str],
+        bots_by_id: dict[int, bot_players.BotContestant],
+        use_super: bool,
+        pending: list[asyncio.Task[object]],
+    ) -> priorities_engine.PrioritiesState | None:
+        bot_quip = ""
+
+        # Phase 1: RANKING (secret)
+        while state.phase == priorities_engine.PrioritiesPhase.RANKING:
+            ranker_id = state.ranker_id
+            assert ranker_id is not None
+            ranker_name = names.get(ranker_id, "Ranker")
+            spoken_cards = (
+                ", ".join(c.text for c in state.cards[:-1])
+                + f", and {state.cards[-1].text}"
+            )
+            bot_ranker = bots_by_id.get(ranker_id)
+
+            self._publish_stage(
+                guild.id,
+                activity="priorities",
+                phase="ranking",
+                title=f"🎴 Round {state.round_num} — {ranker_name} Ranking",
+                subtitle="Secretly ordering #1 (love) to #5 (loathe)...",
+                payload=self._priorities_stage_payload(state, names),
+            )
+
+            if bot_ranker is not None:
+                deal_line = (
+                    f"Round {state.round_num}! "
+                    f"{bot_ranker.name} is in the hot seat! "
+                    f"The five cards are: {spoken_cards}. "
+                    f"How well do you know {bot_ranker.name}?"
+                )
+                bot_task = asyncio.create_task(
+                    bot_players.rank_priorities_cards(
+                        bot_ranker,
+                        [c.text for c in state.cards],
+                        ask=self.ask,
+                        use_super=use_super,
+                        rng=self.rng,
+                    )
+                )
+                pending.append(bot_task)
+                await self._host_say(guild, deal_line, use_super=use_super)
+                order, bot_quip = await bot_task
+                state = priorities_engine.submit_ranker_order(state, ranker_id, order)
+                break
+
+            deal_line = (
+                f"Round {state.round_num}! {ranker_name} is in the hot seat! "
+                f"Your five cards are: {spoken_cards}. "
+                f"{ranker_name}, tap Rank Secretly and order them from "
+                "number one most loved to number five most hated!"
+            )
+            rank_done = asyncio.Event()
+            swap_requested = False
+
+            def _on_secret_locked(
+                rnum: int,
+                uid: int,
+                order: tuple[int, ...],
+                ev: asyncio.Event = rank_done,
+            ) -> bool:
+                nonlocal state
+                if (
+                    state.round_num != rnum
+                    or state.phase != priorities_engine.PrioritiesPhase.RANKING
+                ):
+                    return False
+                try:
+                    state = priorities_engine.submit_ranker_order(state, uid, order)
+                except (ValueError, PermissionError):
+                    return False
+                ev.set()
+                return True
+
+            def _on_skip_ranker(
+                rnum: int,
+                ev: asyncio.Event = rank_done,
+                cur: priorities_engine.PrioritiesState = state,
+            ) -> bool:
+                nonlocal swap_requested
+                if (
+                    cur.round_num != rnum
+                    or cur.phase != priorities_engine.PrioritiesPhase.RANKING
+                ):
+                    return False
+                swap_requested = True
+                ev.set()
+                return True
+
+            rank_view = priorities_ui.RankerOpenView(
+                state=state,
+                names=names,
+                host_id=host_id,
+                on_secret_locked=_on_secret_locked,
+                on_skip_ranker=_on_skip_ranker if len(state.players) > 1 else None,
+                timeout=PRIORITIES_RANK_SECONDS + 10.0,
+            )
+            rank_msg = await ctx.send(
+                rank_view.render_text(),
+                view=rank_view,
+                allowed_mentions=ui.NONE,
+            )
+            rank_view.message = rank_msg
+            self._track_view(guild.id, rank_view, rank_msg)
+
+            await self._host_say(guild, deal_line, use_super=use_super)
+            if not rank_done.is_set():
+                await self._wait_with_music(
+                    guild, PRIORITIES_RANK_SECONDS, early_done=rank_done
+                )
+            rank_view.close_all()
+            self._untrack_view(guild.id, rank_view)
+
+            if state.phase == priorities_engine.PrioritiesPhase.DISCUSSING:
+                with contextlib.suppress(discord.HTTPException):
+                    await rank_msg.edit(
+                        content=(
+                            f"🔒 **{ranker_name}** locked in their secret 1-5 ranking!"
+                        ),
+                        view=None,
+                    )
+                break
+
+            if swap_requested and len(state.players) > 1:
+                state = priorities_engine.reassign_ranker(state)
+                new_name = names.get(state.ranker_id or 0, "Next player")
+                with contextlib.suppress(discord.HTTPException):
+                    await rank_msg.edit(
+                        content=f"⏭️ Swapped Ranker — **{new_name}** is up!",
+                        view=None,
+                    )
+                continue
+
+            with contextlib.suppress(discord.HTTPException):
+                await rank_msg.edit(
+                    content=(
+                        f"⏱️ **{ranker_name}** timed out before locking in "
+                        "— ending Priorities!"
+                    ),
+                    view=None,
+                )
+            await self._host_say(
+                guild,
+                f"Looks like {ranker_name} wandered off! "
+                "Wrapping up Priorities for now.",
+                use_super=use_super,
+            )
+            return None
+
+        # Phase 2: DISCUSSING (live collaborative draft)
+        assert state.ranker_id is not None
+        assert state.captain_id is not None
+        ranker_name = names.get(state.ranker_id, "Ranker")
+        captain_name = names.get(state.captain_id, "Captain")
+        discuss_done = asyncio.Event()
+        locked_outcome: list[priorities_engine.RoundOutcome] = []
+
+        def _pub_discuss() -> None:
+            self._publish_stage(
+                guild.id,
+                activity="priorities",
+                phase="discussing",
+                title=f"🗣️ Round {state.round_num} — Guess {ranker_name}!",
+                subtitle=(
+                    f"Captain {names.get(state.captain_id or 0, 'Captain')} "
+                    "is arranging 1-5 live"
+                ),
+                payload=self._priorities_stage_payload(state, names),
+            )
+
+        def _on_draft_change(
+            rnum: int, uid: int, draft: tuple[int, ...]
+        ) -> priorities_engine.PrioritiesState | None:
+            nonlocal state
+            if (
+                state.round_num != rnum
+                or state.phase != priorities_engine.PrioritiesPhase.DISCUSSING
+            ):
+                return None
+            try:
+                state = priorities_engine.update_team_draft(state, uid, draft)
+            except (ValueError, PermissionError):
+                return None
+            _pub_discuss()
+            return state
+
+        def _on_take_over(
+            rnum: int, uid: int
+        ) -> priorities_engine.PrioritiesState | None:
+            nonlocal state
+            if (
+                state.round_num != rnum
+                or state.phase != priorities_engine.PrioritiesPhase.DISCUSSING
+            ):
+                return None
+            try:
+                state = priorities_engine.take_over_captain(state, uid)
+            except (ValueError, PermissionError):
+                return None
+            _pub_discuss()
+            return state
+
+        def _on_lock(rnum: int, uid: int, guess: tuple[int, ...]) -> bool:
+            nonlocal state
+            if (
+                state.round_num != rnum
+                or state.phase != priorities_engine.PrioritiesPhase.DISCUSSING
+            ):
+                return False
+            try:
+                state, out = priorities_engine.lock_team_guess(state, uid, guess)
+            except (ValueError, PermissionError):
+                return False
+            locked_outcome.append(out)
+            discuss_done.set()
+            return True
+
+        draft_view = priorities_ui.TeamDraftView(
+            state=state,
+            names=names,
+            on_draft_change=_on_draft_change,
+            on_take_over=_on_take_over,
+            on_lock=_on_lock,
+            timeout=PRIORITIES_DISCUSS_SECONDS + 10.0,
+        )
+        draft_msg = await ctx.send(
+            draft_view.render_text(),
+            view=draft_view,
+            allowed_mentions=ui.NONE,
+        )
+        draft_view.message = draft_msg
+        self._track_view(guild.id, draft_view, draft_msg)
+        _pub_discuss()
+
+        if state.ranker_id in bots_by_id:
+            discuss_line = (
+                f"{ranker_name} has locked in! {captain_name}, you have the "
+                "controls — talk it out and lock in your one through five!"
+            )
+        else:
+            discuss_line = (
+                f"{ranker_name} is locked in! Stay dead silent, {ranker_name}, "
+                f"no hints! Team, {captain_name} has the board — argue it out "
+                "and lock in your one through five!"
+            )
+        await self._host_say(guild, discuss_line, use_super=use_super)
+        if not discuss_done.is_set():
+            await self._wait_with_music(
+                guild, PRIORITIES_DISCUSS_SECONDS, early_done=discuss_done
+            )
+        draft_view.closed = True
+        draft_view.stop()
+        self._untrack_view(guild.id, draft_view)
+
+        if not locked_outcome:
+            partial = list(state.team_draft)
+            for idx in range(priorities_engine.HAND_SIZE):
+                if idx not in partial:
+                    partial.append(idx)
+            cap_id = state.captain_id
+            assert cap_id is not None
+            state, out = priorities_engine.lock_team_guess(
+                state, cap_id, tuple(partial)
+            )
+            locked_outcome.append(out)
+            with contextlib.suppress(discord.HTTPException):
+                await draft_msg.edit(
+                    content=draft_view.render_text()
+                    + "\n\n⏱️ **Time's up! Auto-locking the board!**",
+                    view=None,
+                )
+
+        outcome = locked_outcome[0]
+
+        async def _build_recap_audio() -> tuple[str, bytes | None]:
+            miss_detail = (
+                f"The wildest miss was {outcome.biggest_miss_card}, off by "
+                f"{outcome.biggest_miss_gap} spots."
+                if outcome.biggest_miss_card and outcome.biggest_miss_gap >= 2
+                else ""
+            )
+            banter_prompt = (
+                f"In Priorities, the team guessed {outcome.matches}/5 of "
+                f"{ranker_name}'s rankings. {miss_detail} "
+                f"Players have {outcome.players_board.filled_slots}/10 letters; "
+                f"Capyslop has {outcome.capy_board.filled_slots}/10. "
+                "Roast or hype them in one punchy spoken sentence!"
+            )
+            fallback = (
+                "Wait a second, you actually read their mind!"
+                if outcome.matches >= 3
+                else "Delicious! Hand those missed cards right over to my pile!"
+            )
+            banter_line = await self._banter(
+                banter_prompt, fallback, use_super=use_super
+            )
+            p_need = priorities_engine.format_missing_spoken(outcome.players_board)
+            c_need = priorities_engine.format_missing_spoken(outcome.capy_board)
+            quip_bit = f" {ranker_name} says: {bot_quip}" if bot_quip else ""
+            if outcome.winner is None:
+                spoken = (
+                    f"{outcome.matches} for the team, {outcome.misses} for me! "
+                    f"{banter_line}{quip_bit} "
+                    f"Team still needs {p_need}. I still need {c_need}."
+                )
+            else:
+                spoken = (
+                    f"{outcome.matches} for the team, {outcome.misses} for me! "
+                    f"{banter_line}{quip_bit}"
+                )
+            cue = self._host_cue(spoken, use_super=use_super, guild_id=guild.id)
+            pcm: bytes | None = None
+            try:
+                raw = await self.tts.prepare_speech(
+                    cue, voice=self.host_voice, use_super=use_super
+                )
+                pcm = raw or None
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pcm = None
+            return spoken, pcm
+
+        recap_task = asyncio.create_task(_build_recap_audio())
+        pending.append(recap_task)
+
+        # Phase 3: REVEALING card-by-card with chime / buzzer SFX!
+        await self.tts.play_sfx(guild, sfx.tick_tock())
+        reveal_msg = await ctx.send(
+            priorities_ui.render_reveal_progress(outcome, names, revealed_count=1),
+            allowed_mentions=ui.NONE,
+        )
+        for step, rev in enumerate(outcome.reveals, start=1):
+            if step > 1:
+                await asyncio.sleep(PRIORITIES_REVEAL_BEAT_SECONDS)
+                with contextlib.suppress(discord.HTTPException):
+                    await reveal_msg.edit(
+                        content=priorities_ui.render_reveal_progress(
+                            outcome,
+                            names,
+                            revealed_count=step,
+                            bot_quip=bot_quip
+                            if step == priorities_engine.HAND_SIZE
+                            else "",
+                        )
+                    )
+            self._publish_stage(
+                guild.id,
+                activity="priorities",
+                phase="revealing",
+                title=f"🎴 Round {outcome.round_num} Reveal ({step}/5)",
+                subtitle=f"{ranker_name}'s true Priorities",
+                payload=self._priorities_stage_payload(
+                    state, names, revealed_count=step
+                ),
+                urgent=(step == priorities_engine.HAND_SIZE),
+            )
+            await self.tts.play_sfx(
+                guild,
+                sfx.correct_chime() if rev.matched else sfx.wrong_buzzer(),
+            )
+
+        spoken_recap, recap_pcm = await recap_task
+        await self.tts.speak_now(
+            guild,
+            self._host_cue(spoken_recap, use_super=use_super, guild_id=guild.id),
+            voice=self.host_voice,
+            use_super=use_super,
+            prepared_pcm=recap_pcm,
+        )
+
+        if outcome.winner == "players":
+            await self.tts.play_sfx(guild, sfx.victory_fanfare())
+            self._publish_stage(
+                guild.id,
+                activity="priorities",
+                phase="standings",
+                title="🎉 Players Spelled PRIORITIES!",
+                subtitle=f"Victory in {plural(outcome.round_num, 'round')}!",
+                payload=self._priorities_stage_payload(
+                    state,
+                    names,
+                    revealed_count=priorities_engine.HAND_SIZE,
+                    banner="🏆 **PLAYERS WIN!**",
+                ),
+                urgent=True,
+            )
+            await self._host_say(
+                guild,
+                "No! You actually spelled P, R, I, O, R, I, T, I, E, S "
+                "before me! Fine, you know your friends way too well. GG!",
+                use_super=use_super,
+            )
+        elif outcome.winner == "capy":
+            await self.tts.play_sfx(guild, sfx.wrong_buzzer())
+            self._publish_stage(
+                guild.id,
+                activity="priorities",
+                phase="standings",
+                title="😈 Capyslop Spelled PRIORITIES!",
+                subtitle=(f"Capy takes it in {plural(outcome.round_num, 'round')}!"),
+                payload=self._priorities_stage_payload(
+                    state,
+                    names,
+                    revealed_count=priorities_engine.HAND_SIZE,
+                    banner="😈 **CAPYSLOP WINS!**",
+                ),
+                urgent=True,
+            )
+            await self._host_say(
+                guild,
+                "P, R, I, O, R, I, T, I, E, S! That is game! "
+                "Capyslop takes the crown — turns out you do not know "
+                "each other at all!",
+                use_super=use_super,
+            )
+        return state
+
     async def start_show(
         self,
         ctx: commands.Context[commands.Bot],
@@ -3066,6 +3696,13 @@ class GameShow(commands.Cog):
                             use_super=use_super,
                             bot_count=bot_count,
                         )
+                    elif mode == "priorities":
+                        await self._run_priorities(
+                            ctx,
+                            guild,
+                            use_super=use_super,
+                            bot_count=bot_count,
+                        )
                     else:
                         await self._run_quip(
                             ctx,
@@ -3132,13 +3769,14 @@ class GameShow(commands.Cog):
 
     @commands.command(
         aliases=("host", "show"),
-        usage="[trivia | wyr | quip] [rounds] [bots=N]",
-        brief="Host a live voice game show in VC (Trivia, WYR, or Quiplash).",
+        usage="[trivia | wyr | quip | priorities] [rounds] [bots=N]",
+        brief=(
+            "Host a live voice game show in VC (Trivia, WYR, Quiplash, or Priorities)."
+        ),
         help=(
-            "Host a live voice game show in VC (Trivia, Would You Rather, or "
-            "Quiplash; works with `?super`).\n"
-            "Start with `?gameshow trivia 3`, `?gameshow wyr 3`, "
-            "`?gameshow quip 3`, or end with `?gameshow stop`."
+            "Host a live VC game show (Trivia, WYR, Quiplash, or Priorities; "
+            "works with `?super`).\n"
+            "Try `?gameshow trivia 3`, `wyr`, `quip`, `priorities`, or `stop`."
         ),
     )
     @commands.guild_only()
