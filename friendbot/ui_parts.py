@@ -41,6 +41,7 @@ COLOURS = {
     "Tabletop": FRIENDS,
     "Hanabi": FRIENDS,
     "MathGames": ART,
+    "Samsara": CAPY,
 }
 
 

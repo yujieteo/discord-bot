@@ -42,6 +42,7 @@ from friendbot.profiles import Profiles
 from friendbot.purge import Purge
 from friendbot.quips import Quips
 from friendbot.review import Review
+from friendbot.samsara import Samsara
 from friendbot.search import Search
 from friendbot.slash import Slash
 from friendbot.speculate import default_governor
@@ -118,6 +119,7 @@ class FriendBot(commands.Bot):
         self.karaoke: Karaoke | None = None
         self.clips: Clips | None = None
         self.search: Search | None = None
+        self.samsara: Samsara | None = None
 
     @override
     async def setup_hook(self) -> None:
@@ -203,6 +205,9 @@ class FriendBot(commands.Bot):
         await self.add_cog(cryptic)
         mathgames = MathGames(rng=rng)
         await self.add_cog(mathgames)
+        samsara = Samsara(self, self.store, rng)
+        self.samsara = samsara
+        await self.add_cog(samsara)
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
         ask.dream = capy.reply_ask_dream
@@ -240,6 +245,7 @@ class FriendBot(commands.Bot):
                 wordle_analyse=wordle_analyse,
                 cryptic=cryptic,
                 mathgames=mathgames,
+                samsara=samsara,
                 adventure=adventure,
                 clips=clips,
                 search=search,
@@ -284,6 +290,8 @@ class FriendBot(commands.Bot):
             await self.clips.shutdown()
         if self.search is not None:
             await self.search.shutdown()
+        if self.samsara is not None:
+            self.samsara.stop_loop()
         await default_governor().shutdown()
         await self.governor.shutdown()
         self.vc_stage.close()
@@ -404,6 +412,8 @@ class FriendBot(commands.Bot):
                 log.warning("Failed to restore VC sessions on ready", exc_info=True)
         if self.search is not None:
             self.search.prewarm_toolchain()
+        if self.samsara is not None:
+            self.samsara.start_loop()
 
     @override
     async def on_command_error(

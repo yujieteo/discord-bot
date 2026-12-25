@@ -361,6 +361,29 @@ CREATE TABLE IF NOT EXISTS music_playlist_tracks (
 );
 CREATE INDEX IF NOT EXISTS idx_music_playlist_tracks_pl
     ON music_playlist_tracks (playlist_id, position);
+CREATE TABLE IF NOT EXISTS samsara_guilds (
+    guild_id INTEGER PRIMARY KEY,
+    epoch INTEGER NOT NULL,
+    state_blob BLOB NOT NULL,
+    announce_channel_id INTEGER,
+    last_activity_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS samsara_scores (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    best_hcs INTEGER NOT NULL DEFAULT 0,
+    best_mission_size INTEGER NOT NULL DEFAULT 0,
+    best_at INTEGER NOT NULL DEFAULT 0,
+    total_hcs INTEGER NOT NULL DEFAULT 0,
+    total_missions INTEGER NOT NULL DEFAULT 0,
+    messiah_sightings INTEGER NOT NULL DEFAULT 0,
+    last_mission_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_samsara_scores_rank
+    ON samsara_scores (guild_id, best_hcs DESC, total_hcs DESC, best_at ASC);
 """
 NEW_COLUMNS = {
     "capy": {

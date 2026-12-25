@@ -29,6 +29,7 @@ from friendbot.limits import can_post
 from friendbot.math_themes import MATH_FONTS, MATH_THEMES, TEXT_FONTS
 from friendbot.mathgames import MATHGAME_CHOICES, MathGames
 from friendbot.music import Music
+from friendbot.samsara import Samsara
 from friendbot.search import SEARCH_SOURCE_CHOICES, Search
 from friendbot.storage_clips import ClipStorageError
 from friendbot.tts import PRESETS, TTS
@@ -110,6 +111,15 @@ _MATH_THEME_CHOICES = _choices((th.name, th.key) for th in MATH_THEMES.values())
 _MATH_FONT_CHOICES = _choices((f.label, f.key) for f in MATH_FONTS.values())
 _TEXT_FONT_CHOICES = _choices((f.label, f.key) for f in TEXT_FONTS.values())
 _SEARCH_CHOICES = _choices(SEARCH_SOURCE_CHOICES)
+_SAMSARA_VIEW_CHOICES = _choices(
+    (
+        ("☸️ Dispatch Mission", "mission"),
+        ("🏆 HCS Leaderboard", "board"),
+        ("🌳 6,767-Seat Hierarchy Tree", "tree"),
+        ("🦫 My Devoted Flock", "flock"),
+        ("📜 Samsara Chronicle", "chronicle"),
+    )
+)
 
 POPULAR_LANGUAGES: tuple[str, ...] = (
     "English",
@@ -251,6 +261,7 @@ class Slash(commands.Cog):
         wordle_analyse: WordleAnalyse | None = None,
         cryptic: Cryptic | None = None,
         mathgames: MathGames | None = None,
+        samsara: Samsara | None = None,
         adventure: Adventure | None = None,
         clips: Clips | None = None,
         search: Search | None = None,
@@ -269,6 +280,7 @@ class Slash(commands.Cog):
         self.wordle_analyse = wordle_analyse
         self.cryptic = cryptic
         self.mathgames = mathgames
+        self.samsara = samsara
         self.adventure = adventure
         self.clips = clips
         self.search = search
@@ -1578,6 +1590,28 @@ class Slash(commands.Cog):
                 mode=mode.value if mode is not None else "",
                 formula=formula,
                 visual=visual,
+            )
+
+    @app_commands.command(
+        name="samsara",
+        description=(
+            "Send a capybara mission or inspect the 6,767-seat wheel of samsara."
+        ),
+    )
+    @app_commands.describe(view="Dispatch a mission or inspect standings and hierarchy")
+    @app_commands.choices(view=_SAMSARA_VIEW_CHOICES)
+    async def slash_samsara(
+        self,
+        interaction: discord.Interaction,
+        view: app_commands.Choice[str] | None = None,
+    ) -> None:
+        samsara = await self._require(
+            interaction, self.samsara, "Samsara is not enabled on this bot."
+        )
+        if samsara is not None:
+            await samsara.open_from_slash(
+                interaction,
+                mode=view.value if view is not None else "mission",
             )
 
     @commands.command(hidden=True, help="Sync Discord slash commands (owner only).")

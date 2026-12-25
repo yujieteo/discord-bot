@@ -23,6 +23,11 @@ from friendbot.storage_models import (
     Dream,
 )
 from friendbot.storage_projects import ProjectStorage
+from friendbot.storage_samsara import (
+    SamsaraGuildRecord,
+    SamsaraScoreRow,
+    SamsaraStorage,
+)
 from friendbot.storage_scenes import SceneStorage
 from friendbot.storage_tidy import (
     GC_KIND_BOT,
@@ -64,6 +69,8 @@ __all__ = [
     "NewClipAttachment",
     "PersistedGcEntry",
     "PlaylistTrackRecord",
+    "SamsaraGuildRecord",
+    "SamsaraScoreRow",
     "SavedMusicSession",
     "Store",
     "VoiceIntro",
@@ -82,6 +89,7 @@ class Store(
     SceneStorage,
     MemoryStorage,
     ProjectStorage,
+    SamsaraStorage,
     TidyStorage,
     VoiceStorage,
 ):
