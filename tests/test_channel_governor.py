@@ -462,6 +462,15 @@ class ChannelGovernorBehaviorTests(unittest.IsolatedAsyncioTestCase):
             clock_wall=lambda: now_s[0],
             clock_mono_ns=lambda: int(now_s[0] * 1_000_000_000),
         )
+        gov.set_policy(
+            ChannelTidyPolicy(
+                channel_id=ch.id,
+                guild_id=TEXACKERS,
+                enabled=True,
+                delete_bot_after_s=180,
+                delete_user_after_s=15,
+            )
+        )
         try:
             base_ms = int(now_s[0] * 1000)
             u_mid = _snowflake_for_ms(base_ms, 1)
@@ -575,6 +584,72 @@ class ChannelGovernorBehaviorTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await bot.governor.shutdown()
                 store.close()
+
+    async def test_auto_delete_disabled_by_default(self) -> None:
+        now_s = [1_750_000_000.0]
+        ch = _fake_channel(CAPYSLOP_ONLY, TEXACKERS, manage_messages=True)
+        bot = SimpleNamespace(
+            owner_id=1, get_channel=lambda cid: ch if cid == ch.id else None
+        )
+        gov = ChannelGovernor(
+            bot,
+            clock_wall=lambda: now_s[0],
+            clock_mono_ns=lambda: int(now_s[0] * 1_000_000_000),
+        )
+        try:
+            pol = gov.policy_for(ch.id, TEXACKERS)
+            self.assertTrue(pol.enabled)
+            self.assertEqual(pol.delete_bot_after_s, 0)
+            self.assertEqual(pol.delete_user_after_s, 0)
+            self.assertEqual(pol.error_delete_after_s, 0)
+            self.assertEqual(pol.max_live_messages, 0)
+
+            base_ms = int(now_s[0] * 1000)
+            m1 = _fake_msg(_snowflake_for_ms(base_ms, 1), ch, bot=True)
+            m2 = _fake_msg(_snowflake_for_ms(base_ms, 2), ch, bot=True)
+            m_err = _fake_msg(_snowflake_for_ms(base_ms, 3), ch, bot=True)
+            u1 = _fake_msg(_snowflake_for_ms(base_ms, 4), ch, bot=False)
+            u2 = _fake_msg(_snowflake_for_ms(base_ms, 5), ch, bot=False)
+
+            self.assertFalse(gov.track_bot_message(m1, slot_key="menu"))
+            self.assertFalse(gov.track_bot_message(m2, leased=True, slot_key="menu"))
+            self.assertFalse(gov.track_bot_message(m_err, is_error=True))
+            self.assertFalse(gov.track_user_message(u1))
+            self.assertFalse(gov.track_user_message(u2, immediate=True))
+            self.assertEqual(len(gov.wheel), 0)
+
+            now_s[0] += 3600.0
+            deleted = await gov.sweep_once(force=True)
+            self.assertEqual(deleted, 0)
+            ch.delete_messages.assert_not_awaited()
+            self.assertEqual(ch._partial_deletes, {})
+
+            # If a leased message existed before auto-delete was turned off,
+            # releasing its lease cancels deletion rather than deleting at 0s.
+            gov.set_policy(
+                ChannelTidyPolicy(
+                    channel_id=ch.id,
+                    guild_id=TEXACKERS,
+                    enabled=True,
+                    delete_bot_after_s=60,
+                )
+            )
+            leased_msg = _fake_msg(_snowflake_for_ms(base_ms, 6), ch, bot=True)
+            self.assertTrue(gov.track_bot_message(leased_msg, leased=True))
+            gov.set_policy(
+                ChannelTidyPolicy(
+                    channel_id=ch.id,
+                    guild_id=TEXACKERS,
+                    enabled=True,
+                    delete_bot_after_s=0,
+                )
+            )
+            self.assertTrue(gov.release_lease(leased_msg.id))
+            now_s[0] += 3600.0
+            self.assertEqual(await gov.sweep_once(force=True), 0)
+            self.assertEqual(ch._partial_deletes, {})
+        finally:
+            await gov.shutdown()
 
 
 if __name__ == "__main__":

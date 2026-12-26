@@ -18,10 +18,10 @@ class ChannelTidyPolicy:
     channel_id: int
     guild_id: int
     enabled: bool = True
-    delete_bot_after_s: int = 180
-    delete_user_after_s: int = 15
-    error_delete_after_s: int = 12
-    max_live_messages: int = 8
+    delete_bot_after_s: int = 0
+    delete_user_after_s: int = 0
+    error_delete_after_s: int = 0
+    max_live_messages: int = 0
     coalesce_window_s: float = 2.5
     user_emission_ms: int = 2500
     user_burst_units: int = 6

@@ -182,7 +182,8 @@ SINGLETON_SLOT_COMMANDS: frozenset[str] = frozenset(
     }
 )
 
-# All configured bot channels from limits.py default to auto-tidy enabled
+# All configured bot channels from limits.py default to call-governor enabled
+# (auto-delete TTLs and channel live-window eviction default to 0 / disabled)
 DEFAULT_MANAGED_CHANNELS: frozenset[int] = frozenset().union(*ALLOWED_CHANNELS.values())
 
 _WS_RE = re.compile(r"\s+")
@@ -977,7 +978,7 @@ class ChannelGovernor:
                 policy.error_delete_after_s if is_error else policy.delete_bot_after_s
             )
         )
-        if effective_ttl <= 0 and not is_error:
+        if effective_ttl <= 0:
             return False
 
         already_tracked = msg_id in self._msg_meta
@@ -1043,6 +1044,8 @@ class ChannelGovernor:
             self.stats.msgs_skipped_perms += 1
             return False
 
+        if ttl_s is None and policy.delete_user_after_s <= 0:
+            return False
         delay = (
             0
             if immediate
@@ -1124,6 +1127,11 @@ class ChannelGovernor:
         ch_id, guild_id, kind = meta
         policy = self.policy_for(ch_id, guild_id)
         delay = policy.delete_bot_after_s if ttl_s is None else max(0, ttl_s)
+        if ttl_s is None and delay <= 0:
+            self.wheel.cancel(msg_id)
+            self._msg_meta.pop(msg_id, None)
+            self._record_wal_delete(msg_id)
+            return True
         now_sec = int(self._clock_wall())
         new_exp = now_sec + delay
         ok = self.wheel.set_lease(msg_id, leased=False, new_expire_sec=new_exp)
@@ -1419,13 +1427,21 @@ class ChannelGovernor:
         pol = self.policy_for(channel_id, guild_id)
         st = self.stats
         state = "ON" if pol.enabled else "OFF"
+        bot_ttl = f"{pol.delete_bot_after_s}s" if pol.delete_bot_after_s > 0 else "off"
+        user_ttl = (
+            f"{pol.delete_user_after_s}s" if pol.delete_user_after_s > 0 else "off"
+        )
+        err_ttl = (
+            f"{pol.error_delete_after_s}s" if pol.error_delete_after_s > 0 else "off"
+        )
+        win_lbl = str(pol.max_live_messages) if pol.max_live_messages > 0 else "off"
         return "\n".join(
             [
                 f"## 🧹 Channel Governor (`{state}`)",
-                f"- **Auto-delete TTLs**: bot `{pol.delete_bot_after_s}s` · "
-                f"user calls `{pol.delete_user_after_s}s` · "
-                f"errors `{pol.error_delete_after_s}s`",
-                f"- **Channel window**: max `{pol.max_live_messages}` unleased "
+                f"- **Auto-delete TTLs**: bot `{bot_ttl}` · "
+                f"user calls `{user_ttl}` · "
+                f"errors `{err_ttl}`",
+                f"- **Channel window**: max `{win_lbl}` unleased "
                 f"bot msgs · WC coalesce `{pol.coalesce_window_s:.1f}s`",
                 f"- **GCRA budgets**: user `{pol.user_burst_units}` units @ "
                 f"`{pol.user_emission_ms}ms`/u · channel `{pol.channel_burst_units}` "
