@@ -898,7 +898,32 @@ class KaraokeVersionPickerView(discord.ui.View):
 
     @override
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        return can_post(interaction.channel)
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        if self.requester_id and interaction.user.id != self.requester_id:
+            return await ui.deny_interaction(
+                interaction,
+                "Only the person who started this karaoke search can pick a version.",
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[KaraokeVersionPickerView],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That karaoke version picker hit a snag — try again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -960,6 +985,17 @@ class KaraokeQueueModal(discord.ui.Modal, title="Add Song to Karaoke Queue"):
         with contextlib.suppress(discord.HTTPException):
             await interaction.followup.send(reply_text, ephemeral=True)
 
+    @override
+    async def on_error(
+        self, interaction: discord.Interaction, error: Exception, /
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            message="⚠️ Could not queue that karaoke song — try again.",
+        )
+
 
 class KaraokeQueueRemoveSelect(discord.ui.Select["KaraokeControlView"]):
     def __init__(
@@ -1009,6 +1045,7 @@ class KaraokeControlView(discord.ui.View):
         self.cog = cog
         self.guild = guild
         self._cid = uuid.uuid4().hex[:12]
+        self.message: discord.Message | None = None
         self.sync_items()
 
     def sync_items(self) -> None:
@@ -1229,7 +1266,27 @@ class KaraokeControlView(discord.ui.View):
 
     @override
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        return can_post(interaction.channel)
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[KaraokeControlView],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That karaoke control hit a snag — try again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -1250,6 +1307,7 @@ class KaraokeTextView(discord.ui.View):
         super().__init__(timeout=3600.0)
         self.cog = cog
         self.session_key = session_key
+        self.message: discord.Message | None = None
 
         join_btn: discord.ui.Button[KaraokeTextView] = discord.ui.Button(
             label="🎙️ Sing Live in VC",
@@ -1391,7 +1449,27 @@ class KaraokeTextView(discord.ui.View):
 
     @override
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        return can_post(interaction.channel)
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[KaraokeTextView],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That karaoke control hit a snag — try again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -2474,6 +2552,7 @@ class Karaoke(commands.Cog):
             state.controller_view = view
             if controller_msg is not None:
                 state.controller_msg = controller_msg
+                view.message = controller_msg
             state.teleprompter_task = asyncio.create_task(
                 self._teleprompter_loop(state, mixer)
             )
@@ -2782,6 +2861,7 @@ class Karaoke(commands.Cog):
                         allowed_mentions=ui.NONE,
                     )
             state.controller_msg = status_msg
+            view.message = status_msg
             self._publish_discord_stage(state, mixer)
             if status_msg is not None:
                 with contextlib.suppress(discord.HTTPException):
@@ -3556,6 +3636,8 @@ class Karaoke(commands.Cog):
 
         self.sessions[session_key] = state
         text_view = KaraokeTextView(self, session_key) if guild is not None else None
+        if text_view is not None:
+            text_view.message = status_msg
         state.controller_view = text_view
         state.controller_msg = status_msg
 

@@ -3268,11 +3268,16 @@ class TTS(commands.Cog):
         for state in list(self.queues.values()):
             if state.worker is not None and not state.worker.done():
                 state.worker.cancel()
-        tasks = [
+        tasks: list[asyncio.Task[None]] = [
             state.worker
             for state in self.queues.values()
             if state.worker is not None and not state.worker.done()
         ]
+        for task in list(self._parody_tasks.values()):
+            if not task.done():
+                task.cancel()
+                tasks.append(task)
+        self._parody_tasks.clear()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self.queues.clear()
@@ -3534,11 +3539,31 @@ class TTS(commands.Cog):
         if mode == "ask" and self.super_ask is not None:
             await self.super_ask(ctx, body)
             return
-        if mode == "review" and self.super_review is not None:
-            await self.super_review(ctx)
+        if mode == "review":
+            if self.super_review is not None:
+                await self.super_review(ctx)
+            else:
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        "`?super review` is no longer available — run `?help` "
+                        "to see current commands.",
+                        ui.CAPY,
+                    ),
+                )
             return
-        if mode == "court" and self.super_court is not None:
-            await self.super_court(ctx, body)
+        if mode == "court":
+            if self.super_court is not None:
+                await self.super_court(ctx, body)
+            else:
+                await ui.show(
+                    ctx,
+                    ui.card(
+                        "`?super court` is no longer available — run `?help` "
+                        "to see current commands.",
+                        ui.CAPY,
+                    ),
+                )
             return
         if mode == "draw" and self.super_draw is not None:
             await self.super_draw(ctx, body)

@@ -484,6 +484,17 @@ class MathDebugEditModal(discord.ui.Modal):
         new_src = self.code_input.value
         await self.debug_view.apply_modal_edit(interaction, mode=mode, source=new_src)
 
+    @override
+    async def on_error(
+        self, interaction: discord.Interaction, error: Exception, /
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            message="⚠️ Could not re-run that math snippet — try again.",
+        )
+
 
 class _EditRerunButton(discord.ui.Button["MathDebugView"]):
     def __init__(self) -> None:
@@ -555,6 +566,9 @@ class _PostFixedButton(discord.ui.Button["MathDebugView"]):
     async def callback(self, interaction: discord.Interaction) -> None:
         view = self.view
         if view is None or not view.edited_pages:
+            await ui.deny_interaction(
+                interaction, "No edited render is ready to post yet."
+            )
             return
         if not can_post(interaction.channel):
             with contextlib.suppress(discord.NotFound, discord.HTTPException):
@@ -600,6 +614,7 @@ class MathDebugView(discord.ui.LayoutView):
         self.edited_pages: tuple[bytes, ...] = ()
         self.diff_note: str = ""
         self.overlay_status: str = ""
+        self.message: discord.Message | None = None
         self.build()
 
     def _active_png(self) -> tuple[str, bytes] | None:
@@ -652,14 +667,28 @@ class MathDebugView(discord.ui.LayoutView):
     @override
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         if self.owner_id and interaction.user.id != self.owner_id:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Open your own private debug inspector via right-click → "
-                    "Apps → **Debug Render** (or `/debug`).",
-                    ephemeral=True,
-                )
-            return False
+            return await ui.deny_interaction(
+                interaction,
+                "Open your own private debug inspector via right-click → "
+                "Apps → **Debug Render** (or `/debug`).",
+            )
         return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[MathDebugView],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That debug inspector action failed — try again.",
+        )
 
     async def _edit_interaction(
         self,
@@ -690,6 +719,9 @@ class MathDebugView(discord.ui.LayoutView):
         source: str,
     ) -> None:
         if self.recompile_fn is None:
+            await ui.deny_interaction(
+                interaction, "Live recompilation is unavailable for this debug view."
+            )
             return
         with contextlib.suppress(discord.NotFound, discord.HTTPException):
             await interaction.response.defer(ephemeral=True)
@@ -711,6 +743,9 @@ class MathDebugView(discord.ui.LayoutView):
 
     async def run_visual_overlay(self, interaction: discord.Interaction) -> None:
         if self.recompile_fn is None:
+            await ui.deny_interaction(
+                interaction, "Live recompilation is unavailable for this debug view."
+            )
             return
         with contextlib.suppress(discord.NotFound, discord.HTTPException):
             await interaction.response.defer(ephemeral=True)
@@ -735,6 +770,9 @@ class MathDebugView(discord.ui.LayoutView):
 
     async def run_fresh_compile(self, interaction: discord.Interaction) -> None:
         if self.recompile_fn is None:
+            await ui.deny_interaction(
+                interaction, "Live recompilation is unavailable for this debug view."
+            )
             return
         with contextlib.suppress(discord.NotFound, discord.HTTPException):
             await interaction.response.defer(ephemeral=True)

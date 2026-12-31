@@ -1,6 +1,7 @@
 import sqlite3
 import time
 from pathlib import Path
+from typing import Self
 
 from friendbot.caprules import DAY
 from friendbot.retirement import cleanup, require_retired
@@ -16,27 +17,41 @@ class Database:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.path = None if path == ":memory:" else Path(path).resolve()
         self.db = sqlite3.connect(path)
-        self.db.execute("PRAGMA foreign_keys=ON").close()
-        if path != ":memory:":
-            self.db.execute("PRAGMA journal_mode=WAL").close()
-            self.db.execute("PRAGMA synchronous=NORMAL").close()
-            self.db.execute("PRAGMA busy_timeout=15000").close()
-            self.db.execute("PRAGMA cache_size=-32768").close()
-            self.db.execute("PRAGMA mmap_size=268435456").close()
-            self.db.execute("PRAGMA temp_store=MEMORY").close()
-        require_retired(self.db)
-        self.cleanup_retirement()
-        self.db.executescript(SCHEMA).close()
-        with self.db:
-            for table, columns in NEW_COLUMNS.items():
-                info = self.db.execute(f"PRAGMA table_info({table})")
-                have = {str(r[1]) for r in info}
-                for name, column in columns.items():
-                    if name not in have:
-                        self.db.execute(
-                            f"ALTER TABLE {table} ADD COLUMN {column}"
-                        ).close()
-            self.prune(int(time.time()))
+        self._closed = False
+        try:
+            self.db.execute("PRAGMA foreign_keys=ON").close()
+            if path != ":memory:":
+                self.db.execute("PRAGMA journal_mode=WAL").close()
+                self.db.execute("PRAGMA synchronous=NORMAL").close()
+                self.db.execute("PRAGMA busy_timeout=15000").close()
+                self.db.execute("PRAGMA cache_size=-32768").close()
+                self.db.execute("PRAGMA mmap_size=268435456").close()
+                self.db.execute("PRAGMA temp_store=MEMORY").close()
+            require_retired(self.db)
+            self.cleanup_retirement()
+            self.db.executescript(SCHEMA).close()
+            with self.db:
+                for table, columns in NEW_COLUMNS.items():
+                    info = self.db.execute(f"PRAGMA table_info({table})")
+                    try:
+                        have = {str(r[1]) for r in info}
+                    finally:
+                        info.close()
+                    for name, column in columns.items():
+                        if name not in have:
+                            self.db.execute(
+                                f"ALTER TABLE {table} ADD COLUMN {column}"
+                            ).close()
+                self.prune(int(time.time()))
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     def prune(self, now: int) -> None:
         self.db.execute(
@@ -57,4 +72,7 @@ class Database:
             self.prune(ts)
 
     def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         self.db.close()

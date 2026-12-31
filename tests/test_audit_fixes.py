@@ -73,14 +73,15 @@ class CourtIsolationTests(unittest.IsolatedAsyncioTestCase):
         # Open case for defendant 42 in guild 1, channel 101
         cog.cases[(1, 42)] = court.Case(chan_a, fut_a, accuser=7)
 
+        defend_cb: Any = cog.defend.callback
         # Cross-guild defend from guild 2 must NOT resolve guild 1's case
         ctx_other_guild, _ = make_ctx(guild_id=2, channel_id=101, author_id=42)
-        await cog.defend.callback(cog, ctx_other_guild, defence="Not me.")
+        await defend_cb(cog, ctx_other_guild, defence="Not me.")
         assert not fut_a.done()
 
         # Cross-channel defend from same guild 1, channel 202 must NOT resolve it
         ctx_other_chan, _ = make_ctx(guild_id=1, channel_id=202, author_id=42)
-        await cog.defend.callback(cog, ctx_other_chan, defence="Still not me.")
+        await defend_cb(cog, ctx_other_chan, defence="Still not me.")
         assert not fut_a.done()
 
         # Same guild 1, same channel 101 succeeds even when add_reaction fails
@@ -90,7 +91,7 @@ class CourtIsolationTests(unittest.IsolatedAsyncioTestCase):
             author_id=42,
             reaction_error=make_http_exception(),
         )
-        await cog.defend.callback(cog, ctx_ok, defence="I was at the pond.")
+        await defend_cb(cog, ctx_ok, defence="I was at the pond.")
         assert fut_a.done()
         assert fut_a.result() == "I was at the pond."
         store.close()
@@ -114,8 +115,9 @@ class CourtIsolationTests(unittest.IsolatedAsyncioTestCase):
             MagicMock(id=42, display_name="Ben", bot=False),
         )
         ctx_b, _ = make_ctx(guild_id=2, channel_id=201, author_id=9)
+        court_cb: Any = cog.court.callback
         with patch.object(cog, "resolve_case", side_effect=fake_resolve):
-            await cog.court.callback(cog, ctx_b, defendant, claim="ate the snacks")
+            await court_cb(cog, ctx_b, defendant, claim="ate the snacks")
         assert started.is_set()
         assert (1, 42) in cog.cases
         assert (2, 42) not in cog.cases
@@ -148,7 +150,8 @@ class AskReactionTests(unittest.IsolatedAsyncioTestCase):
             ) as reply_mock,
         ):
             await ask.lock.acquire()
-            task = asyncio.create_task(ask.ask.callback(ask, ctx, text="hi"))
+            ask_cb: Any = ask.ask.callback
+            task = asyncio.create_task(ask_cb(ask, ctx, text="hi"))
             await asyncio.sleep(0.01)
             ask.lock.release()
             await task

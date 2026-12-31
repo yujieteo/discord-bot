@@ -122,6 +122,17 @@ class SaveQueueAsPlaylistModal(discord.ui.Modal, title="Save Queue as Playlist")
             with contextlib.suppress(Exception):
                 await self._on_saved()
 
+    @override
+    async def on_error(
+        self, interaction: discord.Interaction, error: Exception, /
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            message="⚠️ Could not save that playlist — try again.",
+        )
+
 
 class CreatePlaylistModal(discord.ui.Modal, title="Create Playlist"):
     playlist_name: discord.ui.TextInput[CreatePlaylistModal] = discord.ui.TextInput(
@@ -183,6 +194,17 @@ class CreatePlaylistModal(discord.ui.Modal, title="Create Playlist"):
                 view.render_text(), view=view, ephemeral=True
             )
 
+    @override
+    async def on_error(
+        self, interaction: discord.Interaction, error: Exception, /
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            message="⚠️ Could not create that playlist — try again.",
+        )
+
 
 class AddTrackToPlaylistModal(discord.ui.Modal, title="Add Song or YouTube Playlist"):
     query: discord.ui.TextInput[AddTrackToPlaylistModal] = discord.ui.TextInput(
@@ -232,6 +254,17 @@ class AddTrackToPlaylistModal(discord.ui.Modal, title="Add Song or YouTube Playl
                 view.render_text(), view=view, ephemeral=True
             )
 
+    @override
+    async def on_error(
+        self, interaction: discord.Interaction, error: Exception, /
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            message="⚠️ Could not add that song to the playlist — try again.",
+        )
+
 
 class PlaylistDetailView(discord.ui.View):
     """Interactive view for inspecting, playing, and editing a single saved playlist."""
@@ -252,6 +285,7 @@ class PlaylistDetailView(discord.ui.View):
         self.page = max(0, page)
         self.notice = notice
         self._cid = secrets.token_hex(5)
+        self.message: discord.Message | None = None
         self.sync_items()
 
     def _load(self) -> tuple[MusicPlaylist | None, list[Any]]:
@@ -315,6 +349,8 @@ class PlaylistDetailView(discord.ui.View):
 
             async def on_back_missing(interaction: discord.Interaction) -> None:
                 hub = PlaylistHubView(self.music, self.guild)
+                hub.message = self.message or interaction.message
+                self.stop()
                 with contextlib.suppress(discord.NotFound, discord.HTTPException):
                     await interaction.response.edit_message(
                         content=hub.render_text(), view=hub
@@ -423,6 +459,8 @@ class PlaylistDetailView(discord.ui.View):
 
         async def on_back(interaction: discord.Interaction) -> None:
             hub = PlaylistHubView(self.music, self.guild)
+            hub.message = self.message or interaction.message
+            self.stop()
             with contextlib.suppress(discord.NotFound, discord.HTTPException):
                 await interaction.response.edit_message(
                     content=hub.render_text(), view=hub
@@ -487,6 +525,8 @@ class PlaylistDetailView(discord.ui.View):
             hub = PlaylistHubView(
                 self.music, self.guild, notice=f"🗑️ Deleted playlist **{pl.name}**."
             )
+            hub.message = self.message or interaction.message
+            self.stop()
             with contextlib.suppress(discord.NotFound, discord.HTTPException):
                 await interaction.response.edit_message(
                     content=hub.render_text(), view=hub
@@ -519,6 +559,9 @@ class PlaylistDetailView(discord.ui.View):
             async def on_rm(interaction: discord.Interaction) -> None:
                 store = self.music.store
                 if store is None:
+                    await ui.deny_interaction(
+                        interaction, "Playlist storage is unavailable right now."
+                    )
                     return
                 idx = int(rm_select.values[0])
                 removed = store.remove_playlist_track(pl.id, idx)
@@ -538,7 +581,27 @@ class PlaylistDetailView(discord.ui.View):
 
     @override
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        return can_post(interaction.channel)
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[PlaylistDetailView],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That playlist action hit a snag — try again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -560,6 +623,7 @@ class PlaylistHubView(discord.ui.View):
         self.guild = guild
         self.notice = notice
         self._cid = secrets.token_hex(5)
+        self.message: discord.Message | None = None
         self.sync_items()
 
     def _playlists(self) -> list[MusicPlaylist]:
@@ -620,6 +684,8 @@ class PlaylistHubView(discord.ui.View):
             async def on_open(interaction: discord.Interaction) -> None:
                 pl_id = int(open_sel.values[0])
                 detail = PlaylistDetailView(self.music, self.guild, pl_id)
+                detail.message = self.message or interaction.message
+                self.stop()
                 with contextlib.suppress(discord.NotFound, discord.HTTPException):
                     await interaction.response.edit_message(
                         content=detail.render_text(), view=detail
@@ -721,7 +787,27 @@ class PlaylistHubView(discord.ui.View):
 
     @override
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        return can_post(interaction.channel)
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[PlaylistHubView],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That playlist action hit a snag — try again.",
+        )
 
     @override
     async def on_timeout(self) -> None:

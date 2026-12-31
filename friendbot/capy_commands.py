@@ -92,7 +92,8 @@ async def _safe_send(
     view: ui.Card,
 ) -> None:
     try:
-        await ctx.send(view=view, allowed_mentions=ui.NONE)
+        sent = await ctx.send(view=view, allowed_mentions=ui.NONE)
+        view.message = sent
     except discord.HTTPException:
         log.warning("Could not send capy message", exc_info=True)
 

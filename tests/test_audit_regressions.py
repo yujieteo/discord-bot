@@ -94,35 +94,38 @@ class ControllerViewRegressionTests(unittest.IsolatedAsyncioTestCase):
         hub = GuildAudioHub()
         tts = TTS(MagicMock(), hub=hub)
         cog = karaoke.Karaoke(tts, hub)
-        guild = _make_guild()
+        try:
+            guild = _make_guild()
 
-        view = karaoke.KaraokeControlView(cog, guild)
-        ids_before = [getattr(c, "custom_id", None) for c in view.children]
-        view.sync_items()
-        ids_after = [getattr(c, "custom_id", None) for c in view.children]
-        assert ids_before == ids_after
-        assert len(set(ids_after)) == len(ids_after)
+            view = karaoke.KaraokeControlView(cog, guild)
+            ids_before = [getattr(c, "custom_id", None) for c in view.children]
+            view.sync_items()
+            ids_after = [getattr(c, "custom_id", None) for c in view.children]
+            assert ids_before == ids_after
+            assert len(set(ids_after)) == len(ids_after)
 
-        analysis = SimpleNamespace(duration_sec=180.0, lines=[], backend="test")
-        state = karaoke.GuildKaraokeState(
-            guild_id=guild.id,
-            track_id="t1",
-            title="Test Song",
-            analysis=cast(Any, analysis),
-            done_event=asyncio.Event(),
-        )
-        msg = MagicMock()
-        msg.edit = AsyncMock()
-        state.controller_msg = msg
-        state.controller_view = view
-        cog.sessions[guild.id] = state
+            analysis = SimpleNamespace(duration_sec=180.0, lines=[], backend="test")
+            state = karaoke.GuildKaraokeState(
+                guild_id=guild.id,
+                track_id="t1",
+                title="Test Song",
+                analysis=cast(Any, analysis),
+                done_event=asyncio.Event(),
+            )
+            msg = MagicMock()
+            msg.edit = AsyncMock()
+            state.controller_msg = msg
+            state.controller_view = view
+            cog.sessions[guild.id] = state
 
-        interaction = MagicMock()
-        interaction.response.is_done.return_value = False
-        interaction.response.edit_message = AsyncMock(side_effect=_fake_not_found())
+            interaction = MagicMock()
+            interaction.response.is_done.return_value = False
+            interaction.response.edit_message = AsyncMock(side_effect=_fake_not_found())
 
-        await cog.refresh_controller_interaction(interaction, guild)
-        msg.edit.assert_awaited_once()
+            await cog.refresh_controller_interaction(interaction, guild)
+            msg.edit.assert_awaited_once()
+        finally:
+            await cog.shutdown()
 
     async def test_quick_voice_studio_consistent_super_and_autotts_feedback(
         self,
@@ -158,7 +161,9 @@ class ControllerViewRegressionTests(unittest.IsolatedAsyncioTestCase):
 
         await auto_btn.callback(interaction)
         interaction.response.send_message.assert_awaited_once()
-        assert interaction.response.send_message.await_args.kwargs.get("ephemeral")
+        await_args = interaction.response.send_message.await_args
+        assert await_args is not None
+        assert await_args.kwargs.get("ephemeral")
 
 
 class VoiceLifecycleRegressionTests(unittest.IsolatedAsyncioTestCase):
@@ -190,7 +195,8 @@ class VoiceLifecycleRegressionTests(unittest.IsolatedAsyncioTestCase):
         ctx.send = AsyncMock()
         ctx.reply = AsyncMock()
 
-        await tts.skip.callback(tts, ctx, "")
+        skip_cb: Any = tts.skip.callback
+        await skip_cb(tts, ctx, "")
         assert mstate.skip_requested is True
         assert mstate.track_done.is_set() is True
 
@@ -202,33 +208,36 @@ class VoiceLifecycleRegressionTests(unittest.IsolatedAsyncioTestCase):
         hub = GuildAudioHub()
         tts = TTS(MagicMock(), hub=hub)
         karaoke_cog = karaoke.Karaoke(tts, hub)
-        gs = gameshow.GameShow(tts, MagicMock(), MagicMock())
-        tts.karaoke_stop = karaoke_cog.stop_guild
-        tts.gameshow_stop = gs.stop_guild
+        try:
+            gs = gameshow.GameShow(tts, MagicMock(), MagicMock())
+            tts.karaoke_stop = karaoke_cog.stop_guild
+            tts.gameshow_stop = gs.stop_guild
 
-        guild = _make_guild()
-        tts.autotts_users[(guild.id, 101)] = True
-        tts.autotts_users[(999999, 101)] = True  # other guild must stay untouched
+            guild = _make_guild()
+            tts.autotts_users[(guild.id, 101)] = True
+            tts.autotts_users[(999999, 101)] = True  # other guild must stay untouched
 
-        analysis = SimpleNamespace(duration_sec=120.0, lines=[], backend="test")
-        karaoke_cog.sessions[guild.id] = karaoke.GuildKaraokeState(
-            guild_id=guild.id,
-            track_id="k1",
-            title="Karaoke Track",
-            analysis=cast(Any, analysis),
-            done_event=asyncio.Event(),
-        )
-        gs_task = asyncio.create_task(asyncio.sleep(60))
-        gs.active[guild.id] = gs_task
+            analysis = SimpleNamespace(duration_sec=120.0, lines=[], backend="test")
+            karaoke_cog.sessions[guild.id] = karaoke.GuildKaraokeState(
+                guild_id=guild.id,
+                track_id="k1",
+                title="Karaoke Track",
+                analysis=cast(Any, analysis),
+                done_event=asyncio.Event(),
+            )
+            gs_task = asyncio.create_task(asyncio.sleep(60))
+            gs.active[guild.id] = gs_task
 
-        await tts._shutdown_guild(guild, disconnect=False)
-        await asyncio.sleep(0)
+            await tts._shutdown_guild(guild, disconnect=False)
+            await asyncio.sleep(0)
 
-        assert (guild.id, 101) not in tts.autotts_users
-        assert (999999, 101) in tts.autotts_users
-        assert guild.id not in karaoke_cog.sessions
-        assert guild.id not in gs.active
-        assert gs_task.cancelled()
+            assert (guild.id, 101) not in tts.autotts_users
+            assert (999999, 101) in tts.autotts_users
+            assert guild.id not in karaoke_cog.sessions
+            assert guild.id not in gs.active
+            assert gs_task.cancelled()
+        finally:
+            await karaoke_cog.shutdown()
 
     async def test_app_wires_vc_stop_hooks_and_mutual_exclusion(self) -> None:
         import os
@@ -490,18 +499,21 @@ class InteractionResilienceRegressionTests(unittest.IsolatedAsyncioTestCase):
         hub = GuildAudioHub()
         tts = TTS(MagicMock(), hub=hub)
         cog = karaoke.Karaoke(tts, hub)
-        text_view = karaoke.KaraokeTextView(cog, session_key=123)
-        join_btn = next(
-            c
-            for c in text_view.children
-            if isinstance(c, discord.ui.Button)
-            and c.label is not None
-            and "Sing Live" in c.label
-        )
-        join_inter = MagicMock()
-        join_inter.guild = None
-        join_inter.response.send_message = AsyncMock(side_effect=_fake_not_found())
-        await join_btn.callback(join_inter)
+        try:
+            text_view = karaoke.KaraokeTextView(cog, session_key=123)
+            join_btn = next(
+                c
+                for c in text_view.children
+                if isinstance(c, discord.ui.Button)
+                and c.label is not None
+                and "Sing Live" in c.label
+            )
+            join_inter = MagicMock()
+            join_inter.guild = None
+            join_inter.response.send_message = AsyncMock(side_effect=_fake_not_found())
+            await join_btn.callback(join_inter)
+        finally:
+            await cog.shutdown()
 
 
 class StructuralParityTests(unittest.IsolatedAsyncioTestCase):

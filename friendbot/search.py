@@ -357,6 +357,12 @@ class MathStyleStudio(ui.Card):
                 cache_dir=self.cache_dir,
             )
         except MathRenderError:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.followup.send(
+                    "⚠️ Could not preview that math style — try another option.",
+                    ephemeral=True,
+                    allowed_mentions=ui.NONE,
+                )
             return
         self.style = new_style
         self.pages = [_format_studio_text(new_style)]
@@ -464,6 +470,12 @@ class MathRenderCard(ui.Card):
                 cache_dir=self.cache_dir,
             )
         except MathRenderError:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.followup.send(
+                    "⚠️ Could not restyle that formula — try another theme.",
+                    ephemeral=True,
+                    allowed_mentions=ui.NONE,
+                )
             return
         self.style = new_style
         self.result = new_res
@@ -640,6 +652,12 @@ class SearchCard(ui.Card):
                 cache_dir=self.cache_dir,
             )
         if png is None:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.followup.send(
+                    "⚠️ Could not render math for this page right now.",
+                    ephemeral=True,
+                    allowed_mentions=ui.NONE,
+                )
             return
         self._rendered_pages[self.page] = png
         self.image = "math.png"
@@ -1510,9 +1528,11 @@ class Search(commands.Cog):
             if files:
                 kwargs["files"] = files
             try:
-                return await ctx.reply(**kwargs)
+                sent = await ctx.reply(**kwargs)
             except discord.HTTPException:
-                return await ctx.send(**kwargs)
+                sent = await ctx.send(**kwargs)
+            out.debug_view.message = sent
+            return sent
         if out.card is not None:
             make_file = getattr(out.card, "make_initial_file", None)
             initial_file = make_file() if callable(make_file) else None
@@ -1605,6 +1625,7 @@ class Search(commands.Cog):
                     attachments=out.debug_view.make_initial_files(),
                     allowed_mentions=ui.NONE,
                 )
+                out.debug_view.message = reply_msg
             elif out.card is not None:
                 make_file = getattr(out.card, "make_initial_file", None)
                 initial_file = make_file() if callable(make_file) else None
@@ -1615,6 +1636,7 @@ class Search(commands.Cog):
                     attachments=files,
                     allowed_mentions=ui.NONE,
                 )
+                out.card.message = reply_msg
 
     @commands.Cog.listener("on_message_delete")
     async def on_math_message_delete(self, message: discord.Message) -> None:

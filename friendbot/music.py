@@ -1590,6 +1590,17 @@ class AddSongModal(discord.ui.Modal, title="Add Song to Queue"):
                 confirm = st.last_notice or f"🎵 Added **{raw[:80]}**!"
                 await interaction.followup.send(confirm, ephemeral=True)
 
+    @override
+    async def on_error(
+        self, interaction: discord.Interaction, error: Exception, /
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            message="⚠️ Could not add that song — try again.",
+        )
+
 
 class SeekModal(discord.ui.Modal, title="Seek / Jump to Timestamp"):
     timestamp: discord.ui.TextInput["SeekModal"] = discord.ui.TextInput(
@@ -1639,6 +1650,17 @@ class SeekModal(discord.ui.Modal, title="Seek / Jump to Timestamp"):
                 f"⏩ Seeked to `{format_duration(int(applied))}`.", ephemeral=True
             )
         await self.music.refresh_controller(self.guild)
+
+    @override
+    async def on_error(
+        self, interaction: discord.Interaction, error: Exception, /
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            message="⚠️ Could not seek to that timestamp — try again.",
+        )
 
 
 def _format_candidate_option_desc(
@@ -1804,15 +1826,31 @@ class TrackDisambiguateView(discord.ui.View):
     @override
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if not can_post(interaction.channel):
-            return False
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
         if self.requester_id and interaction.user.id != self.requester_id:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.response.send_message(
-                    "Only the person who ran this search can pick from this menu.",
-                    ephemeral=True,
-                )
-            return False
+            return await ui.deny_interaction(
+                interaction,
+                "Only the person who ran this search can pick from this menu.",
+            )
         return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item["TrackDisambiguateView"],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That track picker hit a snag — try again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -1891,6 +1929,22 @@ class ChapterJumpView(discord.ui.View):
 
         sel.callback = on_jump
         self.add_item(sel)
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item["ChapterJumpView"],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ Could not jump to that chapter — try again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -2099,6 +2153,22 @@ class QueueManagerView(discord.ui.View):
             )
 
     @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item["QueueManagerView"],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That queue action hit a snag — try again.",
+        )
+
+    @override
     async def on_timeout(self) -> None:
         await ui.expire_view(self)
 
@@ -2112,6 +2182,7 @@ class SkipHistoryView(discord.ui.View):
         self.guild = guild
         self._cid = secrets.token_hex(5)
         self._events = list(reversed(self.music._state(guild.id).skip_history))[:15]
+        self.message: discord.Message | None = None
         self._build_items()
 
     def render_text(self) -> str:
@@ -2175,6 +2246,22 @@ class SkipHistoryView(discord.ui.View):
 
         sel.callback = on_requeue
         self.add_item(sel)
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item["SkipHistoryView"],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ Could not re-queue that skipped track — try again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -2581,6 +2668,17 @@ class QuickSpeakModal(discord.ui.Modal, title="Speak in Voice"):
                 f"🗣️ Spoke{badge}: *{raw[:80]}*", ephemeral=True
             )
 
+    @override
+    async def on_error(
+        self, interaction: discord.Interaction, error: Exception, /
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            message="⚠️ Could not speak that line — try again.",
+        )
+
 
 class QuickVoiceSelect(discord.ui.Select["QuickVoiceStudioView"]):
     def __init__(
@@ -2792,10 +2890,15 @@ class QuickVoiceStudioView(discord.ui.View):
                             ephemeral=True,
                         )
                     return
+                if not interaction.response.is_done():
+                    try:
+                        await interaction.response.defer()
+                    except (discord.NotFound, discord.HTTPException):
+                        return
                 vc = await self.tts._connect_channel(self.guild, ch)
                 if vc is None:
                     with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                        await interaction.response.send_message(
+                        await interaction.followup.send(
                             "Could not join your voice channel right now.",
                             ephemeral=True,
                         )
@@ -2830,9 +2933,30 @@ class QuickVoiceStudioView(discord.ui.View):
         self.user_id = interaction.user.id
         self.sync_items()
         with contextlib.suppress(discord.NotFound, discord.HTTPException):
-            await interaction.response.edit_message(
-                content=self.render_text(), view=self
-            )
+            if interaction.response.is_done():
+                await interaction.edit_original_response(
+                    content=self.render_text(), view=self
+                )
+            else:
+                await interaction.response.edit_message(
+                    content=self.render_text(), view=self
+                )
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item["QuickVoiceStudioView"],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That voice studio control hit a snag — try again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -2848,6 +2972,7 @@ class MusicPlayerView(discord.ui.View):
         self.guild = guild
         self._cid = secrets.token_hex(6)
         self._last_sig: tuple[object, ...] | None = None
+        self.message: discord.Message | None = None
         self.sync_items(force=True)
 
     def _compute_signature(self) -> tuple[object, ...]:
@@ -3153,7 +3278,27 @@ class MusicPlayerView(discord.ui.View):
 
     @override
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        return can_post(interaction.channel)
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item["MusicPlayerView"],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That music control hit a snag — try again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -3515,6 +3660,7 @@ class Music(commands.Cog):
             allowed_mentions=ui.NONE,
             suppress_embeds=True,
         )
+        view.message = msg
         state.controller_msg = msg
         state.controller_view = view
         self._publish_stage(guild.id)
@@ -4845,12 +4991,13 @@ class Music(commands.Cog):
         cleaned = " ".join(raw.split()).strip()
         if not cleaned or cleaned.casefold() in {"list", "ls", "all"}:
             hub = PlaylistHubView(self, guild)
-            await ctx.reply(
+            sent = await ctx.reply(
                 hub.render_text(),
                 view=hub,
                 allowed_mentions=ui.NONE,
                 suppress_embeds=True,
             )
+            hub.message = sent
             return
         parts = cleaned.split()
         sub = parts[0].casefold()
@@ -4892,12 +5039,13 @@ class Music(commands.Cog):
             detail = PlaylistDetailView(
                 self, guild, pl.id, notice=f"📚 Created playlist **{pl.name}**!"
             )
-            await ctx.reply(
+            sent = await ctx.reply(
                 detail.render_text(),
                 view=detail,
                 allowed_mentions=ui.NONE,
                 suppress_embeds=True,
             )
+            detail.message = sent
             return
 
         if sub in {"play", "load", "start", "shuffle"}:
@@ -5012,12 +5160,13 @@ class Music(commands.Cog):
         if sub in {"show", "view", "info", "open"}:
             if not rest:
                 hub = PlaylistHubView(self, guild)
-                await ctx.reply(
+                sent = await ctx.reply(
                     hub.render_text(),
                     view=hub,
                     allowed_mentions=ui.NONE,
                     suppress_embeds=True,
                 )
+                hub.message = sent
                 return
             pl = self.store.get_playlist(guild.id, rest)
             if pl is None:
@@ -5026,12 +5175,13 @@ class Music(commands.Cog):
                 )
                 return
             detail = PlaylistDetailView(self, guild, pl.id)
-            await ctx.reply(
+            sent = await ctx.reply(
                 detail.render_text(),
                 view=detail,
                 allowed_mentions=ui.NONE,
                 suppress_embeds=True,
             )
+            detail.message = sent
             return
 
         if sub in {"remove", "rm"}:
@@ -5137,12 +5287,13 @@ class Music(commands.Cog):
         direct = self.store.get_playlist(guild.id, cleaned)
         if direct is not None:
             detail = PlaylistDetailView(self, guild, direct.id)
-            await ctx.reply(
+            sent = await ctx.reply(
                 detail.render_text(),
                 view=detail,
                 allowed_mentions=ui.NONE,
                 suppress_embeds=True,
             )
+            detail.message = sent
             return
         await ui.show(
             ctx,
@@ -5190,12 +5341,13 @@ class Music(commands.Cog):
                 and len(low_parts) == 1
             ):
                 sv = SkipHistoryView(self, guild)
-                await ctx.reply(
+                sent = await ctx.reply(
                     sv.render_text(),
                     view=sv,
                     allowed_mentions=ui.NONE,
                     suppress_embeds=True,
                 )
+                sv.message = sent
                 return
             if (
                 low_parts[0] in {"chapter", "chap", "movement", "mvt"}

@@ -86,21 +86,25 @@ async def _safe_edit_board(
     interaction: discord.Interaction,
     *,
     content: str,
-    view: discord.ui.View,
+    view: CrypticView,
 ) -> None:
     try:
         if not interaction.response.is_done():
             await interaction.response.edit_message(
                 content=content, view=view, allowed_mentions=ui.NONE
             )
+            if interaction.message is not None:
+                view.message = interaction.message
         elif interaction.message is not None:
             await interaction.message.edit(
                 content=content, view=view, allowed_mentions=ui.NONE
             )
+            view.message = interaction.message
         else:
-            await interaction.edit_original_response(
+            edited = await interaction.edit_original_response(
                 content=content, view=view, allowed_mentions=ui.NONE
             )
+            view.message = edited
     except discord.HTTPException:
         pass
 
@@ -182,6 +186,7 @@ class CrypticView(discord.ui.View):
         super().__init__(timeout=VIEW_TIMEOUT)
         self.cog = cog
         self.channel_id = channel_id
+        self.message: discord.Message | None = None
 
         if not rnd.over:
             def_btn: discord.ui.Button[CrypticView] = discord.ui.Button(
@@ -251,17 +256,27 @@ class CrypticView(discord.ui.View):
         self.add_item(TrickSelect(cog, channel_id, cog.node_counts, rnd.focus_node))
 
     @override
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
     async def on_error(
         self,
         interaction: discord.Interaction,
         error: Exception,
         item: discord.ui.Item[CrypticView],
+        /,
     ) -> None:
-        if isinstance(error, discord.NotFound):
-            return
-        log.exception("Cryptic view error on %s", type(item).__name__, exc_info=error)
-        await _safe_ephemeral(
-            interaction, "That button hit a snag — try `?cryptic` again."
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="That button hit a snag — try `?cryptic` again.",
         )
 
     async def _update_active(
@@ -281,6 +296,10 @@ class CrypticView(discord.ui.View):
                 return
             rnd = self.cog.rounds.get(self.channel_id)
             if rnd is None or rnd.over:
+                await _safe_ephemeral(
+                    interaction,
+                    "This clue is already finished — tap **Next** or run `?cryptic`!",
+                )
                 return
             if reveal_def:
                 rnd.show_definition = True
@@ -522,7 +541,7 @@ class Cryptic(commands.Cog):
         rnd: CrypticRound,
         *,
         content: str,
-        view: discord.ui.View,
+        view: CrypticView,
         repost: bool,
         old_board: discord.Message | None,
     ) -> None:
@@ -534,12 +553,16 @@ class Cryptic(commands.Cog):
                 sent = await ch.send(
                     content=content, view=view, allowed_mentions=ui.NONE
                 )
+                view.message = sent
                 self.track_board(rnd.channel_id, rnd, sent)
                 return
             except discord.HTTPException:
                 pass
         await _safe_edit_board(interaction, content=content, view=view)
-        if interaction.message is not None:
+        if view.message is not None:
+            self.track_board(rnd.channel_id, rnd, view.message)
+        elif interaction.message is not None:
+            view.message = interaction.message
             self.track_board(rnd.channel_id, rnd, interaction.message)
 
     def submit_answer(
@@ -623,6 +646,7 @@ class Cryptic(commands.Cog):
                         sent = await message.channel.send(
                             content=content, view=view, allowed_mentions=ui.NONE
                         )
+                        view.message = sent
                         self.track_board(channel_id, rnd, sent)
                 return
 
@@ -636,6 +660,7 @@ class Cryptic(commands.Cog):
                 sent = await message.reply(
                     content=content, view=view, allowed_mentions=ui.NONE
                 )
+                view.message = sent
                 self.track_board(channel_id, rnd, sent)
 
     @commands.command(
@@ -741,4 +766,5 @@ class Cryptic(commands.Cog):
             content = render_round(rnd, notice=notice)
             view = CrypticView(self, channel_id, rnd)
             sent = await ctx.send(content=content, view=view, allowed_mentions=ui.NONE)
+            view.message = sent
             self.track_board(channel_id, rnd, sent)

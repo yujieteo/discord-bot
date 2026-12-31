@@ -2,7 +2,7 @@ import contextlib
 import copy
 import logging
 from collections.abc import Callable, Sequence
-from typing import Any, NotRequired, TypedDict, Unpack, override
+from typing import Any, Literal, NotRequired, TypedDict, Unpack, override
 
 import discord
 from discord.ext import commands
@@ -57,12 +57,80 @@ async def expire_view(
         await target.edit(view=view)
 
 
+async def _send_ephemeral_notice(interaction: discord.Interaction, text: str) -> None:
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(text, ephemeral=True, allowed_mentions=NONE)
+        else:
+            try:
+                await interaction.response.send_message(
+                    text, ephemeral=True, allowed_mentions=NONE
+                )
+            except discord.InteractionResponded:
+                await interaction.followup.send(
+                    text, ephemeral=True, allowed_mentions=NONE
+                )
+    except (discord.NotFound, discord.HTTPException):
+        pass
+
+
+async def deny_interaction(
+    interaction: discord.Interaction,
+    reason: str = "You can't use this control here.",
+) -> Literal[False]:
+    await _send_ephemeral_notice(interaction, reason)
+    return False
+
+
+async def handle_view_error(
+    view: discord.ui.View | discord.ui.LayoutView | discord.ui.Modal,
+    interaction: discord.Interaction,
+    error: Exception,
+    item: discord.ui.Item[Any] | None = None,
+    *,
+    message: str = "Something went wrong — please try again.",
+) -> None:
+    view_name = type(view).__name__
+    if item is None:
+        item_desc = "modal" if isinstance(view, discord.ui.Modal) else "view"
+    else:
+        item_label = (
+            getattr(item, "label", None)
+            or getattr(item, "placeholder", None)
+            or getattr(item, "custom_id", None)
+            or type(item).__name__
+        )
+        item_desc = f"{type(item).__name__}:{item_label}"
+    if isinstance(error, discord.NotFound) and getattr(error, "code", None) == 10062:
+        log.warning(
+            "Interaction expired in %s (%s) guild=%s channel=%s user=%s",
+            view_name,
+            item_desc,
+            getattr(interaction.guild, "id", None),
+            getattr(interaction.channel, "id", None),
+            getattr(interaction.user, "id", None),
+        )
+        return
+    log.error(
+        "UI error in %s (%s) guild=%s channel=%s user=%s",
+        view_name,
+        item_desc,
+        getattr(interaction.guild, "id", None),
+        getattr(interaction.channel, "id", None),
+        getattr(interaction.user, "id", None),
+        exc_info=(type(error), error, error.__traceback__),
+    )
+    await _send_ephemeral_notice(interaction, message)
+
+
 async def run(interaction: discord.Interaction, command: str) -> None:
     source = interaction.message
     bot = interaction.client
-    if not can_post(interaction.channel) or source is None:
+    if not can_post(interaction.channel):
+        await deny_interaction(interaction, "Capyslop isn't enabled in this channel.")
         return
-    if not isinstance(bot, commands.Bot):
+    if source is None or not isinstance(bot, commands.Bot):
+        await deny_interaction(interaction, "That action isn't available right now.")
         return
     if not interaction.response.is_done():
         try:
@@ -122,9 +190,19 @@ class Form(discord.ui.Modal):
         words = " ".join(" ".join(t.value.split()) for t in self.inputs)
         await run(interaction, f"{self.command} {words}")
 
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        /,
+    ) -> None:
+        await handle_view_error(self, interaction, error)
+
 
 async def start(interaction: discord.Interaction, action: Action) -> None:
     if not can_post(interaction.channel):
+        await deny_interaction(interaction, "Capyslop isn't enabled in this channel.")
         return
     if action.fields:
         with contextlib.suppress(discord.NotFound, discord.HTTPException):
@@ -317,10 +395,27 @@ class Card(discord.ui.LayoutView):
 
     @override
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
-        return can_post(interaction.channel)
+        if not can_post(interaction.channel):
+            return await deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[Any],
+        /,
+    ) -> None:
+        await handle_view_error(self, interaction, error, item)
 
     async def turn(self, interaction: discord.Interaction, page: int) -> None:
         if not can_post(interaction.channel):
+            await deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
             return
         self.page = max(0, min(page, len(self.pages) - 1))
         self.build()

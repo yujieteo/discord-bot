@@ -269,12 +269,13 @@ class FriendBot(commands.Bot):
         await self.add_cog(About(self, capy.summary_for))
         await self.add_cog(Purge(self))
         await self.add_cog(Tidy(self, self.governor))
-        if not self.maintenance_loop.is_running():
-            self.maintenance_loop.start()
 
     @tasks.loop(hours=24)
     async def maintenance_loop(self) -> None:
-        self.store.maintenance()
+        try:
+            self.store.maintenance()
+        except Exception:
+            log.warning("Failed to run SQLite maintenance", exc_info=True)
         if self.clips is not None:
             try:
                 await self.clips.sweep_expired_blobs()
@@ -288,7 +289,14 @@ class FriendBot(commands.Bot):
 
     @maintenance_loop.before_loop
     async def before_maintenance_loop(self) -> None:
-        await self.wait_until_ready()
+        if self.is_closed():
+            self.maintenance_loop.cancel()
+            return
+        if not self.is_ready():
+            try:
+                await self.wait_until_ready()
+            except RuntimeError:
+                self.maintenance_loop.cancel()
 
     @override
     async def close(self) -> None:
@@ -299,15 +307,23 @@ class FriendBot(commands.Bot):
                 self.music.save_sessions(self, self.store)
             except Exception:
                 log.warning("Failed to checkpoint VC sessions on close", exc_info=True)
-        if self.karaoke is not None:
-            await self.karaoke.shutdown()
-        if self.clips is not None:
-            await self.clips.shutdown()
-        if self.search is not None:
-            await self.search.shutdown()
-        await default_governor().shutdown()
-        await self.governor.shutdown()
-        self.vc_stage.close()
+        for label, coro in (
+            ("karaoke", self.karaoke.shutdown() if self.karaoke is not None else None),
+            ("clips", self.clips.shutdown() if self.clips is not None else None),
+            ("search", self.search.shutdown() if self.search is not None else None),
+            ("speculate governor", default_governor().shutdown()),
+            ("channel governor", self.governor.shutdown()),
+        ):
+            if coro is None:
+                continue
+            try:
+                await coro
+            except Exception:
+                log.warning("Failed to shut down %s on close", label, exc_info=True)
+        try:
+            self.vc_stage.close()
+        except Exception:
+            log.warning("Failed to close VC stage hub on close", exc_info=True)
         try:
             await super().close()
         finally:
@@ -422,6 +438,8 @@ class FriendBot(commands.Bot):
         sys.stdout.flush()
         self.governor.replay_persisted_gc()
         self.governor.start()
+        if not self.is_closed() and not self.maintenance_loop.is_running():
+            self.maintenance_loop.start()
         if not self._synced_commands:
             self._synced_commands = True
             try:

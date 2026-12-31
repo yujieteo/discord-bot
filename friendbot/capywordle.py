@@ -84,17 +84,20 @@ async def _safe_edit_board(
     interaction: discord.Interaction,
     *,
     content: str,
-    view: discord.ui.View,
+    view: CapyWordleView,
 ) -> None:
     try:
         if interaction.response.is_done():
-            await interaction.edit_original_response(
+            edited = await interaction.edit_original_response(
                 content=content, view=view, allowed_mentions=ui.NONE
             )
+            view.message = interaction.message or edited
         else:
             await interaction.response.edit_message(
                 content=content, view=view, allowed_mentions=ui.NONE
             )
+            if interaction.message is not None:
+                view.message = interaction.message
         return
     except discord.HTTPException:
         pass
@@ -102,6 +105,7 @@ async def _safe_edit_board(
     if msg is not None:
         with contextlib.suppress(discord.HTTPException):
             await msg.edit(content=content, view=view, allowed_mentions=ui.NONE)
+            view.message = msg
 
 
 class CapyGuessModal(discord.ui.Modal, title="🦫 Guess a 5-Letter Word"):
@@ -126,6 +130,11 @@ class CapyGuessModal(discord.ui.Modal, title="🦫 Guess a 5-Letter Word"):
     @override
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
+            await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+            return
+        if not await _safe_defer_update(interaction):
             return
         async with self.cog.lock_for(self.channel_id):
             game = self.cog.games.get(self.channel_id)
@@ -147,27 +156,24 @@ class CapyGuessModal(discord.ui.Modal, title="🦫 Guess a 5-Letter Word"):
             if err is not None or turn is None:
                 await _safe_ephemeral(interaction, f"🦫 {err or 'Invalid guess.'}")
                 return
-            if not await _safe_defer_update(interaction):
-                return
             reaction = cw_text.turn_reaction(game, prev_rem, turn)
             content = cw_text.render_board(game, last_reaction=reaction)
             view = CapyWordleView(self.cog, self.channel_id, game)
             if self.parent_view is not None:
                 self.parent_view.stop()
             await _safe_edit_board(interaction, content=content, view=view)
-            if interaction.message is not None:
-                self.cog.track_board_message(self.channel_id, game, interaction.message)
+            if view.message is not None:
+                self.cog.track_board_message(self.channel_id, game, view.message)
 
     @override
     async def on_error(
         self, interaction: discord.Interaction, error: Exception, /
     ) -> None:
-        if isinstance(error, discord.NotFound):
-            log.warning("CapyWordle guess modal expired")
-            return
-        log.exception("CapyWordle guess modal failed", exc_info=error)
-        await _safe_ephemeral(
-            interaction, "⚠️ Capy dropped the tile — try guessing again!"
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            message="⚠️ Capy dropped the tile — try guessing again!",
         )
 
 
@@ -219,7 +225,10 @@ class CapyHintView(discord.ui.View):
         interaction: discord.Interaction,
         button: discord.ui.Button[CapyHintView],
     ) -> None:
-        if not can_post(interaction.channel) or self._shared:
+        if not can_post(interaction.channel):
+            return
+        if self._shared:
+            await _safe_ephemeral(interaction, "This hint has already been shared.")
             return
         self._shared = True
         button.disabled = True
@@ -230,6 +239,30 @@ class CapyHintView(discord.ui.View):
             await interaction.followup.send(
                 header, ephemeral=False, allowed_mentions=ui.NONE
             )
+
+    @override
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[CapyHintView],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That CapyWordle hint button hit a ripple — try again!",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -243,6 +276,7 @@ class CapyWordleView(discord.ui.View):
         super().__init__(timeout=VIEW_TIMEOUT)
         self.cog = cog
         self.channel_id = channel_id
+        self.message: discord.Message | None = None
 
         # Row 0: Play & coaching actions
         guess_btn: discord.ui.Button[CapyWordleView] = discord.ui.Button(
@@ -330,6 +364,14 @@ class CapyWordleView(discord.ui.View):
             self.add_item(giveup_btn)
 
     @override
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
     async def on_error(
         self,
         interaction: discord.Interaction,
@@ -337,14 +379,12 @@ class CapyWordleView(discord.ui.View):
         item: discord.ui.Item[CapyWordleView],
         /,
     ) -> None:
-        if isinstance(error, discord.NotFound):
-            log.warning("CapyWordle interaction expired on %s", type(item).__name__)
-            return
-        log.exception(
-            "CapyWordle view error on %s", type(item).__name__, exc_info=error
-        )
-        await _safe_ephemeral(
-            interaction, "⚠️ That CapyWordle button hit a ripple — try again!"
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That CapyWordle button hit a ripple — try again!",
         )
 
     async def _on_guess(self, interaction: discord.Interaction) -> None:
@@ -368,6 +408,11 @@ class CapyWordleView(discord.ui.View):
     async def _on_hint(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
             return
+        if not interaction.response.is_done():
+            try:
+                await interaction.response.defer(ephemeral=True)
+            except discord.HTTPException:
+                return
         async with self.cog.lock_for(self.channel_id):
             game = self.cog.games.get(self.channel_id)
             if game is None or game.over:
@@ -425,8 +470,8 @@ class CapyWordleView(discord.ui.View):
             view = CapyWordleView(self.cog, self.channel_id, game)
             self.stop()
             await _safe_edit_board(interaction, content=content, view=view)
-            if interaction.message is not None:
-                self.cog.track_board_message(self.channel_id, game, interaction.message)
+            if view.message is not None:
+                self.cog.track_board_message(self.channel_id, game, view.message)
 
     async def _on_toggle_adversarial(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
@@ -447,8 +492,8 @@ class CapyWordleView(discord.ui.View):
             view = CapyWordleView(self.cog, self.channel_id, game)
             self.stop()
             await _safe_edit_board(interaction, content=content, view=view)
-            if interaction.message is not None:
-                self.cog.track_board_message(self.channel_id, game, interaction.message)
+            if view.message is not None:
+                self.cog.track_board_message(self.channel_id, game, view.message)
 
     async def _on_new_game(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
@@ -469,8 +514,8 @@ class CapyWordleView(discord.ui.View):
             view = CapyWordleView(self.cog, self.channel_id, game)
             self.stop()
             await _safe_edit_board(interaction, content=content, view=view)
-            if interaction.message is not None:
-                self.cog.track_board_message(self.channel_id, game, interaction.message)
+            if view.message is not None:
+                self.cog.track_board_message(self.channel_id, game, view.message)
 
     async def _on_give_up(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
@@ -480,6 +525,7 @@ class CapyWordleView(discord.ui.View):
                 return
             game = self.cog.games.get(self.channel_id)
             if game is None or game.over:
+                await _safe_ephemeral(interaction, "This round is already finished.")
                 return
             game.gave_up = True
             content = cw_text.render_board(
@@ -489,6 +535,8 @@ class CapyWordleView(discord.ui.View):
             view = CapyWordleView(self.cog, self.channel_id, game)
             self.stop()
             await _safe_edit_board(interaction, content=content, view=view)
+            if view.message is not None:
+                self.cog.track_board_message(self.channel_id, game, view.message)
 
     async def _on_share(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
@@ -682,6 +730,7 @@ class CapyWordle(commands.Cog):
                     await board_msg.edit(
                         content=content, view=view, allowed_mentions=ui.NONE
                     )
+                    view.message = board_msg
                     with contextlib.suppress(discord.HTTPException):
                         await message.add_reaction("🍊" if game.won else "🦫")
                     return
@@ -691,6 +740,7 @@ class CapyWordle(commands.Cog):
                 sent = await message.reply(
                     content=content, view=view, allowed_mentions=ui.NONE
                 )
+                view.message = sent
                 self.track_board_message(channel_id, game, sent)
 
     @commands.command(
@@ -793,6 +843,7 @@ class CapyWordle(commands.Cog):
                 sent = await ctx.reply(
                     content=content, view=view, allowed_mentions=ui.NONE
                 )
+                view.message = sent
                 self.track_board_message(channel_id, game, sent)
                 return
 
@@ -864,4 +915,5 @@ class CapyWordle(commands.Cog):
             )
             view = CapyWordleView(self, channel_id, game)
             sent = await ctx.reply(content=content, view=view, allowed_mentions=ui.NONE)
+            view.message = sent
             self.track_board_message(channel_id, game, sent)

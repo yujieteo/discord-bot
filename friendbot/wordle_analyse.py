@@ -313,6 +313,7 @@ class WordleAnalyseView(discord.ui.View):
         self.dict_id = dict_id
         self.is_loss = is_loss
         self.current_hard = current_hard
+        self.message: discord.Message | None = None
 
         adv_btn: discord.ui.Button[WordleAnalyseView] = discord.ui.Button(
             label="😈 Score: Adversarial" if adversarial else "🌿 Score: Classic",
@@ -388,9 +389,10 @@ class WordleAnalyseView(discord.ui.View):
         )
         self.stop()
         with contextlib.suppress(discord.HTTPException):
-            await interaction.edit_original_response(
+            edited = await interaction.edit_original_response(
                 content=content, view=new_view, allowed_mentions=ui.NONE
             )
+            new_view.message = interaction.message or edited
 
     async def _toggle_adv(self, interaction: discord.Interaction) -> None:
         await self._rerun(
@@ -411,6 +413,30 @@ class WordleAnalyseView(discord.ui.View):
             interaction,
             adversarial=self.adversarial,
             hard_override=None,
+        )
+
+    @override
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[WordleAnalyseView],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ Could not update Wordle analysis — try again.",
         )
 
     @override
@@ -490,9 +516,14 @@ class WordleAnalyse(commands.Cog):
             current_hard=analysis.hard_info.hard,
         )
         with contextlib.suppress(discord.HTTPException):
-            await interaction.followup.send(
-                content, view=view, ephemeral=False, allowed_mentions=ui.NONE
+            sent = await interaction.followup.send(
+                content,
+                view=view,
+                ephemeral=False,
+                wait=True,
+                allowed_mentions=ui.NONE,
             )
+            view.message = sent
 
     async def handle_command(
         self, ctx: commands.Context[commands.Bot], *, args: str = ""
@@ -568,4 +599,5 @@ class WordleAnalyse(commands.Cog):
             is_loss=is_loss,
             current_hard=analysis.hard_info.hard,
         )
-        await ctx.reply(content=content, view=view, allowed_mentions=ui.NONE)
+        sent = await ctx.reply(content=content, view=view, allowed_mentions=ui.NONE)
+        view.message = sent

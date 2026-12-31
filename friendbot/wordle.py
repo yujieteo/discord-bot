@@ -570,13 +570,16 @@ async def _safe_edit_board(
 ) -> None:
     try:
         if interaction.response.is_done():
-            await interaction.edit_original_response(
+            edited = await interaction.edit_original_response(
                 content=content, view=view, allowed_mentions=ui.NONE
             )
+            view.message = interaction.message or edited
         else:
             await interaction.response.edit_message(
                 content=content, view=view, allowed_mentions=ui.NONE
             )
+            if interaction.message is not None:
+                view.message = interaction.message
         return
     except discord.HTTPException:
         pass
@@ -584,6 +587,7 @@ async def _safe_edit_board(
     if msg is not None:
         with contextlib.suppress(discord.HTTPException):
             await msg.edit(content=content, view=view, allowed_mentions=ui.NONE)
+            view.message = msg
 
 
 class WordleFeedbackModal(discord.ui.Modal, title="Wordle Feedback"):
@@ -662,23 +666,23 @@ class WordleFeedbackModal(discord.ui.Modal, title="Wordle Feedback"):
     async def on_error(
         self, interaction: discord.Interaction, error: Exception, /
     ) -> None:
-        if isinstance(error, discord.NotFound):
-            log.warning("Wordle modal interaction expired")
-            return
-        log.exception("Wordle modal failed", exc_info=error)
-        await _safe_ephemeral(
-            interaction, "⚠️ Could not apply Wordle feedback — try again."
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            message="⚠️ Could not apply Wordle feedback — try again.",
         )
 
 
 async def _require_board_owner(interaction: discord.Interaction, owner_id: int) -> bool:
     if not can_post(interaction.channel):
-        return False
+        return await ui.deny_interaction(
+            interaction, "Capyslop isn't enabled in this channel."
+        )
     if interaction.user.id != owner_id:
-        await _safe_ephemeral(
+        return await ui.deny_interaction(
             interaction, "Start your own solver board with `?wordle`!"
         )
-        return False
     return True
 
 
@@ -745,6 +749,7 @@ class WordleView(discord.ui.View):
         self.key = key
         self.owner_id = owner_id
         self.recommended = recommended
+        self.message: discord.Message | None = None
         self.add_item(WordlePresetSelect(cog, key, owner_id))
 
     @override
@@ -755,12 +760,12 @@ class WordleView(discord.ui.View):
         item: discord.ui.Item["WordleView"],
         /,
     ) -> None:
-        if isinstance(error, discord.NotFound):
-            log.warning("Wordle interaction expired on %s", type(item).__name__)
-            return
-        log.exception("Wordle view error on %s", type(item).__name__, exc_info=error)
-        await _safe_ephemeral(
-            interaction, "⚠️ That Wordle action hit a snag — try again."
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That Wordle action hit a snag — try again.",
         )
 
     @discord.ui.button(label="🟩 Enter Feedback", style=discord.ButtonStyle.primary)
@@ -1051,4 +1056,5 @@ class Wordle(commands.Cog):
             board = await asyncio.to_thread(evaluate_session, self.bank, session)
         content = render_board_text(self.bank, session, board)
         view = WordleView(self, key, ctx.author.id, board.recommended)
-        await ctx.reply(content=content, view=view, allowed_mentions=ui.NONE)
+        sent = await ctx.reply(content=content, view=view, allowed_mentions=ui.NONE)
+        view.message = sent

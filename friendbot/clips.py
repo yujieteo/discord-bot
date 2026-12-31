@@ -526,6 +526,17 @@ class SaveClipModal(discord.ui.Modal, title="Save as Clip"):
             summary, ephemeral=True, allowed_mentions=ui.NONE
         )
 
+    @override
+    async def on_error(
+        self, interaction: discord.Interaction, error: Exception, /
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            message="⚠️ Could not save that clip — try again.",
+        )
+
 
 class Clips(commands.Cog):
     """Save past server messages (text, images, GIFs, videos) and replay durably."""

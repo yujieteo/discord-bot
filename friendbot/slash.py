@@ -183,13 +183,17 @@ async def _send_card_followup(
 ) -> discord.Message | None:
     make_file = getattr(card, "make_initial_file", None)
     initial_file = make_file() if callable(make_file) else None
+    need_message = wait or hasattr(card, "message")
     kwargs: dict[str, Any] = {"view": card, "allowed_mentions": ui.NONE}
-    if wait:
+    if need_message:
         kwargs["wait"] = True
     if isinstance(initial_file, discord.File):
         kwargs["file"] = initial_file
     with contextlib.suppress(discord.HTTPException):
-        return await interaction.followup.send(**kwargs)
+        sent = await interaction.followup.send(**kwargs)
+        if sent is not None and hasattr(card, "message"):
+            card.message = sent
+        return sent
     return None
 
 
@@ -275,10 +279,84 @@ class Slash(commands.Cog):
                 menu = app_commands.ContextMenu(name=name, callback=cb)
                 self._ctx_menus.append(menu)
                 self.bot.tree.add_command(menu)
+        self._prev_tree_on_error = self.bot.tree.on_error
+        self.bot.tree.on_error = self.on_app_command_error  # type: ignore[method-assign]
 
     async def cog_unload(self) -> None:
+        if self.bot.tree.on_error == self.on_app_command_error:
+            self.bot.tree.on_error = self._prev_tree_on_error  # type: ignore[method-assign]
         for menu in self._ctx_menus:
             self.bot.tree.remove_command(menu.name, type=menu.type)
+
+    def _record_usage(
+        self, interaction: discord.Interaction, *, ok: bool, fallback: str = ""
+    ) -> None:
+        cmd_obj = interaction.command
+        cmd_name = (
+            getattr(cmd_obj, "qualified_name", None)
+            or getattr(cmd_obj, "name", None)
+            or (str(cmd_obj) if cmd_obj else fallback)
+        )
+        store = getattr(self.bot, "store", None)
+        record = getattr(store, "record_command_usage", None)
+        if cmd_name and callable(record):
+            with contextlib.suppress(Exception):
+                record(cmd_name, "slash", ok=ok)
+
+    async def on_app_command_error(
+        self,
+        interaction: discord.Interaction,
+        error: app_commands.AppCommandError,
+    ) -> None:
+        original: Exception = (
+            error.original
+            if isinstance(error, app_commands.CommandInvokeError)
+            else error
+        )
+        cmd_obj = interaction.command
+        cmd_name = (
+            getattr(cmd_obj, "qualified_name", None)
+            or getattr(cmd_obj, "name", None)
+            or "slash"
+        )
+        if interaction.type is discord.InteractionType.autocomplete:
+            log.warning(
+                "Slash autocomplete failed for %s: %s",
+                cmd_name,
+                original,
+                exc_info=(type(original), original, original.__traceback__),
+            )
+            self._record_usage(interaction, ok=False, fallback=cmd_name)
+            if not interaction.response.is_done():
+                with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                    await interaction.response.autocomplete([])
+            return
+
+        self._record_usage(interaction, ok=False, fallback=cmd_name)
+        if (
+            isinstance(original, discord.NotFound)
+            and getattr(original, "code", None) == 10062
+        ):
+            log.warning("Slash interaction expired for %s", cmd_name)
+            return
+
+        if isinstance(error, app_commands.CommandOnCooldown):
+            wait = max(1, round(error.retry_after))
+            msg = f"Slow down — try again in {wait}s."
+        elif isinstance(error, app_commands.CheckFailure):
+            msg = str(error) or "You can't use that command here."
+        elif isinstance(error, app_commands.TransformerError):
+            msg = (
+                "I couldn't read one of those options — check the values and try again."
+            )
+        else:
+            log.error(
+                "Slash command %s failed",
+                cmd_name,
+                exc_info=(type(original), original, original.__traceback__),
+            )
+            msg = "Something went wrong — please try again."
+        await ui.deny_interaction(interaction, msg)
 
     async def _require(
         self,
@@ -324,12 +402,16 @@ class Slash(commands.Cog):
         clips = self.clips
         if clips is None or interaction.guild is None:
             return []
-        hits = clips.store.autocomplete_clips(
-            interaction.guild.id,
-            current,
-            include_nsfw=is_channel_nsfw(interaction.channel),
-            limit=25,
-        )
+        try:
+            hits = clips.store.autocomplete_clips(
+                interaction.guild.id,
+                current,
+                include_nsfw=is_channel_nsfw(interaction.channel),
+                limit=25,
+            )
+        except Exception:
+            log.warning("Clip autocomplete failed", exc_info=True)
+            return []
         return [
             app_commands.Choice(
                 name=(
@@ -346,7 +428,11 @@ class Slash(commands.Cog):
     ) -> list[app_commands.Choice[str]]:
         if self.search is None:
             return []
-        hits = self.search.autocomplete_queries(current, limit=25)
+        try:
+            hits = self.search.autocomplete_queries(current, limit=25)
+        except Exception:
+            log.warning("Search autocomplete failed", exc_info=True)
+            return []
         return [app_commands.Choice(name=h[:100], value=h[:100]) for h in hits[:25]]
 
     async def _run(
@@ -452,17 +538,7 @@ class Slash(commands.Cog):
         finally:
             if isinstance(gov, ChannelGovernor) and decision is not None:
                 gov.finish_call(decision.mshr_key, succeeded=succeeded)
-            cmd_obj = interaction.command
-            cmd_name = (
-                getattr(cmd_obj, "qualified_name", None)
-                or getattr(cmd_obj, "name", None)
-                or (str(cmd_obj) if cmd_obj else "")
-            )
-            store = getattr(self.bot, "store", None)
-            record = getattr(store, "record_command_usage", None)
-            if cmd_name and callable(record):
-                with contextlib.suppress(Exception):
-                    record(cmd_name, "slash", ok=succeeded)
+            self._record_usage(interaction, ok=succeeded)
         if not sent:
             with contextlib.suppress(discord.HTTPException):
                 fb = await interaction.followup.send(
@@ -1157,12 +1233,16 @@ class Slash(commands.Cog):
                 interaction=interaction,
             )
         except _CLIP_ERRORS as exc:
+            self._record_usage(interaction, ok=False, fallback="c")
             await _followup_ephemeral(interaction, str(exc))
         except Exception:
+            self._record_usage(interaction, ok=False, fallback="c")
             log.exception("Failed to replay clip %s via slash", name)
             await _followup_ephemeral(
                 interaction, "Failed to replay that clip — try again."
             )
+        else:
+            self._record_usage(interaction, ok=True, fallback="c")
 
     clip_slash = app_commands.Group(
         name="clip", description="Save, search, and manage shared server clips."
@@ -1230,8 +1310,10 @@ class Slash(commands.Cog):
                 interaction=interaction,
             )
         except _CLIP_ERRORS as exc:
+            self._record_usage(interaction, ok=False, fallback="clip save")
             await _followup_ephemeral(interaction, str(exc))
             return
+        self._record_usage(interaction, ok=True, fallback="clip save")
         await _followup_ephemeral(
             interaction, clips.format_saved_summary(clip, dedup_count=dedup)
         )
@@ -1266,6 +1348,10 @@ class Slash(commands.Cog):
             await interaction.response.send_message(
                 view=card, ephemeral=True, allowed_mentions=ui.NONE
             )
+            if card.timeout is not None:
+                with contextlib.suppress(discord.HTTPException):
+                    card.message = await interaction.original_response()
+        self._record_usage(interaction, ok=True, fallback="clip list")
 
     @clip_slash.command(
         name="info",
@@ -1281,6 +1367,7 @@ class Slash(commands.Cog):
             self.clips,
             "Use clips inside a server channel.",
             guild_msg="Use clips inside a server channel.",
+            check_channel=True,
         )
         if clips is None or interaction.guild is None:
             return
@@ -1294,12 +1381,17 @@ class Slash(commands.Cog):
                 "That clip is NSFW — view its info in an age-restricted channel.",
             )
             return
+        card = clips.build_info_card(clip)
         with contextlib.suppress(discord.HTTPException):
             await interaction.response.send_message(
-                view=clips.build_info_card(clip),
+                view=card,
                 ephemeral=True,
                 allowed_mentions=ui.NONE,
             )
+            if card.timeout is not None:
+                with contextlib.suppress(discord.HTTPException):
+                    card.message = await interaction.original_response()
+        self._record_usage(interaction, ok=True, fallback="clip info")
 
     @clip_slash.command(name="stats", description="Show server clip storage and quota.")
     async def slash_clip_stats(self, interaction: discord.Interaction) -> None:
@@ -1308,15 +1400,21 @@ class Slash(commands.Cog):
             self.clips,
             "Use clips inside a server channel.",
             guild_msg="Use clips inside a server channel.",
+            check_channel=True,
         )
         if clips is None or interaction.guild is None:
             return
+        card = clips.build_stats_card(interaction.guild.id)
         with contextlib.suppress(discord.HTTPException):
             await interaction.response.send_message(
-                view=clips.build_stats_card(interaction.guild.id),
+                view=card,
                 ephemeral=True,
                 allowed_mentions=ui.NONE,
             )
+            if card.timeout is not None:
+                with contextlib.suppress(discord.HTTPException):
+                    card.message = await interaction.original_response()
+        self._record_usage(interaction, ok=True, fallback="clip stats")
 
     @clip_slash.command(
         name="delete", description="Soft-delete a clip (creator or moderator)."
@@ -1329,7 +1427,13 @@ class Slash(commands.Cog):
     async def slash_clip_delete(
         self, interaction: discord.Interaction, name: str, reason: str = ""
     ) -> None:
-        clips = self.clips
+        clips = await self._require(
+            interaction,
+            self.clips,
+            "Clips are not enabled on this bot.",
+            guild_msg="Use clips inside a server channel.",
+            check_channel=True,
+        )
         if clips is None or interaction.guild is None:
             return
         await self._run(
@@ -1375,6 +1479,7 @@ class Slash(commands.Cog):
             user_id=interaction.user.id,
         )
         await _send_card_followup(interaction, card)
+        self._record_usage(interaction, ok=True, fallback="s")
 
     async def _run_slash_math(
         self,
@@ -1440,10 +1545,13 @@ class Slash(commands.Cog):
                     allowed_mentions=ui.NONE,
                     wait=True,
                 )
+                if sent_msg is not None and hasattr(out.debug_view, "message"):
+                    out.debug_view.message = sent_msg
             elif out.card is not None:
                 sent_msg = await _send_card_followup(interaction, out.card, wait=True)
         if out.trace is not None and sent_msg is not None:
             search.render_traces.bind_messages(out.trace, reply_message_id=sent_msg.id)
+        self._record_usage(interaction, ok=True, fallback=mode)
 
     @app_commands.command(
         name="tex",
@@ -1547,6 +1655,7 @@ class Slash(commands.Cog):
                 formula=formula,
                 visual=visual,
             )
+            self._record_usage(interaction, ok=True, fallback="debug")
 
     @commands.command(hidden=True, help="Sync Discord slash commands (owner only).")
     @commands.is_owner()

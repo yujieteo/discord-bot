@@ -47,6 +47,8 @@ class AskClient(commands.Cog):
             await self.speech.close()
         if self.gemini is not None:
             await self.gemini.close()
+        if self.gemini_live is not None:
+            await self.gemini_live.close()
         if self.session is not None and not self.session.closed:
             await self.session.close()
         self.session = None

@@ -220,7 +220,15 @@ class PrioritiesLobbyView(discord.ui.View):
                 await self.message.edit(content=self.render_text(), view=self)
 
     async def _join_cb(self, interaction: discord.Interaction) -> None:
-        if self.closed or not can_post(interaction.channel):
+        if self.closed:
+            await ui.deny_interaction(
+                interaction, "This Priorities lobby has already closed."
+            )
+            return
+        if not can_post(interaction.channel):
+            await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
             return
         uid = interaction.user.id
         if uid in self.humans:
@@ -238,7 +246,15 @@ class PrioritiesLobbyView(discord.ui.View):
         await self._update_lobby_message()
 
     async def _leave_cb(self, interaction: discord.Interaction) -> None:
-        if self.closed or not can_post(interaction.channel):
+        if self.closed:
+            await ui.deny_interaction(
+                interaction, "This Priorities lobby has already closed."
+            )
+            return
+        if not can_post(interaction.channel):
+            await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
             return
         uid = interaction.user.id
         if uid == self.host_id:
@@ -261,7 +277,15 @@ class PrioritiesLobbyView(discord.ui.View):
         await self._update_lobby_message()
 
     async def _add_bot_cb(self, interaction: discord.Interaction) -> None:
-        if self.closed or not can_post(interaction.channel):
+        if self.closed:
+            await ui.deny_interaction(
+                interaction, "This Priorities lobby has already closed."
+            )
+            return
+        if not can_post(interaction.channel):
+            await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
             return
         taken = {b.bot_id for b in self.bots}
         avail = [b for b in bot_players.BOT_ROSTER if b.bot_id not in taken]
@@ -280,7 +304,15 @@ class PrioritiesLobbyView(discord.ui.View):
         await self._update_lobby_message()
 
     async def _rem_bot_cb(self, interaction: discord.Interaction) -> None:
-        if self.closed or not can_post(interaction.channel):
+        if self.closed:
+            await ui.deny_interaction(
+                interaction, "This Priorities lobby has already closed."
+            )
+            return
+        if not can_post(interaction.channel):
+            await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
             return
         if not self.bots:
             with contextlib.suppress(discord.NotFound, discord.HTTPException):
@@ -296,7 +328,15 @@ class PrioritiesLobbyView(discord.ui.View):
         await self._update_lobby_message()
 
     async def _start_cb(self, interaction: discord.Interaction) -> None:
-        if self.closed or not can_post(interaction.channel):
+        if self.closed:
+            await ui.deny_interaction(
+                interaction, "This Priorities lobby has already closed."
+            )
+            return
+        if not can_post(interaction.channel):
+            await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
             return
         if interaction.user.id != self.host_id:
             with contextlib.suppress(discord.NotFound, discord.HTTPException):
@@ -310,6 +350,30 @@ class PrioritiesLobbyView(discord.ui.View):
             await interaction.response.send_message(
                 "Starting Priorities now!", ephemeral=True
             )
+
+    @override
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[PrioritiesLobbyView],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That Priorities lobby action failed — try again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -426,6 +490,9 @@ class SecretRankPickerView(discord.ui.View):
 
     async def _undo_cb(self, interaction: discord.Interaction) -> None:
         if self.closed or self.submitted or interaction.user.id != self.ranker_id:
+            await ui.deny_interaction(
+                interaction, "This secret ranking panel is no longer active."
+            )
             return
         if self.picks:
             self.picks.pop()
@@ -437,6 +504,9 @@ class SecretRankPickerView(discord.ui.View):
 
     async def _clear_cb(self, interaction: discord.Interaction) -> None:
         if self.closed or self.submitted or interaction.user.id != self.ranker_id:
+            await ui.deny_interaction(
+                interaction, "This secret ranking panel is no longer active."
+            )
             return
         self.picks.clear()
         self._rebuild()
@@ -447,8 +517,14 @@ class SecretRankPickerView(discord.ui.View):
 
     async def _lock_cb(self, interaction: discord.Interaction) -> None:
         if self.closed or self.submitted or interaction.user.id != self.ranker_id:
+            await ui.deny_interaction(
+                interaction, "This secret ranking panel is no longer active."
+            )
             return
         if len(self.picks) != HAND_SIZE:
+            await ui.deny_interaction(
+                interaction, f"Pick all {HAND_SIZE} cards before locking in."
+            )
             return
         accepted = self.on_submit(
             self.round_num, interaction.user.id, tuple(self.picks)
@@ -468,6 +544,22 @@ class SecretRankPickerView(discord.ui.View):
             await interaction.response.edit_message(
                 content=self.render_text(), view=None
             )
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[SecretRankPickerView],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That ranking picker hit a snag — try tapping again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -571,6 +663,9 @@ class RankerOpenView(discord.ui.View):
 
     async def _skip_cb(self, interaction: discord.Interaction) -> None:
         if self.closed or self.on_skip_ranker is None:
+            await ui.deny_interaction(
+                interaction, "This ranking step is already closed."
+            )
             return
         if interaction.user.id not in (self.host_id, self.ranker_id):
             with contextlib.suppress(discord.NotFound, discord.HTTPException):
@@ -584,6 +679,26 @@ class RankerOpenView(discord.ui.View):
                 await interaction.response.send_message(
                     "Swapping to the next Ranker!", ephemeral=True
                 )
+        else:
+            await ui.deny_interaction(
+                interaction, "This ranking step is already closed."
+            )
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[RankerOpenView],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That Priorities button hit a snag — try again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -772,6 +887,9 @@ class TeamDraftView(discord.ui.View):
         candidate = tuple(self.draft[:-1])
         updated = self.on_draft_change(self.round_num, interaction.user.id, candidate)
         if updated is None:
+            await ui.deny_interaction(
+                interaction, "That board update is no longer valid."
+            )
             return
         self.draft = list(updated.team_draft)
         self._rebuild()
@@ -790,6 +908,9 @@ class TeamDraftView(discord.ui.View):
             return
         updated = self.on_draft_change(self.round_num, interaction.user.id, ())
         if updated is None:
+            await ui.deny_interaction(
+                interaction, "That board update is no longer valid."
+            )
             return
         self.draft = []
         self._rebuild()
@@ -799,7 +920,15 @@ class TeamDraftView(discord.ui.View):
             )
 
     async def _takeover_cb(self, interaction: discord.Interaction) -> None:
-        if not can_post(interaction.channel) or self.closed or self.locked:
+        if not can_post(interaction.channel):
+            await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+            return
+        if self.closed or self.locked:
+            await ui.deny_interaction(
+                interaction, "This round's board is already locked!"
+            )
             return
         uid = interaction.user.id
         if self.multi_player and uid == self.ranker_id:
@@ -836,6 +965,9 @@ class TeamDraftView(discord.ui.View):
                 await interaction.response.send_message(reason, ephemeral=True)
             return
         if len(self.draft) != HAND_SIZE:
+            await ui.deny_interaction(
+                interaction, f"Place all {HAND_SIZE} cards before locking in."
+            )
             return
         if not self.on_lock(self.round_num, interaction.user.id, tuple(self.draft)):
             with contextlib.suppress(discord.NotFound, discord.HTTPException):
@@ -852,6 +984,30 @@ class TeamDraftView(discord.ui.View):
                 content=self.render_text() + "\n\n🔒 **Team guess locked in!**",
                 view=None,
             )
+
+    @override
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[TeamDraftView],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That Priorities board action failed — try again.",
+        )
 
     @override
     async def on_timeout(self) -> None:

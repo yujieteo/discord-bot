@@ -347,6 +347,7 @@ class ChoiceVoteView(discord.ui.View):
         self.names: dict[int, str] = {}
         self.expected_voters = frozenset(expected_voters)
         self.all_voted = asyncio.Event()
+        self.message: discord.Message | None = None
         for idx, label in enumerate(labels):
             btn: discord.ui.Button[ChoiceVoteView] = discord.ui.Button(
                 label=_trim_clean(label, 80),
@@ -372,6 +373,30 @@ class ChoiceVoteView(discord.ui.View):
                 )
 
         return callback
+
+    @override
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item["ChoiceVoteView"],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That vote button hit a snag — try clicking again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -566,6 +591,30 @@ class QuipLobbyView(discord.ui.View):
             )
 
     @override
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item["QuipLobbyView"],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That Quiplash lobby button hit a snag — try again.",
+        )
+
+    @override
     async def on_timeout(self) -> None:
         await ui.expire_view(self)
 
@@ -598,10 +647,25 @@ class QuipAnswerModal(discord.ui.Modal):
                     "Give me an answer with words!", ephemeral=True
                 )
             return
+        try:
+            await interaction.response.defer(ephemeral=True)
+        except (discord.NotFound, discord.HTTPException):
+            return
         name = clean_answer(interaction.user.display_name) or "Friend"
         reply = await self.on_save(interaction.user.id, name, cleaned)
         with contextlib.suppress(discord.NotFound, discord.HTTPException):
-            await interaction.response.send_message(reply, ephemeral=True)
+            await interaction.followup.send(reply, ephemeral=True)
+
+    @override
+    async def on_error(
+        self, interaction: discord.Interaction, error: Exception, /
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            message="⚠️ Could not save your quip — try submitting again.",
+        )
 
 
 class QuipPromptSheetView(discord.ui.View):
@@ -661,6 +725,30 @@ class QuipPromptSheetView(discord.ui.View):
                 )
 
         return callback
+
+    @override
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item["QuipPromptSheetView"],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ Could not open that prompt — try tapping again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -866,6 +954,30 @@ class QuipSubmitView(discord.ui.View):
         await self._refresh_card()
 
     @override
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item["QuipSubmitView"],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That prompt button hit a snag — try again.",
+        )
+
+    @override
     async def on_timeout(self) -> None:
         await ui.expire_view(self)
 
@@ -936,6 +1048,30 @@ class QuipVoteView(discord.ui.View):
                     await self.message.edit(content=self.render_text(), view=self)
 
         return callback
+
+    @override
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item["QuipVoteView"],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That vote button hit a snag — try voting again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -1069,6 +1205,30 @@ class QuipLastLashVoteView(discord.ui.View):
         if self.message is not None:
             with contextlib.suppress(discord.HTTPException):
                 await self.message.edit(content=self.render_text(), view=self)
+
+    @override
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
+
+    @override
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item["QuipLastLashVoteView"],
+        /,
+    ) -> None:
+        await ui.handle_view_error(
+            self,
+            interaction,
+            error,
+            item,
+            message="⚠️ That medal vote button hit a snag — try again.",
+        )
 
     @override
     async def on_timeout(self) -> None:
@@ -1561,6 +1721,7 @@ class GameShow(commands.Cog):
                     ]
                 )
                 msg = await ctx.send(body, view=view, allowed_mentions=ui.NONE)
+                view.message = msg
                 self._track_view(guild.id, view, msg)
                 self._publish_stage(
                     guild.id,
@@ -1770,6 +1931,7 @@ class GameShow(commands.Cog):
                     f"-# Vote within {int(WYR_SECONDS)} seconds!"
                 )
                 msg = await ctx.send(body, view=view, allowed_mentions=ui.NONE)
+                view.message = msg
                 self._track_view(guild.id, view, msg)
                 self._publish_stage(
                     guild.id,

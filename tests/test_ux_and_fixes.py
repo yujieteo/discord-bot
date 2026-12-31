@@ -3,9 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import discord
 from discord.ext import commands
 
 from friendbot.app import build_bot
@@ -284,3 +285,182 @@ class EaseOfUseTests(unittest.IsolatedAsyncioTestCase):
             "autotts",
         }
         assert expected <= slash_names, expected - slash_names
+
+
+class SurvivingCogUIRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_wordle_family_and_cryptic_wire_view_message_and_expire(self) -> None:
+        from friendbot.capywordle import CapyWordle, CapyWordleView
+        from friendbot.cryptic import Cryptic, CrypticView
+        from friendbot.wordle import Wordle, WordleView
+        from friendbot.wordle_analyse import WordleAnalyse, WordleAnalyseView
+
+        def _make_sent_msg() -> MagicMock:
+            msg = MagicMock()
+            msg.id = 999
+            msg.channel = SimpleNamespace(id=1, guild=SimpleNamespace(id=1))
+            msg.edit = AsyncMock()
+            return msg
+
+        # CapyWordle
+        cw = CapyWordle()
+        ctx_cw = make_ctx()
+        sent_cw = _make_sent_msg()
+        ctx_cw.reply = AsyncMock(return_value=sent_cw)
+        await cw.handle_command(cast(commands.Context[commands.Bot], ctx_cw), args="")
+        view_cw = ctx_cw.reply.call_args.kwargs["view"]
+        assert isinstance(view_cw, CapyWordleView)
+        assert view_cw.message is sent_cw
+        await view_cw.on_timeout()
+        sent_cw.edit.assert_awaited_once()
+        assert all(getattr(item, "disabled", True) for item in view_cw.children)
+
+        # Wordle solver
+        ws = Wordle()
+        ctx_ws = make_ctx()
+        sent_ws = _make_sent_msg()
+        ctx_ws.reply = AsyncMock(return_value=sent_ws)
+        await cast(Any, ws.wordle.callback)(
+            ws, cast(commands.Context[commands.Bot], ctx_ws)
+        )
+        view_ws = ctx_ws.reply.call_args.kwargs["view"]
+        assert isinstance(view_ws, WordleView)
+        assert view_ws.message is sent_ws
+        await view_ws.on_timeout()
+        sent_ws.edit.assert_awaited_once()
+
+        # WordleAnalyse
+        wa = WordleAnalyse(bank=ws.bank)
+        ctx_wa = make_ctx()
+        sent_wa = _make_sent_msg()
+        ctx_wa.reply = AsyncMock(return_value=sent_wa)
+        await wa.handle_command(
+            cast(commands.Context[commands.Bot], ctx_wa),
+            args="CRANE SLOTH CRISP",
+        )
+        view_wa = ctx_wa.reply.call_args.kwargs["view"]
+        assert isinstance(view_wa, WordleAnalyseView)
+        assert view_wa.message is sent_wa
+        await view_wa.on_timeout()
+        sent_wa.edit.assert_awaited_once()
+
+        # Cryptic
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(str(Path(folder) / "bot.db"))
+            try:
+                cr = Cryptic(store)
+                ctx_cr = make_ctx()
+                sent_cr = _make_sent_msg()
+                ctx_cr.send = AsyncMock(return_value=sent_cr)
+                await cr.handle_command(
+                    cast(commands.Context[commands.Bot], ctx_cr), args=""
+                )
+                view_cr = ctx_cr.send.call_args.kwargs["view"]
+                assert isinstance(view_cr, CrypticView)
+                assert view_cr.message is sent_cr
+                await view_cr.on_timeout()
+                sent_cr.edit.assert_awaited_once()
+            finally:
+                store.close()
+
+    async def test_karaoke_picker_enforces_requester_and_denies_ephemerally(
+        self,
+    ) -> None:
+        from friendbot.karaoke import KaraokeVersionPickerView, LrcCandidate
+
+        cand = LrcCandidate("Song", "Artist", "Album", 180, "[00:00.00] hi", "")
+        picker = KaraokeVersionPickerView([cand], requester_id=101)
+        inter = MagicMock()
+        inter.channel = SimpleNamespace(id=1, guild=SimpleNamespace(id=1))
+        inter.user = SimpleNamespace(id=202)
+        inter.response.is_done.return_value = False
+        inter.response.send_message = AsyncMock()
+        allowed = await picker.interaction_check(inter)
+        assert allowed is False
+        inter.response.send_message.assert_awaited_once()
+        assert inter.response.send_message.call_args.kwargs.get("ephemeral") is True
+
+    async def test_quick_voice_studio_defers_before_connect_channel(self) -> None:
+        from friendbot.music import QuickVoiceStudioView
+
+        events: list[str] = []
+        tts = TTS(MagicMock())
+
+        async def _fake_connect(_guild: object, _ch: object) -> object:
+            events.append("connect")
+            return MagicMock()
+
+        tts._connect_channel = AsyncMock(side_effect=_fake_connect)
+        tts._ensure_worker = MagicMock()
+        guild = cast(SimpleNamespace, SimpleNamespace(id=TEXACKERS))
+        studio = QuickVoiceStudioView(tts, cast("discord.Guild", guild), user_id=7)
+        auto_btn = next(
+            c
+            for c in studio.children
+            if hasattr(c, "label") and "Auto-TTS" in str(getattr(c, "label", ""))
+        )
+
+        inter = MagicMock()
+        inter.user = SimpleNamespace(id=7, voice=SimpleNamespace(channel=MagicMock()))
+        done = False
+
+        def _is_done() -> bool:
+            return done
+
+        async def _defer() -> None:
+            nonlocal done
+            events.append("defer")
+            done = True
+
+        inter.response.is_done.side_effect = _is_done
+        inter.response.defer = AsyncMock(side_effect=_defer)
+        inter.edit_original_response = AsyncMock()
+
+        await auto_btn.callback(inter)  # type: ignore[attr-defined]
+        assert events == ["defer", "connect"]
+        inter.edit_original_response.assert_awaited_once()
+        await tts.cog_unload()
+
+    async def test_search_card_sends_followup_when_math_render_fails(self) -> None:
+        from friendbot.search import SearchCard
+
+        card = SearchCard(["page 0"], 0x123456, page_math=[["x^2"]])
+        inter = MagicMock()
+        inter.channel = SimpleNamespace(id=1, guild=SimpleNamespace(id=1))
+        inter.user = SimpleNamespace(id=42)
+        inter.response.defer = AsyncMock()
+        inter.followup.send = AsyncMock()
+
+        with patch("friendbot.search.render_typst_png", AsyncMock(return_value=None)):
+            await card.render_current_math(inter)
+
+        inter.response.defer.assert_awaited_once()
+        inter.followup.send.assert_awaited_once()
+        assert inter.followup.send.call_args.kwargs.get("ephemeral") is True
+
+    async def test_tts_cog_unload_cancels_parody_tasks_and_retired_super_warns(
+        self,
+    ) -> None:
+        import asyncio
+
+        tts = TTS(MagicMock())
+        started = asyncio.Event()
+
+        async def _sleeper() -> None:
+            started.set()
+            await asyncio.sleep(60)
+
+        task = asyncio.create_task(_sleeper())
+        await started.wait()
+        tts._parody_tasks[123] = task
+
+        ctx = make_ctx(guild_id=TEXACKERS, content="?super review")
+        await cast(Any, tts.super_voice.callback)(
+            tts, cast(commands.Context[commands.Bot], ctx), text="review"
+        )
+        ctx.reply.assert_awaited_once()
+        sent_view = ctx.reply.call_args.kwargs["view"]
+        assert "no longer available" in sent_view.text
+
+        await tts.cog_unload()
+        assert task.cancelled()
+        assert not tts._parody_tasks
