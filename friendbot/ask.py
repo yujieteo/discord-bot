@@ -78,7 +78,7 @@ class Ask(AskClient):
         gemini_live: GeminiLive | None = None,
     ) -> None:
         super().__init__(
-            url or llm_url(),
+            llm_url() if url is None else url,
             speech,
             gemini=gemini,
             gemini_live=gemini_live,
@@ -383,7 +383,7 @@ class Ask(AskClient):
 
     async def checked_reply(self, chat: list[dict[str, str]]) -> str:
         started = time.perf_counter()
-        reply = clean_llm_reply(await self.request(chat))
+        reply = clean_llm_reply(await self.request_with_fallback(chat))
         log.info("Ask model_secs=%.3f", time.perf_counter() - started)
         return reply
 

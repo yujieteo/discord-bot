@@ -30,7 +30,7 @@ from friendbot.cryptic_engine import (
     select_next_clue,
 )
 from friendbot.limits import can_post
-from friendbot.party import name_of
+from friendbot.quip_judge import name_of
 
 if TYPE_CHECKING:
     from friendbot.storage import Store

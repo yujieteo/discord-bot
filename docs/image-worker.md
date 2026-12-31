@@ -14,15 +14,24 @@ The graphics card stays unused: `--backend cpu`.
    ./scripts/fetch-image-model.sh
    ```
 
+   On non-Nix Linux (such as OCI ARM64 Ampere A1), build `sd-server` with `./deploy/oracle/install.sh --with-sd` (installs `~/.local/bin/sd-server`).
+   On low-RAM hosts (such as OCI E2.1.Micro), skip local SD and set `IMAGE_BACKEND=gemini` with `GEMINI_API_KEY`.
+
 2. Run the bot as usual.
-   The first picture starts the worker. This takes about 12 s.
-   The worker then stays warm and holds about 4 GB of RAM.
+   The first picture starts the worker. This takes about 12 s on desktop (or ~15–30 s on 4-OCPU Ampere A1).
+   The worker then stays warm and holds about 4–5 GB of RAM.
 
 Set these through the environment:
 
+- `IMAGE_BACKEND`: `auto` (default — local `sd-server` when installed, else Gemini if `GEMINI_API_KEY` is set), `local`, `gemini`, or `off`.
 - `IMAGE_MODELS`: model folder. The default is `~/.local/share/discord-bot/models`.
-- `IMAGE_PORT`: port. The default is 18234.
+- `IMAGE_URL`: point at an already-running `sd-server` (skips local subprocess spawn).
+- `IMAGE_PORT`: local `sd-server` port. The default is `18234`.
+- `IMAGE_SERVER_BIN`: explicit path to `sd-server` (auto-detected on `PATH`, `~/.local/bin/sd-server`, or `nix shell`).
+- `IMAGE_THREADS`: optional `--threads N` flag passed to `sd-server`.
+- `IMAGE_SIZE` / `IMAGE_STEPS`: default `256` / `1` (`IMAGE_SUPER_SIZE` / `IMAGE_SUPER_STEPS`: `384` / `2`).
 - `IMAGE_COMMAND`: replaces the whole worker command.
+- `GEMINI_IMAGE_MODEL`: Gemini model used when routing `?draw` via Gemini (defaults to `models/gemini-2.5-flash-image` in `gemini`/`auto` fallback mode).
 
 ## Desktop times
 

@@ -1328,9 +1328,7 @@ class KaraokeDownloadFallbackTests(unittest.IsolatedAsyncioTestCase):
                 mock_refresh.await_args_list[0].kwargs["format_selector"],
                 music.HLS_AUDIO_FORMAT,
             )
-            self.assertIsNone(
-                mock_refresh.await_args_list[1].kwargs["format_selector"]
-            )
+            self.assertIsNone(mock_refresh.await_args_list[1].kwargs["format_selector"])
 
     async def test_download_without_webpage_url_raises_immediately(self) -> None:
         """Tracks with no webpage_url cannot refresh and propagate the error."""

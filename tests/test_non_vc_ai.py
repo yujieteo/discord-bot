@@ -1,12 +1,9 @@
-import asyncio
 import contextlib
 import logging
 import os
 import random
-import tempfile
 import unittest
 from datetime import UTC, datetime
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -15,16 +12,7 @@ import discord
 from aiohttp import web
 from discord.ext import commands
 
-from friendbot import (
-    aura,
-    court,
-    fortune,
-    fortune_text,
-    messages,
-    review,
-    skit,
-    tarot,
-)
+from friendbot import messages, skit
 from friendbot.ask import Ask
 from friendbot.ask_errors import LlmError
 from friendbot.ask_text import (
@@ -51,12 +39,7 @@ from friendbot.gemini_api import (
     parse_retry_after,
 )
 from friendbot.gemini_live import GeminiQuotaError
-from friendbot.storage import Store
 from friendbot.voice import clean_wish, first_sentences, wish_member_name
-
-
-async def call_cmd(cmd: Any, cog: Any, *args: Any, **kwargs: Any) -> Any:
-    return await cmd.callback(cog, *args, **kwargs)
 
 
 class FakeClock:
@@ -565,168 +548,7 @@ class AskClientAndAskTests(unittest.IsolatedAsyncioTestCase):
         await ask.cog_unload()
 
 
-class CourtReviewFortuneAuraSkitTests(unittest.IsolatedAsyncioTestCase):
-    async def test_court_cjk_parsing_missing_target_reply_and_defend_race(self) -> None:
-        # CJK + full-width colon + prefilled </think>
-        raw = (
-            "reasoning...\n</think>\n"
-            "VERDICT\uff1aGUILTY\n"
-            "EXPLANATION\uff1a他偷吃了最后一个橘子。证据确凿\uff01第三句不应出现。"
-        )
-        parsed = court.parse_judgement(raw)
-        assert parsed is not None
-        assert parsed.verdict == "GUILTY"
-        assert parsed.explanation == "他偷吃了最后一个橘子。证据确凿\uff01"
-
-        assert court.is_one_sentence("我当时在温泉里睡觉。")
-        assert not court.is_one_sentence("我当时在睡觉。真的不是我\uff01")
-        assert court.parse_vote("guilty\uff01") is True
-        assert court.parse_vote("not guilty。") is False
-
-        with tempfile.TemporaryDirectory() as folder:
-            store = Store(Path(folder) / "court.db")
-            ask = Ask(store=store)
-            cog = court.Court(store, random.Random(0), ask)
-
-            # Missing target without reply -> helpful COURT_USAGE.
-            ctx_no_target, sent_no_target = make_ctx()
-            await call_cmd(cog.court, cog, ctx_no_target, None, claim="")
-            assert sent_no_target[0]["kwargs"]["view"].text == court.COURT_USAGE
-
-            # Missing target WITH reply -> resolves replied-to member!
-            bob = make_member(2, "Bob")
-            parent_msg = MagicMock(spec=discord.Message)
-            parent_msg.id = 500
-            parent_msg.author = bob
-            parent_msg.channel = SimpleNamespace(id=20)
-            ref = SimpleNamespace(message_id=500, resolved=parent_msg)
-            ctx_reply, _ = make_ctx(reference=ref, members={2: bob})
-            resolved: list[tuple[int, str]] = []
-
-            async def fake_run(
-                _ctx: Any, defendant: discord.Member, claim: str, **_kw: Any
-            ) -> None:
-                resolved.append((defendant.id, claim))
-
-            with patch.object(cog, "run_court", side_effect=fake_run):
-                await call_cmd(cog.court, cog, ctx_reply, None, claim="stole the yuzu")
-            assert resolved == [(2, "stole the yuzu")]
-
-            # super_court with empty args -> SUPER_COURT_USAGE.
-            ctx_sc, sent_sc = make_ctx()
-            await cog.super_court(ctx_sc, "")
-            assert sent_sc[0]["kwargs"]["view"].text == court.SUPER_COURT_USAGE
-
-            # Defend race when future is already done -> no InvalidStateError.
-            loop = asyncio.get_running_loop()
-            fut: asyncio.Future[str] = loop.create_future()
-            fut.set_result("already answered")
-            cog.cases[(10, 1)] = court.Case(
-                cast("discord.abc.Messageable", ctx_no_target.channel), fut, accuser=2
-            )
-            ctx_race, sent_race = make_ctx(guild_id=10, channel_id=20, author_id=1)
-            await call_cmd(cog.defend, cog, ctx_race, defence="One more try.")
-            assert sent_race[0]["kwargs"]["view"].text == messages.NO_DEFENDER_CASE
-
-            # Jury without mentioning defendant infers the single open case in channel.
-            cog.cases.clear()
-            fut2: asyncio.Future[str] = loop.create_future()
-            cog.cases[(10, 2)] = court.Case(
-                cast("discord.abc.Messageable", ctx_no_target.channel), fut2, accuser=3
-            )
-            ctx_juror, sent_juror = make_ctx(guild_id=10, channel_id=20, author_id=4)
-            await call_cmd(cog.jury, cog, ctx_juror, None, vote="guilty\uff01")
-            assert cog.cases[(10, 2)].votes == {4: True}
-            assert "GUILTY" in sent_juror[0]["kwargs"]["view"].text
-            store.close()
-
-    async def test_review_cjk_fullwidth_and_custom_emoji_shortening(self) -> None:
-        raw = (
-            "<think>analyzing move</think>\n"
-            "WHY\uff1a这步棋直接放弃了温泉中心。橘子都滚掉了\uff01多余的第三句。\n"
-            "BETTER\uff1a「不如大家一起泡温泉」\n"
-            "BETTER-WHY\uff1a这样大家都能开心。第二句忽略。"
-        )
-        verdict = review.parse_verdict(raw, "blunder")
-        assert verdict is not None
-        assert verdict.why == "这步棋直接放弃了温泉中心。橘子都滚掉了\uff01"
-        assert verdict.better == "不如大家一起泡温泉"
-        assert verdict.better_why == "这样大家都能开心。"
-
-        shortened = review.short("hi <:capy_wow:123456789012345678>", 12)
-        assert "<:capy" not in shortened
-
-    async def test_fortune_tarot_cjk_emoji_and_bond_ergonomics(self) -> None:
-        # Custom emoji walls don't turn into snowflake IDs in tarot/oracle.
-        assert tarot.clean_question("<:capy:1234567890><a:spin:9876543210>") == ""
-        cjk_q = "今天运势怎么样\uff1f"
-        assert tarot.clean_question(f"<:capy:123> {cjk_q}") == cjk_q
-        assert tarot.clean_question("will <@123456> win?") == "will win?"
-
-        # Horoscope accepts emojis, 3-letter prefixes, and Chinese zodiac signs.
-        assert fortune_text.find_sign("leo") == 4
-        assert fortune_text.find_sign("♌") == 4
-        assert fortune_text.find_sign("sag") == 8
-        assert fortune_text.find_sign("狮子座") == 4
-        assert fortune_text.find_sign("天蝎") == 7
-        assert fortune_text.find_sign("potato") is None
-
-        ask = Ask()
-        cog = fortune.Fortune(random.Random(0), ask)
-
-        # Unknown sign gives helpful hint instead of silent generic menu.
-        ctx_h, sent_h = make_ctx()
-        await call_cmd(cog.horoscope, cog, ctx_h, sign="potato")
-        assert "Unknown sign `potato`" in sent_h[0]["kwargs"]["view"].text
-
-        # ?bond without argument shows BOND_USAGE.
-        ctx_b, sent_b = make_ctx()
-        await call_cmd(cog.bond, cog, ctx_b, None)
-        assert sent_b[0]["kwargs"]["view"].text == fortune_text.BOND_USAGE
-
-        # ?bond replying to a friend resolves that friend!
-        alice = make_member(2, "Alice")
-        parent_msg = MagicMock(spec=discord.Message)
-        parent_msg.id = 600
-        parent_msg.author = alice
-        parent_msg.channel = SimpleNamespace(id=20)
-        ctx_br, sent_br = make_ctx(
-            reference=SimpleNamespace(message_id=600, resolved=parent_msg),
-            members={2: alice},
-        )
-        await call_cmd(cog.bond, cog, ctx_br, None)
-        assert "Bond of User1 and Alice" in sent_br[0]["kwargs"]["view"].text
-
-    async def test_aura_cjk_title_meta_stripping_and_emoji_fallback(self) -> None:
-        assert aura.parse_rating("<think>maybe 9") is None
-        assert aura.parse_rating("thinking...\n</think>\n8/10") == 8
-
-        assert (
-            aura.clean_title(
-                "<think>fun title</think>\n"
-                "Here is the honorary title:\n"
-                "Royal Auditor of Suspicious Ducks"
-            )
-            == "Royal Auditor of Suspicious Ducks"
-        )
-        assert aura.clean_title("Title\uff1a橘子之王") == "橘子之王"
-        assert aura.clean_title("Duke") == ""
-
-        # Custom-emoji-only description falls back to funny title (no snowflake IDs).
-        fb = aura.fallback_title(random.Random(0), "<:capy_dance:123456789012345678>")
-        assert "123456789012345678" not in fb
-
-        with tempfile.TemporaryDirectory() as folder:
-            store = Store(Path(folder) / "aura.db")
-            ask = Ask(store=store)
-            cog = aura.Aura(store, random.Random(0), ask)
-
-            # DM auraboard sends GUILD_ONLY instead of silent return.
-            ctx_dm, sent_dm = make_ctx(guild_id=None)
-            await call_cmd(cog.auraboard, cog, ctx_dm)
-            assert sent_dm[0]["kwargs"]["view"].text == messages.GUILD_ONLY
-            store.close()
-
+class SkitAndVoiceHygieneTests(unittest.IsolatedAsyncioTestCase):
     async def test_skit_and_voice_hygiene(self) -> None:
         # CJK topic without spaces around English cast names.
         cast_found = skit.pick_skit_cast("Karen检查Pip的烤面包机", random.Random(0))

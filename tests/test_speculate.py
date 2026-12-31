@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import random
 import sys
 import tempfile
 import time
@@ -15,14 +14,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import psutil
 
-from friendbot import adventure as adventure_mod
 from friendbot import music as music_mod
 from friendbot import search as search_mod
-from friendbot.adventure_engine import (
-    StoryBeat,
-    available_choices,
-    new_run,
-)
 from friendbot.karaoke_search import SpeculativePrefetcher
 from friendbot.speculate import (
     Priority,
@@ -34,7 +27,6 @@ from friendbot.speculate import (
     default_governor,
     set_default_governor,
 )
-from friendbot.storage import Store
 
 
 class FakeClock:
@@ -347,106 +339,6 @@ class EquivalenceOracleTests(unittest.IsolatedAsyncioTestCase):
 
     def tearDown(self) -> None:
         set_default_governor(self._orig_gov)
-
-    async def _run_adventure_sequence(
-        self, *, spec_enabled: bool
-    ) -> tuple[list[bytes], dict[str, Any], int]:
-        gov = SpeculativeGovernor(enabled=spec_enabled)
-        set_default_governor(gov)
-        with tempfile.TemporaryDirectory() as tmp:
-            db_path = Path(tmp) / "bot.db"
-            store = Store(db_path)
-            try:
-                cog = adventure_mod.Adventure(store, random.Random(42), pepper=b"test")
-                state0 = new_run("fixed-seed-0001")
-                rec = store.create_adventure_save(
-                    guild_id=101,
-                    user_id=202,
-                    passcode="reed-moss-bell",
-                    state=state0,
-                    pepper=b"test",
-                )
-                view = adventure_mod.AdventurePlayView(cog, rec)
-                await cog._register_leased_view(view)
-                cog._schedule_next_frames(view)
-
-                # Verify zero DB version mutations during speculative pre-render
-                await asyncio.sleep(0.05)
-                version_before = store.db.execute(
-                    "SELECT version, turn FROM adventure_saves WHERE slot_id = ?",
-                    (rec.slot_id,),
-                ).fetchone()
-                assert version_before is not None
-                self.assertEqual(int(version_before[0]), rec.version)
-                self.assertEqual(int(version_before[1]), 0)
-                await asyncio.sleep(0.08)
-
-                frames: list[bytes] = []
-                for step_i in range(3):
-                    if not isinstance(view.state.phase, StoryBeat):
-                        break
-                    choices = available_choices(view.state)
-                    choice = choices[step_i % len(choices)]
-                    inter = MagicMock()
-                    inter.user = MagicMock(id=202)
-                    inter.channel = MagicMock(guild=MagicMock(id=101), id=999)
-                    inter.response = MagicMock()
-                    inter.response.is_done.return_value = False
-
-                    captured: list[bytes] = []
-
-                    async def _edit_msg(
-                        _buf: list[bytes] = captured, **kwargs: Any
-                    ) -> None:
-                        for f in kwargs.get("attachments", ()):
-                            f.fp.seek(0)
-                            _buf.append(f.fp.read())
-
-                    inter.response.edit_message = AsyncMock(side_effect=_edit_msg)
-                    ok = await cog.handle_story_choice(
-                        inter,
-                        view,
-                        choice.id,
-                        expected_turn=view.state.turn,
-                        expected_lease=view.lease_gen,
-                    )
-                    self.assertTrue(ok)
-                    self.assertEqual(len(captured), 1)
-                    frames.append(captured[0])
-                    await asyncio.sleep(0.08)
-
-                final_row = store.db.execute(
-                    "SELECT version, turn, scene_title, state_json "
-                    "FROM adventure_saves WHERE slot_id = ?",
-                    (rec.slot_id,),
-                ).fetchone()
-                assert final_row is not None
-                db_snapshot = {
-                    "version": int(final_row[0]),
-                    "turn": int(final_row[1]),
-                    "scene_title": str(final_row[2]),
-                    "state_json": str(final_row[3]),
-                }
-                hits = gov.trigger_stats("adventure.next_frame").hits
-                await cog.cog_unload()
-                await gov.shutdown()
-                return frames, db_snapshot, hits
-            finally:
-                store.close()
-
-    async def test_adventure_speculation_on_vs_off_bit_for_bit_identical(self) -> None:
-        frames_off, db_off, hits_off = await self._run_adventure_sequence(
-            spec_enabled=False
-        )
-        frames_on, db_on, hits_on = await self._run_adventure_sequence(
-            spec_enabled=True
-        )
-        self.assertEqual(hits_off, 0)
-        self.assertGreaterEqual(hits_on, 2)
-        self.assertEqual(db_on, db_off)
-        self.assertEqual(len(frames_on), len(frames_off))
-        for f_on, f_off in zip(frames_on, frames_off, strict=True):
-            self.assertEqual(f_on, f_off)
 
     async def test_search_card_speculation_on_vs_off_equivalence(self) -> None:
         async def _run(spec_enabled: bool) -> tuple[bytes, int, int]:

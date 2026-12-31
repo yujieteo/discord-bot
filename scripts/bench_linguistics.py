@@ -515,15 +515,12 @@ def _check_morphology(issues: list[Issue]) -> int:
     """Property-test plural() and boundary-instantiated templates (n=0,1,2,5)."""
     from friendbot import (
         about,
-        arcade_text,
-        art_text,
         capy_messages,
         game_text,
         message_text,
         party_text,
         quip_text,
         social_messages,
-        tabletop_text,
     )
 
     checked = 0
@@ -606,28 +603,8 @@ def _check_morphology(issues: list[Issue]) -> int:
                     capy_messages.killer_item(1, "Alex", n),
                 ),
                 (
-                    f"social_messages.court_open(min={n})",
-                    social_messages.court_open("Bob", "Alex", "stole soup", max(1, n)),
-                ),
-                (
-                    f"social_messages.defence_text(sec={n})",
-                    social_messages.defence_text("Bob", "it was cold", max(1, n)),
-                ),
-                (
                     f"social_messages.museum_board(size={n})",
                     social_messages.museum_board([], max(1, n)),
-                ),
-                (
-                    f"arcade_text.pond_text(geese={n})",
-                    arcade_text.pond_text(["🟦🟦"], max(1, n)),
-                ),
-                (
-                    f"arcade_text.ducks_open(sec={n})",
-                    arcade_text.ducks_open(["Gerald", "Soup"], max(1, n)),
-                ),
-                (
-                    f"arcade_text.scratch_text(lines={n})",
-                    arcade_text.scratch_text(["🍊🍊🍊"], n),
                 ),
                 (
                     f"party_text.wyr_open(sec={n})",
@@ -684,18 +661,6 @@ def _check_morphology(issues: list[Issue]) -> int:
                     game_text.mirror_start("melon", max(1, n)),
                 ),
                 (
-                    f"tabletop_text.nibble_win(left={n})",
-                    tabletop_text.nibble_win("Alex", "melon", max(1, n)),
-                ),
-                (
-                    f"art_text.maze_text(steps={n})",
-                    art_text.maze_text("warm soup", max(1, n), solved=True),
-                ),
-                (
-                    f"art_text.flowers_text(cnt={n})",
-                    art_text.flowers_text("Alex", "Bob", max(1, n), "k"),
-                ),
-                (
                     f"quip_text.quip_open(sec={n})",
                     quip_text.quip_open("A bad name:", max(1, n)),
                 ),
@@ -746,38 +711,20 @@ def _check_morphology(issues: list[Issue]) -> int:
 def _check_static_text_modules(issues: list[Issue]) -> tuple[int, dict[str, float]]:
     """Audit system constants and verify persona-register preservation."""
     from friendbot import (
-        arcade_text,
-        art_text,
         capy_messages,
-        execute_text,
-        fortune_text,
         game_text,
-        hanabi_text,
         hub,
         menus,
         message_text,
         party_text,
         quip_text,
-        review_text,
         social_messages,
-        tabletop_text,
     )
 
     system_strings: list[tuple[str, str]] = [
-        ("message_text.PICK_OTHER", message_text.PICK_OTHER),
-        ("message_text.COURT_OTHER", message_text.COURT_OTHER),
-        ("message_text.NO_DEFENDER_CASE", message_text.NO_DEFENDER_CASE),
-        ("message_text.NO_DEFENCE", message_text.NO_DEFENCE),
-        ("message_text.NO_JURY_CASE", message_text.NO_JURY_CASE),
-        ("message_text.JURY_USAGE", message_text.JURY_USAGE),
-        ("message_text.JURY_PARTY", message_text.JURY_PARTY),
-        ("message_text.JURY_VOTED", message_text.JURY_VOTED),
-        ("message_text.ASLEEP_JUDGE", message_text.ASLEEP_JUDGE),
         ("message_text.SPEECH_BUSY", message_text.SPEECH_BUSY),
         ("message_text.SPEECH_PERMISSION", message_text.SPEECH_PERMISSION),
         ("message_text.SPEECH_FAILED", message_text.SPEECH_FAILED),
-        ("message_text.AWARD_REMOVED", message_text.AWARD_REMOVED),
-        ("message_text.AWARD_MISSING", message_text.AWARD_MISSING),
         ("message_text.NOT_OWNER", message_text.NOT_OWNER),
         ("message_text.GUILD_ONLY", message_text.GUILD_ONLY),
         ("message_text.BAD_ARGUMENT", message_text.BAD_ARGUMENT),
@@ -785,22 +732,12 @@ def _check_static_text_modules(issues: list[Issue]) -> tuple[int, dict[str, floa
         ("message_text.COMMAND_FAILED", message_text.COMMAND_FAILED),
         ("message_text.CAPY_GIFT_USAGE", message_text.CAPY_GIFT_USAGE),
         ("message_text.CAPY_PLAY_BUSY", message_text.CAPY_PLAY_BUSY),
-        ("message_text.AURA_USAGE", message_text.AURA_USAGE),
         ("message_text.MUSEUM_EMPTY", message_text.MUSEUM_EMPTY),
         ("message_text.ABOUT_HEAD", message_text.ABOUT_HEAD),
         ("message_text.BOT_DESCRIPTION", message_text.BOT_DESCRIPTION),
         ("message_text.DRAW_USAGE", message_text.DRAW_USAGE),
         ("message_text.DRAW_BUSY", message_text.DRAW_BUSY),
         ("message_text.DRAW_DOWN", message_text.DRAW_DOWN),
-        ("arcade_text.POND_FOOTER", arcade_text.POND_FOOTER),
-        ("arcade_text.SCRATCH_FOOTER", arcade_text.SCRATCH_FOOTER),
-        ("arcade_text.POP_FOOTER", arcade_text.POP_FOOTER),
-        ("arcade_text.DUCKS_BUSY", arcade_text.DUCKS_BUSY),
-        ("arcade_text.DUCKS_NONE", arcade_text.DUCKS_NONE),
-        ("arcade_text.DUCKS_PICKED", arcade_text.DUCKS_PICKED),
-        ("arcade_text.DUCKS_NO_GO", arcade_text.DUCKS_NO_GO),
-        ("arcade_text.DUCKS_NO_CANCEL", arcade_text.DUCKS_NO_CANCEL),
-        ("arcade_text.ducks_invalid", arcade_text.ducks_invalid(5)),
         ("party_text.WYR_BUSY", party_text.WYR_BUSY),
         ("party_text.WYR_NONE", party_text.WYR_NONE),
         ("party_text.WYR_VOTED", party_text.WYR_VOTED),
@@ -818,17 +755,6 @@ def _check_static_text_modules(issues: list[Issue]) -> tuple[int, dict[str, floa
         ("game_text.GAME_IGNORED_COMMAND", game_text.GAME_IGNORED_COMMAND),
         ("game_text.odd_start", game_text.odd_start(["🍊🍊"], 20)),
         ("game_text.dig_start", game_text.dig_start(4, 5, 20)),
-        ("tabletop_text.FOUR_USAGE", tabletop_text.FOUR_USAGE),
-        ("tabletop_text.FOUR_BUSY", tabletop_text.FOUR_BUSY),
-        ("tabletop_text.FOUR_NONE", tabletop_text.FOUR_NONE),
-        ("tabletop_text.FOUR_WAIT", tabletop_text.FOUR_WAIT),
-        ("tabletop_text.FOUR_FULL", tabletop_text.FOUR_FULL),
-        ("tabletop_text.NIBBLE_BUSY", tabletop_text.NIBBLE_BUSY),
-        ("tabletop_text.NIBBLE_HELP", tabletop_text.NIBBLE_HELP),
-        (
-            "tabletop_text.four_text",
-            tabletop_text.four_text(("Alex", "Bob"), ["1️⃣2️⃣"], "Pick"),
-        ),
         ("quip_text.QUIP_BUSY", quip_text.QUIP_BUSY),
         ("quip_text.QUIP_NONE", quip_text.QUIP_NONE),
         ("quip_text.QUIP_NO_VOTE", quip_text.QUIP_NO_VOTE),
@@ -841,21 +767,7 @@ def _check_static_text_modules(issues: list[Issue]) -> tuple[int, dict[str, floa
         ("quip_text.QUIP_NO_VOTE_GO", quip_text.QUIP_NO_VOTE_GO),
         ("quip_text.QUIP_NO_CANCEL", quip_text.QUIP_NO_CANCEL),
         ("quip_text.QUIP_USAGE", quip_text.QUIP_USAGE),
-        ("review_text.USAGE", review_text.USAGE),
-        ("fortune_text.ORACLE_USAGE", fortune_text.ORACLE_USAGE),
-        ("fortune_text.HOROSCOPE_USAGE", fortune_text.HOROSCOPE_USAGE),
-        ("fortune_text.BOND_USAGE", fortune_text.BOND_USAGE),
-        ("art_text.ART_BUSY", art_text.ART_BUSY),
-        ("art_text.maze_text", art_text.maze_text("warm soup", 12, solved=True)),
-        ("hanabi_text.USAGE", hanabi_text.USAGE),
-        ("hanabi_text.BUSY", hanabi_text.BUSY),
-        ("hanabi_text.NONE", hanabi_text.NONE),
-        ("hanabi_text.STALE_MENU", hanabi_text.STALE_MENU),
         ("capy_messages.capy_faint", capy_messages.capy_faint("Alex", 2, 30)),
-        (
-            "social_messages.court_open",
-            social_messages.court_open("Bob", "Alex", "ate my soup", 2),
-        ),
         (
             "social_messages.about_text",
             social_messages.about_text(
@@ -989,28 +901,16 @@ def _check_static_text_modules(issues: list[Issue]) -> tuple[int, dict[str, floa
                 )
             )
 
-    # Persona register preservation audit (MUST NOT be flattened!)
     persona_lines: list[str] = [
         *message_text.JUDGE_ASLEEP,
         *message_text.LAST_WORDS,
         *message_text.DREAM_LINES,
         *message_text.AURA_LINES,
         *message_text.DRAW_BLOCKED,
-        *arcade_text.DUCK_LINES,
         *party_text.WYR_LINES,
         *party_text.CHOOSE_LINES,
         *quip_text.JUDGE_LINES,
         *quip_text.QUIP_LINES,
-        *art_text.ART_LINES,
-        *art_text.SEAL_LINES,
-        *art_text.SKY_LINES,
-        *art_text.MAZE_LINES,
-        *art_text.FLOWER_LINES,
-        *fortune_text.ADVICE,
-        *fortune_text.ORACLE,
-        *review_text.GOOD_FALLBACK_WHY,
-        *review_text.BAD_FALLBACK_WHY,
-        *review_text.FALLBACK_BETTER_WHY,
     ]
     lowercase_count = sum(
         1
@@ -1031,13 +931,8 @@ def _check_static_text_modules(issues: list[Issue]) -> tuple[int, dict[str, floa
         "signature_lexicon_ratio": round(lexicon_hits / max(1, len(persona_lines)), 4),
         "mean_words_per_sentence": round(sum(sent_lens) / max(1, len(sent_lens)), 2),
     }
-    # Check dialect in persona lines & execute_text (persona uses British English too)
     for idx, line in enumerate(persona_lines):
         _check_dialect(line, f"persona_lines[{idx}]", issues)
-    for idx, line in enumerate(
-        (*execute_text.VERDICTS, *execute_text.METHODS, *execute_text.AFTERMATH)
-    ):
-        _check_dialect(line, f"execute_text[{idx}]", issues)
 
     return len(system_strings), persona_metrics
 

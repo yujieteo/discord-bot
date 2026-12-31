@@ -108,7 +108,7 @@ def _run_target(target: str) -> tuple[str, int, int, float, str]:
             res = runner.run(suite)
         rc = 0 if res.wasSuccessful() else 1
         n_tests = res.testsRun
-    except BaseException as exc:  # pragma: no cover - defensive
+    except BaseException as exc:  # noqa: BLE001 - isolate failing test worker
         buf.write(f"Failed loading/running {target}: {exc!r}\n")
         rc = 1
         n_tests = 0

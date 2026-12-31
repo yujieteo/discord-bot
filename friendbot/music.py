@@ -123,7 +123,7 @@ def _load_inprocess_ytdlp() -> Any:
         return None
     try:
         return importlib.import_module("yt_dlp")
-    except Exception:
+    except (ImportError, OSError, RuntimeError):
         return None
 
 
@@ -1383,7 +1383,7 @@ class OpusCopyAudioSource(discord.FFmpegAudio):
         while True:
             try:
                 pkt = next(self._packet_iter, b"")
-            except Exception:
+            except (OSError, RuntimeError, ValueError, discord.ClientException):
                 self._check_process_returncode()
                 return b""
             if not pkt:

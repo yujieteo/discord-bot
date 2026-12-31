@@ -1245,6 +1245,21 @@ def _parse_pdfinfo_boxes(stdout: str) -> tuple[str, ...]:
     return tuple(boxes[:MAX_PAGES])
 
 
+def _typst_sandbox_env(tmp: str) -> dict[str, str]:
+    env = dict(os.environ)
+    if not env.get("TYPST_PACKAGE_CACHE_PATH"):
+        xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
+        cache_root = (
+            Path(xdg_cache).expanduser() if xdg_cache else Path.home() / ".cache"
+        )
+        typst_cache = cache_root / "typst" / "packages"
+        if typst_cache.is_dir():
+            env["TYPST_PACKAGE_CACHE_PATH"] = str(typst_cache)
+    env["HOME"] = tmp
+    env["RAYON_NUM_THREADS"] = "2"
+    return env
+
+
 async def _compile_typst_traced(
     doc: str,
     *,
@@ -1286,9 +1301,7 @@ async def _compile_typst_traced(
             cmd.extend(["--ignore-system-fonts", "--font-path", toolchain.font_dir])
         cmd.extend([str(src), str(out_tpl)])
         safe_argv = redact_argv(cmd, sandbox_dir=tmp, font_dir=toolchain.font_dir)
-        env = dict(os.environ)
-        env["HOME"] = tmp
-        env["RAYON_NUM_THREADS"] = "2"
+        env = _typst_sandbox_env(tmp)
         async with _COMPILE_SEMAPHORE:
             try:
                 rc, stdout, stderr, elapsed_ms, timed_out = await _run_sandboxed_traced(

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import aiohttp
 from aiohttp import WSMsgType, web
 
 from friendbot.karaoke_dsp import LyricLine
@@ -478,7 +479,7 @@ class KaraokeBeamServer:
                 continue
             try:
                 await ws.send_str(payload)
-            except Exception:
+            except (OSError, RuntimeError, aiohttp.ClientError):
                 dead.append(ws)
         if dead:
             group = self._ws_clients.get(guild_id)

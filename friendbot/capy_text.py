@@ -11,7 +11,7 @@ from friendbot.capy_types import (
     RECENT_EVENTS,
     Snapshot,
 )
-from friendbot.court import split_sentences
+from friendbot.discord_md import split_sentences
 from friendbot.storage import CapyEvent, CapyState, Store
 
 CJK_SENTENCE_ENDS = "\u3002\uff01\uff1f"

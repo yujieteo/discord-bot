@@ -42,6 +42,12 @@ else
     else
       FLAGS=(-O3 -funroll-loops -fno-math-errno -fno-trapping-math -flto -shared -fPIC)
     fi
+  elif [[ "${ARCH}" == "aarch64" ]]; then
+    if [[ -z "${NIX_ENFORCE_NO_NATIVE:-}" ]] && echo 'int main(void){return 0;}' | "${CC}" -x c -mcpu=native -fsyntax-only - >/dev/null 2>&1; then
+      FLAGS=(-O3 -mcpu=native -funroll-loops -fno-math-errno -fno-trapping-math -flto -shared -fPIC)
+    else
+      FLAGS=(-O3 -funroll-loops -fno-math-errno -fno-trapping-math -flto -shared -fPIC)
+    fi
   else
     FLAGS=(-O3 -funroll-loops -fno-math-errno -fno-trapping-math -flto -shared -fPIC)
   fi
@@ -144,6 +150,8 @@ if [[ -f "${EXACT_SRC}" ]]; then
     CXX="${CXX:-g++}"
     if [[ "${ARCH}" == "x86_64" ]] && grep -qE '\bavx2\b' /proc/cpuinfo 2>/dev/null; then
       EXACT_FLAGS=(-O3 -std=c++20 -mavx2 -mbmi2 -mpopcnt -flto -shared -fPIC)
+    elif [[ "${ARCH}" == "aarch64" ]] && [[ -z "${NIX_ENFORCE_NO_NATIVE:-}" ]] && echo 'int main(){return 0;}' | "${CXX}" -x c++ -mcpu=native -fsyntax-only - >/dev/null 2>&1; then
+      EXACT_FLAGS=(-O3 -std=c++20 -mcpu=native -flto -shared -fPIC)
     else
       EXACT_FLAGS=(-O3 -std=c++20 -flto -shared -fPIC)
     fi

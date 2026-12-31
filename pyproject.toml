@@ -1,3 +1,15 @@
+[project]
+name = "capyslop"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "discord.py[voice]>=2.7.1",
+    "psutil>=6.0",
+    "sympy>=1.13",
+    "yt-dlp>=2025.1",
+    "audioop-lts>=0.2.1; python_version >= '3.13'",
+]
+
 [tool.ruff]
 target-version = "py313"
 extend-exclude = ["flake.lock"]
@@ -6,12 +18,25 @@ extend-exclude = ["flake.lock"]
 "speech/**" = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+select = [
+    "E",
+    "F",
+    "W",
+    "I",
+    "UP",
+    "B",
+    "SIM",
+    "RUF",
+    "ERA001",
+    "BLE001",
+    "PGH003",
+    "RUF100",
+]
 
 [tool.basedpyright]
 typeCheckingMode = "standard"
 pythonVersion = "3.13"
-failOnWarnings = false
+failOnWarnings = true
 include = ["bot.py", "friendbot"]
 extraPaths = ["."]
 reportUnusedCallResult = "none"

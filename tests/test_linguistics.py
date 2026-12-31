@@ -17,16 +17,12 @@ from unittest.mock import MagicMock
 
 from friendbot import (
     about,
-    arcade_text,
-    art_text,
     capy_messages,
     clips,
     hub,
     message_text,
     party_text,
     quip_text,
-    social_messages,
-    tabletop_text,
 )
 from scripts.bench_linguistics import (
     DISCORD_BUTTON_LIMIT,
@@ -101,11 +97,6 @@ class LinguisticReadabilityOracleTests(unittest.TestCase):
         self.assertIn("2 tries.", capy_messages.guess_start(10, 2))
         self.assertIn("1 capy kill", capy_messages.killer_item(1, "Alex", 1))
         self.assertIn("2 capy kills", capy_messages.killer_item(1, "Alex", 2))
-        self.assertIn("1 second.", social_messages.defence_text("Alex", "nope", 1))
-        self.assertIn("1 goose hides", arcade_text.pond_text(["🟦"], 1))
-        self.assertIn("2 geese hide", arcade_text.pond_text(["🟦"], 2))
-        self.assertIn("1 step.", art_text.maze_text("soup", 1, solved=True))
-        self.assertIn("1 flower ", art_text.flowers_text("Alex", "Alex", 1, "k"))
         self.assertIn("1 second.", quip_text.quip_open("Prompt:", 1))
         self.assertIn("1 second.", quip_text.quip_ballot("Prompt:", ["a"], 1))
         self.assertIn("1 day 1 hour", about.uptime_text(86400 + 3600))
@@ -142,7 +133,6 @@ class LinguisticReadabilityOracleTests(unittest.TestCase):
                     self.assertLessEqual(len(fld.hint), DISCORD_OPTION_LIMIT)
 
     def test_controlled_ontology_and_titles(self) -> None:
-        self.assertIn("Four in a Row", tabletop_text.four_text(("A", "B"), ["1️⃣"], "Go"))
         self.assertIn("Would You Rather", party_text.wyr_open(("a", "b"), 30))
         self.assertIn("Would You Rather", party_text.wyr_results(["A"], 0, "capy."))
         self.assertIn("Capyslop", message_text.ABOUT_HEAD)

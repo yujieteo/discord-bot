@@ -46,9 +46,7 @@ class PhonologicalGoldSetTests(unittest.TestCase):
     """Oracle 1: Adversarial Japanese & Korean karaoke phonology gold sets."""
 
     def test_korean_standard_pronunciation_law_gold_set(self) -> None:
-        # (surface, expected_pronounced_hangul, expected_singable_romaji)
         gold: list[tuple[str, str, str]] = [
-            # Liaison (연음)
             ("한국어", "한구거", "han-gu-geo"),
             ("음악", "으막", "eu-mak"),
             ("꽃이", "꼬치", "kko-chi"),
@@ -56,12 +54,10 @@ class PhonologicalGoldSetTests(unittest.TestCase):
             ("사랑해요", "사랑해요", "sa-rang-hae-yo"),
             ("부엌에", "부어케", "bu-eo-ke"),
             ("옷을", "오슬", "o-seul"),
-            # Palatalization (구개음화)
             ("같이", "가치", "ga-chi"),
             ("굳이", "구지", "gu-ji"),
             ("해돋이", "해도지", "hae-do-ji"),
             ("붙이다", "부치다", "bu-chi-da"),
-            # Nasalization (비음화)
             ("없는", "엄는", "eom-neun"),
             ("있는", "인는", "in-neun"),
             ("국민", "궁민", "gung-min"),
@@ -69,17 +65,14 @@ class PhonologicalGoldSetTests(unittest.TestCase):
             ("합니다", "함니다", "ham-ni-da"),
             ("종로", "종노", "jong-no"),
             ("국립", "궁닙", "gung-nip"),
-            # Aspiration & ㅎ-deletion (거센소리되기 & ㅎ 탈락)
             ("좋다", "조타", "jo-ta"),
             ("좋아", "조아", "jo-a"),
             ("많다", "만타", "man-ta"),
             ("많아", "마나", "ma-na"),
             ("축하", "추카", "chu-ka"),
             ("입학", "이팍", "i-pak"),
-            # Liquidization (유음화)
             ("신라", "실라", "sil-la"),
             ("설날", "설랄", "seol-lal"),
-            # Complex codas & tensification (겹받침 & 경음화)
             ("없어", "업써", "eop-sseo"),
             ("있고", "읻꼬", "it-kko"),
             ("닭이", "달기", "dal-gi"),
@@ -604,7 +597,6 @@ class MultilingualIRBenchmarkTests(unittest.TestCase):
     def test_noisy_multilingual_ir_mrr5_recall10_and_zero_result_rate(self) -> None:
         idx = self._build_benchmark_index()
         try:
-            # (noisy_query, expected_track_id)
             queries: list[tuple[str, str]] = [
                 # Japanese native, Hepburn, Kunrei, sloppy, spaceless, gikun
                 ("夜に駆ける", "ja1"),

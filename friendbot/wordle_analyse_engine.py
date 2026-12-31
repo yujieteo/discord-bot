@@ -40,13 +40,8 @@ type MoveGrade = Literal[
     "brilliant", "great", "good", "inaccuracy", "mistake", "blunder", "forced"
 ]
 
-# Cache exact Turn-1 best 1-ply move per (data_dir, dict_id, adversarial, human_only)
 _TURN1_CACHE: dict[tuple[str, str, bool, bool], LiveSuggestion] = {}
-# Cache zero-hindsight omniscient-adversary worst-case paths per
-# (data_dir, dict_id, hard, human_only, max_turns)
 _ADV_PATH_CACHE: dict[tuple[str, str, bool, bool, int], OptimalPath] = {}
-# Cache pruned omniscient-adversary worst-case depth per
-# (data_dir, dict_id, opener, hard)
 _OPENER_WORST_CACHE: dict[tuple[str, str, str, bool], tuple[int, tuple[str, ...]]] = {}
 
 # Everyday openers that hold worst-case depth to minimum under 1-ply human minimax

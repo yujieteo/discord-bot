@@ -1,0 +1,1048 @@
+{
+  "dag_violations": [
+    "about->ask",
+    "ask->imagegen",
+    "bot_players->ask",
+    "capy->ask",
+    "capy_context->ask",
+    "capy_judgement->ask",
+    "gameshow->ask",
+    "gameshow->tts",
+    "karaoke->music",
+    "karaoke->tts",
+    "music->tts",
+    "priorities->ask",
+    "quip_judge->ask",
+    "search->clips",
+    "search_refs->search_text",
+    "speech->ui",
+    "tts->ask",
+    "voice->ask",
+    "wordle->capywordle",
+    "wordle->wordle_analyse",
+    "wordle_analyse->capywordle"
+  ],
+  "files": {
+    "bot.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/about.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/app.py": {
+      "any_refs": 12,
+      "comments": 7,
+      "long_functions": 1,
+      "over_700_loc": 0,
+      "ruff_complexity": 2,
+      "type_ignores": 3
+    },
+    "friendbot/ask.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/ask_client.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/ask_errors.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/ask_history.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/ask_text.py": {
+      "any_refs": 3,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/autotune.py": {
+      "any_refs": 0,
+      "comments": 30,
+      "long_functions": 3,
+      "over_700_loc": 677,
+      "ruff_complexity": 16,
+      "type_ignores": 0
+    },
+    "friendbot/bot_players.py": {
+      "any_refs": 0,
+      "comments": 3,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 2,
+      "type_ignores": 0
+    },
+    "friendbot/capgames.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/caprules.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/capy.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/capy_awards.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/capy_commands.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/capy_context.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/capy_delivery.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/capy_dreams.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/capy_gifts.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/capy_judgement.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/capy_messages.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/capy_replies.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/capy_scenes.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/capy_text.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/capy_types.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/capywordle.py": {
+      "any_refs": 1,
+      "comments": 3,
+      "long_functions": 2,
+      "over_700_loc": 260,
+      "ruff_complexity": 7,
+      "type_ignores": 11
+    },
+    "friendbot/capywordle_engine.py": {
+      "any_refs": 0,
+      "comments": 11,
+      "long_functions": 1,
+      "over_700_loc": 0,
+      "ruff_complexity": 3,
+      "type_ignores": 0
+    },
+    "friendbot/capywordle_text.py": {
+      "any_refs": 0,
+      "comments": 3,
+      "long_functions": 2,
+      "over_700_loc": 0,
+      "ruff_complexity": 9,
+      "type_ignores": 0
+    },
+    "friendbot/channel_governor.py": {
+      "any_refs": 10,
+      "comments": 46,
+      "long_functions": 2,
+      "over_700_loc": 819,
+      "ruff_complexity": 9,
+      "type_ignores": 0
+    },
+    "friendbot/clips.py": {
+      "any_refs": 33,
+      "comments": 3,
+      "long_functions": 4,
+      "over_700_loc": 998,
+      "ruff_complexity": 11,
+      "type_ignores": 0
+    },
+    "friendbot/clips_media.py": {
+      "any_refs": 0,
+      "comments": 14,
+      "long_functions": 1,
+      "over_700_loc": 161,
+      "ruff_complexity": 3,
+      "type_ignores": 0
+    },
+    "friendbot/config.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/conlangs.py": {
+      "any_refs": 1,
+      "comments": 17,
+      "long_functions": 1,
+      "over_700_loc": 231,
+      "ruff_complexity": 8,
+      "type_ignores": 0
+    },
+    "friendbot/continuity.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/cryptic.py": {
+      "any_refs": 0,
+      "comments": 2,
+      "long_functions": 1,
+      "over_700_loc": 105,
+      "ruff_complexity": 8,
+      "type_ignores": 0
+    },
+    "friendbot/cryptic_engine.py": {
+      "any_refs": 4,
+      "comments": 8,
+      "long_functions": 2,
+      "over_700_loc": 159,
+      "ruff_complexity": 8,
+      "type_ignores": 0
+    },
+    "friendbot/discord_md.py": {
+      "any_refs": 0,
+      "comments": 4,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 4,
+      "type_ignores": 0
+    },
+    "friendbot/engagement.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/fast.py": {
+      "any_refs": 31,
+      "comments": 11,
+      "long_functions": 0,
+      "over_700_loc": 2025,
+      "ruff_complexity": 0,
+      "type_ignores": 1
+    },
+    "friendbot/frames.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/game_text.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/gameshow.py": {
+      "any_refs": 0,
+      "comments": 9,
+      "long_functions": 8,
+      "over_700_loc": 3329,
+      "ruff_complexity": 15,
+      "type_ignores": 1
+    },
+    "friendbot/gemini_api.py": {
+      "any_refs": 10,
+      "comments": 0,
+      "long_functions": 1,
+      "over_700_loc": 0,
+      "ruff_complexity": 5,
+      "type_ignores": 0
+    },
+    "friendbot/gemini_live.py": {
+      "any_refs": 13,
+      "comments": 10,
+      "long_functions": 2,
+      "over_700_loc": 738,
+      "ruff_complexity": 5,
+      "type_ignores": 0
+    },
+    "friendbot/help.py": {
+      "any_refs": 24,
+      "comments": 2,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 1,
+      "type_ignores": 0
+    },
+    "friendbot/hub.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 1,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/image_prompts.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/image_worker.py": {
+      "any_refs": 2,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 1,
+      "type_ignores": 0
+    },
+    "friendbot/imagegen.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 1,
+      "type_ignores": 0
+    },
+    "friendbot/karaoke.py": {
+      "any_refs": 15,
+      "comments": 20,
+      "long_functions": 9,
+      "over_700_loc": 3037,
+      "ruff_complexity": 26,
+      "type_ignores": 0
+    },
+    "friendbot/karaoke_dsp.py": {
+      "any_refs": 0,
+      "comments": 23,
+      "long_functions": 4,
+      "over_700_loc": 774,
+      "ruff_complexity": 9,
+      "type_ignores": 0
+    },
+    "friendbot/karaoke_ir.py": {
+      "any_refs": 0,
+      "comments": 11,
+      "long_functions": 3,
+      "over_700_loc": 351,
+      "ruff_complexity": 3,
+      "type_ignores": 0
+    },
+    "friendbot/karaoke_phonetics.py": {
+      "any_refs": 0,
+      "comments": 80,
+      "long_functions": 3,
+      "over_700_loc": 653,
+      "ruff_complexity": 8,
+      "type_ignores": 0
+    },
+    "friendbot/karaoke_search.py": {
+      "any_refs": 1,
+      "comments": 17,
+      "long_functions": 2,
+      "over_700_loc": 607,
+      "ruff_complexity": 8,
+      "type_ignores": 2
+    },
+    "friendbot/karaoke_stage.py": {
+      "any_refs": 1,
+      "comments": 5,
+      "long_functions": 0,
+      "over_700_loc": 87,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/karaoke_video.py": {
+      "any_refs": 0,
+      "comments": 17,
+      "long_functions": 2,
+      "over_700_loc": 0,
+      "ruff_complexity": 3,
+      "type_ignores": 0
+    },
+    "friendbot/karaoke_worker.py": {
+      "any_refs": 1,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/kokoro.py": {
+      "any_refs": 7,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 67,
+      "ruff_complexity": 3,
+      "type_ignores": 0
+    },
+    "friendbot/kokoro_audio.py": {
+      "any_refs": 0,
+      "comments": 27,
+      "long_functions": 0,
+      "over_700_loc": 103,
+      "ruff_complexity": 3,
+      "type_ignores": 0
+    },
+    "friendbot/limits.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/math_debug.py": {
+      "any_refs": 0,
+      "comments": 30,
+      "long_functions": 3,
+      "over_700_loc": 472,
+      "ruff_complexity": 10,
+      "type_ignores": 0
+    },
+    "friendbot/math_debug_ui.py": {
+      "any_refs": 0,
+      "comments": 1,
+      "long_functions": 1,
+      "over_700_loc": 117,
+      "ruff_complexity": 3,
+      "type_ignores": 1
+    },
+    "friendbot/math_engine.py": {
+      "any_refs": 0,
+      "comments": 29,
+      "long_functions": 7,
+      "over_700_loc": 1932,
+      "ruff_complexity": 17,
+      "type_ignores": 1
+    },
+    "friendbot/math_themes.py": {
+      "any_refs": 2,
+      "comments": 10,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 1,
+      "type_ignores": 0
+    },
+    "friendbot/menus.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/message_text.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/messages.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/minigames.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/music.py": {
+      "any_refs": 29,
+      "comments": 27,
+      "long_functions": 11,
+      "over_700_loc": 4985,
+      "ruff_complexity": 35,
+      "type_ignores": 1
+    },
+    "friendbot/music_playlists.py": {
+      "any_refs": 2,
+      "comments": 0,
+      "long_functions": 2,
+      "over_700_loc": 112,
+      "ruff_complexity": 3,
+      "type_ignores": 0
+    },
+    "friendbot/music_search.py": {
+      "any_refs": 0,
+      "comments": 45,
+      "long_functions": 3,
+      "over_700_loc": 640,
+      "ruff_complexity": 8,
+      "type_ignores": 0
+    },
+    "friendbot/news.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/parody.py": {
+      "any_refs": 1,
+      "comments": 24,
+      "long_functions": 4,
+      "over_700_loc": 1840,
+      "ruff_complexity": 12,
+      "type_ignores": 0
+    },
+    "friendbot/party_text.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/personas.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/phases.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/priorities.py": {
+      "any_refs": 0,
+      "comments": 7,
+      "long_functions": 1,
+      "over_700_loc": 0,
+      "ruff_complexity": 3,
+      "type_ignores": 1
+    },
+    "friendbot/priorities_engine.py": {
+      "any_refs": 0,
+      "comments": 19,
+      "long_functions": 1,
+      "over_700_loc": 134,
+      "ruff_complexity": 2,
+      "type_ignores": 0
+    },
+    "friendbot/priorities_ui.py": {
+      "any_refs": 0,
+      "comments": 2,
+      "long_functions": 0,
+      "over_700_loc": 344,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/purge.py": {
+      "any_refs": 8,
+      "comments": 0,
+      "long_functions": 1,
+      "over_700_loc": 0,
+      "ruff_complexity": 2,
+      "type_ignores": 0
+    },
+    "friendbot/quip_engine.py": {
+      "any_refs": 0,
+      "comments": 1,
+      "long_functions": 3,
+      "over_700_loc": 0,
+      "ruff_complexity": 8,
+      "type_ignores": 0
+    },
+    "friendbot/quip_judge.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/quip_text.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/retirement.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/scenes.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/search.py": {
+      "any_refs": 3,
+      "comments": 2,
+      "long_functions": 3,
+      "over_700_loc": 1181,
+      "ruff_complexity": 11,
+      "type_ignores": 0
+    },
+    "friendbot/search_cas.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/search_math.py": {
+      "any_refs": 0,
+      "comments": 33,
+      "long_functions": 3,
+      "over_700_loc": 813,
+      "ruff_complexity": 18,
+      "type_ignores": 0
+    },
+    "friendbot/search_ref_seed.py": {
+      "any_refs": 0,
+      "comments": 13,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/search_refs.py": {
+      "any_refs": 0,
+      "comments": 7,
+      "long_functions": 0,
+      "over_700_loc": 73,
+      "ruff_complexity": 4,
+      "type_ignores": 0
+    },
+    "friendbot/search_sources.py": {
+      "any_refs": 5,
+      "comments": 26,
+      "long_functions": 6,
+      "over_700_loc": 1944,
+      "ruff_complexity": 16,
+      "type_ignores": 0
+    },
+    "friendbot/search_store.py": {
+      "any_refs": 0,
+      "comments": 13,
+      "long_functions": 3,
+      "over_700_loc": 784,
+      "ruff_complexity": 4,
+      "type_ignores": 1
+    },
+    "friendbot/search_text.py": {
+      "any_refs": 0,
+      "comments": 15,
+      "long_functions": 1,
+      "over_700_loc": 0,
+      "ruff_complexity": 4,
+      "type_ignores": 0
+    },
+    "friendbot/sfx.py": {
+      "any_refs": 0,
+      "comments": 2,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/skit.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/slash.py": {
+      "any_refs": 8,
+      "comments": 0,
+      "long_functions": 1,
+      "over_700_loc": 987,
+      "ruff_complexity": 4,
+      "type_ignores": 4
+    },
+    "friendbot/social_messages.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/speculate.py": {
+      "any_refs": 14,
+      "comments": 38,
+      "long_functions": 3,
+      "over_700_loc": 472,
+      "ruff_complexity": 9,
+      "type_ignores": 0
+    },
+    "friendbot/speech.py": {
+      "any_refs": 0,
+      "comments": 9,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/storage.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/storage_activity.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/storage_capy.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/storage_clips.py": {
+      "any_refs": 0,
+      "comments": 8,
+      "long_functions": 5,
+      "over_700_loc": 990,
+      "ruff_complexity": 3,
+      "type_ignores": 19
+    },
+    "friendbot/storage_cryptic.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/storage_database.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/storage_memory.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/storage_models.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/storage_projects.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/storage_scenes.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/storage_schema.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/storage_tidy.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/storage_usage.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/storage_voice.py": {
+      "any_refs": 0,
+      "comments": 1,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/tidy.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 1,
+      "over_700_loc": 0,
+      "ruff_complexity": 1,
+      "type_ignores": 0
+    },
+    "friendbot/tts.py": {
+      "any_refs": 1,
+      "comments": 6,
+      "long_functions": 11,
+      "over_700_loc": 3178,
+      "ruff_complexity": 33,
+      "type_ignores": 4
+    },
+    "friendbot/ui.py": {
+      "any_refs": 5,
+      "comments": 2,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/ui_parts.py": {
+      "any_refs": 3,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/vc_arbiter.py": {
+      "any_refs": 0,
+      "comments": 7,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 5,
+      "type_ignores": 0
+    },
+    "friendbot/vc_stage.py": {
+      "any_refs": 3,
+      "comments": 0,
+      "long_functions": 1,
+      "over_700_loc": 0,
+      "ruff_complexity": 3,
+      "type_ignores": 0
+    },
+    "friendbot/voice.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 0,
+      "type_ignores": 0
+    },
+    "friendbot/voice_filters.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 0,
+      "over_700_loc": 0,
+      "ruff_complexity": 3,
+      "type_ignores": 0
+    },
+    "friendbot/voice_mixer.py": {
+      "any_refs": 1,
+      "comments": 49,
+      "long_functions": 2,
+      "over_700_loc": 1004,
+      "ruff_complexity": 10,
+      "type_ignores": 1
+    },
+    "friendbot/wordle.py": {
+      "any_refs": 0,
+      "comments": 3,
+      "long_functions": 4,
+      "over_700_loc": 370,
+      "ruff_complexity": 13,
+      "type_ignores": 1
+    },
+    "friendbot/wordle_analyse.py": {
+      "any_refs": 0,
+      "comments": 0,
+      "long_functions": 1,
+      "over_700_loc": 0,
+      "ruff_complexity": 2,
+      "type_ignores": 3
+    },
+    "friendbot/wordle_analyse_engine.py": {
+      "any_refs": 0,
+      "comments": 23,
+      "long_functions": 2,
+      "over_700_loc": 372,
+      "ruff_complexity": 13,
+      "type_ignores": 0
+    },
+    "friendbot/wordle_engine.py": {
+      "any_refs": 3,
+      "comments": 1,
+      "long_functions": 2,
+      "over_700_loc": 502,
+      "ruff_complexity": 12,
+      "type_ignores": 0
+    },
+    "friendbot/wordle_exact.py": {
+      "any_refs": 3,
+      "comments": 2,
+      "long_functions": 1,
+      "over_700_loc": 0,
+      "ruff_complexity": 4,
+      "type_ignores": 0
+    }
+  },
+  "limits": {
+    "max_file_loc": 700,
+    "max_func_loc": 80
+  },
+  "schema_version": 1
+}

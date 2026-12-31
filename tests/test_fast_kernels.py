@@ -16,7 +16,6 @@ import asyncio
 import json
 import math
 import os
-import random
 import struct
 import time
 import unittest
@@ -26,9 +25,7 @@ from unittest.mock import patch
 
 from friendbot import (
     autotune,
-    canvas,
     fast,
-    hanabi_engine,
     karaoke_dsp,
     karaoke_search,
     kokoro,
@@ -62,24 +59,6 @@ class FastKernelAvailabilityTests(unittest.TestCase):
 
 
 class DifferentialOracleTests(unittest.TestCase):
-    def test_canvas_downsample_2x_bit_for_bit_identical(self) -> None:
-        rng = random.Random(1337)
-        for w, h in ((1, 1), (17, 13), (64, 48), (120, 90)):
-            c = canvas.Canvas(w, h, (240, 235, 220))
-            for _ in range(25):
-                col = (rng.randrange(256), rng.randrange(256), rng.randrange(256))
-                c.disc(
-                    rng.uniform(0, w),
-                    rng.uniform(0, h),
-                    rng.uniform(1, max(2, w / 4)),
-                    col,
-                )
-            with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
-                py_bytes = c.shrunk()
-            with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
-                fast_bytes = c.shrunk()
-            self.assertEqual(fast_bytes, py_bytes)
-
     def test_wordle_histogram_and_filter_bit_for_bit_identical(self) -> None:
         bank = wordle_engine.default_bank()
         cands = list(bank.words_for("nyt-3209")[:600])
@@ -112,37 +91,6 @@ class DifferentialOracleTests(unittest.TestCase):
                 with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
                     f_fast = wordle_engine.filter_candidates(cands, g, pat)
                 self.assertEqual(f_fast, f_py)
-
-    def test_hanabi_distribution_and_can_match_slot_exact_match(self) -> None:
-        rng = random.Random(2026)
-        for _ in range(15):
-            pool = [rng.randint(0, 3) for _ in range(25)]
-            if sum(pool) < 6:
-                pool[0] = 3
-                pool[1] = 3
-            hand_len = rng.randint(4, 5)
-            allowed = [
-                [c for c in range(25) if rng.random() < 0.45] or [0]
-                for _ in range(hand_len)
-            ]
-            with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
-                tot_py, prob_py = hanabi_engine.distribution(allowed, pool)
-            with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
-                tot_fast, prob_fast = hanabi_engine.distribution(allowed, pool)
-            self.assertAlmostEqual(tot_fast, tot_py, places=9)
-            self.assertEqual(len(prob_fast), len(prob_py))
-            for r_fast, r_py in zip(prob_fast, prob_py, strict=True):
-                for a, b in zip(r_fast, r_py, strict=True):
-                    self.assertAlmostEqual(a, b, delta=1e-11)
-
-            own_masks = [sum(1 << c for c in slot_cards) for slot_cards in allowed]
-            target = sum(1 << c for c in range(25) if rng.random() < 0.35)
-            slot = rng.randrange(hand_len)
-            with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
-                m_py = hanabi_engine._can_match_slot(pool, own_masks, slot, target)
-            with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
-                m_fast = hanabi_engine._can_match_slot(pool, own_masks, slot, target)
-            self.assertEqual(m_fast, m_py)
 
     def test_yin_cmndf_and_reverb_high_snr_equivalence(self) -> None:
         rate = 24000
@@ -378,80 +326,7 @@ class DifferentialOracleTests(unittest.TestCase):
             _snr_db([float(x) for x in sa], [float(x) for x in sb]), 60.0
         )
 
-        # 3. Canvas rect + ellipse scanline primitives bit-for-bit identical
-        rng = random.Random(99)
-        with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
-            c_py = canvas.Canvas(160, 90, (20, 30, 40))
-            c_py.fade(0, 45, (15, 25, 45), (210, 140, 80))
-            c_py.window(10, 10, 150, 80)
-            c_py.fade(20, 85, (40, 80, 120), (10, 20, 35))
-            c_py.open()
-            for _ in range(20):
-                col = (rng.randrange(256), rng.randrange(256), rng.randrange(256))
-                c_py.rect(
-                    rng.uniform(0, 100),
-                    rng.uniform(0, 60),
-                    rng.uniform(100, 160),
-                    rng.uniform(60, 90),
-                    col,
-                )
-                c_py.ellipse(
-                    rng.uniform(10, 150),
-                    rng.uniform(10, 80),
-                    rng.uniform(3, 35),
-                    rng.uniform(3, 25),
-                    col,
-                )
-                c_py.ring(
-                    rng.uniform(20, 140),
-                    rng.uniform(20, 70),
-                    rng.uniform(5, 25),
-                    rng.uniform(2, 6),
-                    col,
-                )
-                c_py.polygon(
-                    [(rng.uniform(5, 155), rng.uniform(5, 85)) for _ in range(5)],
-                    col,
-                )
-            out_py = c_py.shrunk()
-        rng = random.Random(99)
-        with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
-            c_fast = canvas.Canvas(160, 90, (20, 30, 40))
-            c_fast.fade(0, 45, (15, 25, 45), (210, 140, 80))
-            c_fast.window(10, 10, 150, 80)
-            c_fast.fade(20, 85, (40, 80, 120), (10, 20, 35))
-            c_fast.open()
-            for _ in range(20):
-                col = (rng.randrange(256), rng.randrange(256), rng.randrange(256))
-                c_fast.rect(
-                    rng.uniform(0, 100),
-                    rng.uniform(0, 60),
-                    rng.uniform(100, 160),
-                    rng.uniform(60, 90),
-                    col,
-                )
-                c_fast.ellipse(
-                    rng.uniform(10, 150),
-                    rng.uniform(10, 80),
-                    rng.uniform(3, 35),
-                    rng.uniform(3, 25),
-                    col,
-                )
-                c_fast.ring(
-                    rng.uniform(20, 140),
-                    rng.uniform(20, 70),
-                    rng.uniform(5, 25),
-                    rng.uniform(2, 6),
-                    col,
-                )
-                c_fast.polygon(
-                    [(rng.uniform(5, 155), rng.uniform(5, 85)) for _ in range(5)],
-                    col,
-                )
-            out_fast = c_fast.shrunk()
-        self.assertEqual(out_fast, out_py)
-
-        # 4. Pass 6: pitch_shift_wav_psola & parody.mix_parody_tracks vocal pocket
+        # 3. Pass 6: pitch_shift_wav_psola & parody.mix_parody_tracks vocal pocket
         with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
             ps_py = autotune.pitch_shift_wav_psola(vocal_wav, 3.0)
         with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
@@ -584,50 +459,6 @@ class DifferentialOracleTests(unittest.TestCase):
         pa.frombytes(pcm_py)
         pb.frombytes(pcm_fast)
         self.assertLessEqual(max(abs(x - y) for x, y in zip(pa, pb, strict=True)), 2)
-
-        # 3. Canvas zero-temp init + C PNG scanline packing + SIMD RFC 2083 PNG encoder
-        import zlib
-
-        def _decode_png_rgb(png: bytes) -> tuple[int, int, bytes]:
-            self.assertEqual(png[:8], canvas.PNG_HEAD)
-            pos = 8
-            w_p = h_p = 0
-            idats: list[bytes] = []
-            saw_iend = False
-            while pos < len(png):
-                clen = struct.unpack(">I", png[pos : pos + 4])[0]
-                ctype = png[pos + 4 : pos + 8]
-                cdata = png[pos + 8 : pos + 8 + clen]
-                ccrc = struct.unpack(">I", png[pos + 8 + clen : pos + 12 + clen])[0]
-                self.assertEqual(zlib.crc32(ctype + cdata) & 0xFFFFFFFF, ccrc)
-                pos += 12 + clen
-                if ctype == b"IHDR":
-                    w_p, h_p, bd, ct, comp, flt, itl = struct.unpack(">IIBBBBB", cdata)
-                    self.assertEqual((bd, ct, comp, flt, itl), (8, 2, 0, 0, 0))
-                elif ctype == b"IDAT":
-                    idats.append(cdata)
-                elif ctype == b"IEND":
-                    saw_iend = True
-            self.assertTrue(saw_iend)
-            return w_p, h_p, zlib.decompress(b"".join(idats))
-
-        for gw, gh in ((64, 48), (200, 160)):
-            with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
-                c_py = canvas.Canvas(gw, gh, (18, 42, 77))
-                c_py.disc(gw * 0.5, gh * 0.5, min(gw, gh) * 0.3, (240, 200, 90))
-                png_py = c_py.png()
-                px_py = c_py.shrunk()
-            with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
-                c_fast = canvas.Canvas(gw, gh, (18, 42, 77))
-                c_fast.disc(gw * 0.5, gh * 0.5, min(gw, gh) * 0.3, (240, 200, 90))
-                png_fast = c_fast.png()
-                px_fast = c_fast.shrunk()
-                raw_fast = fast.png_pack_scanlines(px_fast, gw, gh)
-            self.assertEqual(px_fast, px_py)
-            dec_py = _decode_png_rgb(png_py)
-            dec_fast = _decode_png_rgb(png_fast)
-            self.assertEqual(dec_fast, dec_py)
-            self.assertEqual(bytes(raw_fast or b""), dec_py[2])
 
     def test_pass10_streaming_conv_poly_sinc_sfx_fuzzy_and_wordle_strategies(
         self,

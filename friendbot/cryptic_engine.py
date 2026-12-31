@@ -438,7 +438,7 @@ class UserProgress:
             return fresh
         try:
             data = json.loads(raw)
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             return fresh
         if not isinstance(data, dict):
             return fresh

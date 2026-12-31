@@ -6,14 +6,16 @@ import logging
 import math
 import os
 import shlex
+import shutil
 import signal
 import struct
 import time
+from collections import deque
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from friendbot import autotune, conlangs, kokoro_audio, voice_filters
+from friendbot import autotune, config, conlangs, kokoro_audio, voice_filters
 from friendbot.autotune import SingStyle
 from friendbot.kokoro_audio import pitch_filters, pitch_options
 from friendbot.personas import Voice
@@ -181,7 +183,6 @@ def resolve_voice_and_lang(
         return voice, base_lang
     target_lang = explicit_lang or detected
     is_male = len(voice.name) >= 2 and voice.name[1].lower() == "m"
-    # Switch non-native voice to a matching-gender CJK voice when CJK is significant
     cjk_count = sum(1 for ch in text if _is_han(ch) or _is_kana(ch) or _is_hangul(ch))
     alnum_count = sum(1 for ch in text if ch.isalnum())
     cjk_dominant = alnum_count > 0 and (cjk_count / alnum_count) >= 0.3
@@ -228,7 +229,6 @@ def voice_for_language(language: str, fallback: Voice) -> Voice:
         if fallback.name == voice_name:
             return fallback
         return Voice(voice_name, 0, fallback.speed)
-    # Keep user's voice if it already matches the target language family
     if lang_for_voice(fallback.name) == lang_for_voice(voice_name):
         return fallback
     return Voice(voice_name, 0, fallback.speed)
@@ -317,39 +317,100 @@ async def pitch_audio(
     return result
 
 
+def default_kokoro_command(root: Path = ROOT) -> list[str]:
+    override = os.environ.get("KOKORO_COMMAND", "").strip()
+    if override:
+        return shlex.split(override)
+    assets = config.kokoro_assets()
+    threads = config.kokoro_threads()
+    worker_script = str(root / "speech/worker.py")
+    for candidate in (
+        assets / "runtime/bin/python",
+        root / "speech/.venv/bin/python",
+    ):
+        if candidate.is_file():
+            return [
+                str(candidate),
+                worker_script,
+                "--assets",
+                str(assets),
+                "--threads",
+                str(threads),
+            ]
+    launcher = str(root / "speech/run.sh")
+    if shutil.which("uv") is not None:
+        return [launcher]
+    if shutil.which("nix") is not None:
+        return ["nix", "develop", f"{root}#speech", "-c", launcher]
+    return [launcher]
+
+
 class Kokoro:
     def __init__(self, command: list[str] | None = None) -> None:
-        launcher = shlex.quote(str(ROOT / "speech/run.sh"))
-        default = f"nix develop {shlex.quote(str(ROOT))}#speech -c {launcher}"
-        self.command = command or shlex.split(os.environ.get("KOKORO_COMMAND", default))
+        self.enabled = config.kokoro_enabled()
+        self.command = command or default_kokoro_command(ROOT)
         self.voice = os.environ.get("KOKORO_VOICE", DEFAULT_VOICE)
         self.narrator_voice = os.environ.get("KOKORO_NARRATOR_VOICE", "af_heart")
         self.pitch = os.environ.get("KOKORO_PITCH_SEMITONES", DEFAULT_PITCH)
         self.speed = os.environ.get("KOKORO_SPEED", DEFAULT_SPEED)
         self.narrator_speed = os.environ.get("KOKORO_NARRATOR_SPEED", "1")
-        self.encoder = os.environ.get("KOKORO_FFMPEG", "ffmpeg")
+        self.encoder = config.ffmpeg_bin()
         self.process: asyncio.subprocess.Process | None = None
         self.reader: asyncio.Task[None] | None = None
+        self._stderr_task: asyncio.Task[None] | None = None
+        self._stderr_tail: deque[str] = deque(maxlen=12)
         self.ready: asyncio.Future[None] | None = None
         self.pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self.lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
         self.serial = 0
 
+    async def _drain_stderr(self, stream: asyncio.StreamReader) -> None:
+        try:
+            while raw := await stream.readline():
+                line = raw.decode("utf-8", errors="replace").strip()
+                if line:
+                    self._stderr_tail.append(line)
+        except asyncio.CancelledError:
+            raise
+        except OSError:
+            return
+
+    def _stderr_summary(self) -> str:
+        if not self._stderr_tail:
+            return ""
+        return " | ".join(list(self._stderr_tail)[-4:])
+
     async def start(self) -> None:
         async with self.lock:
+            if not self.enabled:
+                msg = "Kokoro local TTS is disabled via KOKORO_ENABLED=0"
+                raise RuntimeError(msg)
             if self.reader is not None and self.reader.done():
                 await self.stop()
             if self.process is None:
+                self._stderr_tail.clear()
                 self.ready = asyncio.get_running_loop().create_future()
-                self.process = await asyncio.create_subprocess_exec(
-                    *self.command,
-                    cwd=ROOT,
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.PIPE,
-                    limit=MAX_RESPONSE,
-                    start_new_session=True,
-                )
+                try:
+                    self.process = await asyncio.create_subprocess_exec(
+                        *self.command,
+                        cwd=ROOT,
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        limit=MAX_RESPONSE,
+                        start_new_session=True,
+                    )
+                except FileNotFoundError as exc:
+                    msg = (
+                        f"Kokoro launcher not found: {self.command[0]} "
+                        "(run ./speech/setup.sh)"
+                    )
+                    raise RuntimeError(msg) from exc
+                if self.process.stderr is not None:
+                    self._stderr_task = asyncio.create_task(
+                        self._drain_stderr(self.process.stderr)
+                    )
                 self.reader = asyncio.create_task(self.read())
             if self.ready is not None:
                 ready = self.ready
@@ -388,7 +449,16 @@ class Kokoro:
                 if future is not None and not future.done():
                     future.set_result(data)
         finally:
-            error = RuntimeError("Kokoro worker stopped or returned invalid data")
+            if self._stderr_task is not None and not self._stderr_task.done():
+                with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+                    await asyncio.wait_for(asyncio.shield(self._stderr_task), 0.2)
+            tail = self._stderr_summary()
+            detail = (
+                f"Kokoro worker stopped or returned invalid data ({tail})"
+                if tail
+                else "Kokoro worker stopped or returned invalid data"
+            )
+            error = RuntimeError(detail)
             if self.ready is not None and not self.ready.done():
                 self.ready.set_exception(error)
             for future in self.pending.values():
@@ -652,10 +722,16 @@ class Kokoro:
             self.pending.pop(key, None)
 
     async def stop(self) -> None:
-        process, reader, ready = self.process, self.reader, self.ready
+        process, reader, ready, stderr_task = (
+            self.process,
+            self.reader,
+            self.ready,
+            self._stderr_task,
+        )
         self.process = None
         self.reader = None
         self.ready = None
+        self._stderr_task = None
         if ready is not None and not ready.done():
             ready.cancel()
         if process is not None:
@@ -681,6 +757,10 @@ class Kokoro:
                 raise
         if reader is not None:
             await asyncio.gather(reader, return_exceptions=True)
+        if stderr_task is not None:
+            if not stderr_task.done():
+                stderr_task.cancel()
+            await asyncio.gather(stderr_task, return_exceptions=True)
 
     async def close(self) -> None:
         async with self.lock:

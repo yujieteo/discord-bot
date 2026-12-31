@@ -1,5 +1,4 @@
 import json
-import os
 import re
 from collections.abc import Sequence
 from http import HTTPStatus
@@ -7,6 +6,7 @@ from typing import Any
 
 import aiohttp
 
+from friendbot import config
 from friendbot.ask_errors import LlmError
 from friendbot.discord_md import (
     strip_meta_preamble,
@@ -155,7 +155,7 @@ INVISIBLE_CHARS = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
 
 
 def llm_url() -> str:
-    return os.environ.get("LLM_URL", DEFAULT_LLM_URL).rstrip("/")
+    return config.llm_url()
 
 
 def keep_case(word: re.Match[str]) -> str:
@@ -220,12 +220,17 @@ def reply_payload(
     messages: list[dict[str, str]],
     max_tokens: int,
     temperature: float | None,
+    *,
+    model: str | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "messages": messages,
         "max_tokens": max_tokens,
         "stream": False,
     }
+    resolved_model = config.llm_model() if model is None else model.strip()
+    if resolved_model:
+        payload["model"] = resolved_model
     if temperature is not None:
         payload["temperature"] = temperature
     return payload
@@ -237,10 +242,21 @@ async def request_reply(
     messages: list[dict[str, str]],
     max_tokens: int = MAX_TOKENS,
     temperature: float | None = None,
+    *,
+    api_key: str | None = None,
+    model: str | None = None,
 ) -> str:
-    payload = reply_payload(messages, max_tokens, temperature)
+    cleaned_url = url.strip().rstrip("/")
+    if not cleaned_url or cleaned_url.casefold() == "gemini":
+        msg = "No local or OpenAI-compatible LLM URL configured"
+        raise LlmError(msg)
+    payload = reply_payload(messages, max_tokens, temperature, model=model)
+    resolved_key = config.llm_api_key() if api_key is None else api_key.strip()
+    headers = {"Authorization": f"Bearer {resolved_key}"} if resolved_key else None
     try:
-        async with session.post(f"{url}/v1/chat/completions", json=payload) as resp:
+        async with session.post(
+            f"{cleaned_url}/v1/chat/completions", json=payload, headers=headers
+        ) as resp:
             if resp.status != HTTPStatus.OK:
                 msg = f"LLM server returned HTTP {resp.status}"
                 raise LlmError(msg)

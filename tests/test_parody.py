@@ -22,9 +22,10 @@ import discord
 from aiohttp import web
 
 from friendbot import help as help_mod
-from friendbot import kokoro_audio, parody, parody_studio, slash, ui
+from friendbot import kokoro_audio, parody, slash, ui
 from friendbot.personas import Voice
 from friendbot.tts import TTS
+from scripts import parody_studio
 
 
 def _make_voice_like_wav(

@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import math
+import os
 import re
 import struct
 import sys
@@ -697,7 +698,7 @@ def _wants_binary(line: str) -> bool:
     try:
         raw: Any = json.loads(line)
         return isinstance(raw, dict) and bool(raw.get("binary", False))
-    except Exception:
+    except (json.JSONDecodeError, TypeError, ValueError):
         return False
 
 
@@ -777,13 +778,27 @@ async def serve(assets: Path, threads: int) -> None:
         await worker.close()
 
 
+def default_threads() -> int:
+    raw = os.environ.get("KOKORO_THREADS", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            return max(1, min(MAX_THREADS, value))
+        except ValueError:
+            pass
+    return 2
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--assets", type=Path, default=Path.home() / ".local/share/kokoro"
     )
     parser.add_argument(
-        "--threads", type=int, default=4, choices=range(1, MAX_THREADS + 1)
+        "--threads",
+        type=int,
+        default=default_threads(),
+        choices=range(1, MAX_THREADS + 1),
     )
     args = parser.parse_args()
     asyncio.run(serve(args.assets, args.threads))

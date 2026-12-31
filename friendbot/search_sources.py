@@ -2327,12 +2327,15 @@ class UniversalSearchEngine:
         failed: list[str] = []
         for dt in done:
             sid = task_objs[dt]
-            try:
-                res = dt.result()
-                hits.extend(res)
-            except Exception as exc:
+            if dt.cancelled():
+                failed.append(sid)
+                continue
+            exc = dt.exception()
+            if exc is not None:
                 failed.append(sid)
                 log.debug("Search adapter %s failed: %s", sid, exc)
+                continue
+            hits.extend(dt.result())
         return hits, timed_out, failed
 
     async def search(

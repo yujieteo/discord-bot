@@ -27,6 +27,7 @@ DEFAULT_TEXT_MODELS: tuple[str, ...] = (
     "models/gemini-3.5-flash-lite",
     "models/gemini-3.1-flash-lite",
 )
+DEFAULT_FALLBACK_IMAGE_MODEL = "models/gemini-2.5-flash-image"
 REQUEST_TIMEOUT = 25.0
 IMAGE_TIMEOUT = 45.0
 DEFAULT_QUOTA_COOLDOWN = 60.0
@@ -527,8 +528,14 @@ class GeminiApi:
         cleaned = " ".join(cleaned.split()).strip("\"'`\u201c\u201d\u2018\u2019 ")
         return truncate_safe(cleaned, 450, ellipsis="")
 
-    async def generate_image(self, prompt: str) -> bytes:
-        if not self.image_model:
+    def effective_image_model(self, *, allow_default: bool = False) -> str:
+        if self.image_model:
+            return self.image_model
+        return DEFAULT_FALLBACK_IMAGE_MODEL if allow_default else ""
+
+    async def generate_image(self, prompt: str, *, model: str | None = None) -> bytes:
+        target_model = normalize_model(model) if model else self.image_model
+        if not target_model:
             msg = "No Free-tier Gemini image model configured"
             raise GeminiQuotaError(msg)
         started = time.perf_counter()
@@ -536,14 +543,14 @@ class GeminiApi:
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
         }
-        data = await self._post(self.image_model, payload, timeout=IMAGE_TIMEOUT)
+        data = await self._post(target_model, payload, timeout=IMAGE_TIMEOUT)
         raw = extract_image_bytes(data)
         if not raw:
-            msg = f"Gemini image model {self.image_model} returned no image data"
+            msg = f"Gemini image model {target_model} returned no image data"
             raise GeminiLiveError(msg)
         log.info(
             "Gemini image model=%s ms=%.1f bytes=%d",
-            self.image_model,
+            target_model,
             (time.perf_counter() - started) * 1000,
             len(raw),
         )

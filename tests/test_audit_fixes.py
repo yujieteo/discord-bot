@@ -2,7 +2,6 @@ import asyncio
 import io
 import json
 import os
-import random
 import sqlite3
 import sys
 import tempfile
@@ -15,7 +14,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 from discord.ext import commands
 
-from friendbot import court
 from friendbot.app import build_bot
 from friendbot.ask import Ask
 from friendbot.caprules import DAY
@@ -61,67 +59,6 @@ def make_ctx(
     ctx.send = AsyncMock(side_effect=fake_send)
     ctx.reply = AsyncMock(side_effect=fake_send)
     return cast("commands.Context[commands.Bot]", ctx), sent
-
-
-class CourtIsolationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_defend_isolated_by_guild_and_channel_and_reaction_safe(self) -> None:
-        store = Store(":memory:")
-        cog = court.Court(store, random.Random(0), Ask(store=store))
-        loop = asyncio.get_running_loop()
-        fut_a: asyncio.Future[str] = loop.create_future()
-        chan_a = cast("discord.abc.Messageable", MagicMock(id=101))
-        # Open case for defendant 42 in guild 1, channel 101
-        cog.cases[(1, 42)] = court.Case(chan_a, fut_a, accuser=7)
-
-        defend_cb: Any = cog.defend.callback
-        # Cross-guild defend from guild 2 must NOT resolve guild 1's case
-        ctx_other_guild, _ = make_ctx(guild_id=2, channel_id=101, author_id=42)
-        await defend_cb(cog, ctx_other_guild, defence="Not me.")
-        assert not fut_a.done()
-
-        # Cross-channel defend from same guild 1, channel 202 must NOT resolve it
-        ctx_other_chan, _ = make_ctx(guild_id=1, channel_id=202, author_id=42)
-        await defend_cb(cog, ctx_other_chan, defence="Still not me.")
-        assert not fut_a.done()
-
-        # Same guild 1, same channel 101 succeeds even when add_reaction fails
-        ctx_ok, _ = make_ctx(
-            guild_id=1,
-            channel_id=101,
-            author_id=42,
-            reaction_error=make_http_exception(),
-        )
-        await defend_cb(cog, ctx_ok, defence="I was at the pond.")
-        assert fut_a.done()
-        assert fut_a.result() == "I was at the pond."
-        store.close()
-
-    async def test_court_allows_same_defendant_in_two_guilds(self) -> None:
-        store = Store(":memory:")
-        cog = court.Court(store, random.Random(0), Ask(store=store))
-        loop = asyncio.get_running_loop()
-        cog.cases[(1, 42)] = court.Case(
-            cast("discord.abc.Messageable", MagicMock(id=101)),
-            loop.create_future(),
-            accuser=7,
-        )
-        started = asyncio.Event()
-
-        async def fake_resolve(*_args: Any) -> None:
-            started.set()
-
-        defendant = cast(
-            "discord.Member",
-            MagicMock(id=42, display_name="Ben", bot=False),
-        )
-        ctx_b, _ = make_ctx(guild_id=2, channel_id=201, author_id=9)
-        court_cb: Any = cog.court.callback
-        with patch.object(cog, "resolve_case", side_effect=fake_resolve):
-            await court_cb(cog, ctx_b, defendant, claim="ate the snacks")
-        assert started.is_set()
-        assert (1, 42) in cog.cases
-        assert (2, 42) not in cog.cases
-        store.close()
 
 
 class AskReactionTests(unittest.IsolatedAsyncioTestCase):

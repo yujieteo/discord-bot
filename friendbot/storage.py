@@ -1,6 +1,4 @@
-from friendbot.adventure_store import AdventureSaveRecord, AdventureStorage
 from friendbot.storage_activity import ActivityStorage
-from friendbot.storage_awards import AwardStorage
 from friendbot.storage_capy import CapyStorage
 from friendbot.storage_clips import (
     ClipAttachmentRecord,
@@ -23,11 +21,6 @@ from friendbot.storage_models import (
     Dream,
 )
 from friendbot.storage_projects import ProjectStorage
-from friendbot.storage_samsara import (
-    SamsaraGuildRecord,
-    SamsaraScoreRow,
-    SamsaraStorage,
-)
 from friendbot.storage_scenes import SceneStorage
 from friendbot.storage_tidy import (
     GC_KIND_BOT,
@@ -52,7 +45,6 @@ __all__ = [
     "GC_KIND_BOT",
     "GC_KIND_ERROR_NOTICE",
     "GC_KIND_USER_TRIGGER",
-    "AdventureSaveRecord",
     "AuraTitle",
     "Award",
     "CapyEvent",
@@ -71,8 +63,6 @@ __all__ = [
     "NewClipAttachment",
     "PersistedGcEntry",
     "PlaylistTrackRecord",
-    "SamsaraGuildRecord",
-    "SamsaraScoreRow",
     "SavedMusicSession",
     "Store",
     "VoiceIntro",
@@ -82,8 +72,6 @@ __all__ = [
 
 
 class Store(
-    AdventureStorage,
-    AwardStorage,
     CapyStorage,
     ClipStorage,
     CrypticStorage,
@@ -91,7 +79,6 @@ class Store(
     SceneStorage,
     MemoryStorage,
     ProjectStorage,
-    SamsaraStorage,
     TidyStorage,
     UsageStorage,
     VoiceStorage,

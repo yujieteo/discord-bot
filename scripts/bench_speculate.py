@@ -24,77 +24,11 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from friendbot.adventure_art import render_adventure_frame  # noqa: E402
-from friendbot.adventure_engine import (  # noqa: E402
-    StoryBeat,
-    available_choices,
-    new_run,
-    step_choice,
-)
 from friendbot.speculate import (  # noqa: E402
     Priority,
     SpeculativeGovernor,
     _percentile,
 )
-
-
-async def bench_adventure_frames(*, enabled: bool, turns: int = 8) -> dict[str, float]:
-    gov = SpeculativeGovernor(enabled=enabled)
-    state = new_run("bench-seed-2026")
-    latencies_ms: list[float] = []
-    scope = "adventure:bench"
-
-    def _schedule(cur_state, epoch: int) -> None:
-        if not isinstance(cur_state.phase, StoryBeat):
-            return
-        for c in available_choices(cur_state)[:4]:
-            nxt = step_choice(cur_state, c.id, expected_turn=cur_state.turn)
-            if hasattr(nxt, "state"):
-                gov.submit(
-                    "adventure.next_frame",
-                    f"{scope}:{epoch}:{c.id}",
-                    lambda st=nxt.state: asyncio.to_thread(render_adventure_frame, st),
-                    scope=scope,
-                    epoch=epoch,
-                    resource="adventure_art",
-                    ttl_s=120.0,
-                )
-
-    _schedule(state, 0)
-    for step_i in range(turns):
-        if not isinstance(state.phase, StoryBeat):
-            break
-        # Simulate modest human reading window (250ms)
-        await asyncio.sleep(0.25)
-        choices = available_choices(state)
-        chosen = choices[step_i % len(choices)]
-
-        t0 = time.perf_counter_ns()
-        res = step_choice(state, chosen.id, expected_turn=state.turn)
-        assert hasattr(res, "state")
-        got = await gov.consume(
-            f"{scope}:{step_i}:{chosen.id}",
-            scope=scope,
-            expected_epoch=step_i,
-        )
-        png = got if isinstance(got, bytes) else render_adventure_frame(res.state)
-        assert png.startswith(b"\x89PNG")
-        latencies_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
-
-        gov.cancel_scope(scope)
-        state = res.state
-        _schedule(state, step_i + 1)
-
-    st = gov.trigger_stats("adventure.next_frame")
-    await gov.shutdown()
-    latencies_ms.sort()
-    return {
-        "p50_ms": round(_percentile(latencies_ms, 0.50), 2),
-        "p95_ms": round(_percentile(latencies_ms, 0.95), 2),
-        "hits": st.hits,
-        "misses": st.misses,
-        "saved_ms_total": round(st.latency_saved_ms_total, 2),
-    }
 
 
 async def bench_single_slot_fg_collision(*, enabled: bool) -> dict[str, float]:
@@ -188,21 +122,12 @@ async def bench_music_next_track(
 
 
 async def main() -> None:
-    adv_off = await bench_adventure_frames(enabled=False)
-    adv_on = await bench_adventure_frames(enabled=True)
     fg_off = await bench_single_slot_fg_collision(enabled=False)
     fg_on = await bench_single_slot_fg_collision(enabled=True)
     mus_off = await bench_music_next_track(enabled=False)
     mus_on = await bench_music_next_track(enabled=True)
 
     report = {
-        "adventure_next_frame": {
-            "baseline_off": adv_off,
-            "speculative_on": adv_on,
-            "p50_reduction_pct": round(
-                (1.0 - adv_on["p50_ms"] / max(0.01, adv_off["p50_ms"])) * 100.0, 1
-            ),
-        },
         "music_next_track": {
             "baseline_off": mus_off,
             "speculative_on": mus_on,

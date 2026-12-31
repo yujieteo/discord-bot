@@ -255,7 +255,7 @@ class NonBlockingAudioSource(discord.AudioSource):
                         return
                 try:
                     frame = self.inner.read()
-                except Exception:
+                except (OSError, RuntimeError, ValueError, discord.ClientException):
                     frame = b""
                 if not frame:
                     with self._cond:
@@ -363,7 +363,7 @@ def _pull_frame(source: discord.AudioSource) -> tuple[bytes, bool]:
             return result[0], bool(result[1])
     try:
         frame = source.read()
-    except Exception:
+    except (OSError, RuntimeError, ValueError, discord.ClientException):
         return b"", True
     return (frame, False) if frame else (b"", True)
 
@@ -854,7 +854,7 @@ class VoiceMixer(discord.AudioSource):
         self._opus_history.append(pkt)
         try:
             pcm = self._opus_decoder.decode(pkt, fec=False)
-        except Exception:
+        except (OSError, RuntimeError, ValueError, discord.opus.OpusError):
             return SILENCE_FRAME
         return _pad_frame(pcm)
 

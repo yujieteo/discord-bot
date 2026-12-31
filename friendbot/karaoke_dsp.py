@@ -4,7 +4,6 @@ import asyncio
 import io
 import logging
 import math
-import os
 import re
 import subprocess
 import sys
@@ -15,7 +14,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from friendbot import autotune, fast
+from friendbot import autotune, config, fast
 from friendbot.karaoke_phonetics import (
     analyze_phrase,
     estimate_singing_units,
@@ -24,8 +23,10 @@ from friendbot.karaoke_phonetics import (
 from friendbot.kokoro_audio import PCM_BYTES, pcm
 
 log = logging.getLogger(__name__)
-FFMPEG_BIN = os.environ.get("KOKORO_FFMPEG", "ffmpeg")
+ffmpeg_bin = config.ffmpeg_bin
+FFMPEG_BIN = ffmpeg_bin()
 FFMPEG_SYNC_TIMEOUT = 120.0
+
 
 _LRC_TIME_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 _ENHANCED_WORD_RE = re.compile(r"<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>")
@@ -370,7 +371,7 @@ def _run_ffmpeg_sync(
     ffmpeg: str | None = None,
     timeout: float = FFMPEG_SYNC_TIMEOUT,
 ) -> bytes:
-    binary = ffmpeg or FFMPEG_BIN
+    binary = ffmpeg or ffmpeg_bin()
     try:
         proc = subprocess.run(
             [binary, *args],
@@ -398,7 +399,7 @@ def _measure_lufs_and_peak(
     timeout: float = FFMPEG_SYNC_TIMEOUT,
 ) -> tuple[float, float]:
     """Measure integrated LUFS and sample peak (dBFS) via ffmpeg ebur128."""
-    binary = ffmpeg or FFMPEG_BIN
+    binary = ffmpeg or ffmpeg_bin()
     try:
         proc = subprocess.run(
             [

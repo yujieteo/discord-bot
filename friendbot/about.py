@@ -13,7 +13,7 @@ import discord
 import psutil
 from discord.ext import commands
 
-from friendbot import messages, ui
+from friendbot import config, messages, ui
 from friendbot.ask import llm_url
 from friendbot.caprules import DAY, HOUR
 from friendbot.message_text import plural
@@ -99,19 +99,36 @@ def kernel() -> str:
     return platform.platform()
 
 
+def owner_name() -> str:
+    return config.bot_owner_name()
+
+
 def model_id(data: dict[str, list[dict[str, str]]]) -> str:
     items = data.get("data")
     if not items:
         return UNKNOWN
-    name = Path(str(items[0]["id"])).name.removesuffix(".gguf")
+    raw_id = str(items[0]["id"])
+    name = Path(raw_id).name.removesuffix(".gguf")
+    if config.llm_api_key() and not raw_id.endswith(".gguf"):
+        return name
     return f"{name} (llama.cpp)"
 
 
 async def model_name(url: str) -> str:
+    cleaned = url.strip().rstrip("/")
+    if not cleaned or cleaned.casefold() == "gemini":
+        configured = config.llm_model()
+        if configured:
+            return configured
+        return "Gemini" if config.llm_fallback_gemini() else UNKNOWN
+    headers: dict[str, str] = {}
+    api_key = config.llm_api_key()
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     timeout = aiohttp.ClientTimeout(total=MODEL_TIMEOUT)
     async with (
         aiohttp.ClientSession(timeout=timeout) as session,
-        session.get(f"{url}/v1/models") as resp,
+        session.get(f"{cleaned}/v1/models", headers=headers or None) as resp,
     ):
         resp.raise_for_status()
         return model_id(await resp.json())
@@ -120,7 +137,7 @@ async def model_name(url: str) -> str:
 def safe(read: Callable[[], object]) -> str:
     try:
         return str(read())
-    except Exception:
+    except (OSError, RuntimeError, ValueError, TypeError, LookupError, ArithmeticError):
         log.exception("Could not read a bot status value")
         return UNKNOWN
 
@@ -128,7 +145,15 @@ def safe(read: Callable[[], object]) -> str:
 async def safe_model(url: str) -> str:
     try:
         return await model_name(url)
-    except Exception:
+    except (
+        aiohttp.ClientError,
+        TimeoutError,
+        KeyError,
+        IndexError,
+        TypeError,
+        ValueError,
+        OSError,
+    ):
         log.exception("Could not read the model name")
         return UNKNOWN
 
@@ -145,7 +170,7 @@ async def about_message(
     bot: commands.Bot, version: str, url: str, capy: str | None = None
 ) -> str:
     rows = [
-        ("Owner", OWNER),
+        ("Owner", owner_name()),
         ("Version", version),
         ("Servers", safe(lambda: len(bot.guilds))),
         ("Members", safe(lambda: sum(g.member_count or 0 for g in bot.guilds))),
@@ -173,7 +198,7 @@ class About(commands.Cog):
         super().__init__()
         self.bot = bot
         self.capy = capy
-        self.url = url or llm_url()
+        self.url = llm_url() if url is None else url
         self.version = UNKNOWN
         safe(cpu_usage)
 

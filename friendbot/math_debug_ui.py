@@ -370,7 +370,6 @@ def render_debug_tab_text(
         ]
         return clamp_discord_text("\n".join(lines), limit=DISCORD_TEXT_DISPLAY_LIMIT)
 
-    # tab == "pipeline"
     lines = [header, ""]
     lines.append("**Stage Breakdown**")
     if trace.stages:

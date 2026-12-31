@@ -21,11 +21,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from friendbot.parody import parody_audio_dir  # noqa: E402
-from friendbot.parody_studio import (  # noqa: E402
+from scripts.parody_studio import (  # noqa: E402
     CLIP_LYRIA_MODEL,
     DEFAULT_LYRIA_MODEL,
     STUDIO_PROMPTS,
     PaidKeyPool,
+    ParodyStudioError,
     check_prompt_ip_clean,
     generate_and_install_song,
     load_paid_api_keys,
@@ -156,7 +157,7 @@ async def _run(args: argparse.Namespace) -> int:
                     audio_dir=out_dir,
                     model_override=model,
                 )
-            except Exception as exc:
+            except (ParodyStudioError, OSError, RuntimeError, ValueError) as exc:
                 failed.append((key, str(exc)))
                 print(f"    FAIL {key}: {exc}", file=sys.stderr, flush=True)
                 return

@@ -6,6 +6,8 @@ from typing import override
 import aiohttp
 from discord.ext import commands
 
+from friendbot import config
+from friendbot.ask_errors import LlmError
 from friendbot.ask_text import (
     MAX_TOKENS,
     TIMEOUT_SECONDS,
@@ -73,6 +75,35 @@ class AskClient(commands.Cog):
                 return await request_reply(
                     self.client(), self.url, chat, max_tokens, temperature
                 )
+
+    async def request_with_fallback(
+        self,
+        chat: list[dict[str, str]],
+        max_tokens: int = MAX_TOKENS,
+        temperature: float | None = None,
+    ) -> str:
+        fallback_enabled = config.llm_fallback_gemini()
+        cleaned_url = self.url.strip()
+        if fallback_enabled and (not cleaned_url or cleaned_url.casefold() == "gemini"):
+            reply = await self.request_gemini(
+                chat, max_tokens=max_tokens, temperature=temperature
+            )
+            if reply is not None:
+                return reply
+            msg = "Gemini LLM fallback unavailable"
+            raise LlmError(msg)
+        try:
+            return await self.request(
+                chat, max_tokens=max_tokens, temperature=temperature
+            )
+        except LlmError:
+            if fallback_enabled:
+                reply = await self.request_gemini(
+                    chat, max_tokens=max_tokens, temperature=temperature
+                )
+                if reply is not None:
+                    return reply
+            raise
 
     async def request_gemini(
         self,

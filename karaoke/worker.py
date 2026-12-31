@@ -210,7 +210,7 @@ def main() -> None:
         try:
             req = json.loads(line)
             resp = _handle_request(req)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - top-level JSONL worker boundary
             resp = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
         sys.stdout.flush()

@@ -983,7 +983,6 @@ def _analyze_japanese_segment(segment: str, base_offset: int) -> list[AnalyzedTo
             )
 
     # 3. Viterbi DP over (position, pos_tag)
-    # dp[pos][tag] = (best_cost, prev_pos, prev_tag, edge)
     dp: list[dict[str, tuple[float, int, str, _LatticeEdge | None]]] = [
         {} for _ in range(n + 1)
     ]

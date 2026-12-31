@@ -5,12 +5,21 @@ Setup changes no model settings, login data, services, dotfiles or vid files.
 
 ## Install once and share the files
 
-Run this from the project on the desktop:
+Run this from the project on the desktop (NixOS):
 
 ```sh
 nix develop .#speech -c ./speech/setup.sh
 nix develop .#speech -c ./speech/run.sh
 ```
+
+Or on standard Linux (including Ubuntu/Debian OCI ARM64 & x86_64) without Nix:
+
+```sh
+./speech/setup.sh
+./speech/run.sh
+```
+
+`speech/setup.sh` uses `python3.12` if present on `PATH`, or lets `uv` auto-provision Python 3.12 automatically. All pinned wheels in `speech/uv.lock` include both `aarch64` and `x86_64` Linux builds.
 
 The separate speech shell has Python 3.12, uv, curl and coreutils.
 It also has the C++ runtime that ONNX wheels need on NixOS.
@@ -171,7 +180,10 @@ The bot starts the worker and reads these environment variables in `friendbot/ko
 
 | Variable | Default | What it sets |
 | --- | --- | --- |
-| `KOKORO_COMMAND` | `nix develop <repo>#speech -c <repo>/speech/run.sh` | The command that starts the worker. `<repo>` is the checkout that holds the bot's code. |
+| `KOKORO_ENABLED` | `1` | Set to `0` or `false` to disable the local Kokoro subprocess on low-RAM VMs. |
+| `KOKORO_COMMAND` | Auto-detected (`KOKORO_ASSETS/runtime/bin/python`, `speech/.venv`, `speech/run.sh`, or `nix develop`) | Overrides the command that starts the worker. |
+| `KOKORO_ASSETS` | `~/.local/share/kokoro` | Folder holding `kokoro-v1.0.onnx`, `voices-v1.0.bin` and `runtime/`. |
+| `KOKORO_THREADS` | `min(2, cpu_count)` (1–8) | ONNX intra-op thread count passed to `speech/worker.py`. |
 | `KOKORO_VOICE` | `am_onyx` | The voice for the capybara's own words. |
 | `KOKORO_NARRATOR_VOICE` | `af_heart` | The voice for narrator parts. |
 | `KOKORO_PITCH_SEMITONES` | `-2` | The pitch change in semitones for the capybara's words. Narrator parts keep their pitch. |

@@ -265,7 +265,6 @@ def sniff_media_header(data: bytes) -> SniffedMedia:
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
         return SniffedMedia(mime_type="audio/wav")
 
-    # ISO-BMFF (MP4 / MOV / M4A)
     if len(data) >= 12 and data[4:8] == b"ftyp":
         major = data[8:12]
         if major == b"qt  ":

@@ -27,7 +27,6 @@ from friendbot.karaoke_dsp import KaraokeTrackAnalysis
 from friendbot.kokoro import Kokoro
 from friendbot.limits import TEXACKERS
 from friendbot.music import Music, Track
-from friendbot.party import Party
 from friendbot.storage import Store
 from friendbot.tts import TTS
 from friendbot.vc_arbiter import (
@@ -669,38 +668,6 @@ class ConcreteStateMachineBugTests(unittest.IsolatedAsyncioTestCase):
             any(call.kwargs.get("view") is None for call in msg.edit.call_args_list)
         )
 
-    async def test_bug10_party_splash_toctou_prevents_double_registration(self) -> None:
-        party = Party(MagicMock(), random.Random(1), MagicMock())
-        ch = SimpleNamespace(id=55)
-        alice = SimpleNamespace(id=1, bot=False, display_name="Alice")
-        bob = SimpleNamespace(id=2, bot=False, display_name="Bob")
-
-        gate = asyncio.Event()
-        started_races = 0
-
-        async def slow_convert(_self: Any, _ctx: Any, _arg: str) -> Any:
-            await gate.wait()
-            return bob
-
-        async def fake_run_race(_ctx: Any, _race: Any) -> None:
-            nonlocal started_races
-            started_races += 1
-            await asyncio.sleep(0.05)
-
-        ctx = cast(Any, SimpleNamespace(channel=ch, author=alice))
-        with (
-            patch("discord.ext.commands.MemberConverter.convert", slow_convert),
-            patch.object(party, "say", AsyncMock()),
-            patch.object(party, "run_race", side_effect=fake_run_race),
-        ):
-            t1 = asyncio.create_task(party.splash.callback(party, ctx, who="bob"))
-            t2 = asyncio.create_task(party.splash.callback(party, ctx, who="bob"))
-            await asyncio.sleep(0.02)
-            gate.set()
-            await asyncio.gather(t1, t2)
-            self.assertEqual(started_races, 1)
-            self.assertNotIn(ch.id, party.races)
-
     async def test_bug11_image_worker_and_kokoro_clean_on_cancel_and_dead_reader(
         self,
     ) -> None:
@@ -709,6 +676,7 @@ class ConcreteStateMachineBugTests(unittest.IsolatedAsyncioTestCase):
 
         class FakeProc:
             returncode: int | None = None
+            stderr: Any = None
 
             def terminate(self) -> None:
                 nonlocal terminated

@@ -28,7 +28,7 @@ from friendbot.capywordle_engine import (
     submit_guess,
 )
 from friendbot.limits import can_post
-from friendbot.party import name_of
+from friendbot.quip_judge import name_of
 from friendbot.wordle_engine import DEFAULT_DICT, WordleBank, default_bank
 
 log = logging.getLogger(__name__)

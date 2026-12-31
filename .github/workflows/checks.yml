@@ -36,7 +36,7 @@ jobs:
           echo "CAPY_PYTHON=$python_path" >> "$GITHUB_ENV"
           "$python_path" --version
 
-      - name: Lint, format, typecheck, and linguistic gate (parallel)
+      - name: Lint, format, typecheck, architecture, and linguistic gate (parallel)
         if: ${{ !cancelled() }}
         run: |
           nix shell --inputs-from . nixpkgs#ruff nixpkgs#basedpyright --command bash -c '
@@ -48,11 +48,14 @@ jobs:
             p3=$!
             "$CAPY_PYTHON" scripts/bench_linguistics.py --check &
             p4=$!
+            "$CAPY_PYTHON" scripts/check_architecture.py --check &
+            p5=$!
             fail=0
             wait "$p1" || fail=1
             wait "$p2" || fail=1
             wait "$p3" || fail=1
             wait "$p4" || fail=1
+            wait "$p5" || fail=1
             exit "$fail"
           '
 

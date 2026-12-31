@@ -1,33 +1,17 @@
-import asyncio
 import os
-import random
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 from discord.ext import commands
 
-from friendbot import about, app, hanabi, menus, slash, ui, wordle
-from friendbot import hanabi_text as htext
-from friendbot.hanabi_engine import Seat, clue_preview, deal, memory_move
+from friendbot import about, app, menus, slash, ui, wordle
 from friendbot.help import MAX_TOPICS, PAGE_LIMIT, Help, grouped, help_card
 from friendbot.hub import menu_card
-from friendbot.phases import HanabiPhase
 from friendbot.wordle_engine import ALL_GREEN, WordleBank
-from tests.test_hanabi import (
-    FakeChannel,
-    FakeContext,
-    FakeInteraction,
-    FakeMessage,
-    FakeResponse,
-    FakeStore,
-    FakeUser,
-    as_ctx,
-    as_interaction,
-)
 
 
 def _not_found(msg: str = "Unknown interaction") -> discord.NotFound:
@@ -311,161 +295,6 @@ class HubMenusAboutTests(unittest.IsolatedAsyncioTestCase):
         kwargs = ctx.send.call_args.kwargs
         assert kwargs["suppress_embeds"] is True
         assert kwargs["allowed_mentions"] == ui.NONE
-
-
-class _AlwaysFailResponse(FakeResponse):
-    async def send_message(
-        self, *, view: object = None, ephemeral: bool = False, **_kwargs: object
-    ) -> None:
-        _ = view, ephemeral
-        raise _not_found()
-
-    async def edit_message(self, *, view: object = None, **_kwargs: object) -> None:
-        _ = view
-        raise _not_found()
-
-    async def defer(self, *, ephemeral: bool = False) -> None:
-        _ = ephemeral
-        raise _not_found()
-
-
-class HanabiHardeningTests(unittest.IsolatedAsyncioTestCase):
-    def _make_cog(self, seed: int = 11) -> hanabi.Hanabi:
-        store = FakeStore()
-        return hanabi.Hanabi(cast("Any", store), random.Random(seed))
-
-    async def test_stale_lobby_clicks_and_expired_interactions_never_crash(
-        self,
-    ) -> None:
-        cog = self._make_cog()
-        ada = FakeUser(1, "Ada")
-        ben = FakeUser(2, "Ben")
-        ctx = FakeContext(ada)
-        hana_cb: Any = cog.hanabi.callback
-        await hana_cb(cog, as_ctx(ctx), args="")
-        session = cog.sessions[1]
-        lobby = session.view
-        assert isinstance(lobby, hanabi.HanabiLobbyView)
-
-        # Clicking -Bot with no bots gives explicit ephemeral feedback (no silent drop)
-        rm_ix = FakeInteraction(ada)
-        await lobby._remove_bot(as_interaction(rm_ix))
-        assert rm_ix.response.sent and rm_ix.response.sent[0][1] is True
-
-        # Expired edit falls back cleanly to message.edit
-        expired_join = FakeInteraction(ben, response=_AlwaysFailResponse())
-        await lobby._join(as_interaction(expired_join))
-        assert session.has_user(2)
-        assert isinstance(ctx.last_message, FakeMessage)
-        assert len(ctx.last_message.edits) == 1
-
-        # Start game; subsequent clicks on old lobby view get explicit ephemeral notice
-        await lobby._start(as_interaction(FakeInteraction(ada)))
-        assert session.phase is HanabiPhase.PLAYING
-        stale_join = FakeInteraction(FakeUser(3, "Cam"))
-        await lobby._join(as_interaction(stale_join))
-        assert stale_join.response.sent and stale_join.response.sent[0][1] is True
-
-        # Expired bump / peek interactions do not raise
-        pub = session.view
-        assert isinstance(pub, hanabi.HanabiPublicView)
-        await pub._bump(
-            as_interaction(FakeInteraction(ada, response=_AlwaysFailResponse()))
-        )
-        await pub._peek(
-            as_interaction(FakeInteraction(ada, response=_AlwaysFailResponse()))
-        )
-
-    async def test_concurrent_rematch_only_starts_one_game(self) -> None:
-        cog = self._make_cog(seed=19)
-        ada = FakeUser(1, "Ada")
-        ctx = FakeContext(ada)
-        hana_cb: Any = cog.hanabi.callback
-        await hana_cb(cog, as_ctx(ctx), args="2")
-        session = cog.sessions[1]
-        await cog.end_session_interaction(as_interaction(FakeInteraction(ada)), session)
-        end_view = session.view
-        assert isinstance(end_view, hanabi.HanabiEndView)
-
-        chan = MagicMock(spec=discord.TextChannel)
-        chan.id = 1
-        sent_views: list[object] = []
-
-        async def _send(*, view: object, **_kwargs: object) -> FakeMessage:
-            sent_views.append(view)
-            await asyncio.sleep(0)
-            return FakeMessage()
-
-        chan.send = AsyncMock(side_effect=_send)
-        ix1 = FakeInteraction(ada, channel=cast("FakeChannel", chan))
-        ix2 = FakeInteraction(ada, channel=cast("FakeChannel", chan))
-        await asyncio.gather(
-            end_view._rematch(as_interaction(ix1)),
-            end_view._rematch(as_interaction(ix2)),
-        )
-        assert len(sent_views) == 1
-        assert bool(ix1.response.sent) != bool(ix2.response.sent)
-
-    def test_cjk_unicode_and_long_display_names_in_hanabi_text_and_parser(
-        self,
-    ) -> None:
-        long_cjk = "超级无敌可爱的卡皮巴拉玩家" * 5
-        seats = (Seat("Ada", 1), Seat(long_cjk, 2), Seat("Yu Jie", 3))
-        state = deal(seats, random.Random(42))
-
-        rendered = htext.render_player_view(state, 0, [], solo=False)
-        assert len(rendered) < 3950
-        assert "…" in rendered
-
-        card = state.board.h[1][0]
-        preview = clue_preview(state, ("color", card // 5, 1))
-        label, desc = htext.clue_option_text(state, preview)
-        assert len(label) <= 100
-        assert len(desc) <= 100
-        # Truncating the long name preserves the colour and slot numbers in the label
-        assert "(#" in label
-
-        # Multi-word, CJK prefix, and Discord mention clue targets all parse cleanly
-        assert hanabi.parse_text_move(state, ["clue", "Yu", "Jie", "red"]) == (
-            "color",
-            0,
-            2,
-        )
-        assert hanabi.parse_text_move(state, ["clue", "超级无敌", "5"]) == (
-            "rank",
-            5,
-            1,
-        )
-        assert hanabi.parse_text_move(state, ["clue", "<@!3>", "blue"]) == (
-            "color",
-            3,
-            2,
-        )
-        # Non-ASCII superscript digit does not raise ValueError
-        assert hanabi.parse_text_move(state, ["play", "²"]) is None
-
-    async def test_solo_expired_move_edit_still_updates_public_message(self) -> None:
-        cog = self._make_cog(seed=21)
-        ada = FakeUser(1, "Ada")
-        ctx = FakeContext(ada)
-        hana_cb: Any = cog.hanabi.callback
-        await hana_cb(cog, as_ctx(ctx), args="2")
-        session = cog.sessions[1]
-        assert session.state is not None
-        advice = memory_move(session.state)
-
-        expired = FakeInteraction(ada, response=_AlwaysFailResponse())
-        await cog.handle_move_interaction(
-            as_interaction(expired),
-            session,
-            0,
-            advice.move,
-            expected_turn=0,
-            ephemeral=False,
-        )
-        assert isinstance(ctx.last_message, FakeMessage)
-        assert len(ctx.last_message.edits) == 1
-        assert len(session.state.history) >= 1
 
 
 class WordleHardeningTests(unittest.IsolatedAsyncioTestCase):

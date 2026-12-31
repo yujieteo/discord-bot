@@ -846,7 +846,7 @@ class GeminiLive:
                     filtered = await voice_filters.apply_filter_wav(
                         wav, effective_filter
                     )
-                except Exception:
+                except (OSError, RuntimeError, ValueError, TimeoutError):
                     log.warning("Filter %s failed; playing dry audio", effective_filter)
                     filtered = wav
                 pcm48 = await asyncio.to_thread(kokoro_audio.to_voice_pcm, filtered)
@@ -1298,7 +1298,7 @@ class GeminiLive:
             wav = await asyncio.to_thread(pcm_to_wav, leveled, sample_rate)
             try:
                 wav = await voice_filters.apply_filter_wav(wav, filter_name)
-            except Exception:
+            except (OSError, RuntimeError, ValueError, TimeoutError):
                 log.warning(
                     "Voice filter %s failed on speculative TTS; using dry audio",
                     filter_name,
@@ -1370,7 +1370,7 @@ class GeminiLive:
                 wav = await voice_filters.apply_filter_wav(
                     wav, effective_filter, ffmpeg
                 )
-            except Exception:
+            except (OSError, RuntimeError, ValueError, TimeoutError):
                 log.warning(
                     "Voice filter %s failed; encoding dry audio", effective_filter
                 )

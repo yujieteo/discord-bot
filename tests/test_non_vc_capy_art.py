@@ -10,10 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 from discord.ext import commands
 
-from friendbot import art_text, capy_messages, capy_text, image_prompts
-from friendbot.art import Art
+from friendbot import capy_messages, capy_text, image_prompts
 from friendbot.ask import Ask
-from friendbot.awards import UNAWARD_USAGE, Awards
 from friendbot.capgames import (
     HighLow,
     Riddle,
@@ -29,15 +27,9 @@ from friendbot.gemini_api import GeminiApi
 from friendbot.gemini_live import GeminiQuotaError
 from friendbot.image_worker import ImageWorker
 from friendbot.imagegen import Draw
-from friendbot.profiles import ProfileData, Profiles, format_profile
 from friendbot.scenes import SCENE_FALLBACK, Scene, SceneGift
-from friendbot.storage import Award, Dream, Store
+from friendbot.storage import Dream, Store
 from tests.test_super import TINY_PNG, make_ctx
-
-
-def make_http_error() -> discord.HTTPException:
-    resp = SimpleNamespace(status=404, reason="Not Found")
-    return discord.HTTPException(cast("Any", resp), "Unknown Message")
 
 
 class PlayRoutingAndCancelTests(unittest.IsolatedAsyncioTestCase):
@@ -271,19 +263,6 @@ class CjkAndLlmHygieneTests(unittest.IsolatedAsyncioTestCase):
         )
         assert image_prompts.clean_enhanced_prompt("<think>never closed") == ""
 
-    def test_art_text_preserves_cjk_and_combining_marks(self) -> None:
-        sep = "\uff0c"
-        excl = "\uff01"
-        style, words = art_text.split_words(
-            f"quilt 温暖的汤{sep}橘子{excl}", ("quilt",)
-        )
-        assert style == "quilt"
-        assert words == f"温暖的汤{sep}橘子{excl}"
-
-        # NFD accented letters survive via NFC normalization
-        assert art_text.clean_name("Cafe\u0301 小明") == "Café 小明"
-        assert art_text.clean_name("!!!") == "a friend"
-
     def test_continuity_cjk_memory_recall_and_engagement_closing(self) -> None:
         toks = memory_tokens("橘子")
         assert "橘子" in toks
@@ -416,59 +395,10 @@ class SuperTransparencyAndSafetyTests(unittest.IsolatedAsyncioTestCase):
             await ask.cog_unload()
             store.close()
 
-    async def test_awards_profiles_art_and_hp_bar_safety(self) -> None:
-        # hp_bar clamps negative/overflow and avoids division by zero
+    async def test_hp_bar_safety(self) -> None:
         assert len(capy_messages.hp_bar(50, 0)) == 10
         assert capy_messages.hp_bar(-5, 100) == "░" * 10
         assert capy_messages.hp_bar(999, 100) == "█" * 10
-
-        with tempfile.TemporaryDirectory() as folder:
-            store = Store(Path(folder) / "bot.db")
-            awards = Awards(store)
-            profiles = Profiles(store)
-
-            friend = SimpleNamespace(id=55, bot=False, display_name="alice_bob")
-            ctx = make_ctx()
-            ctx.bot = SimpleNamespace(is_owner=AsyncMock(return_value=False))
-
-            # Whitespace collapsed & markdown escaped
-            await cast("Any", awards.award.callback)(
-                awards, ctx, cast("discord.Member", friend), name="Best   *Orange*  "
-            )
-            view = ctx.send.await_args.kwargs["view"]
-            assert "alice\\_bob" in view.text
-            assert "\\*Orange\\*" in view.text
-            assert ctx.send.await_args.kwargs["allowed_mentions"] is not None
-
-            # Empty unaward gives clear usage instead of "not found"
-            await cast("Any", awards.unaward.callback)(
-                awards, ctx, cast("discord.Member", friend), name="   "
-            )
-            assert ctx.send.await_args.kwargs["view"].text == UNAWARD_USAGE
-
-            # Profile escapes markdown and handles HTTPException cleanly
-            pdata = ProfileData(
-                awards=[Award("Best *Orange*", 42, "2026-12-07")],
-                verdicts={},
-                capy_kills=2,
-            )
-            rendered = format_profile("alice_bob", pdata)
-            assert "alice\\_bob" in rendered
-            assert "\\*Orange\\*" in rendered
-
-            ctx_fail = make_ctx()
-            ctx_fail.send = AsyncMock(side_effect=make_http_error())
-            await cast("Any", profiles.profile.callback)(
-                profiles, ctx_fail, cast("discord.Member", friend)
-            )
-
-            # Art guards HTTPException cleanly
-            art = Art(random.Random(1))
-            ctx_art = make_ctx()
-            ctx_art.send = AsyncMock(side_effect=make_http_error())
-            await cast("Any", art.palette.callback)(art, ctx_art, words="温暖的汤")
-
-            store.close()
 
     async def test_image_worker_client_recreates_closed_session(self) -> None:
         worker = ImageWorker(["true"])

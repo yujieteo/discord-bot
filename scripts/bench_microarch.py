@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import random
 import sys
 import time
 from pathlib import Path
@@ -23,11 +22,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from friendbot import (  # noqa: E402
-    art,
     autotune,
-    canvas,
     fast,
-    hanabi_engine,
     karaoke_dsp,
     karaoke_search,
     kokoro_audio,
@@ -109,19 +105,6 @@ def bench_all() -> dict[str, object]:
         "per_20ms_frame_native_ms": round(lim_c / 50.0, 4),
     }
 
-    # 3. Canvas 2x2 downsample (400x300 output = 800x600 supersampled = 1.44 MB)
-    c = canvas.Canvas(400, 300, (240, 235, 220))
-    c.disc(200, 150, 120, (40, 90, 140))
-    os.environ["CAPYSLOP_FAST"] = "0"
-    can_py = _median_ms(c.shrunk, repeats=3)
-    os.environ["CAPYSLOP_FAST"] = "1"
-    can_c = _median_ms(c.shrunk, repeats=7)
-    kernels["canvas_downsample_400x300"] = {
-        "python_ms": round(can_py, 3),
-        "native_ms": round(can_c, 3),
-        "speedup_x": round(can_py / max(0.001, can_c), 1),
-    }
-
     # 4. Wordle live solver ranking (800 candidates x 260 guess pool)
     bank = wordle_engine.default_bank()
     cands = list(bank.words_for("nyt-3209")[:800])
@@ -138,25 +121,6 @@ def bench_all() -> dict[str, object]:
         "python_ms": round(wrd_py, 3),
         "native_ms": round(wrd_c, 3),
         "speedup_x": round(wrd_py / max(0.001, wrd_c), 1),
-    }
-
-    # 5. Hanabi exact belief DP (50 calls)
-    rng = random.Random(42)
-    pool = [3, 2, 2, 2, 1] * 5
-    allowed_h = [[i for i in range(25) if (i + slot) % 2 == 0] for slot in range(5)]
-
-    def _run_hanabi() -> None:
-        for _ in range(50):
-            hanabi_engine.distribution(allowed_h, pool)
-
-    os.environ["CAPYSLOP_FAST"] = "0"
-    han_py = _median_ms(_run_hanabi, repeats=5)
-    os.environ["CAPYSLOP_FAST"] = "1"
-    han_c = _median_ms(_run_hanabi, repeats=7)
-    kernels["hanabi_exact_belief_50x"] = {
-        "python_ms": round(han_py, 3),
-        "native_ms": round(han_c, 3),
-        "speedup_x": round(han_py / max(0.001, han_c), 1),
     }
 
     # 6. Parody Rhodes electric piano synth (10 notes x 0.5 s @ 48 kHz = 240K samples)
@@ -375,22 +339,6 @@ def bench_all() -> dict[str, object]:
         "python_ms": round(mx_py, 3),
         "native_ms": round(mx_c, 3),
         "speedup_x": round(mx_py / max(0.001, mx_c), 1),
-    }
-
-    # 13c. Full procedural capybara art render + 2x2 downsample + PNG encode
-    art_style = next(iter(art.STYLES))
-    os.environ["CAPYSLOP_FAST"] = "0"
-    art_py = _median_ms(
-        lambda: art.paint_art(art_style, "sunset forest capy"), repeats=3
-    )
-    os.environ["CAPYSLOP_FAST"] = "1"
-    art_c = _median_ms(
-        lambda: art.paint_art(art_style, "sunset forest capy"), repeats=5
-    )
-    kernels["art_paint_capy_png"] = {
-        "python_ms": round(art_py, 3),
-        "native_ms": round(art_c, 3),
-        "speedup_x": round(art_py / max(0.001, art_c), 1),
     }
 
     # 13d. O(N + G*L) prefix-sum karaoke forced-alignment grid (120 s, 40 lines)
@@ -635,7 +583,6 @@ def bench_all() -> dict[str, object]:
     }
 
     results["kernels"] = kernels
-    _ = rng
     return results
 
 

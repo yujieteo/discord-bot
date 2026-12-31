@@ -12,7 +12,9 @@ from friendbot.caprules import (
     NEUTRAL_SCORE,
 )
 from friendbot.capy_types import GiftJudgement
-from friendbot.court import MAX_EXPLANATION, MAX_SENTENCES
+
+MAX_EXPLANATION = 400
+MAX_SENTENCES = 2
 
 GIFT_PROMPT = (
     "You are capyslop, a capybara in a Discord server. "

@@ -1034,15 +1034,12 @@ class SpeculativeGovernor:
             self._inflight.pop(key, None)
             return None
 
-        try:
-            if timeout_s is not None:
-                val = await asyncio.wait_for(
-                    asyncio.shield(inflight.task), timeout=timeout_s
-                )
-            else:
-                val = await asyncio.shield(inflight.task)
-        except (TimeoutError, asyncio.CancelledError, Exception):
+        done, _ = await asyncio.wait({inflight.task}, timeout=timeout_s)
+        if not done or inflight.task.cancelled():
             return None
+        if inflight.task.exception() is not None:
+            return None
+        val = inflight.task.result()
 
         # Re-verify epoch after awaiting
         if (

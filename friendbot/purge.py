@@ -8,7 +8,7 @@ from typing import Any
 import discord
 from discord.ext import commands
 
-from friendbot import ui
+from friendbot import config, ui
 
 TESTER_USER_ID = 1143763744283959406
 TESTER_USERNAME = "yoochechair"
@@ -96,11 +96,18 @@ def parse_purge_args(raw: str) -> ParsedPurge | None:
     )
 
 
+def active_tester() -> tuple[int | None, str]:
+    return config.tester_identity(TESTER_USER_ID, TESTER_USERNAME)
+
+
 def is_tester_author(author: Any) -> bool:
-    if getattr(author, "id", None) == TESTER_USER_ID:
+    tester_id, tester_name = active_tester()
+    if tester_id is not None and getattr(author, "id", None) == tester_id:
         return True
+    if not tester_name:
+        return False
     name = str(getattr(author, "name", "") or "").casefold()
-    return name == TESTER_USERNAME
+    return name == tester_name
 
 
 def should_purge_message(
@@ -122,9 +129,15 @@ def should_purge_message(
 
 
 def _purge_picker_card() -> ui.Card:
+    _tester_id, tester_name = active_tester()
+    target_clause = (
+        f"Deletes Capyslop's messages and **`{tester_name}`'s** messages "
+        if tester_name
+        else "Deletes Capyslop's messages "
+    )
     body = (
         "🧹 **Purge Test Messages**\n"
-        f"Deletes Capyslop's messages and **`{TESTER_USERNAME}`'s** messages "
+        f"{target_clause}"
         "within the chosen time window (never touches anyone else).\n"
         "Use `?purge <5m|15m|1h|6h|24h|7d> [all] [bot]` or pick below:"
     )
@@ -192,7 +205,6 @@ async def purge_single_channel(
         except discord.HTTPException:
             return PurgeCounts()
 
-    # Fallback when the bot lacks Manage Messages: still delete bot's own messages
     if not hasattr(channel, "history"):
         return PurgeCounts()
     try:
@@ -242,7 +254,7 @@ class Purge(commands.Cog):
         hidden=True,
         usage="<window> [all | bot]",
         help=(
-            "Purge Capyslop and yoochechair test messages in a time window: "
+            "Purge Capyslop test messages in a time window: "
             "`?purge 15m`, `?purge 1h all`, or `?purge 24h bot` (owner only)."
         ),
     )
@@ -309,17 +321,18 @@ class Purge(commands.Cog):
             if parsed.all_channels
             else "in this channel"
         )
-        if parsed.bot_only:
+        _tester_id, tester_name = active_tester()
+        tester_label = f"`{tester_name}`" if tester_name else "tester"
+        if parsed.bot_only or (_tester_id is None and not tester_name):
             detail = f"**{total_bot}** bot message(s)"
         else:
             detail = (
-                f"**{total_bot}** bot + **{total_tester}** `{TESTER_USERNAME}` "
-                "message(s)"
+                f"**{total_bot}** bot + **{total_tester}** {tester_label} message(s)"
             )
         lines = [f"🧹 Purged {detail} from the last **{parsed.label}** {scope}."]
         if total_skipped:
             lines.append(
-                f"-# Skipped {total_skipped} `{TESTER_USERNAME}` message(s) "
+                f"-# Skipped {total_skipped} {tester_label} message(s) "
                 "(grant **Manage Messages** so I can delete your messages too)."
             )
         with contextlib.suppress(discord.HTTPException):

@@ -675,7 +675,6 @@ class ChannelGovernor:
         self._policies_loaded = False
 
         # MSHR (in-flight canonical requests) & L1 idempotent response dedup cache
-        # Key: (channel_id, scope_user_id_or_0, cmd_name, norm_args)
         self._mshr_inflight: dict[tuple[int, int, str, str], float] = {}
         self._dedup_recent: dict[tuple[int, int, str, str], float] = {}
 

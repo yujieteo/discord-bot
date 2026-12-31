@@ -13,9 +13,9 @@ from typing import TYPE_CHECKING, override
 import discord
 from discord.ext import commands
 
-from friendbot import image_prompts, image_worker, messages, ui
+from friendbot import config, image_prompts, image_worker, messages, ui
 from friendbot.ask_text import WAIT_EMOJI
-from friendbot.gemini_api import GeminiApi
+from friendbot.gemini_api import DEFAULT_FALLBACK_IMAGE_MODEL, GeminiApi
 from friendbot.gemini_live import (
     GeminiConfigError,
     GeminiLiveError,
@@ -139,25 +139,95 @@ class Draw(commands.Cog):
     async def cog_unload(self) -> None:
         await self.painter.close()
 
+    async def _gemini_picture(self, prompt: str, *, allow_default: bool) -> bytes:
+        if self.gemini is None or not self.gemini.available():
+            msg = "Gemini image backend requires GEMINI_API_KEY"
+            raise ImageError(msg)
+        try:
+            if self.gemini.image_model:
+                return await self.gemini.generate_image(prompt)
+            if not allow_default:
+                msg = "No Gemini image model configured"
+                raise ImageError(msg)
+            return await self.gemini.generate_image(
+                prompt, model=DEFAULT_FALLBACK_IMAGE_MODEL
+            )
+        except (GeminiConfigError, GeminiQuotaError, GeminiLiveError) as exc:
+            msg = f"Gemini image generation failed: {exc}"
+            raise ImageError(msg) from exc
+
+    def _prefer_gemini_auto(self) -> bool:
+        return (
+            isinstance(self.painter, StableDiffusion)
+            and not image_worker.local_sd_configured()
+            and self.gemini is not None
+            and self.gemini.available()
+        )
+
     async def picture(self, text: str, persona: str | None = None) -> bytes:
+        backend = config.image_backend()
+        if backend == "off":
+            msg = "Image generation is disabled via IMAGE_BACKEND=off"
+            raise ImageError(msg)
+        prompt = request_for(text, persona)
+        if backend == "gemini":
+            return await self._gemini_picture(prompt, allow_default=True)
+        if backend == "auto" and self._prefer_gemini_auto():
+            return await self._gemini_picture(prompt, allow_default=True)
         if self.queued >= MAX_QUEUE:
             raise BusyError
         self.queued += 1
         try:
             async with self.lock:
-                return await self.painter.paint(request_for(text, persona))
+                return await self.painter.paint(prompt)
+        except ImageError:
+            if (
+                backend == "auto"
+                and self.gemini is not None
+                and self.gemini.available()
+                and (
+                    bool(self.gemini.image_model)
+                    or (
+                        isinstance(self.painter, StableDiffusion)
+                        and not image_worker.local_sd_configured()
+                    )
+                )
+            ):
+                log.warning(
+                    "Local image worker failed; falling back to Gemini image gen",
+                    exc_info=True,
+                )
+                return await self._gemini_picture(
+                    prompt, allow_default=not bool(self.gemini.image_model)
+                )
+            raise
         finally:
             self.queued -= 1
 
     async def picture_super(
         self, text: str, persona: str | None = None
     ) -> tuple[bytes, bool]:
+        backend = config.image_backend()
+        if backend == "off":
+            msg = "Image generation is disabled via IMAGE_BACKEND=off"
+            raise ImageError(msg)
         base_prompt = request_for(text, persona)
+        if backend == "gemini":
+            return await self._gemini_picture(base_prompt, allow_default=True), True
         if self.gemini is None or not self.gemini.available():
             return await self.picture(text, persona), False
-        if self.gemini.image_model:
+        if backend == "auto" and (
+            self.gemini.image_model or self._prefer_gemini_auto()
+        ):
             try:
-                return await self.gemini.generate_image(base_prompt), True
+                if self.gemini.image_model:
+                    return await self.gemini.generate_image(base_prompt), True
+                return (
+                    await self.gemini.generate_image(
+                        base_prompt, model=DEFAULT_FALLBACK_IMAGE_MODEL
+                    ),
+                    True,
+                )
             except (GeminiConfigError, GeminiQuotaError, GeminiLiveError):
                 log.warning(
                     "Gemini image generation failed; falling back to local SD",

@@ -1,4 +1,4 @@
-import os
+from friendbot import config
 
 TEXACKERS = 846677253290983444
 PHILOSOPHICS = 1566530130279399539
@@ -22,19 +22,16 @@ ALLOWED_CHANNELS: dict[int, frozenset[int]] = {
 DEFAULT_SUPER_GUILDS: frozenset[int] = frozenset({TEXACKERS, PHILOSOPHICS})
 
 
+def active_allowed_channels() -> dict[int, frozenset[int]]:
+    return config.allowed_channels_map(ALLOWED_CHANNELS)
+
+
 def can_post(channel: object) -> bool:
     guild = getattr(channel, "guild", None)
-    allowed = ALLOWED_CHANNELS.get(getattr(guild, "id", 0))
+    allowed = active_allowed_channels().get(getattr(guild, "id", 0))
     return allowed is None or getattr(channel, "id", None) in allowed
 
 
 def can_use_super(guild_id: int) -> bool:
-    extra = os.environ.get("SUPER_GUILD_IDS", "").strip()
-    if not extra:
-        return guild_id in DEFAULT_SUPER_GUILDS
-    allowed = set(DEFAULT_SUPER_GUILDS)
-    for part in extra.split(","):
-        cleaned = part.strip()
-        if cleaned.isdigit():
-            allowed.add(int(cleaned))
-    return guild_id in allowed
+    allow_all, allowed = config.super_guilds_config(DEFAULT_SUPER_GUILDS)
+    return allow_all or guild_id in allowed

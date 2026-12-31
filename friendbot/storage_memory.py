@@ -7,8 +7,8 @@ from friendbot.continuity import (
     Callback,
     MemoryFact,
 )
+from friendbot.engagement import Turn
 from friendbot.storage_database import Database
-from friendbot.storage_models import AuraTitle
 
 
 def memory_gift_parameters(guild: int, user: int, now: int) -> tuple[int, ...]:
@@ -25,32 +25,46 @@ def memory_gift_parameters(guild: int, user: int, now: int) -> tuple[int, ...]:
 
 
 class MemoryStorage(Database):
-    def add_aura_title(self, guild: int, title: AuraTitle) -> None:
+    def add_ask_turn(
+        self, guild: int, user: int, now: int, message_id: int, turn: Turn
+    ) -> None:
         with self.db:
             self.db.execute(
-                "INSERT INTO aura_titles"
-                " (guild_id, user_id, title, score, description, at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO ask_turns (guild_id, user_id, at, message_id,"
+                " depth, words, gap, wording, fading, hook, persona)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     guild,
-                    title.user_id,
-                    title.title,
-                    title.score,
-                    title.description,
-                    title.at,
+                    user,
+                    now,
+                    message_id,
+                    turn.depth,
+                    turn.words,
+                    turn.gap,
+                    turn.wording,
+                    int(turn.fading),
+                    int(turn.hook),
+                    turn.persona,
                 ),
             ).close()
 
-    def aura_board(self, guild: int, limit: int) -> list[AuraTitle]:
-        rows = self.db.execute(
-            "SELECT user_id, title, score, description, at FROM aura_titles"
-            " WHERE guild_id = ? ORDER BY id DESC LIMIT ?",
-            (guild, limit),
-        ).fetchall()
-        return [
-            AuraTitle(int(r[0]), str(r[1]), int(r[2]), str(r[3]), int(r[4]))
-            for r in rows
-        ]
+    def ask_turn(self, guild: int, message_id: int) -> Turn | None:
+        row = self.db.execute(
+            "SELECT depth, words, gap, wording, fading, hook, persona FROM ask_turns"
+            " WHERE guild_id = ? AND message_id = ?",
+            (guild, message_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return Turn(
+            int(row[0]),
+            int(row[1]),
+            int(row[2]),
+            str(row[3]),
+            bool(row[4]),
+            bool(row[5]),
+            str(row[6]),
+        )
 
     def memory_gifts(self, guild: int, user: int, now: int) -> list[MemoryFact]:
         rows = self.db.execute(

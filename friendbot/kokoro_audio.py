@@ -668,7 +668,7 @@ class StreamingPcmConverter:
                 self._native_2x = fast.NativeStreamConverter2x(
                     rate, LIMITER_CEILING, 2.5, 45.0, _HB_TAPS_F32
                 )
-            except Exception:
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
                 self._native_2x = None
 
     def convert_chunk(self, raw: bytes, rate: int | None = None) -> bytes:
@@ -686,7 +686,7 @@ class StreamingPcmConverter:
                     self._native_2x = fast.NativeStreamConverter2x(
                         rate, LIMITER_CEILING, 2.5, 45.0, _HB_TAPS_F32
                     )
-                except Exception:
+                except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
                     self._native_2x = None
 
         if self.fixed_gain is not None:

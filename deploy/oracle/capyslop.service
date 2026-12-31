@@ -1,0 +1,17 @@
+[Unit]
+Description=Capyslop Discord Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/discord-bot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=%h/.config/discord-bot/capyslop.env
+ExecStart=%h/discord-bot/.venv/bin/python %h/discord-bot/bot.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

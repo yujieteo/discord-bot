@@ -17,7 +17,6 @@ from discord.ext import commands
 
 from friendbot.ask import Ask
 from friendbot.capy import Capy
-from friendbot.court import Court
 from friendbot.gemini_api import (
     GeminiApi,
     ImageInput,
@@ -40,7 +39,6 @@ from friendbot.gemini_live import (
 from friendbot.imagegen import Draw
 from friendbot.limits import TEXACKERS
 from friendbot.personas import Voice
-from friendbot.review import Review
 from friendbot.speech import Clip, Speech
 from friendbot.storage import Store
 from friendbot.tts import (
@@ -711,86 +709,6 @@ class SuperCommandsEndToEndTests(unittest.IsolatedAsyncioTestCase):
         assert upload_mock2.await_args.args[1].data == b"OggSkokoro"
         await ask.cog_unload()
 
-    async def test_super_review_image_only_and_fallback(self) -> None:
-        fake_gemini = MagicMock(spec=GeminiApi)
-        fake_gemini.available.return_value = True
-        fake_gemini.generate_text = AsyncMock(
-            return_value=(
-                "WHY: bold meme energy.\n"
-                "BETTER: add more capybaras.\n"
-                "BETTER WHY: capybaras fix everything."
-            )
-        )
-        fake_gemini.close = AsyncMock()
-        ask = Ask(rng=random.Random(1), gemini=fake_gemini)
-        ask.request = AsyncMock(  # type: ignore[method-assign]
-            return_value=(
-                "WHY: local judgement.\nBETTER: try again.\nBETTER WHY: calmer."
-            )
-        )
-        review = Review(random.Random(1), ask)
-
-        target_att = make_attachment("meme.png", TINY_PNG, content_type="image/png")
-        target = SimpleNamespace(
-            id=500,
-            author=SimpleNamespace(id=7, bot=False, display_name="Bob"),
-            channel=SimpleNamespace(
-                id=1567345080560259213,
-                history=MagicMock(return_value=_empty_async_iter()),
-            ),
-            content="",
-            embeds=[],
-            components=[],
-            attachments=[target_att],
-        )
-        ref = SimpleNamespace(message_id=500, resolved=target)
-        ctx = make_ctx(content="?super ?review", reference=ref)
-        ctx.channel.fetch_message = AsyncMock(return_value=target)
-
-        await review.super_review(ctx)
-        card = ctx.reply.await_args.kwargs["view"]
-        assert "✨" in card.text
-        assert "bold meme energy." in card.text
-        assert len(fake_gemini.generate_text.await_args.kwargs["images"]) == 1
-
-        # Fallback on 429
-        fake_gemini.generate_text = AsyncMock(side_effect=GeminiQuotaError("429"))
-        target.content = "some text"
-        ctx2 = make_ctx(content="?super ?review", reference=ref)
-        ctx2.message.id = 1002
-        ctx2.channel.fetch_message = AsyncMock(return_value=target)
-        await review.super_review(ctx2)
-        card2 = ctx2.reply.await_args.kwargs["view"]
-        assert "local judgement." in card2.text
-        await ask.cog_unload()
-
-    async def test_super_court_judge_and_fallback(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            store = Store(Path(folder) / "bot.db")
-            fake_gemini = MagicMock(spec=GeminiApi)
-            fake_gemini.available.return_value = True
-            fake_gemini.generate_text = AsyncMock(
-                return_value="VERDICT: GUILTY\nEXPLANATION: clear orange theft."
-            )
-            fake_gemini.close = AsyncMock()
-            ask = Ask(rng=random.Random(1), gemini=fake_gemini)
-            ask.request = AsyncMock(  # type: ignore[method-assign]
-                return_value="VERDICT: NOT GUILTY\nEXPLANATION: local judge forgives."
-            )
-            court = Court(store, random.Random(1), ask)
-            judgement = await court.judge("stole orange", "was hungry", use_super=True)
-            assert judgement is not None
-            assert judgement.verdict == "GUILTY"
-            assert "clear orange theft." in judgement.explanation
-
-            fake_gemini.generate_text = AsyncMock(side_effect=GeminiQuotaError("429"))
-            fallback = await court.judge("stole orange", "was hungry", use_super=True)
-            assert fallback is not None
-            assert fallback.verdict == "NOT GUILTY"
-            assert "local judge forgives." in fallback.explanation
-            await ask.cog_unload()
-            store.close()
-
     async def test_super_draw_and_givecapy_with_fallback(self) -> None:
         fake_gemini = MagicMock(spec=GeminiApi)
         fake_gemini.available.return_value = True
@@ -955,11 +873,6 @@ class SuperCommandsEndToEndTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.15)
         assert worker.synthesize_pcm.await_count == 1
         await tts2.cog_unload()
-
-
-async def _empty_async_iter() -> Any:
-    if False:
-        yield None
 
 
 if __name__ == "__main__":

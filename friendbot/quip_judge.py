@@ -4,6 +4,7 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 from friendbot import quip_text as text
 from friendbot.ask import CAPY_ETHOS, COSY_FUNNY, DISCORD_STYLE, Ask, LlmError, chill
@@ -111,6 +112,15 @@ def clean_answer(raw: str) -> str:
     ):
         return ""
     return _safe_truncate(collapsed, MAX_ANSWER)
+
+
+class _HasDisplayName(Protocol):
+    @property
+    def display_name(self) -> str: ...
+
+
+def name_of(user: _HasDisplayName) -> str:
+    return clean_answer(user.display_name) or "a friend"
 
 
 def clean_rival(raw: str) -> str:
