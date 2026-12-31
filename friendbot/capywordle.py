@@ -231,6 +231,10 @@ class CapyHintView(discord.ui.View):
                 header, ephemeral=False, allowed_mentions=ui.NONE
             )
 
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
+
 
 class CapyWordleView(discord.ui.View):
     """Interactive Discord buttons for a live CapyWordle board (open to all players)."""
@@ -511,6 +515,10 @@ class CapyWordleView(discord.ui.View):
             if not interaction.response.is_done():
                 await interaction.response.defer()
         await analyser.post_analysis_for_game(interaction, game)
+
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
 
 
 def parse_capywordle_args(raw: str) -> tuple[str, dict[str, object]]:

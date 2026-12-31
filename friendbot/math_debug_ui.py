@@ -748,6 +748,10 @@ class MathDebugView(discord.ui.LayoutView):
         self.build()
         await self._edit_interaction(interaction, already_deferred=True)
 
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
+
 
 def validate_debug_view_conformance(view: MathDebugView) -> Sequence[str]:
     """Verify every tab of `view` compiles cleanly under Discord Components v2."""

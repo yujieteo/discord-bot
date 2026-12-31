@@ -10,45 +10,29 @@ from discord.ext import commands, tasks
 
 from friendbot import menus, messages, ui
 from friendbot.about import About
-from friendbot.adventure import Adventure
-from friendbot.arcade import Arcade
-from friendbot.art import Art
 from friendbot.ask import Ask
-from friendbot.aura import Aura
-from friendbot.awards import Awards
 from friendbot.capy import Capy
 from friendbot.capywordle import CapyWordle
 from friendbot.channel_governor import ChannelGovernor
 from friendbot.clips import Clips
-from friendbot.court import Court
 from friendbot.cryptic import Cryptic
-from friendbot.execute import Execute
-from friendbot.fortune import Fortune
 from friendbot.gameshow import GameShow
 from friendbot.gemini_api import GeminiApi
 from friendbot.gemini_live import GeminiLive
-from friendbot.hanabi import Hanabi
 from friendbot.help import Help
 from friendbot.hub import Hub
 from friendbot.imagegen import Draw
 from friendbot.karaoke import Karaoke
 from friendbot.kokoro import Kokoro
 from friendbot.limits import can_post
-from friendbot.mathgames import MathGames
 from friendbot.music import Music
-from friendbot.party import Party
 from friendbot.priorities import Priorities
-from friendbot.profiles import Profiles
 from friendbot.purge import Purge
-from friendbot.quips import Quips
-from friendbot.review import Review
-from friendbot.samsara import Samsara
 from friendbot.search import Search
 from friendbot.slash import Slash
 from friendbot.speculate import default_governor
 from friendbot.speech import Speech
 from friendbot.storage import Store
-from friendbot.tabletop import Tabletop
 from friendbot.tidy import Tidy
 from friendbot.tts import TTS
 from friendbot.vc_stage import VCStageHub
@@ -61,6 +45,65 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 DEFAULT_DB = "~/.local/share/discord-bot/bot.db"
+
+# Commands retired from the live surface; recorded silently as tombstones if
+# invoked so false-positive cuts are visible in telemetry without chat clutter.
+RETIRED_COMMANDS: frozenset[str] = frozenset(
+    {
+        # Procedural Art
+        "art",
+        "capysona",
+        "capyme",
+        "portrait",
+        "flag",
+        "flowers",
+        "maze",
+        "palette",
+        "seal",
+        "sigil",
+        "sky",
+        # Fortunes
+        "fortune",
+        "tarot",
+        "oracle",
+        "8ball",
+        "horoscope",
+        "weather",
+        "bond",
+        # Quick Arcade, Tabletop, Party & Quips
+        "spin",
+        "scratch",
+        "pop",
+        "pond",
+        "ducks",
+        "four",
+        "nibble",
+        "splash",
+        "wyr",
+        "quip",
+        "roll",
+        "flip",
+        "choose",
+        # Social / Court / Awards / Aura / Review / Execute
+        "court",
+        "defend",
+        "jury",
+        "aura",
+        "auraboard",
+        "award",
+        "unaward",
+        "profile",
+        "review",
+        "execute",
+        # Standalone games retired
+        "hanabi",
+        "samsara",
+        "mathgame",
+        "adventure",
+        "cyoa",
+        "quest",
+    }
+)
 
 
 def db_path() -> Path:
@@ -119,12 +162,10 @@ class FriendBot(commands.Bot):
         self.karaoke: Karaoke | None = None
         self.clips: Clips | None = None
         self.search: Search | None = None
-        self.samsara: Samsara | None = None
 
     @override
     async def setup_hook(self) -> None:
         rng = secrets.SystemRandom()
-        await self.add_cog(Awards(self.store))
         kokoro = Kokoro()
         gemini_api = GeminiApi()
         gemini_live = GeminiLive()
@@ -175,23 +216,7 @@ class FriendBot(commands.Bot):
         ask.super_drawing = draw.super_skill
         draw.turn = ask.plan
         draw.record = ask.remember
-        await self.add_cog(Aura(self.store, rng, ask))
-        await self.add_cog(Profiles(self.store))
-        court = Court(self.store, rng, ask)
-        await self.add_cog(court)
-        await self.add_cog(Quips(self.store, rng, ask))
-        review = Review(rng, ask)
-        await self.add_cog(review)
-        await self.add_cog(Execute(rng))
-        await self.add_cog(Party(self.store, rng, ask))
         await self.add_cog(Priorities(self.store, rng, ask))
-        await self.add_cog(Fortune(rng, ask))
-        await self.add_cog(Art(rng))
-        await self.add_cog(Arcade(self.store, rng))
-        await self.add_cog(Tabletop(self.store, rng))
-        await self.add_cog(Hanabi(self.store, rng))
-        adventure = Adventure(self.store, rng)
-        await self.add_cog(adventure)
         wordle = Wordle()
         capywordle = CapyWordle(wordle.bank, rng=rng)
         wordle_analyse = WordleAnalyse(wordle.bank, capywordle=capywordle)
@@ -203,11 +228,6 @@ class FriendBot(commands.Bot):
         await self.add_cog(wordle_analyse)
         cryptic = Cryptic(self.store, rng=rng)
         await self.add_cog(cryptic)
-        mathgames = MathGames(rng=rng)
-        await self.add_cog(mathgames)
-        samsara = Samsara(self, self.store, rng)
-        self.samsara = samsara
-        await self.add_cog(samsara)
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
         ask.dream = capy.reply_ask_dream
@@ -217,8 +237,6 @@ class FriendBot(commands.Bot):
         capy.music_menu = music.open_controller
         await self.add_cog(capy)
         tts.super_ask = ask.super_ask
-        tts.super_review = review.super_review
-        tts.super_court = court.super_court
         tts.super_draw = draw.super_draw
         tts.super_givecapy = capy.super_givecapy
         tts.super_remix = capy.super_remix
@@ -244,9 +262,6 @@ class FriendBot(commands.Bot):
                 capywordle=capywordle,
                 wordle_analyse=wordle_analyse,
                 cryptic=cryptic,
-                mathgames=mathgames,
-                samsara=samsara,
-                adventure=adventure,
                 clips=clips,
                 search=search,
             )
@@ -290,8 +305,6 @@ class FriendBot(commands.Bot):
             await self.clips.shutdown()
         if self.search is not None:
             await self.search.shutdown()
-        if self.samsara is not None:
-            self.samsara.stop_loop()
         await default_governor().shutdown()
         await self.governor.shutdown()
         self.vc_stage.close()
@@ -344,12 +357,24 @@ class FriendBot(commands.Bot):
         ctx.send = tracked_send  # type: ignore[method-assign]
         ctx.reply = tracked_reply  # type: ignore[method-assign]
 
+    def _record_usage(self, name: str, surface: str, *, ok: bool = True) -> None:
+        try:
+            self.store.record_command_usage(name, surface, ok=ok)
+        except Exception:
+            log.debug("Could not record command usage telemetry", exc_info=True)
+
     @override
     async def process_commands(self, message: discord.Message, /) -> None:
         if message.author.bot or not can_post(message.channel):
             return
         ctx = await self.get_context(message)
         if ctx.command is None:
+            raw = message.content.strip()
+            if raw.startswith("?"):
+                token = raw[1:].split(None, 1)[0].casefold() if len(raw) > 1 else ""
+                if token in RETIRED_COMMANDS:
+                    log.info("Retired command tombstone hit: ?%s", token)
+                    self._record_usage(token, "tombstone", ok=True)
             return
         prefix_len = len(ctx.prefix or "") + len(ctx.invoked_with or "")
         raw_args = message.content[prefix_len:]
@@ -377,9 +402,9 @@ class FriendBot(commands.Bot):
         try:
             await self.invoke(ctx)
         finally:
-            self.governor.finish_call(
-                decision.mshr_key, succeeded=not ctx.command_failed
-            )
+            succeeded = not ctx.command_failed
+            self.governor.finish_call(decision.mshr_key, succeeded=succeeded)
+            self._record_usage(ctx.command.qualified_name, "prefix", ok=succeeded)
 
     async def on_raw_message_delete(
         self, payload: discord.RawMessageDeleteEvent
@@ -412,8 +437,6 @@ class FriendBot(commands.Bot):
                 log.warning("Failed to restore VC sessions on ready", exc_info=True)
         if self.search is not None:
             self.search.prewarm_toolchain()
-        if self.samsara is not None:
-            self.samsara.start_loop()
 
     @override
     async def on_command_error(

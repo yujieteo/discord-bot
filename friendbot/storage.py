@@ -37,6 +37,7 @@ from friendbot.storage_tidy import (
     PersistedGcEntry,
     TidyStorage,
 )
+from friendbot.storage_usage import CommandUsageRow, UsageStorage
 from friendbot.storage_voice import (
     MusicPlaylist,
     PlaylistTrackRecord,
@@ -61,6 +62,7 @@ __all__ = [
     "ClipAuditRecord",
     "ClipRecord",
     "ClipSearchHit",
+    "CommandUsageRow",
     "Dream",
     "GuildClipSettings",
     "GuildClipStats",
@@ -91,6 +93,7 @@ class Store(
     ProjectStorage,
     SamsaraStorage,
     TidyStorage,
+    UsageStorage,
     VoiceStorage,
 ):
     pass

@@ -63,7 +63,7 @@ class HelpCardLimitsTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     await bot.close()
 
-        assert "stage" in [c.name for c in groups["🔊 Voice"]]
+        assert "stage" in [c.name for c in groups["🎵 Music & Stage"]]
         assert len(card.pages) >= 2
         assert len(card.topics) == len(card.pages)
         assert len(card.topics) <= MAX_TOPICS

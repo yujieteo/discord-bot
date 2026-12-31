@@ -384,6 +384,14 @@ CREATE TABLE IF NOT EXISTS samsara_scores (
 );
 CREATE INDEX IF NOT EXISTS idx_samsara_scores_rank
     ON samsara_scores (guild_id, best_hcs DESC, total_hcs DESC, best_at ASC);
+CREATE TABLE IF NOT EXISTS command_usage (
+    command_name TEXT NOT NULL,
+    surface TEXT NOT NULL,
+    ok_count INTEGER NOT NULL DEFAULT 0,
+    error_count INTEGER NOT NULL DEFAULT 0,
+    last_used_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (command_name, surface)
+);
 """
 NEW_COLUMNS = {
     "capy": {

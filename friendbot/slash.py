@@ -8,7 +8,6 @@ from discord import app_commands
 from discord.ext import commands
 
 from friendbot import parody, ui
-from friendbot.adventure import Adventure
 from friendbot.ask import Ask
 from friendbot.capywordle import CAPYWORDLE_MODE_OPTIONS, CapyWordle
 from friendbot.channel_governor import ChannelGovernor
@@ -27,9 +26,7 @@ from friendbot.imagegen import Draw
 from friendbot.karaoke import Karaoke
 from friendbot.limits import can_post
 from friendbot.math_themes import MATH_FONTS, MATH_THEMES, TEXT_FONTS
-from friendbot.mathgames import MATHGAME_CHOICES, MathGames
 from friendbot.music import Music
-from friendbot.samsara import Samsara
 from friendbot.search import SEARCH_SOURCE_CHOICES, Search
 from friendbot.storage_clips import ClipStorageError
 from friendbot.tts import PRESETS, TTS
@@ -111,15 +108,6 @@ _MATH_THEME_CHOICES = _choices((th.name, th.key) for th in MATH_THEMES.values())
 _MATH_FONT_CHOICES = _choices((f.label, f.key) for f in MATH_FONTS.values())
 _TEXT_FONT_CHOICES = _choices((f.label, f.key) for f in TEXT_FONTS.values())
 _SEARCH_CHOICES = _choices(SEARCH_SOURCE_CHOICES)
-_SAMSARA_VIEW_CHOICES = _choices(
-    (
-        ("☸️ Dispatch Mission", "mission"),
-        ("🏆 HCS Leaderboard", "board"),
-        ("🌳 6,767-Seat Hierarchy Tree", "tree"),
-        ("🦫 My Devoted Flock", "flock"),
-        ("📜 Samsara Chronicle", "chronicle"),
-    )
-)
 
 POPULAR_LANGUAGES: tuple[str, ...] = (
     "English",
@@ -260,9 +248,6 @@ class Slash(commands.Cog):
         capywordle: CapyWordle | None = None,
         wordle_analyse: WordleAnalyse | None = None,
         cryptic: Cryptic | None = None,
-        mathgames: MathGames | None = None,
-        samsara: Samsara | None = None,
-        adventure: Adventure | None = None,
         clips: Clips | None = None,
         search: Search | None = None,
     ) -> None:
@@ -279,9 +264,6 @@ class Slash(commands.Cog):
         self.capywordle = capywordle
         self.wordle_analyse = wordle_analyse
         self.cryptic = cryptic
-        self.mathgames = mathgames
-        self.samsara = samsara
-        self.adventure = adventure
         self.clips = clips
         self.search = search
         self._ctx_menus: list[app_commands.ContextMenu] = []
@@ -470,6 +452,17 @@ class Slash(commands.Cog):
         finally:
             if isinstance(gov, ChannelGovernor) and decision is not None:
                 gov.finish_call(decision.mshr_key, succeeded=succeeded)
+            cmd_obj = interaction.command
+            cmd_name = (
+                getattr(cmd_obj, "qualified_name", None)
+                or getattr(cmd_obj, "name", None)
+                or (str(cmd_obj) if cmd_obj else "")
+            )
+            store = getattr(self.bot, "store", None)
+            record = getattr(store, "record_command_usage", None)
+            if cmd_name and callable(record):
+                with contextlib.suppress(Exception):
+                    record(cmd_name, "slash", ok=succeeded)
         if not sent:
             with contextlib.suppress(discord.HTTPException):
                 fb = await interaction.followup.send(
@@ -941,30 +934,6 @@ class Slash(commands.Cog):
         )
 
     @app_commands.command(
-        name="mathgame",
-        description="Play curated advanced maths MCQ games with probes and plots.",
-    )
-    @app_commands.describe(
-        game="Pick a specific maths game or rotate across all of them",
-    )
-    @app_commands.choices(game=_choices(MATHGAME_CHOICES))
-    async def slash_mathgame(
-        self,
-        interaction: discord.Interaction,
-        game: app_commands.Choice[str] | None = None,
-    ) -> None:
-        if self.mathgames is None:
-            await _ephemeral(interaction, "Maths games are not enabled on this bot.")
-            return
-        args = game.value if game is not None else ""
-        mg = self.mathgames
-        await self._run(
-            interaction,
-            lambda ctx: call_cmd(mg.mathgame, mg, ctx, args=args),
-            guild_only=False,
-        )
-
-    @app_commands.command(
         name="capywordle",
         description="Play Capybara Adversarial Wordle (Normal/Hard toggles + hints).",
     )
@@ -1151,19 +1120,6 @@ class Slash(commands.Cog):
         await self._run(
             interaction, lambda ctx: karaoke.start_karaoke(ctx, raw), guild_only=False
         )
-
-    @app_commands.command(
-        name="adventure",
-        description=(
-            "Play The Sunken Bell of Reedmire (visual CYOA with passcode saves)."
-        ),
-    )
-    async def slash_adventure(self, interaction: discord.Interaction) -> None:
-        adventure = await self._require(
-            interaction, self.adventure, "Adventure is not enabled on this bot."
-        )
-        if adventure is not None:
-            await adventure.open_launcher_from_slash(interaction)
 
     @app_commands.command(
         name="c", description="Replay a saved server clip by name or alias."
@@ -1590,28 +1546,6 @@ class Slash(commands.Cog):
                 mode=mode.value if mode is not None else "",
                 formula=formula,
                 visual=visual,
-            )
-
-    @app_commands.command(
-        name="samsara",
-        description=(
-            "Send a capybara mission or inspect the 6,767-seat wheel of samsara."
-        ),
-    )
-    @app_commands.describe(view="Dispatch a mission or inspect standings and hierarchy")
-    @app_commands.choices(view=_SAMSARA_VIEW_CHOICES)
-    async def slash_samsara(
-        self,
-        interaction: discord.Interaction,
-        view: app_commands.Choice[str] | None = None,
-    ) -> None:
-        samsara = await self._require(
-            interaction, self.samsara, "Samsara is not enabled on this bot."
-        )
-        if samsara is not None:
-            await samsara.open_from_slash(
-                interaction,
-                mode=view.value if view is not None else "mission",
             )
 
     @commands.command(hidden=True, help="Sync Discord slash commands (owner only).")

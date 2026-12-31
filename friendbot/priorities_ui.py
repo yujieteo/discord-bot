@@ -16,10 +16,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import Callable, Mapping, Sequence
+from typing import override
 
 import discord
 
-from friendbot import bot_players
+from friendbot import bot_players, ui
 from friendbot.limits import can_post
 from friendbot.phases import PrioritiesPhase
 from friendbot.priorities_engine import (
@@ -310,6 +311,10 @@ class PrioritiesLobbyView(discord.ui.View):
                 "Starting Priorities now!", ephemeral=True
             )
 
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
+
 
 class SecretRankPickerView(discord.ui.View):
     """Ephemeral 5-tap picker so the Ranker's secret 1..5 order never leaks
@@ -464,6 +469,10 @@ class SecretRankPickerView(discord.ui.View):
                 content=self.render_text(), view=None
             )
 
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
+
 
 class RankerOpenView(discord.ui.View):
     """Public channel prompt during RANKING: Ranker clicks to open private picker."""
@@ -575,6 +584,10 @@ class RankerOpenView(discord.ui.View):
                 await interaction.response.send_message(
                     "Swapping to the next Ranker!", ephemeral=True
                 )
+
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
 
 
 class TeamDraftView(discord.ui.View):
@@ -839,6 +852,10 @@ class TeamDraftView(discord.ui.View):
                 content=self.render_text() + "\n\n🔒 **Team guess locked in!**",
                 view=None,
             )
+
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
 
 
 def assert_view_v10_limits(view: discord.ui.View) -> None:

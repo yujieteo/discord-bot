@@ -358,6 +358,10 @@ class CrypticView(discord.ui.View):
                 old_board=old_board,
             )
 
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
+
 
 def parse_cryptic_args(raw: str) -> tuple[str, str]:
     """Parse `?cryptic` arguments into `(action, value)`.

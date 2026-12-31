@@ -12,7 +12,7 @@ import asyncio
 import contextlib
 import logging
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
 
 import discord
 from discord.ext import commands
@@ -412,6 +412,10 @@ class WordleAnalyseView(discord.ui.View):
             adversarial=self.adversarial,
             hard_override=None,
         )
+
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
 
 
 class WordleAnalyse(commands.Cog):

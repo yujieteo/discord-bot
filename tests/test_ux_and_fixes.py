@@ -234,9 +234,9 @@ class EaseOfUseTests(unittest.IsolatedAsyncioTestCase):
             super_allowed=True,
             super_on=True,
         )
-        assert len(card.topics) == 5
-        assert len(card.page_actions) == 5
-        assert len(card.picks) == 5
+        assert len(card.topics) == 4
+        assert len(card.page_actions) == 4
+        assert len(card.picks) == 4
         assert "--cavern" in card.text
         assert "ON ✨" in card.text
 

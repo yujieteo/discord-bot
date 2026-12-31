@@ -1393,6 +1393,10 @@ class KaraokeTextView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return can_post(interaction.channel)
 
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
+
 
 class Karaoke(commands.Cog):
     """Synced karaoke with version-locked search, KTV pitch lane, and clear controls."""

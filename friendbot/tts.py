@@ -706,8 +706,8 @@ def super_help_card(
     sticky: bool = False,
 ) -> ui.Card:
     toggle_line = (
-        "✨ **Your Super Mode is ON** — normal commands (`?ask`, `?draw`, `?review`, "
-        "`?court`, `?givecapy`, `?tts`, `?autotts`, `?sing`, `?choir`, `?translate`, "
+        "✨ **Your Super Mode is ON** — normal commands (`?ask`, `?draw`, "
+        "`?givecapy`, `?tts`, `?autotts`, `?sing`, `?choir`, `?translate`, "
         "`?skit`, `?gameshow`) automatically use Gemini! "
         "Run `?super off` to switch back to local."
         if sticky
@@ -727,8 +727,6 @@ def super_help_card(
             "",
             "Or prefix any single command with `?super`:",
             "- `?super ?ask <question>` — smarter reply + vision + voice note",
-            "- `?super ?review` — reply to a message or screenshot/meme to grade it",
-            "- `?super ?court @friend <claim>` — Gemini-judged comedy court",
             "- `?super ?draw <prompt>` / `?super ?givecapy <gift>` — "
             "art-directed HQ art",
             "- `?super ?tts` / `?super ?sing` / `?super ?translate <lang> <text>`",
@@ -3504,7 +3502,7 @@ class TTS(commands.Cog):
             )
             msg = (
                 "✨ **Super Mode is now ON for you!**\n"
-                "Your normal commands (`?ask`, `?draw`, `?review`, `?court`, "
+                "Your normal commands (`?ask`, `?draw`, "
                 "`?givecapy`, `?tts`, `?autotts`, `?sing`, `?choir`, `?translate`, "
                 "`?skit`, `?gameshow`) now use Gemini 4 Live automatically "
                 f"(with automatic local fallback).{autotts_note}"

@@ -371,6 +371,9 @@ class SamsaraCogAndUiTests(unittest.IsolatedAsyncioTestCase):
         assert rec is not None
         self.assertEqual(rec.epoch, prev_epoch + 1)
 
-        # Help registration parity check.
-        self.assertIn("samsara", help_mod.TOPICS["🎲 Games"])
+        # Retired from live help topics and recorded in RETIRED_COMMANDS.
+        from friendbot import app as app_mod
+
+        self.assertNotIn("samsara", help_mod.TOPICS["🎲 Games"])
+        self.assertIn("samsara", app_mod.RETIRED_COMMANDS)
         await asyncio.sleep(0)

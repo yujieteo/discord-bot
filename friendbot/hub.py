@@ -24,105 +24,82 @@ def menu_card(
 
     topics = [
         "✨ Quick Start",
-        "🗣️ Voice & Choir",
-        "🎵 Music & VC Party",
-        "💬 AI, Art & Wordle",
-        "🦫 Capy Pet & Games",
+        "🗣️ Voice & Music",
+        "🧩 Games & Puzzles",
+        "🦫 Capy, Clips & Tools",
     ]
-    colours = [ui.CAPY, ui.CAPY, ui.FRIENDS, ui.ART, ui.CAPY]
+    colours = [ui.CAPY, ui.FRIENDS, ui.ART, ui.CAPY]
 
     pages = [
         "\n".join(
             [
                 "## 🦫 Capyslop Command Centre",
-                "Click any button below, switch tabs with the dropdown, or type `/` "
-                "for slash commands with built-in pickers.",
+                "Pick a button below, switch sections with the menu, or type `/` "
+                "for slash commands with pickers.",
                 "",
-                "- **🗣️ Speak / 🎼 Choir / 🌐 Translate** — plays in VC or posts a "
-                "voice note in text chat",
-                "- **💬 Ask / 🎨 Draw / 🎭 Skit** — chat, draw, or act out a skit "
-                "with the 5 capybaras",
-                "- **🎵 Play Music / 🎤 Game Show** — YouTube music + live VC Trivia, "
-                "WYR & Quiplash",
-                "- **🦫 CapyWordle (`?cw` / `/capywordle`)** — play Adversarial Wordle "
-                "vs. Capy with Normal/Hard toggles & friendly hints\n"
-                "- **🟩 Wordle Solver (`?wordle`)** — Bellman-optimal Wordle helper",
-                "",
-                status_line,
-            ]
-        ),
-        "\n".join(
-            [
-                "## 🗣️ Voice, Singing & Filters",
-                "All voice commands auto-play in **VC** if you're in one, or send a "
-                "**`.ogg` voice message** in normal text chat.",
-                "",
-                "- **🗣️ Speak (`?tts` / `/tts`)** — read text aloud",
-                "- **🎼 Choir (`?choir` / `/choir`)** — rich choral singing "
-                "(try `(sea shanty)`, `(gospel)`, `(barbershop)`)",
-                "- **🎵 Sing (`?sing` / `/sing`)** — pop, opera, or T-Pain singing",
-                "- **🌐 Translate (`?translate` / `/translate`)** — translate & speak",
-                "- **🎭 Skit (`?skit` / `/skit`)** — multi-capybara voice-acted comedy",
-                "- **🎙️ Voice (`?voice`) & 🎛️ Filters (`?filters`)** — pick a saved "
-                "voice or default effect (use `--clean` to bypass once)",
-                "- **🎙️ Auto-TTS (`?autotts`)** — read your VC chat aloud "
-                "(`?autotts off` to stop)",
+                "- **💬 Ask (`?ask` / `/ask`) & 🎨 Draw (`?draw` / `/draw`)** — "
+                "chat or draw with the five capybara personas",
+                "- **🗣️ Voice & Music (`?tts`, `?play`, `?karaoke`)** — speak, "
+                "sing, play YouTube tracks, or run synced karaoke in VC",
+                "- **🧩 Games (`?capywordle`, `?cryptic`, `?wordle`, "
+                "`?priorities`, `?gameshow`)** — puzzles and live VC game shows",
+                "- **📎 Clips & Maths (`?clip`, `?s`, `?tex`, `?typst`)** — "
+                "server clip vault, maths search, and LaTeX/Typst rendering",
                 "",
                 status_line,
             ]
         ),
         "\n".join(
             [
-                "## 🎵 Music & Live VC Game Show",
-                "Play songs in VC (music ducks softly whenever TTS speaks!) "
-                "or start a live voice-hosted game show.",
+                "## 🗣️ Voice, Music & Karaoke",
+                "Voice commands play in **VC** when you're in one, or send a "
+                "**`.ogg` voice message** in text chat.",
                 "",
-                "- **🎵 Play (`?play <song>` / `/play`)** — YouTube search or URL",
-                "- **🎤 Karaoke (`?karaoke <song>` / `/karaoke`)** — synced lyrics, "
-                "key/pitch control, melody guides, inline `.mp4`, & VC teleprompter",
-                "- **📜 Queue / ⏸️ Pause / ⏭️ Skip (`?skip` or `?skip all`) / ⏹️ Stop** "
-                "— live player & TTS queue controls",
-                "- **🎤 Game Show (`?gameshow` / `/gameshow`)** — Trivia, Would You "
-                "Rather, Quiplash & Priorities (add `bots=N` for AI capy players, "
-                "`?stage` for TV board)",
-                "- **🚪 VC Intro (`?intro`) & 🎙️ Auto-TTS (`?autotts`)** — custom join "
-                "greeting & auto-read VC chat (`?autotts off` to stop)",
+                "- **🗣️ Speak (`?tts` / `/tts`) & 🎼 Choir (`?choir`)** — "
+                "read text aloud or sing in choir, pop, opera, or parody styles",
+                "- **🌐 Translate (`?translate`) & 🎭 Skit (`?skit`)** — "
+                "translate & speak, or voice-act a capybara comedy skit",
+                "- **🎵 Play (`?play <song>` / `/play`) & 🎤 Karaoke "
+                "(`?karaoke`)** — YouTube music (ducks under TTS), playlists, "
+                "and synced karaoke",
+                "- **📜 Controls** — `?queue`, `?pause`, `?skip` (`?skip all`), "
+                "`?stop`, `?voice`, `?filters` (`--clean` to bypass once), "
+                "`?intro`, `?autotts`",
+                "",
+                status_line,
             ]
         ),
         "\n".join(
             [
-                "## 💬 AI, Art, Court & Wordle",
-                "Chat with the 5 capybara personas, generate drawings, hold court, "
-                "or solve Wordle with optimal trees.",
+                "## 🧩 Games, Puzzles & VC Game Show",
+                "Solo word puzzles in text chat or hosted multiplayer rounds in VC.",
                 "",
-                "- **💬 Ask (`?ask` / `/ask`)** — talk to Grandpa, Pip, Mabel, "
-                "Pebble, or Karen",
-                "- **🎨 Draw (`?draw` / `/draw`)** — draw anything in a capy's style",
-                "- **🦫 CapyWordle (`?cw` / `/capywordle`)** — play Adversarial Wordle "
-                "vs. Capy (Normal/Hard toggles + friendly Capy clues)\n"
-                "- **🧩 Cryptic (`?cryptic` / `/cryptic`)** — single-word cryptic "
-                "clues with Definition, Trick, Rule & trick picker\n"
-                "- **📐 Maths Games (`?mathgame` / `/mathgame`)** — 1-tap advanced "
-                "maths MCQs with probes & charts\n"
-                "- **🟩 Wordle Solver (`?wordle` / `/wordle`)** — Bellman-optimal "
-                "solver + Bayes adversary tracker",
-                "- **⚖️ Court (`?court @friend <claim>`)** — put a friend on trial",
-                "- **♟️ Review (`?review`)** — reply to a message to grade it",
+                "- **🦫 CapyWordle (`?cw` / `/capywordle`)** — adversarial "
+                "Wordle vs. Capy with Normal/Hard toggles and hints",
+                "- **🟩 Wordle Solver (`?wordle`) & 📊 Analyse "
+                "(`?wordle_analyse`)** — exact Bellman solver and game grader",
+                "- **🧩 Cryptic (`?cryptic` / `/cryptic`)** — single-word "
+                "cryptic clues with Definition, Trick, and Rule hints",
+                "- **🎴 Priorities (`?priorities`)** — cooperative ranking game",
+                "- **🎤 Game Show (`?gameshow` / `/gameshow`)** — VC Trivia, "
+                "Would You Rather, Quiplash & Priorities (`bots=N` for AI "
+                "capy players, `?stage` for TV board)",
             ]
         ),
         "\n".join(
             [
-                "## 🦫 Capy Pet & Chat Games",
-                "Care for the server's capybara, build a museum of gifts, or play "
-                "quick multiplayer games in chat.",
+                "## 🦫 Capy Pet, Clips & Maths Tools",
+                "Look after the server capybara, replay saved clips, or search "
+                "and typeset maths.",
                 "",
-                "- **🦫 Capy (`?capy`)** — check HP, level, mood & leaderboards",
-                "- **🎁 Give Gift (`?givecapy`)** — feed capy & build gift combos",
-                "- **🏛️ Museum (`?museum`)** — browse the funniest server gifts",
-                "- **🎲 Board & Story Games** — Adventure (`?adventure`), "
-                "Four in a Row (`?four`), Hanabi (`?hanabi`)\n"
-                "- **🎉 Party & Fortunes** — Quip (`?quip`), "
-                "Would You Rather (`?wyr`), Tarot (`?tarot`)",
+                "- **🦫 Capy (`?capy`, `?givecapy`, `?play capy`)** — check "
+                "HP & mood, feed gifts, build combos, or browse `?museum`",
+                "- **💬 Ask (`?ask`) & 🎨 Draw (`?draw`)** — talk to Grandpa, "
+                "Pip, Mabel, Pebble, or Karen",
+                "- **📎 Clips (`?c <name>`, `?clip`)** — save, search, and "
+                "replay server clips",
+                "- **🔍 Search & Typeset (`?s`, `?tex`, `?typst`, `?debug`)** — "
+                "OEIS, LMFDB, π-Base, Stacks, nLab, and LaTeX/Typst renders",
             ]
         ),
     ]
@@ -136,29 +113,44 @@ def menu_card(
         else ui.Action("🎙️ Voice & Filters", "voice")
     )
 
+    ask_action = ui.Action(
+        "💬 Ask Capy",
+        "ask",
+        (ui.Field("Message", "Pip, explain black holes", long=True),),
+        main=True,
+    )
+    speak_action = ui.Action(
+        "🗣️ Speak",
+        "tts",
+        (ui.Field("Message", "hello everyone!", long=True),),
+    )
+    play_song_action = ui.Action(
+        "🎵 Play Song",
+        "play",
+        (ui.Field("Song name or URL", "lofi hip hop radio"),),
+    )
+    choir_action = ui.Action(
+        "🎼 Choir",
+        "choir",
+        (ui.Field("Lyrics", "(sea shanty) soon may the capy come", long=True),),
+    )
+    draw_action = ui.Action(
+        "🎨 Draw",
+        "draw",
+        (ui.Field("What to draw", "a cosy red lighthouse", long=True),),
+    )
+    give_action = ui.Action(
+        "🎁 Give Gift",
+        "givecapy",
+        (ui.Field("Gift", "a giant watermelon", long=True),),
+    )
+
     page_actions = [
         [
-            ui.Action(
-                "💬 Ask Capy",
-                "ask",
-                (ui.Field("Message", "Pip, explain black holes", long=True),),
-                main=True,
-            ),
-            ui.Action(
-                "🗣️ Speak",
-                "tts",
-                (ui.Field("Message", "hello everyone!", long=True),),
-            ),
-            ui.Action(
-                "🎼 Choir",
-                "choir",
-                (ui.Field("Lyrics", "capybara in the warm spring", long=True),),
-            ),
-            ui.Action(
-                "🎨 Draw",
-                "draw",
-                (ui.Field("What to draw", "a cozy red lighthouse", long=True),),
-            ),
+            ask_action,
+            speak_action,
+            play_song_action,
+            ui.Action("🦫 CapyWordle", "capywordle"),
             super_btn,
         ],
         [
@@ -168,86 +160,86 @@ def menu_card(
                 (ui.Field("Message", "hello everyone!", long=True),),
                 main=True,
             ),
-            ui.Action(
-                "🎼 Choir",
-                "choir",
-                (ui.Field("Lyrics", "(sea shanty) soon may the capy come", long=True),),
-            ),
-            ui.Action("🌐 Translate", "translate"),
-            ui.Action("🎭 Skit", "skit"),
-            ui.Action("🎛️ Filters", "filters"),
-        ],
-        [
-            ui.Action(
-                "🎵 Play Song",
-                "play",
-                (ui.Field("Song name or URL", "lofi hip hop radio"),),
-                main=True,
-            ),
+            play_song_action,
+            choir_action,
             ui.Action("📜 Queue", "queue"),
-            ui.Action("⏸️ Pause", "pause"),
-            ui.Action("🎤 Game Show", "gameshow"),
-            ui.Action("🚪 VC Intro", "intro"),
+            menus.FILTERS,
         ],
         [
-            ui.Action(
-                "💬 Ask Capy",
-                "ask",
-                (ui.Field("Message", "Grandpa, tell me a story", long=True),),
-                main=True,
-            ),
-            ui.Action("🎨 Draw", "draw"),
-            ui.Action("🦫 CapyWordle", "capywordle"),
+            ui.Action("🦫 CapyWordle", "capywordle", main=True),
+            ui.Action("🧩 Cryptic", "cryptic"),
             ui.Action("🟩 Wordle Solver", "wordle"),
-            ui.Action("🔮 Tarot", "tarot"),
+            ui.Action("🎴 Priorities", "priorities"),
+            ui.Action("🎤 Game Show", "gameshow"),
         ],
         [
             ui.Action("🦫 Capy Status", "capy", main=True),
-            ui.Action(
-                "🎁 Give Gift",
-                "givecapy",
-                (ui.Field("Gift", "a giant watermelon", long=True),),
-            ),
-            ui.Action("🎲 Play Capy", "play"),
+            give_action,
+            ui.Action("🎲 Play Capy", "play capy"),
+            draw_action,
             ui.Action("🏛️ Museum", "museum"),
-            ui.Action("🃏 Hanabi", "hanabi"),
         ],
     ]
 
     picks = [
         [
+            draw_action,
             ui.Action("🎙️ Voice & Filter Studio", "voice"),
-            ui.Action("🌐 Voice Translator", "translate"),
-            ui.Action("🎭 Capybara Voice Skit", "skit"),
-            ui.Action("🎵 Play Music in VC", "queue"),
+            ui.Action(
+                "🎤 Start Karaoke",
+                "karaoke",
+                (ui.Field("Song or URL", "Bohemian Rhapsody"),),
+            ),
             ui.Action("🎤 Live VC Game Show", "gameshow"),
+            ui.Action("🧩 Cryptic Clue", "cryptic"),
             ui.Action("🟩 Wordle Solver", "wordle"),
-            ui.Action("🦫 Capy Pet Status", "capy"),
+            ui.Action("📎 Browse Clips", "clip"),
+            ui.Action(
+                "🔍 Search Maths & Wiki",
+                "s",
+                (ui.Field("Query", "oeis catalan numbers"),),
+            ),
+            ui.Action("🦫 Capy Status", "capy"),
         ],
         [
             ui.Action("🎙️ Pick TTS Voice", "voice"),
-            ui.Action("🎛️ Pick Default Filter", "filters"),
-            ui.Action("🎵 Sing (Pop / T-Pain / Opera)", "sing"),
-            ui.Action("🚪 Set VC Intro", "intro"),
-            ui.Action("🎙️ Toggle Auto-TTS", "autotts"),
+            ui.Action(
+                "🎵 Sing",
+                "sing",
+                (ui.Field("Lyrics", "(pop) capybara in the hot spring", long=True),),
+            ),
+            ui.Action("🎶 Capy Parodies", "parody"),
+            ui.Action(
+                "🌐 Translate & Speak",
+                "translate",
+                (ui.Field("Language and text", "japanese good morning", long=True),),
+            ),
+            ui.Action(
+                "🎭 Capybara Voice Skit",
+                "skit",
+                (ui.Field("Topic", "Karen inspecting Pip's toaster", long=True),),
+            ),
+            ui.Action(
+                "🎤 Start Karaoke",
+                "karaoke",
+                (ui.Field("Song or URL", "Bohemian Rhapsody"),),
+            ),
+            ui.Action("📑 Playlists", "playlist"),
+            ui.Action("⏸️ Pause / Resume", "pause"),
+            ui.Action("⏭️ Skip Song / TTS", "skip"),
+            menus.SKIP_ALL,
+            ui.Action("⏹️ Stop Music", "stop"),
+            ui.Action(
+                "🚪 Set VC Intro",
+                "intro",
+                (ui.Field("Greeting (or off)", "the legend has arrived"),),
+            ),
+            menus.AUTOTTS,
             ui.Action("🔊 Join VC", "join"),
             ui.Action("👋 Leave VC", "leave"),
         ],
         [
-            ui.Action("🧠 Start VC Trivia (3 rounds)", "gameshow trivia 3"),
-            ui.Action("🤔 Start VC Would You Rather", "gameshow wyr 3"),
-            ui.Action("🎭 Start VC Quiplash", "gameshow quip 3"),
-            ui.Action("🎴 Start VC Priorities", "gameshow priorities"),
-            menus.STAGE,
-            ui.Action("⏭️ Skip Song / TTS", "skip"),
-            menus.SKIP_ALL,
-            ui.Action("⏹️ Stop Music", "stop"),
-            menus.AUTOTTS,
-        ],
-        [
-            ui.Action("🦫 Play CapyWordle (Adversarial)", "capywordle"),
-            ui.Action("🧩 Play Cryptic Clue", "cryptic"),
-            ui.Action("🔥 Play CapyWordle (Hard Mode)", "capywordle hard"),
+            ui.Action("🔥 CapyWordle (Hard Mode)", "capywordle hard"),
             ui.Action(
                 "📊 Analyse a Wordle Game",
                 "wordle_analyse",
@@ -256,18 +248,39 @@ def menu_card(
             ui.Action("🟩 Wordle (Fastest Avg)", "wordle"),
             ui.Action("🛡️ Wordle (Strict Minimax)", "wordle adv"),
             ui.Action("🧠 Wordle (Bayes Opponent)", "wordle bayes"),
-            ui.Action("🎨 Procedural Art", "art"),
-            ui.Action("🔮 Daily Fortune", "fortune"),
-            ui.Action("✨ Super Mode Settings", "super"),
+            ui.Action("🧠 Start VC Trivia (3 rounds)", "gameshow trivia 3"),
+            ui.Action("🤔 Start VC Would You Rather", "gameshow wyr 3"),
+            ui.Action("🎭 Start VC Quiplash", "gameshow quip 3"),
+            ui.Action("🎴 Start VC Priorities", "gameshow priorities"),
+            menus.STAGE,
         ],
         [
-            ui.Action("🔔 Reedmire Adventure", "adventure"),
-            ui.Action("🔴 Four in a Row", "four"),
-            ui.Action("🎭 Chat Quip", "quip"),
-            ui.Action("🤔 Chat Would You Rather", "wyr"),
-            ui.Action("🦆 Duck Race", "ducks"),
-            ui.Action("🍉 Nibble Word", "nibble"),
+            ask_action,
             ui.Action("✨ Capy's Wish", "wants"),
+            menus.REMIX,
+            ui.Action("🛠️ Capy Project", "capyproject"),
+            ui.Action("📎 Browse Clips", "clip"),
+            ui.Action(
+                "🔍 Search Maths & Wiki",
+                "s",
+                (ui.Field("Query", "oeis catalan numbers"),),
+            ),
+            ui.Action(
+                "📐 Render LaTeX",
+                "tex",
+                (
+                    ui.Field(
+                        "Formula or text", r"\int_0^\infty e^{-x^2}\,dx", long=True
+                    ),
+                ),
+            ),
+            ui.Action(
+                "📝 Render Typst",
+                "typst",
+                (ui.Field("Typst markup", "$sum_(k=1)^n k = n(n+1)/2$", long=True),),
+            ),
+            ui.Action("🔧 Debug Render", "debug"),
+            ui.Action("✨ Super Mode Settings", "super"),
         ],
     ]
 

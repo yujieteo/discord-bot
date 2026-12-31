@@ -820,6 +820,10 @@ class WordleView(discord.ui.View):
                 interaction, self.cog, self.key, self.owner_id, session, self
             )
 
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
+
 
 class Wordle(commands.Cog):
     def __init__(self, bank: WordleBank | None = None) -> None:

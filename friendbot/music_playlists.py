@@ -7,6 +7,7 @@ from typing import Any, Protocol, override
 
 import discord
 
+from friendbot import ui
 from friendbot.limits import can_post
 from friendbot.storage_voice import MAX_PLAYLIST_TRACKS, MusicPlaylist, VoiceStorage
 
@@ -539,6 +540,10 @@ class PlaylistDetailView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return can_post(interaction.channel)
 
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
+
 
 class PlaylistHubView(discord.ui.View):
     """Guild-wide interactive playlist browser & quick launcher."""
@@ -717,3 +722,7 @@ class PlaylistHubView(discord.ui.View):
     @override
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return can_post(interaction.channel)
+
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)

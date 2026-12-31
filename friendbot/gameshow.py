@@ -373,6 +373,10 @@ class ChoiceVoteView(discord.ui.View):
 
         return callback
 
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
+
 
 def _duel_winner_label(
     uid: int, all_names: dict[int, str], pinch_hits: set[int]
@@ -561,6 +565,10 @@ class QuipLobbyView(discord.ui.View):
                 view=None,
             )
 
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
+
 
 class QuipAnswerModal(discord.ui.Modal):
     def __init__(
@@ -653,6 +661,10 @@ class QuipPromptSheetView(discord.ui.View):
                 )
 
         return callback
+
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
 
 
 class QuipSubmitView(discord.ui.View):
@@ -853,6 +865,10 @@ class QuipSubmitView(discord.ui.View):
             )
         await self._refresh_card()
 
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
+
 
 class QuipVoteView(discord.ui.View):
     def __init__(
@@ -920,6 +936,10 @@ class QuipVoteView(discord.ui.View):
                     await self.message.edit(content=self.render_text(), view=self)
 
         return callback
+
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
 
 
 class QuipLastLashVoteView(discord.ui.View):
@@ -1049,6 +1069,10 @@ class QuipLastLashVoteView(discord.ui.View):
         if self.message is not None:
             with contextlib.suppress(discord.HTTPException):
                 await self.message.edit(content=self.render_text(), view=self)
+
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
 
 
 def gameshow_lobby_card() -> ui.Card:

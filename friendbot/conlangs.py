@@ -633,9 +633,8 @@ def detect_conlang(text: str) -> ConlangSpec | None:
         elif spec.key == "navi":
             if any(dig in stripped.casefold() for dig in ("px", "tx", "kx", "ä", "ì")):
                 score += 1.2
-        elif spec.key == "quenya":
-            if any(ch in stripped for ch in "ëïáéíóúÁÉÍÓÚ"):
-                score += 0.6
+        elif spec.key == "quenya" and any(ch in stripped for ch in "ëïáéíóúÁÉÍÓÚ"):
+            score += 0.6
         if score > 0:
             scores[spec.key] = score
 

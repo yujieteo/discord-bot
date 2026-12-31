@@ -8,7 +8,7 @@ GIVE = Action(
     (Field("Gift", "a big watermelon", long=True),),
     main=True,
 )
-PLAY = Action("🎲 Play", "play")
+PLAY = Action("🎲 Play", "play capy")
 WANTS = Action("✨ Wish", "wants")
 MUSEUM = Action("🏛️ Museum", "museum")
 REMIX = Action(

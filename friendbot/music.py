@@ -1892,6 +1892,10 @@ class ChapterJumpView(discord.ui.View):
         sel.callback = on_jump
         self.add_item(sel)
 
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
+
 
 class QueueManagerView(discord.ui.View):
     """Ephemeral queue manager: bump to Play Next, remove, clear, or save playlist."""
@@ -2094,6 +2098,10 @@ class QueueManagerView(discord.ui.View):
                 content=self.render_text(), view=self
             )
 
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
+
 
 class SkipHistoryView(discord.ui.View):
     """Shows who skipped recent tracks and lets anyone re-queue them in 1 click."""
@@ -2167,6 +2175,10 @@ class SkipHistoryView(discord.ui.View):
 
         sel.callback = on_requeue
         self.add_item(sel)
+
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
 
 
 class QueueRemoveSelect(discord.ui.Select["MusicPlayerView"]):
@@ -2821,6 +2833,10 @@ class QuickVoiceStudioView(discord.ui.View):
             await interaction.response.edit_message(
                 content=self.render_text(), view=self
             )
+
+    @override
+    async def on_timeout(self) -> None:
+        await ui.expire_view(self)
 
 
 class MusicPlayerView(discord.ui.View):

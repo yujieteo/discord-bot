@@ -1,5 +1,6 @@
 import contextlib
 import copy
+import logging
 from collections.abc import Callable, Sequence
 from typing import Any, NotRequired, TypedDict, Unpack, override
 
@@ -9,6 +10,8 @@ from discord.ext import commands
 from friendbot import ui_parts
 from friendbot.channel_governor import ChannelGovernor
 from friendbot.limits import can_post
+
+log = logging.getLogger(__name__)
 
 ART = ui_parts.ART
 BUTTON = ui_parts.BUTTON
@@ -33,6 +36,27 @@ split_text = ui_parts.split_text
 text_of = ui_parts.text_of
 
 
+def _disable_items(items: Sequence[Any]) -> None:
+    for item in items:
+        if hasattr(item, "disabled"):
+            item.disabled = True
+        children = getattr(item, "children", None)
+        if children:
+            _disable_items(children)
+
+
+async def expire_view(
+    view: discord.ui.View | discord.ui.LayoutView,
+    message: discord.Message | None = None,
+) -> None:
+    _disable_items(view.children)
+    target = message if message is not None else getattr(view, "message", None)
+    if target is None or not can_post(getattr(target, "channel", None)):
+        return
+    with contextlib.suppress(discord.HTTPException):
+        await target.edit(view=view)
+
+
 async def run(interaction: discord.Interaction, command: str) -> None:
     source = interaction.message
     bot = interaction.client
@@ -49,9 +73,31 @@ async def run(interaction: discord.Interaction, command: str) -> None:
             return
     message = copy.copy(source)
     message.author = interaction.user
+    message.reference = None
     message.content = f"?{command}".strip()
     ctx = await bot.get_context(message)
-    await bot.invoke(ctx)
+    if ctx.command is None:
+        log.warning("UI action targeted unknown command: ?%s", command)
+        with contextlib.suppress(discord.HTTPException):
+            await interaction.followup.send(
+                "That action is no longer available — run `?help` to see "
+                "current commands.",
+                ephemeral=True,
+                allowed_mentions=NONE,
+            )
+        return
+    try:
+        await bot.invoke(ctx)
+    finally:
+        store = getattr(bot, "store", None)
+        record = getattr(store, "record_command_usage", None)
+        if callable(record):
+            with contextlib.suppress(Exception):
+                record(
+                    ctx.command.qualified_name,
+                    "button",
+                    ok=not ctx.command_failed,
+                )
 
 
 class Form(discord.ui.Modal):
@@ -114,16 +160,28 @@ class PageButton(discord.ui.Button["Card"]):
 
 class PickMenu(discord.ui.Select["Card"]):
     def __init__(self, choices: Sequence[Action], placeholder: str) -> None:
+        bounded = list(choices)[:25]
         options = [
             discord.SelectOption(label=c.label[:OPTION], value=str(n))
-            for n, c in enumerate(choices)
+            for n, c in enumerate(bounded)
         ]
         super().__init__(placeholder=placeholder[:OPTION], options=options)
-        self.choices = list(choices)
+        self.choices = bounded
 
     @override
     async def callback(self, interaction: discord.Interaction) -> None:
-        await start(interaction, self.choices[int(self.values[0])])
+        action = self.choices[int(self.values[0])]
+        await start(interaction, action)
+        # Reset the select menu's displayed value so users can pick the same
+        # item again without first picking a different option.
+        if (
+            not action.fields
+            and self.view is not None
+            and self.view.message is not None
+            and can_post(interaction.channel)
+        ):
+            with contextlib.suppress(discord.HTTPException):
+                await self.view.message.edit(view=self.view, allowed_mentions=NONE)
 
 
 class TopicMenu(discord.ui.Select["Card"]):
@@ -194,27 +252,43 @@ class Card(discord.ui.LayoutView):
         if self.closed:
             return []
         rows: list[discord.ui.ActionRow[Card]] = []
-        if len(self.topics) > 1:
+        has_topic_tabs = len(self.topics) > 1
+        if has_topic_tabs:
             rows.append(discord.ui.ActionRow(TopicMenu(self.topics, self.page)))
-        choices = self.picks[self.page] if self.page < len(self.picks) else []
-        if choices:
-            rows.append(discord.ui.ActionRow(PickMenu(choices, self.pick)))
-        buttons: list[discord.ui.Button[Card]] = []
-        if len(self.pages) > 1:
-            last = len(self.pages) - 1
-            buttons.append(PageButton(-1, disabled=self.page == 0))
-            buttons.append(PageButton(1, disabled=self.page == last))
         page_btns = (
             self.page_actions[self.page]
             if self.page < len(self.page_actions)
             else self.actions
         )
-        buttons.extend(ActionButton(a) for a in page_btns)
-        rows.extend(
-            discord.ui.ActionRow(*buttons[n : n + ROW])
-            for n in range(0, len(buttons), ROW)
+        need_pager = len(self.pages) > 1 and (
+            not has_topic_tabs or len(self.topics) != len(self.pages) or not page_btns
         )
-        return rows
+        action_buttons: list[discord.ui.Button[Card]] = [
+            ActionButton(a) for a in page_btns
+        ]
+        if need_pager:
+            last = len(self.pages) - 1
+            pager: list[discord.ui.Button[Card]] = [
+                PageButton(-1, disabled=self.page == 0),
+                PageButton(1, disabled=self.page == last),
+            ]
+            if action_buttons and len(pager) + len(action_buttons) <= ROW:
+                rows.append(discord.ui.ActionRow(*pager, *action_buttons))
+            else:
+                rows.append(discord.ui.ActionRow(*pager))
+                rows.extend(
+                    discord.ui.ActionRow(*action_buttons[n : n + ROW])
+                    for n in range(0, len(action_buttons), ROW)
+                )
+        elif action_buttons:
+            rows.extend(
+                discord.ui.ActionRow(*action_buttons[n : n + ROW])
+                for n in range(0, len(action_buttons), ROW)
+            )
+        choices = self.picks[self.page] if self.page < len(self.picks) else []
+        if choices:
+            rows.append(discord.ui.ActionRow(PickMenu(choices[:25], self.pick)))
+        return rows[:5]
 
     def build(self) -> None:
         self.clear_items()

@@ -528,7 +528,7 @@ class StructuralParityTests(unittest.IsolatedAsyncioTestCase):
                     in_topics = {n for names in help_mod.TOPICS.values() for n in names}
                     assert in_topics <= non_hidden, sorted(in_topics - non_hidden)
                     uncategorized = non_hidden - in_topics
-                    assert uncategorized == {"about", "help"}, sorted(uncategorized)
+                    assert uncategorized == set(), sorted(uncategorized)
 
                     hc = help_mod.help_card(list(bot.commands), bot.description)
                     assert hc.pages
@@ -629,8 +629,6 @@ class StructuralParityTests(unittest.IsolatedAsyncioTestCase):
         for cmd in (
             "?ask",
             "?draw",
-            "?review",
-            "?court",
             "?givecapy",
             "?tts",
             "?sing",
