@@ -15,7 +15,7 @@ import discord
 from discord.ext import commands
 from discord.http import Route
 
-from friendbot import messages, ui
+from friendbot import messages
 from friendbot.limits import can_post
 from friendbot.personas import Voice
 
@@ -24,6 +24,9 @@ MAX_PENDING = 4
 HISTORY = 1024
 MAX_WAVEFORM = 256
 VOICE_MESSAGE_FLAG = 8192
+CAPY_ACCENT_COLOUR = 0xC68E5A
+NO_MENTIONS = discord.AllowedMentions.none()
+NOTICE_TEXT_LIMIT = 4000
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,13 +142,11 @@ def _replace_unit(match: re.Match[str]) -> str:
 
 def normalize_for_speech(text: str) -> str:
     """Normalize currency, times, percentages, units, ordinals, and titles for TTS."""
-    # Currency ($42.50, €10, £5.20, ¥500)
     text = re.sub(
         r"([$€£¥])(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d{2}))?\b",
         _replace_currency,
         text,
     )
-    # Temperatures (24°C, 72°F)
     text = re.sub(
         r"(-?\d+(?:\.\d+)?)\s*°\s*([CF])\b",
         lambda m: (
@@ -153,31 +154,24 @@ def normalize_for_speech(text: str) -> str:
         ),
         text,
     )
-    # Percentages (95%, 12.5%)
     text = re.sub(r"(\d+(?:\.\d+)?)%", r"\1 percent", text)
-    # 12-hour times (3:30pm, 9:05 AM)
     text = re.sub(
         r"\b(1[0-2]|0?[1-9]):([0-5]\d)\s*(am|pm)\b",
         _replace_time,
         text,
         flags=re.IGNORECASE,
     )
-    # Units (120ms, 60fps, 5km, 16GB)
     text = _UNIT_PATTERN.sub(_replace_unit, text)
-    # Common ordinals (1st..12th)
     text = re.sub(
         r"\b(1st|2nd|3rd|[4-9]th|1[0-2]th)\b",
         lambda m: _ORDINALS[m.group(1).lower()],
         text,
         flags=re.IGNORECASE,
     )
-    # Common abbreviations & titles (Dr., Mr., vs., e.g., etc.)
     for pattern, repl in _ABBREV_RULES:
         text = pattern.sub(repl, text)
-    # Chat acronyms that otherwise make deadpan TTS spell letters aloud
     for pattern, repl in _SLANG_RULES:
         text = pattern.sub(repl, text)
-    # Spoken ampersand between words
     text = re.sub(r"(?<=\w)\s*&\s*(?=\w)", " and ", text)
     return " ".join(text.split())
 
@@ -390,8 +384,18 @@ class Speech:
     async def notice(self, ctx: commands.Context[commands.Bot], text: str) -> None:
         if not can_post(ctx.channel):
             return
+        body = text or " "
+        if len(body) > NOTICE_TEXT_LIMIT:
+            body = body[: NOTICE_TEXT_LIMIT - 1].rstrip() + "…"
+        view = discord.ui.LayoutView(timeout=None)
+        view.add_item(
+            discord.ui.Container(
+                discord.ui.TextDisplay(body),
+                accent_colour=CAPY_ACCENT_COLOUR,
+            )
+        )
         try:
-            await ctx.reply(view=ui.card(text, ui.CAPY), allowed_mentions=ui.NONE)
+            await ctx.reply(view=view, allowed_mentions=NO_MENTIONS)
         except discord.HTTPException:
             log.exception("Speech notice failed")
 

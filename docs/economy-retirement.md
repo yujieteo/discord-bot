@@ -1,5 +1,7 @@
 # Remove the old money and duel data
 
+> **Historical archive note:** This runbook records the original economy/duel table retirement. The `court`, `profiles`, `awards`, and `aura` commands were subsequently retired from the bot's command surface as well, while their SQLite table schemas remain intact in `friendbot/storage_schema.py` so existing production databases continue to open cleanly without data loss.
+
 This change drops data while the bot is offline. It is not a normal startup step.
 The captain must agree to the real desktop table drops. No one may run them there without consent.
 A code merge does not grant that consent. Nor does it deploy the change.

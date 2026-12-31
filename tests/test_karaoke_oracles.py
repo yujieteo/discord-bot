@@ -823,8 +823,9 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, MagicMock, patch
 
-        from friendbot import music
+        from friendbot import music_extract
         from friendbot.karaoke import Karaoke
+        from friendbot.music_models import Track
         from friendbot.voice_mixer import GuildAudioHub
 
         song_wav, unshifted_lrc, _gt = _make_benchmark_song(intro_offset_sec=0.0)
@@ -870,10 +871,10 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
             send=_fake_send,
         )
 
-        async def _fake_download(_track: music.Track, dest: Path) -> None:
+        async def _fake_download(_track: Track, dest: Path) -> None:
             dest.write_bytes(song_wav)
 
-        fake_track = music.Track(
+        fake_track = Track(
             title="Birthday Demo",
             webpage_url="https://example.com/watch?v=demo",
             stream_url="https://example.com/audio.webm",
@@ -883,8 +884,10 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
         try:
             with (
                 patch.dict(os.environ, {"KARAOKE_STAGE_PUBLIC_URL": ""}, clear=False),
-                patch(
-                    "friendbot.music.extract_track", AsyncMock(return_value=fake_track)
+                patch.object(
+                    music_extract,
+                    "extract_track",
+                    AsyncMock(return_value=fake_track),
                 ),
                 patch("friendbot.karaoke.download_stream_to_wav", _fake_download),
             ):
@@ -1223,16 +1226,17 @@ class KaraokeAcousticAndSyncOracles(unittest.IsolatedAsyncioTestCase):
 class KaraokeDownloadFallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_download_recovers_from_403_via_hls_cli_fallback(self) -> None:
         """403 on VISIONOS HTTPS stream refreshes via CLI HLS and succeeds."""
-        from friendbot import karaoke, music
+        from friendbot import karaoke, music_extract
+        from friendbot.music_models import HLS_AUDIO_FORMAT, Track
 
-        bad_track = music.Track(
+        bad_track = Track(
             title="Lady Gaga - Judas",
             webpage_url="https://www.youtube.com/watch?v=KRbxME9QRnU",
             stream_url="https://cdn.example/videoplayback?itag=251&c=VISIONOS",
             duration=296,
             requester="alice",
         )
-        hls_track = music.Track(
+        hls_track = Track(
             title="Lady Gaga - Judas",
             webpage_url="https://www.youtube.com/watch?v=KRbxME9QRnU",
             stream_url="https://manifest.googlevideo.com/api/manifest/hls_playlist",
@@ -1243,7 +1247,7 @@ class KaraokeDownloadFallbackTests(unittest.IsolatedAsyncioTestCase):
 
         attempted_urls: list[str] = []
 
-        async def fake_ffmpeg(tr: music.Track, dest: Path) -> None:
+        async def fake_ffmpeg(tr: Track, dest: Path) -> None:
             attempted_urls.append(tr.stream_url)
             if "c=VISIONOS" in tr.stream_url:
                 msg = "Audio download failed: Server returned 403 Forbidden"
@@ -1257,9 +1261,11 @@ class KaraokeDownloadFallbackTests(unittest.IsolatedAsyncioTestCase):
                     karaoke, "_ffmpeg_download_to_wav", side_effect=fake_ffmpeg
                 ),
                 patch.object(
-                    music, "refresh_track", new=AsyncMock(return_value=hls_track)
+                    music_extract,
+                    "refresh_track",
+                    new=AsyncMock(return_value=hls_track),
                 ) as mock_refresh,
-                patch.object(music, "reset_inprocess_ytdlp") as mock_reset,
+                patch.object(music_extract, "reset_inprocess_ytdlp") as mock_reset,
             ):
                 await karaoke.download_stream_to_wav(bad_track, dest)
 
@@ -1270,21 +1276,22 @@ class KaraokeDownloadFallbackTests(unittest.IsolatedAsyncioTestCase):
             mock_refresh.assert_awaited_once_with(
                 bad_track,
                 force_cli=True,
-                format_selector=music.HLS_AUDIO_FORMAT,
+                format_selector=HLS_AUDIO_FORMAT,
             )
 
     async def test_download_falls_back_to_default_cli_when_hls_fails(self) -> None:
         """If HLS fallback fails, download retries with default CLI format."""
-        from friendbot import karaoke, music
+        from friendbot import karaoke, music_extract
+        from friendbot.music_models import HLS_AUDIO_FORMAT, Track
 
-        bad_track = music.Track(
+        bad_track = Track(
             title="Demo",
             webpage_url="https://www.youtube.com/watch?v=demo",
             stream_url="https://cdn.example/bad",
             duration=180,
             requester="alice",
         )
-        hls_bad = music.Track(
+        hls_bad = Track(
             title="Demo",
             webpage_url=bad_track.webpage_url,
             stream_url="https://cdn.example/hls-bad",
@@ -1292,7 +1299,7 @@ class KaraokeDownloadFallbackTests(unittest.IsolatedAsyncioTestCase):
             requester="alice",
             format_desc="234",
         )
-        cli_ok = music.Track(
+        cli_ok = Track(
             title="Demo",
             webpage_url=bad_track.webpage_url,
             stream_url="https://cdn.example/cli-ok",
@@ -1301,7 +1308,7 @@ class KaraokeDownloadFallbackTests(unittest.IsolatedAsyncioTestCase):
             format_desc="251/opus",
         )
 
-        async def fake_ffmpeg(tr: music.Track, dest: Path) -> None:
+        async def fake_ffmpeg(tr: Track, dest: Path) -> None:
             if tr.stream_url != cli_ok.stream_url:
                 msg = "Audio download failed: Server returned 403 Forbidden"
                 raise RuntimeError(msg)
@@ -1314,11 +1321,11 @@ class KaraokeDownloadFallbackTests(unittest.IsolatedAsyncioTestCase):
                     karaoke, "_ffmpeg_download_to_wav", side_effect=fake_ffmpeg
                 ),
                 patch.object(
-                    music,
+                    music_extract,
                     "refresh_track",
                     new=AsyncMock(side_effect=[hls_bad, cli_ok]),
                 ) as mock_refresh,
-                patch.object(music, "reset_inprocess_ytdlp"),
+                patch.object(music_extract, "reset_inprocess_ytdlp"),
             ):
                 await karaoke.download_stream_to_wav(bad_track, dest)
 
@@ -1326,15 +1333,16 @@ class KaraokeDownloadFallbackTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(mock_refresh.await_count, 2)
             self.assertEqual(
                 mock_refresh.await_args_list[0].kwargs["format_selector"],
-                music.HLS_AUDIO_FORMAT,
+                HLS_AUDIO_FORMAT,
             )
             self.assertIsNone(mock_refresh.await_args_list[1].kwargs["format_selector"])
 
     async def test_download_without_webpage_url_raises_immediately(self) -> None:
         """Tracks with no webpage_url cannot refresh and propagate the error."""
-        from friendbot import karaoke, music
+        from friendbot import karaoke, music_extract
+        from friendbot.music_models import Track
 
-        local_track = music.Track(
+        local_track = Track(
             title="Local",
             webpage_url="",
             stream_url="https://cdn.example/dead",
@@ -1349,7 +1357,9 @@ class KaraokeDownloadFallbackTests(unittest.IsolatedAsyncioTestCase):
                     "_ffmpeg_download_to_wav",
                     side_effect=RuntimeError("Audio download failed: 403"),
                 ),
-                patch.object(music, "refresh_track", new=AsyncMock()) as mock_refresh,
+                patch.object(
+                    music_extract, "refresh_track", new=AsyncMock()
+                ) as mock_refresh,
                 self.assertRaises(RuntimeError),
             ):
                 await karaoke.download_stream_to_wav(local_track, dest)
@@ -1357,7 +1367,8 @@ class KaraokeDownloadFallbackTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_extract_track_with_format_selector_uses_cli_flag(self) -> None:
         """Passing format_selector bypasses in-process yt-dlp and passes -f."""
-        from friendbot import music
+        from friendbot import music_extract
+        from friendbot.music_models import HLS_AUDIO_FORMAT
 
         sample_json = json.dumps(
             {
@@ -1370,19 +1381,20 @@ class KaraokeDownloadFallbackTests(unittest.IsolatedAsyncioTestCase):
         ).encode("utf-8")
 
         with patch.object(
-            music, "_run_ytdlp", new=AsyncMock(return_value=sample_json)
+            music_extract, "_run_ytdlp", new=AsyncMock(return_value=sample_json)
         ) as mock_run:
-            tr = await music.extract_track(
+            tr = await music_extract.extract_track(
                 "https://www.youtube.com/watch?v=KRbxME9QRnU",
                 "alice",
-                format_selector=music.HLS_AUDIO_FORMAT,
+                format_selector=HLS_AUDIO_FORMAT,
             )
 
         self.assertEqual(tr.format_desc, "234")
         self.assertFalse(tr.timing.in_process if tr.timing else True)
+        assert mock_run.await_args is not None
         args = mock_run.await_args.args[0]
         self.assertIn("-f", args)
-        self.assertEqual(args[args.index("-f") + 1], music.HLS_AUDIO_FORMAT)
+        self.assertEqual(args[args.index("-f") + 1], HLS_AUDIO_FORMAT)
 
 
 if __name__ == "__main__":

@@ -21,10 +21,10 @@ import sqlite3
 import time
 from array import array
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from types import EllipsisType
 
 from friendbot import fast
 from friendbot.karaoke_ir import KaraokeDocument
@@ -38,6 +38,44 @@ from friendbot.speculate import SpeculativeGovernor, default_governor
 log = logging.getLogger(__name__)
 MAX_TRACKED_SCOPES = 512
 MAX_SEARCH_SCOPES = 1024
+
+type _S3Pack = tuple[
+    bytes,
+    array[int],
+    array[int],
+    bytes,
+    array[int],
+    array[int],
+    bytes,
+    array[int],
+    array[int],
+    bytes,
+    array[int],
+    array[int],
+    bytes,
+    array[int],
+    array[int],
+    array[int],
+    bytes,
+    array[int],
+    array[int],
+    array[int],
+]
+type _S4Pack = tuple[
+    bytes,
+    array[int],
+    array[int],
+    array[int],
+    array[int],
+    bytes,
+    array[int],
+    array[int],
+    array[int],
+    bytes,
+    array[int],
+    array[int],
+    array[int],
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +108,7 @@ class SearchHit:
 
     track: IndexedTrack
     score: float
-    match_kind: str  # "exact" | "fts_exact" | "fts_phonetic" | "compact" | "fuzzy"
+    match_kind: str
     snippet: str = ""
 
 
@@ -83,7 +121,7 @@ class SearchSnapshot:
     hits: tuple[SearchHit, ...]
     is_final: bool
     elapsed_ms: float
-    source: str  # "local" | "merged"
+    source: str
 
 
 @dataclass(slots=True)
@@ -107,22 +145,20 @@ class _CompactRecord:
     non_ascii_phon_tokens: tuple[str, ...]
 
 
-def damerau_levenshtein_bounded(a: str, b: str, max_dist: int = 2) -> int:
-    """Fast optimal-string-alignment distance bounded by ``max_dist``."""
-    if a == b:
-        return 0
-    la, lb = len(a), len(b)
-    if abs(la - lb) > max_dist:
-        return max_dist + 1
-    if la == 0:
-        return lb
-    if lb == 0:
-        return la
-    if la >= 6 and lb >= 6:
-        native = fast.damerau_levenshtein_bounded(a, b, max_dist)
-        if native is not None:
-            return native
+@dataclass(frozen=True, slots=True)
+class _PackedCatalog:
+    tids: list[str]
+    recs: list[_CompactRecord]
+    has_non_ascii: bool
+    s3_pack: _S3Pack
+    s4_pack: _S4Pack
+    exact_p14: frozenset[str]
+    phon_p14: frozenset[str]
+    extra_raw_tok_tracks: dict[str, list[int]]
 
+
+def _osa_dp_bounded(a: str, b: str, max_dist: int) -> int:
+    la, lb = len(a), len(b)
     prev2 = [0] * (lb + 1)
     prev1 = list(range(lb + 1))
     cur = [0] * (lb + 1)
@@ -133,15 +169,9 @@ def damerau_levenshtein_bounded(a: str, b: str, max_dist: int = 2) -> int:
         ai = a[i - 1]
         for j in range(1, lb + 1):
             cost = 0 if ai == b[j - 1] else 1
-            best = min(
-                prev1[j] + 1,
-                cur[j - 1] + 1,
-                prev1[j - 1] + cost,
-            )
+            best = min(prev1[j] + 1, cur[j - 1] + 1, prev1[j - 1] + cost)
             if i > 1 and j > 1 and ai == b[j - 2] and a[i - 2] == b[j - 1]:
-                trans = prev2[j - 2] + 1
-                if trans < best:
-                    best = trans
+                best = min(best, prev2[j - 2] + 1)
             cur[j] = best
             if best < row_min:
                 row_min = best
@@ -149,6 +179,22 @@ def damerau_levenshtein_bounded(a: str, b: str, max_dist: int = 2) -> int:
             return max_dist + 1
         prev2, prev1, cur = prev1, cur, prev2
     return prev1[lb]
+
+
+def damerau_levenshtein_bounded(a: str, b: str, max_dist: int = 2) -> int:
+    """Fast optimal-string-alignment distance bounded by ``max_dist``."""
+    if a == b:
+        return 0
+    la, lb = len(a), len(b)
+    if abs(la - lb) > max_dist:
+        return max_dist + 1
+    if la == 0 or lb == 0:
+        return max(la, lb)
+    if la >= 6 and lb >= 6:
+        native = fast.damerau_levenshtein_bounded(a, b, max_dist)
+        if native is not None:
+            return native
+    return _osa_dp_bounded(a, b, max_dist)
 
 
 def _fts_prefix_expr(tokens: Sequence[str]) -> str:
@@ -211,6 +257,276 @@ def _build_compact_record(
     )
 
 
+def _add_prefixes_1_to_4(tokens: Iterable[str], dest: set[str]) -> None:
+    for tok in tokens:
+        for sub in tok.split("_") if "_" in tok else (tok,):
+            for k in range(1, min(4, len(sub)) + 1):
+                dest.add(sub[:k])
+
+
+def _ascii_char_bitmask(data: bytes) -> int:
+    mask = 0
+    for b in data:
+        if 97 <= b <= 122:
+            mask |= 1 << (b - 97)
+        elif 48 <= b <= 57:
+            mask |= 1 << (26 + (b - 48) % 6)
+    return mask
+
+
+def _pack_utf8_strings(
+    items: Iterable[str],
+) -> tuple[bytes, array[int], array[int]]:
+    parts: list[bytes] = []
+    offs: array[int] = array("i")
+    lens: array[int] = array("i")
+    pos = 0
+    for text in items:
+        encoded = text.encode("utf-8")
+        parts.append(encoded)
+        offs.append(pos)
+        lens.append(len(encoded))
+        pos += len(encoded)
+    return b"".join(parts), offs, lens
+
+
+def _pack_utf8_token_sets(
+    sets: Iterable[Iterable[str]],
+) -> tuple[bytes, array[int], array[int], array[int]]:
+    parts: list[bytes] = []
+    offs: array[int] = array("i")
+    lens: array[int] = array("i")
+    starts: array[int] = array("i")
+    pos = 0
+    for group in sets:
+        starts.append(len(offs))
+        for tok in group:
+            encoded = tok.encode("utf-8")
+            parts.append(encoded)
+            offs.append(pos)
+            lens.append(len(encoded))
+            pos += len(encoded)
+    starts.append(len(offs))
+    return b"".join(parts), offs, lens, starts
+
+
+def _pack_ascii_masked_column(
+    values: Sequence[str],
+) -> tuple[bytes, array[int], array[int], array[int], bool]:
+    parts: list[bytes] = []
+    offs: array[int] = array("i")
+    lens: array[int] = array("i")
+    masks: array[int] = array("I")
+    pos = 0
+    saw_non_ascii = False
+    for val in values:
+        if val and val.isascii() and len(val) < 126:
+            enc = val.encode("ascii")
+            parts.append(enc)
+            offs.append(pos)
+            lens.append(len(enc))
+            masks.append(_ascii_char_bitmask(enc))
+            pos += len(enc)
+        else:
+            if val and not val.isascii():
+                saw_non_ascii = True
+            offs.append(0)
+            lens.append(0)
+            masks.append(0)
+    return b"".join(parts), offs, lens, masks, saw_non_ascii
+
+
+def _pack_s4_catalog(
+    recs: Sequence[_CompactRecord],
+) -> tuple[_S4Pack, bool]:
+    tok_parts: list[bytes] = []
+    tok_offs: array[int] = array("i")
+    tok_lens: array[int] = array("i")
+    tok_masks: array[int] = array("I")
+    track_tok_start: array[int] = array("i")
+    has_non_ascii = False
+    tok_byte_pos = 0
+
+    for rec in recs:
+        track_tok_start.append(len(tok_offs))
+        if rec.non_ascii_phon_tokens:
+            has_non_ascii = True
+        if rec.phon_tok_offs:
+            tok_parts.append(rec.phon_tok_buf)
+            for off in rec.phon_tok_offs:
+                tok_offs.append(tok_byte_pos + off)
+            tok_lens.extend(rec.phon_tok_lens)
+            tok_masks.extend(rec.phon_tok_masks)
+            tok_byte_pos += len(rec.phon_tok_buf)
+    track_tok_start.append(len(tok_offs))
+
+    t_buf, t_offs, t_lens, t_masks, t_non_ascii = _pack_ascii_masked_column(
+        [rec.title_compact for rec in recs]
+    )
+    a_buf, a_offs, a_lens, a_masks, a_non_ascii = _pack_ascii_masked_column(
+        [rec.artist_compact for rec in recs]
+    )
+    pack: _S4Pack = (
+        b"".join(tok_parts),
+        tok_offs,
+        tok_lens,
+        tok_masks,
+        track_tok_start,
+        t_buf,
+        t_offs,
+        t_lens,
+        t_masks,
+        a_buf,
+        a_offs,
+        a_lens,
+        a_masks,
+    )
+    return pack, (has_non_ascii or t_non_ascii or a_non_ascii)
+
+
+def _pack_s3_catalog(recs: Sequence[_CompactRecord]) -> _S3Pack:
+    raw_f_buf, raw_f_offs, raw_f_lens = _pack_utf8_strings(
+        rec.raw_folded for rec in recs
+    )
+    tc_buf, tc_offs, tc_lens = _pack_utf8_strings(rec.title_compact for rec in recs)
+    mc_buf, mc_offs, mc_lens = _pack_utf8_strings(rec.meta_compact for rec in recs)
+    lc_buf, lc_offs, lc_lens = _pack_utf8_strings(rec.lyrics_compact for rec in recs)
+    tt_buf, tt_offs, tt_lens, tt_starts = _pack_utf8_token_sets(
+        rec.title_phon_tokens for rec in recs
+    )
+    at_buf, at_offs, at_lens, at_starts = _pack_utf8_token_sets(
+        rec.artist_phon_tokens for rec in recs
+    )
+    return (
+        raw_f_buf,
+        raw_f_offs,
+        raw_f_lens,
+        tc_buf,
+        tc_offs,
+        tc_lens,
+        mc_buf,
+        mc_offs,
+        mc_lens,
+        lc_buf,
+        lc_offs,
+        lc_lens,
+        tt_buf,
+        tt_offs,
+        tt_lens,
+        tt_starts,
+        at_buf,
+        at_offs,
+        at_lens,
+        at_starts,
+    )
+
+
+def _collect_prefix_indices(
+    recs: Sequence[_CompactRecord],
+) -> tuple[frozenset[str], frozenset[str], dict[str, list[int]]]:
+    exact_p14: set[str] = set()
+    phon_p14: set[str] = set()
+    extra_raw_tok_tracks: dict[str, list[int]] = {}
+    for t_idx, rec in enumerate(recs):
+        _add_prefixes_1_to_4(rec.all_tokens, exact_p14)
+        for tok in rec.all_tokens:
+            if len(tok) >= 3 and tok not in rec.all_phon_tokens:
+                extra_raw_tok_tracks.setdefault(tok, []).append(t_idx)
+        _add_prefixes_1_to_4(rec.all_phon_tokens, phon_p14)
+    return frozenset(exact_p14), frozenset(phon_p14), extra_raw_tok_tracks
+
+
+def _boost_score(
+    scores: dict[str, tuple[float, str]], tid: str, delta: float, kind: str
+) -> None:
+    prev = scores.get(tid)
+    if prev is None:
+        scores[tid] = (delta, kind)
+    else:
+        new_kind = kind if delta > prev[0] else prev[1]
+        scores[tid] = (prev[0] + delta, new_kind)
+
+
+def _count_prefix_overlap(q_ptoks: Sequence[str], target_tokens: frozenset[str]) -> int:
+    hits = 0
+    for qt in q_ptoks:
+        if qt in target_tokens or any(tt.startswith(qt) for tt in target_tokens):
+            hits += 1
+    return hits
+
+
+def _collect_extra_raw_hits(
+    extra_raw_tok_tracks: dict[str, list[int]],
+    q_ptoks: Sequence[str],
+) -> dict[int, float]:
+    extra_hits: dict[int, float] = {}
+    if not extra_raw_tok_tracks:
+        return extra_hits
+    for qt in q_ptoks:
+        if len(qt) >= 3 and (trks := extra_raw_tok_tracks.get(qt)) is not None:
+            for ti in trks:
+                extra_hits[ti] = extra_hits.get(ti, 0.0) + 1.0
+    return extra_hits
+
+
+def _apply_sparse_s4_scores(
+    scores: dict[str, tuple[float, str]],
+    cat: _PackedCatalog,
+    q_ptoks: Sequence[str],
+    s4_sparse: Sequence[tuple[int, float, float]],
+) -> None:
+    inv_qpt = 1.0 / len(q_ptoks)
+    extra_hits = _collect_extra_raw_hits(cat.extra_raw_tok_tracks, q_ptoks)
+    seen_s4: set[int] = set()
+    for idx_t, fh, cb in s4_sparse:
+        if extra_hits:
+            fh += extra_hits.get(idx_t, 0.0)
+            seen_s4.add(idx_t)
+        tid = cat.tids[idx_t]
+        if fh > 0.0 and (ratio := fh * inv_qpt) >= 0.5:
+            _boost_score(scores, tid, 28.0 * ratio, "fuzzy")
+        if cb > 0.0:
+            _boost_score(scores, tid, cb, "fuzzy")
+    for idx_t, add_fh in extra_hits.items():
+        if idx_t not in seen_s4 and (ratio := add_fh * inv_qpt) >= 0.5:
+            _boost_score(scores, cat.tids[idx_t], 28.0 * ratio, "fuzzy")
+
+
+def _compact_match_bonus(q_comp: str, rec: _CompactRecord) -> float:
+    if q_comp == rec.title_compact or q_comp == rec.meta_compact:
+        return 75.0
+    if q_comp in rec.title_compact:
+        return 52.0
+    if q_comp in rec.meta_compact:
+        return 44.0
+    if q_comp in rec.lyrics_compact:
+        return 34.0
+    return 0.0
+
+
+def _record_fuzzy_hits(rec: _CompactRecord, q_ptoks: Sequence[str]) -> float:
+    fuzzy_hits = 0.0
+    for qt in q_ptoks:
+        if len(qt) < 3:
+            continue
+        if qt in rec.all_phon_tokens or qt in rec.all_tokens:
+            fuzzy_hits += 1.0
+            continue
+        max_d = 1 if len(qt) <= 4 else 2
+        best_d = max_d + 1
+        for cand_tok in rec.all_phon_tokens:
+            if abs(len(cand_tok) - len(qt)) > max_d:
+                continue
+            d = damerau_levenshtein_bounded(qt, cand_tok, max_d)
+            if d < best_d:
+                best_d = d
+                if best_d == 1:
+                    break
+        if best_d <= max_d:
+            fuzzy_hits += 0.85 if best_d == 1 else 0.55
+    return fuzzy_hits
+
+
 class KaraokeSearchIndex:
     """Local SQLite FTS5 + phonetic-folded search index with instant edit patching."""
 
@@ -227,232 +543,27 @@ class KaraokeSearchIndex:
                 self._conn.execute("PRAGMA mmap_size=268435456")
                 self._conn.execute("PRAGMA temp_store=MEMORY")
         self._compact: dict[str, _CompactRecord] = {}
-        self._cat_cache: Any = None
+        self._cat_cache: _PackedCatalog | None = None
         self._init_schema()
         self._warm_compact_cache()
 
-    def _get_packed_catalog(self):
+    def _get_packed_catalog(self) -> _PackedCatalog:
         if self._cat_cache is not None:
             return self._cat_cache
-        tids: list[str] = []
-        recs: list[_CompactRecord] = []
-        tok_parts: list[bytes] = []
-        tok_offs: array[int] = array("i")
-        tok_lens: array[int] = array("i")
-        tok_masks: array[int] = array("I")
-        track_tok_start: array[int] = array("i")
-        title_parts: list[bytes] = []
-        title_offs: array[int] = array("i")
-        title_lens: array[int] = array("i")
-        title_masks: array[int] = array("I")
-        artist_parts: list[bytes] = []
-        artist_offs: array[int] = array("i")
-        artist_lens: array[int] = array("i")
-        artist_masks: array[int] = array("I")
-        raw_f_parts: list[bytes] = []
-        raw_f_offs: array[int] = array("i")
-        raw_f_lens: array[int] = array("i")
-        s3_tc_parts: list[bytes] = []
-        s3_tc_offs: array[int] = array("i")
-        s3_tc_lens: array[int] = array("i")
-        meta_c_parts: list[bytes] = []
-        meta_c_offs: array[int] = array("i")
-        meta_c_lens: array[int] = array("i")
-        lyrics_c_parts: list[bytes] = []
-        lyrics_c_offs: array[int] = array("i")
-        lyrics_c_lens: array[int] = array("i")
-        ttok_parts: list[bytes] = []
-        ttok_offs: array[int] = array("i")
-        ttok_lens: array[int] = array("i")
-        ttok_starts: array[int] = array("i")
-        atok_parts: list[bytes] = []
-        atok_offs: array[int] = array("i")
-        atok_lens: array[int] = array("i")
-        atok_starts: array[int] = array("i")
-        has_non_ascii = False
-        exact_p14: set[str] = set()
-        phon_p14: set[str] = set()
-        extra_raw_tok_tracks: dict[str, list[int]] = {}
-        tok_byte_pos = 0
-        title_byte_pos = 0
-        artist_byte_pos = 0
-        raw_f_pos = 0
-        s3_tc_pos = 0
-        meta_c_pos = 0
-        lyrics_c_pos = 0
-        ttok_pos = 0
-        atok_pos = 0
-
-        for tid, rec in self._compact.items():
-            t_idx = len(tids)
-            tids.append(tid)
-            recs.append(rec)
-            for tok in rec.all_tokens:
-                for sub in tok.split("_") if "_" in tok else (tok,):
-                    sl = len(sub)
-                    if sl >= 1:
-                        exact_p14.add(sub[:1])
-                        if sl >= 2:
-                            exact_p14.add(sub[:2])
-                            if sl >= 3:
-                                exact_p14.add(sub[:3])
-                                if sl >= 4:
-                                    exact_p14.add(sub[:4])
-                if len(tok) >= 3 and tok not in rec.all_phon_tokens:
-                    bucket = extra_raw_tok_tracks.get(tok)
-                    if bucket is None:
-                        extra_raw_tok_tracks[tok] = [t_idx]
-                    else:
-                        bucket.append(t_idx)
-            for tok in rec.all_phon_tokens:
-                for sub in tok.split("_") if "_" in tok else (tok,):
-                    sl = len(sub)
-                    if sl >= 1:
-                        phon_p14.add(sub[:1])
-                        if sl >= 2:
-                            phon_p14.add(sub[:2])
-                            if sl >= 3:
-                                phon_p14.add(sub[:3])
-                                if sl >= 4:
-                                    phon_p14.add(sub[:4])
-            track_tok_start.append(len(tok_offs))
-            if rec.non_ascii_phon_tokens:
-                has_non_ascii = True
-            if rec.phon_tok_offs:
-                tok_parts.append(rec.phon_tok_buf)
-                for off in rec.phon_tok_offs:
-                    tok_offs.append(tok_byte_pos + off)
-                tok_lens.extend(rec.phon_tok_lens)
-                tok_masks.extend(rec.phon_tok_masks)
-                tok_byte_pos += len(rec.phon_tok_buf)
-
-            tc = rec.title_compact
-            if tc and tc.isascii() and len(tc) < 126:
-                tb = tc.encode("ascii")
-                m = 0
-                for b in tb:
-                    if 97 <= b <= 122:
-                        m |= 1 << (b - 97)
-                    elif 48 <= b <= 57:
-                        m |= 1 << (26 + (b - 48) % 6)
-                title_parts.append(tb)
-                title_offs.append(title_byte_pos)
-                title_lens.append(len(tb))
-                title_masks.append(m)
-                title_byte_pos += len(tb)
-            else:
-                if tc and not tc.isascii():
-                    has_non_ascii = True
-                title_offs.append(0)
-                title_lens.append(0)
-                title_masks.append(0)
-
-            ac = rec.artist_compact
-            if ac and ac.isascii() and len(ac) < 126:
-                ab = ac.encode("ascii")
-                m = 0
-                for b in ab:
-                    if 97 <= b <= 122:
-                        m |= 1 << (b - 97)
-                    elif 48 <= b <= 57:
-                        m |= 1 << (26 + (b - 48) % 6)
-                artist_parts.append(ab)
-                artist_offs.append(artist_byte_pos)
-                artist_lens.append(len(ab))
-                artist_masks.append(m)
-                artist_byte_pos += len(ab)
-            else:
-                if ac and not ac.isascii():
-                    has_non_ascii = True
-                artist_offs.append(0)
-                artist_lens.append(0)
-                artist_masks.append(0)
-
-            rfb = rec.raw_folded.encode("utf-8")
-            raw_f_parts.append(rfb)
-            raw_f_offs.append(raw_f_pos)
-            raw_f_lens.append(len(rfb))
-            raw_f_pos += len(rfb)
-
-            tcb = rec.title_compact.encode("utf-8")
-            s3_tc_parts.append(tcb)
-            s3_tc_offs.append(s3_tc_pos)
-            s3_tc_lens.append(len(tcb))
-            s3_tc_pos += len(tcb)
-
-            mcb = rec.meta_compact.encode("utf-8")
-            meta_c_parts.append(mcb)
-            meta_c_offs.append(meta_c_pos)
-            meta_c_lens.append(len(mcb))
-            meta_c_pos += len(mcb)
-
-            lcb = rec.lyrics_compact.encode("utf-8")
-            lyrics_c_parts.append(lcb)
-            lyrics_c_offs.append(lyrics_c_pos)
-            lyrics_c_lens.append(len(lcb))
-            lyrics_c_pos += len(lcb)
-
-            ttok_starts.append(len(ttok_offs))
-            for tt in rec.title_phon_tokens:
-                tb2 = tt.encode("utf-8")
-                ttok_parts.append(tb2)
-                ttok_offs.append(ttok_pos)
-                ttok_lens.append(len(tb2))
-                ttok_pos += len(tb2)
-
-            atok_starts.append(len(atok_offs))
-            for at in rec.artist_phon_tokens:
-                ab2 = at.encode("utf-8")
-                atok_parts.append(ab2)
-                atok_offs.append(atok_pos)
-                atok_lens.append(len(ab2))
-                atok_pos += len(ab2)
-
-        track_tok_start.append(len(tok_offs))
-        ttok_starts.append(len(ttok_offs))
-        atok_starts.append(len(atok_offs))
-        self._cat_cache = (
-            tids,
-            recs,
-            b"".join(tok_parts),
-            tok_offs,
-            tok_lens,
-            tok_masks,
-            track_tok_start,
-            b"".join(title_parts),
-            title_offs,
-            title_lens,
-            title_masks,
-            b"".join(artist_parts),
-            artist_offs,
-            artist_lens,
-            artist_masks,
-            has_non_ascii,
-            (
-                b"".join(raw_f_parts),
-                raw_f_offs,
-                raw_f_lens,
-                b"".join(s3_tc_parts),
-                s3_tc_offs,
-                s3_tc_lens,
-                b"".join(meta_c_parts),
-                meta_c_offs,
-                meta_c_lens,
-                b"".join(lyrics_c_parts),
-                lyrics_c_offs,
-                lyrics_c_lens,
-                b"".join(ttok_parts),
-                ttok_offs,
-                ttok_lens,
-                ttok_starts,
-                b"".join(atok_parts),
-                atok_offs,
-                atok_lens,
-                atok_starts,
-            ),
-            frozenset(exact_p14),
-            frozenset(phon_p14),
-            extra_raw_tok_tracks,
+        tids = list(self._compact.keys())
+        recs = list(self._compact.values())
+        exact_p14, phon_p14, extra_raw_tok_tracks = _collect_prefix_indices(recs)
+        s4_pack, has_non_ascii = _pack_s4_catalog(recs)
+        s3_pack = _pack_s3_catalog(recs)
+        self._cat_cache = _PackedCatalog(
+            tids=tids,
+            recs=recs,
+            has_non_ascii=has_non_ascii,
+            s3_pack=s3_pack,
+            s4_pack=s4_pack,
+            exact_p14=exact_p14,
+            phon_p14=phon_p14,
+            extra_raw_tok_tracks=extra_raw_tok_tracks,
         )
         return self._cat_cache
 
@@ -630,6 +741,241 @@ class KaraokeSearchIndex:
         self._compact.pop(track_id, None)
         self._cat_cache = None
 
+    def _score_fts_query(
+        self,
+        scores: dict[str, tuple[float, str]],
+        match_expr: str,
+        bm25_weights: str,
+        row_limit: int,
+        base: float,
+        scale: float,
+        cap: float,
+        kind: str,
+    ) -> None:
+        sql = (
+            f"SELECT track_id, bm25(karaoke_tracks_fts, {bm25_weights}) AS r "
+            "FROM karaoke_tracks_fts WHERE karaoke_tracks_fts MATCH ? "
+            "ORDER BY r LIMIT ?"
+        )
+        for row in self._conn.execute(sql, (match_expr, row_limit)):
+            tid = str(row["track_id"])
+            if tid in self._compact:
+                bm = max(0.1, -float(row["r"]))
+                _boost_score(scores, tid, base + min(cap, bm * scale), kind)
+
+    def _score_fts_stages(
+        self,
+        scores: dict[str, tuple[float, str]],
+        q_fold: FoldedQuery,
+        cat: _PackedCatalog,
+        limit: int,
+    ) -> None:
+        exact_clean = [t for t in q_fold.tokens if t and t.isalnum()][:12]
+        if exact_clean and all(t[:4] in cat.exact_p14 for t in exact_clean):
+            exact_and = " AND ".join(f'"{t}"*' for t in exact_clean)
+            self._score_fts_query(
+                scores,
+                f"{{folded_title folded_artist folded_lyrics}} : ({exact_and})",
+                "0.0, 4.0, 5.0, 3.5, 1.5, 3.0, 2.0, 1.0",
+                limit * 4,
+                55.0,
+                4.0,
+                30.0,
+                "fts_exact",
+            )
+
+        phon_clean = [t for t in q_fold.phonetic_tokens if t and t.isalnum()][:12]
+        phon_matchable = [t for t in phon_clean if t[:4] in cat.phon_p14]
+        if phon_clean and len(phon_matchable) == len(phon_clean):
+            phon_and = " AND ".join(f'"{t}"*' for t in phon_clean)
+            self._score_fts_query(
+                scores,
+                f"{{phonetic_title phonetic_artist phonetic_lyrics}} : ({phon_and})",
+                "0.0, 4.0, 5.0, 3.5, 1.5, 4.5, 3.0, 1.8",
+                limit * 4,
+                45.0,
+                3.5,
+                25.0,
+                "fts_phonetic",
+            )
+
+        if len(scores) < limit and len(q_fold.phonetic_tokens) >= 2 and phon_matchable:
+            phon_or = " OR ".join(f'"{t}"*' for t in phon_matchable)
+            self._score_fts_query(
+                scores,
+                f"{{phonetic_title phonetic_artist phonetic_lyrics}} : ({phon_or})",
+                "0.0, 4.0, 5.0, 3.5, 1.5, 4.0, 2.5, 1.5",
+                limit * 5,
+                16.0,
+                2.0,
+                12.0,
+                "fts_phonetic",
+            )
+
+    def _score_stage34_sparse_c(
+        self,
+        scores: dict[str, tuple[float, str]],
+        cat: _PackedCatalog,
+        raw_norm: str,
+        q_comp: str,
+        q_ptoks: Sequence[str],
+        use_q_comp: bool,
+        all_q_ascii: bool,
+    ) -> tuple[bool, bool]:
+        if not fast.has_c_ext():
+            return False, False
+        sparse = fast.karaoke_stage34_scan_sparse(
+            raw_norm.encode("utf-8") if raw_norm else b"",
+            q_comp.encode("utf-8") if use_q_comp else b"",
+            q_ptoks,
+            cat.s3_pack,
+            run_s4=all_q_ascii,
+            q_comp_s4=q_comp.encode("ascii") if (all_q_ascii and q_comp) else b"",
+            s4_pack=cat.s4_pack,
+            n_tracks=len(cat.tids),
+        )
+        if sparse is None:
+            return False, False
+        s3_sparse, s4_sparse = sparse
+        for idx_t, ex_v, cb_v, ta_v in s3_sparse:
+            tid = cat.tids[idx_t]
+            if ex_v > 0.0:
+                _boost_score(scores, tid, ex_v, "exact")
+            if cb_v > 0.0:
+                _boost_score(scores, tid, cb_v, "compact")
+            if ta_v > 0.0:
+                _boost_score(scores, tid, ta_v, "fts_phonetic")
+        if s4_sparse is not None:
+            _apply_sparse_s4_scores(scores, cat, q_ptoks, s4_sparse)
+            return True, True
+        return True, False
+
+    def _score_stage3_dense_c(
+        self,
+        scores: dict[str, tuple[float, str]],
+        cat: _PackedCatalog,
+        raw_norm: str,
+        q_comp: str,
+        q_ptoks: Sequence[str],
+        use_q_comp: bool,
+    ) -> bool:
+        if not fast.is_available():
+            return False
+        q_s3_buf, q_s3_offs, q_s3_lens = _pack_utf8_strings(q_ptoks)
+        s3_res = fast.karaoke_stage3_catalog_scan(
+            raw_norm.encode("utf-8") if raw_norm else b"",
+            q_comp.encode("utf-8") if use_q_comp else b"",
+            q_s3_buf,
+            q_s3_offs,
+            q_s3_lens,
+            *cat.s3_pack,
+            len(cat.tids),
+        )
+        if s3_res is None:
+            return False
+        s3_ex, s3_cb, s3_ta = s3_res
+        for idx_t, tid in enumerate(cat.tids):
+            if (ex_v := float(s3_ex[idx_t])) > 0.0:
+                _boost_score(scores, tid, ex_v, "exact")
+            if (cb_v := float(s3_cb[idx_t])) > 0.0:
+                _boost_score(scores, tid, cb_v, "compact")
+            if (ta_v := float(s3_ta[idx_t])) > 0.0:
+                _boost_score(scores, tid, ta_v, "fts_phonetic")
+        return True
+
+    def _score_stage3_python(
+        self,
+        scores: dict[str, tuple[float, str]],
+        raw_norm: str,
+        q_comp: str,
+        q_ptoks: Sequence[str],
+        use_q_comp: bool,
+    ) -> None:
+        inv_qpt = (1.0 / len(q_ptoks)) if q_ptoks else 0.0
+        for tid, rec in self._compact.items():
+            if raw_norm and raw_norm in rec.raw_folded:
+                _boost_score(scores, tid, 32.0, "exact")
+            if use_q_comp and (cb := _compact_match_bonus(q_comp, rec)) > 0.0:
+                _boost_score(scores, tid, cb, "compact")
+            if not q_ptoks:
+                continue
+            if rec.title_phon_tokens and (
+                t_hits := _count_prefix_overlap(q_ptoks, rec.title_phon_tokens)
+            ):
+                _boost_score(scores, tid, 18.0 * (t_hits * inv_qpt), "fts_phonetic")
+            if rec.artist_phon_tokens and (
+                a_hits := _count_prefix_overlap(q_ptoks, rec.artist_phon_tokens)
+            ):
+                _boost_score(scores, tid, 14.0 * (a_hits * inv_qpt), "fts_phonetic")
+
+    def _score_stage4_dense_c(
+        self,
+        scores: dict[str, tuple[float, str]],
+        cat: _PackedCatalog,
+        q_comp: str,
+        q_ptoks: Sequence[str],
+    ) -> bool:
+        q_buf, q_offs, q_lens, q_masks = fast.pack_ascii_fuzzy_tokens(q_ptoks)
+        q_max_ds = array("i", (1 if len(qt) <= 4 else 2 for qt in q_ptoks))
+        q_comp_b = q_comp.encode("ascii") if q_comp else b""
+        cat_scan = fast.karaoke_fuzzy_catalog_scan(
+            q_buf,
+            q_offs,
+            q_lens,
+            q_masks,
+            q_max_ds,
+            q_comp_b,
+            *cat.s4_pack,
+            len(cat.tids),
+        )
+        if cat_scan is None:
+            return False
+        c_hits, c_cbonus = cat_scan
+        n_qpt = len(q_ptoks)
+        inv_qpt = 1.0 / n_qpt
+        q_ptoks_set = frozenset(q_ptoks)
+        for idx_t, tid in enumerate(cat.tids):
+            fh = float(c_hits[idx_t])
+            rec = cat.recs[idx_t]
+            if fh < n_qpt and not q_ptoks_set.isdisjoint(rec.all_tokens):
+                fh += sum(
+                    1.0
+                    for qt in q_ptoks
+                    if len(qt) >= 3
+                    and qt in rec.all_tokens
+                    and qt not in rec.all_phon_tokens
+                )
+            if fh > 0.0 and (ratio := fh * inv_qpt) >= 0.5:
+                _boost_score(scores, tid, 28.0 * ratio, "fuzzy")
+            if (cb := float(c_cbonus[idx_t])) > 0.0:
+                _boost_score(scores, tid, cb, "fuzzy")
+        return True
+
+    def _score_stage4_python(
+        self,
+        scores: dict[str, tuple[float, str]],
+        q_comp: str,
+        q_ptoks: Sequence[str],
+    ) -> None:
+        inv_qpt = 1.0 / len(q_ptoks)
+        for tid, rec in self._compact.items():
+            if not rec.all_phon_tokens:
+                continue
+            fuzzy_hits = _record_fuzzy_hits(rec, q_ptoks)
+            if fuzzy_hits > 0.0 and (ratio := fuzzy_hits * inv_qpt) >= 0.5:
+                _boost_score(scores, tid, 28.0 * ratio, "fuzzy")
+        if not (q_comp and 5 <= len(q_comp) <= 28):
+            return
+        for tid, rec in self._compact.items():
+            for target_c, bonus in (
+                (rec.title_compact, 38.0),
+                (rec.artist_compact, 24.0),
+            ):
+                if target_c and abs(len(target_c) - len(q_comp)) <= 2:
+                    d = damerau_levenshtein_bounded(q_comp, target_c, 2)
+                    if d <= 2:
+                        _boost_score(scores, tid, bonus - 8.0 * d, "fuzzy")
+
     def search(self, query: str, *, limit: int = 10) -> list[SearchHit]:
         """Run multi-stage FTS5 + phonetic + spaceless + bounded-typo search."""
         raw = query.strip()
@@ -639,420 +985,52 @@ class KaraokeSearchIndex:
         q_fold = fold_for_search(raw)
         raw_norm = strip_diacritics_nfkc(raw)
         scores: dict[str, tuple[float, str]] = {}
-
-        def _boost(tid: str, delta: float, kind: str) -> None:
-            prev = scores.get(tid)
-            if prev is None:
-                scores[tid] = (delta, kind)
-            else:
-                # Keep the strongest provenance label while accumulating score
-                new_kind = kind if delta > prev[0] else prev[1]
-                scores[tid] = (prev[0] + delta, new_kind)
-
         cat = self._get_packed_catalog()
-        (
-            cat_tids,
-            cat_recs,
-            tok_buf,
-            tok_offs,
-            tok_lens,
-            tok_masks,
-            track_tok_start,
-            title_buf,
-            title_offs,
-            title_lens,
-            title_masks,
-            artist_buf,
-            artist_offs,
-            artist_lens,
-            artist_masks,
-            has_non_ascii,
-            s3_pack,
-            exact_p14,
-            phon_p14,
-            extra_raw_tok_tracks,
-        ) = cat
+        self._score_fts_stages(scores, q_fold, cat, limit)
 
-        # Stage 1: SQLite FTS5 BM25 over exact-folded columns (AND then OR)
-        # Zero-false-negative prefix gate: skip SQLite round-trip when any AND token
-        # cannot match any indexed prefix in folded_{title,artist,lyrics}.
-        exact_clean = [t for t in q_fold.tokens if t and t.isalnum()][:12]
-        if exact_clean and all(t[:4] in exact_p14 for t in exact_clean):
-            exact_and = " AND ".join(f'"{t}"*' for t in exact_clean)
-            for row in self._conn.execute(
-                """
-                SELECT track_id,
-                       bm25(
-                           karaoke_tracks_fts,
-                           0.0, 4.0, 5.0, 3.5, 1.5, 3.0, 2.0, 1.0
-                       ) AS r
-                FROM karaoke_tracks_fts
-                WHERE karaoke_tracks_fts MATCH ?
-                ORDER BY r
-                LIMIT ?
-                """,
-                (
-                    f"{{folded_title folded_artist folded_lyrics}} : ({exact_and})",
-                    limit * 4,
-                ),
-            ):
-                tid = str(row["track_id"])
-                if tid in self._compact:
-                    bm = max(0.1, -float(row["r"]))
-                    _boost(tid, 55.0 + min(30.0, bm * 4.0), "fts_exact")
-
-        # Stage 2: SQLite FTS5 BM25 over phonetic-folded columns (AND then OR)
-        phon_clean = [t for t in q_fold.phonetic_tokens if t and t.isalnum()][:12]
-        phon_matchable = [t for t in phon_clean if t[:4] in phon_p14]
-        if phon_clean and len(phon_matchable) == len(phon_clean):
-            phon_and = " AND ".join(f'"{t}"*' for t in phon_clean)
-            for row in self._conn.execute(
-                """
-                SELECT track_id,
-                       bm25(
-                           karaoke_tracks_fts,
-                           0.0, 4.0, 5.0, 3.5, 1.5, 4.5, 3.0, 1.8
-                       ) AS r
-                FROM karaoke_tracks_fts
-                WHERE karaoke_tracks_fts MATCH ?
-                ORDER BY r
-                LIMIT ?
-                """,
-                (
-                    "{phonetic_title phonetic_artist phonetic_lyrics} : "
-                    f"({phon_and})",
-                    limit * 4,
-                ),
-            ):
-                tid = str(row["track_id"])
-                if tid in self._compact:
-                    bm = max(0.1, -float(row["r"]))
-                    _boost(tid, 45.0 + min(25.0, bm * 3.5), "fts_phonetic")
-
-        # Stage 2b: Partial-token OR recall for multi-word queries with 1 typo
-        if len(scores) < limit and len(q_fold.phonetic_tokens) >= 2 and phon_matchable:
-            phon_or = " OR ".join(f'"{t}"*' for t in phon_matchable)
-            for row in self._conn.execute(
-                """
-                SELECT track_id,
-                       bm25(
-                           karaoke_tracks_fts,
-                           0.0, 4.0, 5.0, 3.5, 1.5, 4.0, 2.5, 1.5
-                       ) AS r
-                FROM karaoke_tracks_fts
-                WHERE karaoke_tracks_fts MATCH ?
-                ORDER BY r
-                LIMIT ?
-                """,
-                (
-                    f"{{phonetic_title phonetic_artist phonetic_lyrics}} : ({phon_or})",
-                    limit * 5,
-                ),
-            ):
-                tid = str(row["track_id"])
-                if tid in self._compact:
-                    bm = max(0.1, -float(row["r"]))
-                    _boost(tid, 16.0 + min(12.0, bm * 2.0), "fts_phonetic")
-
-        # Stage 3 + Stage 4: Spaceless compact phonetic match, title/artist boosts,
-        # and bounded Damerau-Levenshtein fuzzy typo fallback (edit dist <= 2).
         q_comp = q_fold.phonetic_compact
-        q_toks = q_fold.tokens
         q_ptoks = q_fold.phonetic_tokens
         use_q_comp = bool(q_comp and len(q_comp) >= 3)
-        n_qpt = len(q_ptoks)
-        inv_qpt = (1.0 / n_qpt) if n_qpt else 0.0
-
-        s3_done = False
-        s4_done = False
         all_q_ascii = (
             bool(q_ptoks)
-            and not has_non_ascii
+            and not cat.has_non_ascii
             and all(qt.isascii() and len(qt) < 126 for qt in q_ptoks)
             and (not q_comp or (q_comp.isascii() and len(q_comp) < 126))
         )
-        if fast.has_c_ext():
-            s4_pack = (
-                tok_buf,
-                tok_offs,
-                tok_lens,
-                tok_masks,
-                track_tok_start,
-                title_buf,
-                title_offs,
-                title_lens,
-                title_masks,
-                artist_buf,
-                artist_offs,
-                artist_lens,
-                artist_masks,
-            )
-            sparse = fast.karaoke_stage34_scan_sparse(
-                raw_norm.encode("utf-8") if raw_norm else b"",
-                q_comp.encode("utf-8") if use_q_comp else b"",
-                q_ptoks,
-                s3_pack,
-                run_s4=all_q_ascii,
-                q_comp_s4=q_comp.encode("ascii") if (all_q_ascii and q_comp) else b"",
-                s4_pack=s4_pack,
-                n_tracks=len(cat_tids),
-            )
-            if sparse is not None:
-                s3_sparse, s4_sparse = sparse
-                for idx_t, ex_v, cb_v, ta_v in s3_sparse:
-                    tid = cat_tids[idx_t]
-                    if ex_v > 0.0:
-                        _boost(tid, ex_v, "exact")
-                    if cb_v > 0.0:
-                        _boost(tid, cb_v, "compact")
-                    if ta_v > 0.0:
-                        _boost(tid, ta_v, "fts_phonetic")
-                s3_done = True
-                if s4_sparse is not None:
-                    extra_hits: dict[int, float] | None = None
-                    if extra_raw_tok_tracks:
-                        for qt in q_ptoks:
-                            if len(qt) >= 3:
-                                trks = extra_raw_tok_tracks.get(qt)
-                                if trks is not None:
-                                    if extra_hits is None:
-                                        extra_hits = {}
-                                    for ti in trks:
-                                        extra_hits[ti] = extra_hits.get(ti, 0.0) + 1.0
-                    seen_s4: set[int] | None = set() if extra_hits else None
-                    for idx_t, fh, cb in s4_sparse:
-                        if extra_hits is not None:
-                            fh += extra_hits.get(idx_t, 0.0)
-                            if seen_s4 is not None:
-                                seen_s4.add(idx_t)
-                        tid = cat_tids[idx_t]
-                        if fh > 0.0:
-                            ratio = fh * inv_qpt
-                            if ratio >= 0.5:
-                                _boost(tid, 28.0 * ratio, "fuzzy")
-                        if cb > 0.0:
-                            _boost(tid, cb, "fuzzy")
-                    if extra_hits is not None and seen_s4 is not None:
-                        for idx_t, add_fh in extra_hits.items():
-                            if idx_t not in seen_s4:
-                                ratio = add_fh * inv_qpt
-                                if ratio >= 0.5:
-                                    _boost(cat_tids[idx_t], 28.0 * ratio, "fuzzy")
-                    s4_done = True
 
-        if not s3_done and fast.is_available():
-            q_s3_parts: list[bytes] = []
-            q_s3_offs: array[int] = array("i")
-            q_s3_lens: array[int] = array("i")
-            qp_pos = 0
-            for qt in q_ptoks:
-                qb = qt.encode("utf-8")
-                q_s3_parts.append(qb)
-                q_s3_offs.append(qp_pos)
-                q_s3_lens.append(len(qb))
-                qp_pos += len(qb)
-            s3_res = fast.karaoke_stage3_catalog_scan(
-                raw_norm.encode("utf-8") if raw_norm else b"",
-                q_comp.encode("utf-8") if use_q_comp else b"",
-                b"".join(q_s3_parts),
-                q_s3_offs,
-                q_s3_lens,
-                s3_pack[0],
-                s3_pack[1],
-                s3_pack[2],
-                s3_pack[3],
-                s3_pack[4],
-                s3_pack[5],
-                s3_pack[6],
-                s3_pack[7],
-                s3_pack[8],
-                s3_pack[9],
-                s3_pack[10],
-                s3_pack[11],
-                s3_pack[12],
-                s3_pack[13],
-                s3_pack[14],
-                s3_pack[15],
-                s3_pack[16],
-                s3_pack[17],
-                s3_pack[18],
-                s3_pack[19],
-                len(cat_tids),
-            )
-            if s3_res is not None:
-                s3_ex, s3_cb, s3_ta = s3_res
-                for idx_t, tid in enumerate(cat_tids):
-                    ex_v = s3_ex[idx_t]
-                    if ex_v > 0.0:
-                        _boost(tid, float(ex_v), "exact")
-                    cb_v = s3_cb[idx_t]
-                    if cb_v > 0.0:
-                        _boost(tid, float(cb_v), "compact")
-                    ta_v = s3_ta[idx_t]
-                    if ta_v > 0.0:
-                        _boost(tid, float(ta_v), "fts_phonetic")
-                s3_done = True
-
+        s3_done, s4_done = self._score_stage34_sparse_c(
+            scores, cat, raw_norm, q_comp, q_ptoks, use_q_comp, all_q_ascii
+        )
         if not s3_done:
-            for tid, rec in self._compact.items():
-                # Exact raw substring match (native script or exact title)
-                if raw_norm and raw_norm in rec.raw_folded:
-                    _boost(tid, 32.0, "exact")
-
-                # Compact spaceless match (e.g. "yorunikakeru", "sarangheyo")
-                if use_q_comp:
-                    if q_comp == rec.title_compact or q_comp == rec.meta_compact:
-                        _boost(tid, 75.0, "compact")
-                    elif q_comp in rec.title_compact:
-                        _boost(tid, 52.0, "compact")
-                    elif q_comp in rec.meta_compact:
-                        _boost(tid, 44.0, "compact")
-                    elif q_comp in rec.lyrics_compact:
-                        _boost(tid, 34.0, "compact")
-
-                # Title & artist overlap bonus (no per-track generator allocations)
-                if n_qpt:
-                    t_hits = 0
-                    t_set = rec.title_phon_tokens
-                    if t_set:
-                        for qt in q_ptoks:
-                            if qt in t_set:
-                                t_hits += 1
-                            else:
-                                for tt in t_set:
-                                    if tt.startswith(qt):
-                                        t_hits += 1
-                                        break
-                        if t_hits:
-                            _boost(tid, 18.0 * (t_hits * inv_qpt), "fts_phonetic")
-                    a_hits = 0
-                    a_set = rec.artist_phon_tokens
-                    if a_set:
-                        for qt in q_ptoks:
-                            if qt in a_set:
-                                a_hits += 1
-                            else:
-                                for at in a_set:
-                                    if at.startswith(qt):
-                                        a_hits += 1
-                                        break
-                        if a_hits:
-                            _boost(tid, 14.0 * (a_hits * inv_qpt), "fts_phonetic")
-
-        # Stage 4: Bounded Damerau-Levenshtein fuzzy typo fallback (edit dist <= 2)
-        if q_ptoks and not s4_done:
-            all_q_ascii = (
-                not has_non_ascii
-                and all(qt.isascii() and len(qt) < 126 for qt in q_ptoks)
-                and (not q_comp or (q_comp.isascii() and len(q_comp) < 126))
+            s3_done = self._score_stage3_dense_c(
+                scores, cat, raw_norm, q_comp, q_ptoks, use_q_comp
             )
-            cat_scan = None
-            if all_q_ascii and fast.is_available():
-                q_buf, q_offs, q_lens, q_masks = fast.pack_ascii_fuzzy_tokens(q_ptoks)
-                q_max_ds = array("i", (1 if len(qt) <= 4 else 2 for qt in q_ptoks))
-                q_comp_b = q_comp.encode("ascii") if q_comp else b""
-                cat_scan = fast.karaoke_fuzzy_catalog_scan(
-                    q_buf,
-                    q_offs,
-                    q_lens,
-                    q_masks,
-                    q_max_ds,
-                    q_comp_b,
-                    tok_buf,
-                    tok_offs,
-                    tok_lens,
-                    tok_masks,
-                    track_tok_start,
-                    title_buf,
-                    title_offs,
-                    title_lens,
-                    title_masks,
-                    artist_buf,
-                    artist_offs,
-                    artist_lens,
-                    artist_masks,
-                    len(cat_tids),
-                )
-            if cat_scan is not None:
-                c_hits, c_cbonus = cat_scan
-                q_ptoks_set = frozenset(q_ptoks)
-                for idx_t, tid in enumerate(cat_tids):
-                    fh = float(c_hits[idx_t])
-                    rec = cat_recs[idx_t]
-                    if fh < n_qpt and not q_ptoks_set.isdisjoint(rec.all_tokens):
-                        # Reconcile exact hit in raw tokens not in phonetic tokens
-                        for qt in q_ptoks:
-                            if (
-                                len(qt) >= 3
-                                and qt in rec.all_tokens
-                                and qt not in rec.all_phon_tokens
-                            ):
-                                fh += 1.0
-                    if fh > 0.0:
-                        ratio = fh * inv_qpt
-                        if ratio >= 0.5:
-                            _boost(tid, 28.0 * ratio, "fuzzy")
-                    cb = float(c_cbonus[idx_t])
-                    if cb > 0.0:
-                        _boost(tid, cb, "fuzzy")
-            else:
-                for tid, rec in self._compact.items():
-                    if not rec.all_phon_tokens:
-                        continue
-                    fuzzy_hits = 0.0
-                    for qt in q_ptoks:
-                        if len(qt) < 3:
-                            continue
-                        if qt in rec.all_phon_tokens or qt in rec.all_tokens:
-                            fuzzy_hits += 1.0
-                            continue
-                        max_d = 1 if len(qt) <= 4 else 2
-                        best_d = max_d + 1
-                        for cand_tok in rec.all_phon_tokens:
-                            if abs(len(cand_tok) - len(qt)) > max_d:
-                                continue
-                            d = damerau_levenshtein_bounded(qt, cand_tok, max_d)
-                            if d < best_d:
-                                best_d = d
-                                if best_d == 1:
-                                    break
-                        if best_d <= max_d:
-                            fuzzy_hits += 0.85 if best_d == 1 else 0.55
-                    if fuzzy_hits > 0.0:
-                        ratio = fuzzy_hits * inv_qpt
-                        if ratio >= 0.5:
-                            _boost(tid, 28.0 * ratio, "fuzzy")
-                # Compact spaceless typo fallback (e.g. "yorunikakeu", "saranghyeo")
-                if q_comp and 5 <= len(q_comp) <= 28:
-                    for tid, rec in self._compact.items():
-                        for target_c, bonus in (
-                            (rec.title_compact, 38.0),
-                            (rec.artist_compact, 24.0),
-                        ):
-                            if not target_c or abs(len(target_c) - len(q_comp)) > 2:
-                                continue
-                            d = damerau_levenshtein_bounded(q_comp, target_c, 2)
-                            if d <= 2:
-                                _boost(tid, bonus - 8.0 * d, "fuzzy")
+        if not s3_done:
+            self._score_stage3_python(scores, raw_norm, q_comp, q_ptoks, use_q_comp)
+
+        if (
+            q_ptoks
+            and not s4_done
+            and not (
+                all_q_ascii
+                and fast.is_available()
+                and self._score_stage4_dense_c(scores, cat, q_comp, q_ptoks)
+            )
+        ):
+            self._score_stage4_python(scores, q_comp, q_ptoks)
 
         if not scores:
             return []
-
-        ranked: list[SearchHit] = []
-        for tid, (sc, kind) in scores.items():
-            rec = self._compact[tid]
-            if rec.track.has_synced:
-                sc += 3.0
-            ranked.append(
-                SearchHit(
-                    track=rec.track,
-                    score=round(sc, 3),
-                    match_kind=kind,
-                    snippet=rec.track.title,
-                )
+        ranked = [
+            SearchHit(
+                track=(tr := self._compact[tid].track),
+                score=round(sc + (3.0 if tr.has_synced else 0.0), 3),
+                match_kind=kind,
+                snippet=tr.title,
             )
+            for tid, (sc, kind) in scores.items()
+        ]
         ranked.sort(key=lambda h: (-h.score, h.track.title.casefold()))
-        _ = q_toks
         return ranked[:limit]
 
 
@@ -1120,7 +1098,7 @@ class SpeculativePrefetcher:
         *,
         scope: str | None = None,
         epoch: int | None = None,
-        resource: str | None = ...,  # type: ignore[assignment]
+        resource: str | EllipsisType | None = ...,
         ttl_s: float | None = None,
     ) -> None:
         sc = scope or self._default_scope
@@ -1129,7 +1107,9 @@ class SpeculativePrefetcher:
         while len(self._scopes) > MAX_TRACKED_SCOPES:
             old_sc, _ = self._scopes.popitem(last=False)
             self._gov().cancel_scope(old_sc)
-        res = self._resource if resource is ... else resource
+        res: str | None = (
+            self._resource if isinstance(resource, EllipsisType) else resource
+        )
         self._gov().submit(
             self._trigger,
             key,
@@ -1174,7 +1154,7 @@ class LatencyHidingSearchCoordinator:
     def __init__(self, index: KaraokeSearchIndex) -> None:
         self.index = index
         self._seq_by_scope: OrderedDict[str, int] = OrderedDict()
-        self._inflight: dict[str, asyncio.Task[None]] = {}
+        self._inflight: dict[str, asyncio.Task[SearchSnapshot | None]] = {}
         self.prefetcher = SpeculativePrefetcher()
         self.dropped_stale_responses: int = 0
 
@@ -1264,7 +1244,6 @@ class LatencyHidingSearchCoordinator:
                 )
                 remote_tracks = ()
 
-            # Guard against out-of-order late arrival after a newer query superseded seq
             if self.current_seq(scope) != seq:
                 self.dropped_stale_responses += 1
                 return None
@@ -1289,7 +1268,7 @@ class LatencyHidingSearchCoordinator:
             return final_snap
 
         task = asyncio.create_task(_enrich())
-        self._inflight[scope] = task  # type: ignore[assignment]
+        self._inflight[scope] = task
         task.add_done_callback(
             lambda t, sc=scope: (
                 self._inflight.pop(sc, None) if self._inflight.get(sc) is t else None

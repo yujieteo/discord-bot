@@ -9,6 +9,7 @@ import random
 import secrets
 import time
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, override
 
 import discord
@@ -84,30 +85,52 @@ async def _detach_old_board(board: discord.Message | None) -> None:
 
 
 async def _safe_edit_board(
-    interaction: discord.Interaction,
-    *,
-    content: str,
-    view: CrypticView,
+    interaction: discord.Interaction, *, content: str, view: CrypticView
 ) -> None:
     try:
         if not interaction.response.is_done():
             await interaction.response.edit_message(
                 content=content, view=view, allowed_mentions=ui.NONE
             )
-            if interaction.message is not None:
-                view.message = interaction.message
+            view.message = interaction.message
         elif interaction.message is not None:
             await interaction.message.edit(
                 content=content, view=view, allowed_mentions=ui.NONE
             )
             view.message = interaction.message
         else:
-            edited = await interaction.edit_original_response(
+            view.message = await interaction.edit_original_response(
                 content=content, view=view, allowed_mentions=ui.NONE
             )
-            view.message = edited
     except discord.HTTPException:
         pass
+
+
+async def _start_and_publish(
+    cog: Cryptic,
+    interaction: discord.Interaction,
+    channel_id: int,
+    focus: str | None,
+    current_view: discord.ui.View | None,
+) -> None:
+    old_board = cog.get_board(channel_id) or interaction.message
+    rnd = cog.start_round(
+        channel_id,
+        user_id=interaction.user.id,
+        user_name=name_of(interaction.user),
+        focus_node=focus,
+    )
+    view = CrypticView(cog, channel_id, rnd)
+    if current_view is not None:
+        current_view.stop()
+    await cog.publish_board(
+        interaction,
+        rnd,
+        content=render_round(rnd),
+        view=view,
+        repost=True,
+        old_board=old_board,
+    )
 
 
 class TrickSelect(discord.ui.Select["CrypticView"]):
@@ -154,30 +177,37 @@ class TrickSelect(discord.ui.Select["CrypticView"]):
     async def callback(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
             return
-        picked = self.values[0]
-        focus = None if picked == "auto" else picked
+        focus = None if self.values[0] == "auto" else self.values[0]
         async with self.cog.lock_for(self.channel_id):
-            if not await _safe_defer_update(interaction):
-                return
-            old_board = self.cog.get_board(self.channel_id) or interaction.message
-            rnd = self.cog.start_round(
-                self.channel_id,
-                user_id=interaction.user.id,
-                user_name=name_of(interaction.user),
-                focus_node=focus,
-            )
-            content = render_round(rnd)
-            view = CrypticView(self.cog, self.channel_id, rnd)
-            if self.view is not None:
-                self.view.stop()
-            await self.cog.publish_board(
-                interaction,
-                rnd,
-                content=content,
-                view=view,
-                repost=True,
-                old_board=old_board,
-            )
+            if await _safe_defer_update(interaction):
+                await _start_and_publish(
+                    self.cog, interaction, self.channel_id, focus, self.view
+                )
+
+
+class _ActionButton(discord.ui.Button["CrypticView"]):
+    def __init__(
+        self,
+        *,
+        label: str,
+        style: discord.ButtonStyle,
+        handler: Callable[[discord.Interaction], Awaitable[None]],
+        disabled: bool = False,
+        row: int = 0,
+    ) -> None:
+        super().__init__(label=label, style=style, disabled=disabled, row=row)
+        self._handler = handler
+
+    @override
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await self._handler(interaction)
+
+
+def _reveal_next_letter(rnd: CrypticRound) -> None:
+    for i in range(len(rnd.clue.answer)):
+        if i not in rnd.revealed_indices:
+            rnd.revealed_indices.add(i)
+            return
 
 
 class CrypticView(discord.ui.View):
@@ -190,71 +220,45 @@ class CrypticView(discord.ui.View):
         self.message: discord.Message | None = None
 
         if not rnd.over:
-            def_btn: discord.ui.Button[CrypticView] = discord.ui.Button(
-                label="Definition",
-                style=(
-                    discord.ButtonStyle.primary
-                    if rnd.show_definition
-                    else discord.ButtonStyle.secondary
-                ),
-                disabled=rnd.show_definition,
-                row=0,
-            )
-            def_btn.callback = self._on_definition
-            self.add_item(def_btn)
-
-            trick_btn: discord.ui.Button[CrypticView] = discord.ui.Button(
-                label="Trick",
-                style=(
-                    discord.ButtonStyle.primary
-                    if rnd.show_trick
-                    else discord.ButtonStyle.secondary
-                ),
-                disabled=rnd.show_trick,
-                row=0,
-            )
-            trick_btn.callback = self._on_trick
-            self.add_item(trick_btn)
-
-            rule_btn: discord.ui.Button[CrypticView] = discord.ui.Button(
-                label="Rule",
-                style=(
-                    discord.ButtonStyle.primary
-                    if rnd.show_rule
-                    else discord.ButtonStyle.secondary
-                ),
-                disabled=rnd.show_rule,
-                row=0,
-            )
-            rule_btn.callback = self._on_rule
-            self.add_item(rule_btn)
-
-            letter_btn: discord.ui.Button[CrypticView] = discord.ui.Button(
-                label="+1 Letter",
-                style=discord.ButtonStyle.secondary,
-                disabled=(len(rnd.revealed_indices) >= len(rnd.clue.answer) - 1),
-                row=0,
-            )
-            letter_btn.callback = self._on_letter
-            self.add_item(letter_btn)
-
-            reveal_btn: discord.ui.Button[CrypticView] = discord.ui.Button(
-                label="Reveal",
-                style=discord.ButtonStyle.danger,
-                row=0,
-            )
-            reveal_btn.callback = self._on_reveal
-            self.add_item(reveal_btn)
+            self._add_active_buttons(rnd)
         else:
-            next_btn: discord.ui.Button[CrypticView] = discord.ui.Button(
-                label="Next",
-                style=discord.ButtonStyle.success,
-                row=0,
+            self.add_item(
+                _ActionButton(
+                    label="Next",
+                    style=discord.ButtonStyle.success,
+                    handler=self._on_next,
+                )
             )
-            next_btn.callback = self._on_next
-            self.add_item(next_btn)
-
         self.add_item(TrickSelect(cog, channel_id, cog.node_counts, rnd.focus_node))
+
+    def _add_active_buttons(self, rnd: CrypticRound) -> None:
+        pri, sec = discord.ButtonStyle.primary, discord.ButtonStyle.secondary
+        btns: tuple[tuple[str, discord.ButtonStyle, bool, str], ...] = (
+            (
+                "Definition",
+                pri if rnd.show_definition else sec,
+                rnd.show_definition,
+                "def",
+            ),
+            ("Trick", pri if rnd.show_trick else sec, rnd.show_trick, "trick"),
+            ("Rule", pri if rnd.show_rule else sec, rnd.show_rule, "rule"),
+            (
+                "+1 Letter",
+                sec,
+                len(rnd.revealed_indices) >= len(rnd.clue.answer) - 1,
+                "letter",
+            ),
+            ("Reveal", discord.ButtonStyle.danger, False, "reveal"),
+        )
+        for label, style, disabled, action in btns:
+            self.add_item(
+                _ActionButton(
+                    label=label,
+                    style=style,
+                    disabled=disabled,
+                    handler=lambda i, act=action: self._update_active(i, act),
+                )
+            )
 
     @override
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
@@ -281,14 +285,7 @@ class CrypticView(discord.ui.View):
         )
 
     async def _update_active(
-        self,
-        interaction: discord.Interaction,
-        *,
-        reveal_def: bool = False,
-        reveal_trick: bool = False,
-        reveal_rule: bool = False,
-        reveal_letter: bool = False,
-        reveal_all: bool = False,
+        self, interaction: discord.Interaction, action: str
     ) -> None:
         if not can_post(interaction.channel):
             return
@@ -302,28 +299,9 @@ class CrypticView(discord.ui.View):
                     "This clue is already finished — tap **Next** or run `?cryptic`!",
                 )
                 return
-            if reveal_def:
-                rnd.show_definition = True
-            if reveal_trick:
-                rnd.show_trick = True
-            if reveal_rule:
-                rnd.show_trick = True
-                rnd.show_rule = True
-            if reveal_letter:
-                for i in range(len(rnd.clue.answer)):
-                    if i not in rnd.revealed_indices:
-                        rnd.revealed_indices.add(i)
-                        break
-            if reveal_all:
-                rnd.revealed = True
-                rnd.show_definition = True
-                rnd.show_trick = True
-                rnd.show_rule = True
-                self.cog.record_user_result(
-                    interaction.user.id, rnd.clue, passed=False, quality=0.0
-                )
+            self.cog.apply_hint_action(rnd, action, user_id=interaction.user.id)
             old_board = self.cog.get_board(self.channel_id) or interaction.message
-            should_repost = reveal_all or rnd.messages_since_board > 0
+            should_repost = action == "reveal" or rnd.messages_since_board > 0
             content = render_round(rnd)
             view = CrypticView(self.cog, self.channel_id, rnd)
             self.stop()
@@ -336,21 +314,6 @@ class CrypticView(discord.ui.View):
                 old_board=old_board,
             )
 
-    async def _on_definition(self, interaction: discord.Interaction) -> None:
-        await self._update_active(interaction, reveal_def=True)
-
-    async def _on_trick(self, interaction: discord.Interaction) -> None:
-        await self._update_active(interaction, reveal_trick=True)
-
-    async def _on_rule(self, interaction: discord.Interaction) -> None:
-        await self._update_active(interaction, reveal_rule=True)
-
-    async def _on_letter(self, interaction: discord.Interaction) -> None:
-        await self._update_active(interaction, reveal_letter=True)
-
-    async def _on_reveal(self, interaction: discord.Interaction) -> None:
-        await self._update_active(interaction, reveal_all=True)
-
     async def _on_next(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
             return
@@ -358,24 +321,9 @@ class CrypticView(discord.ui.View):
             if not await _safe_defer_update(interaction):
                 return
             old = self.cog.rounds.get(self.channel_id)
-            old_board = self.cog.get_board(self.channel_id) or interaction.message
             focus = old.focus_node if old is not None else None
-            rnd = self.cog.start_round(
-                self.channel_id,
-                user_id=interaction.user.id,
-                user_name=name_of(interaction.user),
-                focus_node=focus,
-            )
-            content = render_round(rnd)
-            view = CrypticView(self.cog, self.channel_id, rnd)
-            self.stop()
-            await self.cog.publish_board(
-                interaction,
-                rnd,
-                content=content,
-                view=view,
-                repost=True,
-                old_board=old_board,
+            await _start_and_publish(
+                self.cog, interaction, self.channel_id, focus, self
             )
 
     @override
@@ -383,6 +331,30 @@ class CrypticView(discord.ui.View):
         if self.cog._board_views.get(self.channel_id) is self:
             self.cog._board_views.pop(self.channel_id, None)
         await ui.expire_view(self)
+
+
+_SIMPLE_CRYPTIC_ACTIONS: dict[str, str] = {
+    **dict.fromkeys(("next", "new", "skip"), "next"),
+    **dict.fromkeys(("auto", "mix", "all", "random", "adaptive"), "auto"),
+    **dict.fromkeys(("tricks", "list", "topics", "syllabus", "help"), "tricks"),
+    **dict.fromkeys(("def", "definition"), "def"),
+    "trick": "trick",
+    "rule": "rule",
+    **dict.fromkeys(("letter", "+1", "hint"), "letter"),
+    **dict.fromkeys(("reveal", "giveup", "answer", "solve"), "reveal"),
+}
+
+
+def _parse_prefixed_trick(cleaned: str) -> tuple[str, str] | None:
+    parts = cleaned.split(maxsplit=1)
+    if len(parts) != 2 or parts[0].lower() not in ("trick", "practice", "pick", "type"):
+        return None
+    sub = resolve_trick_name(parts[1])
+    if sub is not None:
+        return "focus", sub
+    if parts[1].strip().lower() in ("auto", "mix", "all"):
+        return "auto", ""
+    return None
 
 
 def parse_cryptic_args(raw: str) -> tuple[str, str]:
@@ -400,36 +372,17 @@ def parse_cryptic_args(raw: str) -> tuple[str, str]:
     cleaned = raw.strip()
     if not cleaned:
         return "show", ""
-    low = cleaned.lower()
-    if low in ("next", "new", "skip"):
-        return "next", ""
-    if low in ("auto", "mix", "all", "random", "adaptive"):
-        return "auto", ""
-    if low in ("tricks", "list", "topics", "syllabus", "help"):
-        return "tricks", ""
-    if low in ("def", "definition"):
-        return "def", ""
-    if low == "trick":
-        return "trick", ""
-    if low == "rule":
-        return "rule", ""
-    if low in ("letter", "+1", "hint"):
-        return "letter", ""
-    if low in ("reveal", "giveup", "answer", "solve"):
-        return "reveal", ""
+    simple = _SIMPLE_CRYPTIC_ACTIONS.get(cleaned.lower())
+    if simple is not None:
+        return simple, ""
 
     resolved = resolve_trick_name(cleaned)
     if resolved is not None:
         return "focus", resolved
 
-    # Support "?cryptic trick <name>" or "?cryptic practice <name>"
-    parts = cleaned.split(maxsplit=1)
-    if len(parts) == 2 and parts[0].lower() in ("trick", "practice", "pick", "type"):
-        sub = resolve_trick_name(parts[1])
-        if sub is not None:
-            return "focus", sub
-        if parts[1].strip().lower() in ("auto", "mix", "all"):
-            return "auto", ""
+    prefixed = _parse_prefixed_trick(cleaned)
+    if prefixed is not None:
+        return prefixed
 
     word = letters_only(cleaned)
     if word and cleaned.replace(" ", "").isalpha():
@@ -620,6 +573,73 @@ class Cryptic(commands.Cog):
         )
         return True
 
+    def _extract_chat_guess(
+        self, message: discord.Message, existing: CrypticRound
+    ) -> tuple[str, bool, bool] | None:
+        raw = message.content.strip()
+        if not raw or raw.startswith("?") or not (raw.isascii() and raw.isalpha()):
+            return None
+        guess = raw.upper()
+        ref = message.reference
+        is_reply_to_board = (
+            ref is not None
+            and ref.message_id is not None
+            and existing.message_id == ref.message_id
+        )
+        same_length = len(guess) == len(existing.clue.answer)
+        if not same_length and not is_reply_to_board:
+            return None
+        return guess, is_reply_to_board, same_length
+
+    async def _repost_board(
+        self,
+        channel_id: int,
+        rnd: CrypticRound,
+        *,
+        channel: discord.abc.Messageable | None = None,
+        reply_to: discord.Message | None = None,
+    ) -> None:
+        content, view = render_round(rnd), CrypticView(self, channel_id, rnd)
+        self.stop_board_view(channel_id, keep=view)
+        await _detach_old_board(self.get_board(channel_id))
+        with contextlib.suppress(discord.HTTPException):
+            if reply_to is not None:
+                sent = await reply_to.reply(
+                    content=content, view=view, allowed_mentions=ui.NONE
+                )
+            elif channel is not None:
+                sent = await channel.send(
+                    content=content, view=view, allowed_mentions=ui.NONE
+                )
+            else:
+                return
+            view.message = sent
+            self.track_board(channel_id, rnd, sent, view=view)
+
+    async def _handle_wrong_chat_guess(
+        self,
+        message: discord.Message,
+        rnd: CrypticRound,
+        channel_id: int,
+        is_reply_to_board: bool,
+        same_length: bool,
+    ) -> None:
+        with contextlib.suppress(discord.HTTPException):
+            await message.add_reaction("❌")
+        if is_reply_to_board and not same_length:
+            with contextlib.suppress(discord.HTTPException):
+                await message.reply(
+                    f"❌ Needs `{len(rnd.clue.answer)}` letters.",
+                    allowed_mentions=ui.NONE,
+                    delete_after=8.0,
+                )
+        elif (
+            rnd.messages_since_board >= AUTO_BUMP_MESSAGES
+            and (time.monotonic() - rnd.last_activity) <= AUTO_BUMP_WINDOW_S
+            and isinstance(message.channel, discord.abc.Messageable)
+        ):
+            await self._repost_board(channel_id, rnd, channel=message.channel)
+
     @commands.Cog.listener("on_message")
     async def on_chat_answer(self, message: discord.Message) -> None:
         """Accept direct single-word answers typed in chat while a clue is active."""
@@ -630,72 +650,25 @@ class Cryptic(commands.Cog):
         if existing is None or existing.over:
             return
         existing.messages_since_board += 1
-        raw = message.content.strip()
-        if not raw or raw.startswith("?"):
+        extracted = self._extract_chat_guess(message, existing)
+        if extracted is None:
             return
-        if not (raw.isascii() and raw.isalpha()):
-            return
-        guess = raw.upper()
-        ref = message.reference
-        is_reply_to_board = (
-            ref is not None
-            and ref.message_id is not None
-            and existing.message_id == ref.message_id
-        )
-        same_length = len(guess) == len(existing.clue.answer)
-
-        # Consider single words matching the clue's letter count or direct replies.
-        if not same_length and not is_reply_to_board:
-            return
-
+        guess, is_reply_to_board, same_length = extracted
         async with self.lock_for(channel_id):
             rnd = self._touch_round(channel_id)
             if rnd is None or rnd.over:
                 return
             who = name_of(message.author)
-            correct = self.submit_answer(
+            if not self.submit_answer(
                 rnd, guess, user_id=message.author.id, user_name=who
-            )
-            if not correct:
-                with contextlib.suppress(discord.HTTPException):
-                    await message.add_reaction("❌")
-                if is_reply_to_board and not same_length:
-                    with contextlib.suppress(discord.HTTPException):
-                        await message.reply(
-                            f"❌ Needs `{len(rnd.clue.answer)}` letters.",
-                            allowed_mentions=ui.NONE,
-                            delete_after=8.0,
-                        )
-                elif (
-                    rnd.messages_since_board >= AUTO_BUMP_MESSAGES
-                    and (time.monotonic() - rnd.last_activity) <= AUTO_BUMP_WINDOW_S
-                    and isinstance(message.channel, discord.abc.Messageable)
-                ):
-                    self.stop_board_view(channel_id)
-                    await _detach_old_board(self.get_board(channel_id))
-                    content = render_round(rnd)
-                    view = CrypticView(self, channel_id, rnd)
-                    with contextlib.suppress(discord.HTTPException):
-                        sent = await message.channel.send(
-                            content=content, view=view, allowed_mentions=ui.NONE
-                        )
-                        view.message = sent
-                        self.track_board(channel_id, rnd, sent, view=view)
+            ):
+                await self._handle_wrong_chat_guess(
+                    message, rnd, channel_id, is_reply_to_board, same_length
+                )
                 return
-
-            content = render_round(rnd)
-            view = CrypticView(self, channel_id, rnd)
-            old_board = self.get_board(channel_id)
             with contextlib.suppress(discord.HTTPException):
                 await message.add_reaction("✅")
-            self.stop_board_view(channel_id, keep=view)
-            await _detach_old_board(old_board)
-            with contextlib.suppress(discord.HTTPException):
-                sent = await message.reply(
-                    content=content, view=view, allowed_mentions=ui.NONE
-                )
-                view.message = sent
-                self.track_board(channel_id, rnd, sent, view=view)
+            await self._repost_board(channel_id, rnd, reply_to=message)
 
     @commands.command(
         aliases=("cr",),
@@ -710,6 +683,84 @@ class Cryptic(commands.Cog):
     ) -> None:
         await self.handle_command(ctx, args=args)
 
+    def _start_or_resume_round(
+        self,
+        channel_id: int,
+        rnd: CrypticRound | None,
+        action: str,
+        value: str,
+        uid: int,
+        who: str,
+    ) -> CrypticRound:
+        if action == "auto":
+            return self.start_round(channel_id, user_id=uid, user_name=who)
+        if action == "focus":
+            return self.start_round(
+                channel_id, user_id=uid, user_name=who, focus_node=value
+            )
+        focus = rnd.focus_node if rnd is not None else None
+        if action == "next" or rnd is None or rnd.over:
+            return self.start_round(
+                channel_id, user_id=uid, user_name=who, focus_node=focus
+            )
+        return rnd
+
+    def apply_hint_action(
+        self, rnd: CrypticRound, action: str, *, user_id: int
+    ) -> None:
+        if action == "def":
+            rnd.show_definition = True
+        elif action == "trick":
+            rnd.show_trick = True
+        elif action == "rule":
+            rnd.show_trick = rnd.show_rule = True
+        elif action == "letter":
+            _reveal_next_letter(rnd)
+        elif action == "reveal":
+            rnd.revealed = rnd.show_definition = rnd.show_trick = rnd.show_rule = True
+            self.record_user_result(user_id, rnd.clue, passed=False, quality=0.0)
+
+    async def _apply_active_command(
+        self,
+        ctx: commands.Context[commands.Bot],
+        rnd: CrypticRound | None,
+        action: str,
+        value: str,
+        uid: int,
+        who: str,
+    ) -> CrypticRound | None:
+        if rnd is None or rnd.over:
+            await ctx.send(
+                "No active clue — run `?cryptic` to start one.",
+                allowed_mentions=ui.NONE,
+            )
+            return None
+        if action == "guess":
+            return await self._handle_command_guess(ctx, rnd, value, uid, who)
+        self.apply_hint_action(rnd, action, user_id=uid)
+        return rnd
+
+    async def _handle_command_guess(
+        self,
+        ctx: commands.Context[commands.Bot],
+        rnd: CrypticRound,
+        value: str,
+        uid: int,
+        who: str,
+    ) -> CrypticRound | None:
+        ok = self.submit_answer(rnd, value, user_id=uid, user_name=who)
+        if getattr(ctx, "interaction", None) is None:
+            with contextlib.suppress(discord.HTTPException):
+                await ctx.message.add_reaction("✅" if ok else "❌")
+        if not ok:
+            await ctx.send(
+                f"❌ Not `{value}` ({len(rnd.clue.answer)} letters) — "
+                "try again or tap Definition / Trick / Rule.",
+                allowed_mentions=ui.NONE,
+            )
+            return None
+        return rnd
+
     async def handle_command(
         self, ctx: commands.Context[commands.Bot], *, args: str = ""
     ) -> None:
@@ -717,89 +768,38 @@ class Cryptic(commands.Cog):
             return
         channel_id = ctx.channel.id
         action, value = parse_cryptic_args(args)
-
         if action == "error":
             await ctx.send(value, allowed_mentions=ui.NONE)
             return
-
         if action == "tricks":
             await ctx.send(render_trick_list(self.corpus), allowed_mentions=ui.NONE)
             return
 
         async with self.lock_for(channel_id):
-            who = name_of(ctx.author)
-            uid = ctx.author.id
-            rnd = self._touch_round(channel_id)
-
-            if action == "auto":
-                rnd = self.start_round(
-                    channel_id, user_id=uid, user_name=who, focus_node=None
+            who, uid = name_of(ctx.author), ctx.author.id
+            current = self._touch_round(channel_id)
+            if action in ("auto", "focus", "next", "show"):
+                rnd: CrypticRound | None = self._start_or_resume_round(
+                    channel_id, current, action, value, uid, who
                 )
-            elif action == "focus":
-                rnd = self.start_round(
-                    channel_id, user_id=uid, user_name=who, focus_node=value
+            else:
+                rnd = await self._apply_active_command(
+                    ctx, current, action, value, uid, who
                 )
-            elif action == "next":
-                focus = rnd.focus_node if rnd is not None else None
-                rnd = self.start_round(
-                    channel_id, user_id=uid, user_name=who, focus_node=focus
-                )
-            elif action == "show":
-                if rnd is None or rnd.over:
-                    focus = rnd.focus_node if rnd is not None else None
-                    rnd = self.start_round(
-                        channel_id, user_id=uid, user_name=who, focus_node=focus
-                    )
-            elif action in ("def", "trick", "rule", "letter", "reveal", "guess"):
-                if rnd is None or rnd.over:
-                    await ctx.send(
-                        "No active clue — run `?cryptic` to start one.",
-                        allowed_mentions=ui.NONE,
-                    )
-                    return
-                if action == "def":
-                    rnd.show_definition = True
-                elif action == "trick":
-                    rnd.show_trick = True
-                elif action == "rule":
-                    rnd.show_trick = True
-                    rnd.show_rule = True
-                elif action == "letter":
-                    for i in range(len(rnd.clue.answer)):
-                        if i not in rnd.revealed_indices:
-                            rnd.revealed_indices.add(i)
-                            break
-                elif action == "reveal":
-                    rnd.revealed = True
-                    rnd.show_definition = True
-                    rnd.show_trick = True
-                    rnd.show_rule = True
-                    self.record_user_result(uid, rnd.clue, passed=False, quality=0.0)
-                elif action == "guess":
-                    ok = self.submit_answer(rnd, value, user_id=uid, user_name=who)
-                    is_prefix = getattr(ctx, "interaction", None) is None
-                    if not ok:
-                        if is_prefix:
-                            with contextlib.suppress(discord.HTTPException):
-                                await ctx.message.add_reaction("❌")
-                        await ctx.send(
-                            f"❌ Not `{value}` ({len(rnd.clue.answer)} letters) — "
-                            "try again or tap Definition / Trick / Rule.",
-                            allowed_mentions=ui.NONE,
-                        )
-                        return
-                    if is_prefix:
-                        with contextlib.suppress(discord.HTTPException):
-                            await ctx.message.add_reaction("✅")
-
-            assert rnd is not None
+            if rnd is None:
+                return
             self.stop_board_view(channel_id)
             await _detach_old_board(self.get_board(channel_id))
-            notice = ""
-            if action == "focus" and value in NODE_BY_ID:
-                notice = f"Practising: {NODE_BY_ID[value].title}"
-            content = render_round(rnd, notice=notice)
+            notice = (
+                f"Practising: {NODE_BY_ID[value].title}"
+                if action == "focus" and value in NODE_BY_ID
+                else ""
+            )
             view = CrypticView(self, channel_id, rnd)
-            sent = await ctx.send(content=content, view=view, allowed_mentions=ui.NONE)
+            sent = await ctx.send(
+                content=render_round(rnd, notice=notice),
+                view=view,
+                allowed_mentions=ui.NONE,
+            )
             view.message = sent
             self.track_board(channel_id, rnd, sent, view=view)

@@ -4,20 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import io
 import logging
 import os
 from collections import OrderedDict
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Any, override
+from typing import override
 
 import discord
 from discord.ext import commands
 
 from friendbot import ui
-from friendbot.clips import is_channel_nsfw
+from friendbot.clips_payload import is_channel_nsfw
 from friendbot.limits import can_post
 from friendbot.math_debug import (
     RenderTrace,
@@ -63,106 +61,50 @@ from friendbot.search_sources import (
 )
 from friendbot.search_store import SearchStore
 from friendbot.search_text import BANG_ALIASES, SOURCE_LABELS
+from friendbot.search_views import (
+    MAX_PAGE_CHARS,
+    STUDIO_SAMPLE_LATEX,
+    MathRenderCard,
+    MathRenderOutput,
+    MathStyleStudio,
+    RenderMathButton,
+    SearchCard,
+    build_search_card,
+    extract_hit_formulas,
+    format_hit_page,
+    should_auto_render_hit,
+)
 from friendbot.speculate import default_governor
 from friendbot.storage import Store
 
+__all__ = [
+    "MATH_FONTS",
+    "MATH_THEMES",
+    "MAX_PAGE_CHARS",
+    "MAX_RENDER_INPUT_LEN",
+    "SEARCH_SOURCE_CHOICES",
+    "SOURCE_LABELS",
+    "STUDIO_SAMPLE_LATEX",
+    "TEXT_FONTS",
+    "MathRenderCard",
+    "MathRenderOutput",
+    "MathStyleStudio",
+    "RenderMathButton",
+    "Search",
+    "SearchCard",
+    "SearchHit",
+    "SearchResponse",
+    "build_search_card",
+    "build_sources_card",
+    "default_search_db_path",
+    "format_hit_page",
+    "needs_typst_render",
+]
+
 log = logging.getLogger(__name__)
 
-MAX_PAGE_CHARS = 3600
-
-SEARCH_SOURCE_CHOICES: tuple[tuple[str, str], ...] = (
-    ("Auto (smart routing)", ""),
-    ("SymPy CAS (symbolic math)", "cas"),
-    ("OEIS (integer sequences)", "oeis"),
-    ("LMFDB (elliptic curves / number fields)", "lmfdb"),
-    ("π-Base (topological spaces)", "pibase"),
-    ("Stacks Project (algebraic geometry)", "stacks"),
-    ("Kerodon (Lurie, ∞-categories)", "kerodon"),
-    ("Adjectives Project (scheme morphisms)", "adjectives"),
-    ("Computability / RM Zoo", "rmzoo"),
-    ("Complexity Zoo", "czoo"),
-    ("ISGCI (graph classes)", "isgci"),
-    ("nLab (category theory)", "nlab"),
-    ("KnotInfo (knots & invariants)", "knotinfo"),
-    ("Triangle Centers (ETC X(n))", "etc"),
-    ("Math Reference Books (Friedl, GR, Hatcher, Vakil…)", "refs"),
-    ("Loogle (Lean 4 / Mathlib4)", "loogle"),
-    ("arXiv (preprints)", "arxiv"),
-    ("zbMATH Open (math reviews)", "zbmath"),
-    ("MathOverflow", "mathoverflow"),
-    ("Math StackExchange", "mathse"),
-    ("NIST DLMF (special functions)", "dlmf"),
-    ("GroupNames (finite groups)", "groupnames"),
-    ("Wikipedia", "wikipedia"),
-    ("Wiktionary (free dictionary)", "wiktionary"),
-    ("Urban Dictionary (NSFW channels only)", "urbandict"),
-)
-
-
-def default_search_db_path(store_path: Path | None) -> Path | str:
-    override = os.environ.get("DISCORD_BOT_SEARCH_DB", "").strip()
-    if override:
-        return Path(override).expanduser()
-    if store_path is not None:
-        return store_path.parent / "search.db"
-    return ":memory:"
-
-
-def format_hit_page(
-    hit: SearchHit,
-    response: SearchResponse,
-    *,
-    index: int,
-    total: int,
-) -> str:
-    header = f"🔍 **{hit.source_label}** · **{hit.title}**"
-    if hit.url:
-        header = f"🔍 **{hit.source_label}** · **[{hit.title}]({hit.url})**"
-
-    meta_parts = [hit.attribution]
-    if hit.cached:
-        meta_parts.append(f"{hit.latency_ms}ms · cached/local")
-    else:
-        meta_parts.append(f"{hit.latency_ms}ms")
-    if total > 1:
-        meta_parts.append(f"result {index + 1}/{total}")
-    if response.timed_out_sources:
-        meta_parts.append("slow/skipped: " + ", ".join(response.timed_out_sources[:3]))
-
-    footer = f"-# {' · '.join(meta_parts)}"
-    body_budget = max(200, MAX_PAGE_CHARS - len(header) - len(footer) - 8)
-    snippet = hit.snippet.strip()
-    if len(snippet) > body_budget:
-        snippet = snippet[: body_budget - 1].rstrip() + "…"
-    return f"{header}\n\n{snippet}\n\n{footer}"
-
-
-STUDIO_SAMPLE_LATEX = (
-    r"Theorem (Euler & Riemann). For $\operatorname{Re}(s) > 1$:"
-    r"$$\zeta(s) = \sum_{n=1}^{\infty} \frac{1}{n^s} = \prod_{p} \frac{1}{1 - p^{-s}}, "
-    r"\qquad \int_0^\infty \frac{x^3}{e^x - 1}\,dx = \frac{\pi^4}{15}$$"
-    r"Sheaf $\mathcal{O}_X \to \mathbb{Q}$ on $\operatorname{Spec}(A)$."
-)
-
-
-@dataclass(frozen=True, slots=True)
-class MathRenderOutput:
-    """Zero-chrome render output: bare PNG pages, config/debug view, or error text."""
-
-    png_pages: tuple[bytes, ...] = ()
-    card: ui.Card | None = None
-    debug_view: MathDebugView | None = None
-    error: str | None = None
-    engine: str = ""
-    trace: RenderTrace | None = None
-
-    def make_files(self) -> list[discord.File]:
-        if len(self.png_pages) == 1:
-            return [discord.File(io.BytesIO(self.png_pages[0]), filename="render.png")]
-        return [
-            discord.File(io.BytesIO(p), filename=f"render-p{i}.png")
-            for i, p in enumerate(self.png_pages, start=1)
-        ]
+_extract_hit_formulas = extract_hit_formulas
+_should_auto_render_hit = should_auto_render_hit
 
 
 async def _read_text_attachment(att: discord.Attachment) -> str | None:
@@ -182,577 +124,33 @@ async def _read_text_attachment(att: discord.Attachment) -> str | None:
     return data.decode("utf-8", "replace")
 
 
+async def _first_text_attachment(attachments: Sequence[discord.Attachment]) -> str:
+    for att in attachments:
+        txt = await _read_text_attachment(att)
+        if txt is not None:
+            return txt
+    return ""
+
+
 async def _extract_message_source(
     message: discord.Message, inline_text: str
 ) -> tuple[str, str]:
     """Return `(inline_text, attachment_or_reply_text)` cleanly."""
-    extra = ""
-    for att in message.attachments:
-        txt = await _read_text_attachment(att)
-        if txt is not None:
-            extra = txt
-            break
-    if not inline_text.strip() and not extra and message.reference is not None:
-        ref = message.reference.resolved
-        if ref is None and message.reference.message_id is not None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                ref = await message.channel.fetch_message(message.reference.message_id)
-        if isinstance(ref, discord.Message):
-            for att in ref.attachments:
-                txt = await _read_text_attachment(att)
-                if txt is not None:
-                    extra = txt
-                    break
-            if not extra and ref.content.strip():
-                extra = ref.content.strip()
+    extra = await _first_text_attachment(message.attachments)
+    if inline_text.strip() or extra or message.reference is None:
+        return inline_text, extra
+    ref = message.reference.resolved
+    if ref is None and message.reference.message_id is not None:
+        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+            ref = await message.channel.fetch_message(message.reference.message_id)
+    if isinstance(ref, discord.Message):
+        extra = await _first_text_attachment(ref.attachments)
+        if not extra and ref.content.strip():
+            extra = ref.content.strip()
     return inline_text, extra
 
 
-class _ThemeSelect(discord.ui.Select["ui.Card"]):
-    def __init__(self, current_key: str, *, placeholder: str) -> None:
-        options = [
-            discord.SelectOption(
-                label=th.name[:100],
-                value=th.key,
-                description=f"{th.group} · {'Dark' if th.is_dark else 'Light'}"[:100],
-                default=th.key == current_key,
-            )
-            for th in MATH_THEMES.values()
-        ]
-        super().__init__(placeholder=placeholder, options=options[:25])
-
-    @override
-    async def callback(self, interaction: discord.Interaction) -> None:
-        chosen = self.values[0]
-        if isinstance(self.view, MathStyleStudio):
-            await self.view.apply_change(interaction, theme=chosen)
-        elif isinstance(self.view, MathRenderCard):
-            await self.view.restyle(interaction, theme=chosen)
-
-
-class _MathFontSelect(discord.ui.Select["ui.Card"]):
-    def __init__(self, current_key: str) -> None:
-        options = [
-            discord.SelectOption(
-                label=f.label[:100],
-                value=f.key,
-                description=f.note[:100],
-                default=f.key == current_key,
-            )
-            for f in MATH_FONTS.values()
-        ]
-        super().__init__(placeholder="∑ Choose Math Font", options=options[:25])
-
-    @override
-    async def callback(self, interaction: discord.Interaction) -> None:
-        if isinstance(self.view, MathStyleStudio):
-            await self.view.apply_change(interaction, math_font=self.values[0])
-
-
-class _TextFontSelect(discord.ui.Select["ui.Card"]):
-    def __init__(self, current_key: str) -> None:
-        options = [
-            discord.SelectOption(
-                label=f.label[:100],
-                value=f.key,
-                description=f.note[:100],
-                default=f.key == current_key,
-            )
-            for f in TEXT_FONTS.values()
-        ]
-        super().__init__(placeholder="Aa Choose Text Font", options=options[:25])
-
-    @override
-    async def callback(self, interaction: discord.Interaction) -> None:
-        if isinstance(self.view, MathStyleStudio):
-            await self.view.apply_change(interaction, text_font=self.values[0])
-
-
-def _format_studio_text(style: MathStyle) -> str:
-    return (
-        "🎨 **Math Style Studio** *(saved per user)*\n"
-        f"• **Theme:** `{style.theme.key}` ({style.theme.name})\n"
-        f"• **Math font:** `{style.math_font.key}` ({style.math_font.label})\n"
-        f"• **Text font:** `{style.text_font.key}` ({style.text_font.label})\n"
-        "-# Pick below to update live — applies automatically to `?tex`, `?typst`, "
-        "`/tex`, `/typst`, and `?s` math cards."
-    )
-
-
-class MathStyleStudio(ui.Card):
-    """Interactive 3-dropdown theme + math font + text font studio with live preview."""
-
-    def __init__(
-        self,
-        *,
-        user_id: int,
-        style: MathStyle,
-        store: SearchStore,
-        cache_dir: Path | None,
-        initial_png: bytes,
-    ) -> None:
-        self.owner_id = user_id
-        self.style = style
-        self.search_store = store
-        self.cache_dir = cache_dir
-        self.initial_png: bytes | None = initial_png
-        super().__init__(
-            [_format_studio_text(style)],
-            ui.ART,
-            image="math.png",
-        )
-        self.timeout = ui.TIMEOUT
-
-    def make_initial_file(self) -> discord.File | None:
-        if self.initial_png is None:
-            return None
-        return discord.File(io.BytesIO(self.initial_png), filename="math.png")
-
-    @override
-    def rows(self) -> list[discord.ui.ActionRow[ui.Card]]:
-        if self.closed:
-            return []
-        return [
-            discord.ui.ActionRow(
-                _ThemeSelect(self.style.theme.key, placeholder="🎨 Choose Colour Theme")
-            ),
-            discord.ui.ActionRow(_MathFontSelect(self.style.math_font.key)),
-            discord.ui.ActionRow(_TextFontSelect(self.style.text_font.key)),
-        ]
-
-    async def apply_change(
-        self,
-        interaction: discord.Interaction,
-        *,
-        theme: str | None = None,
-        math_font: str | None = None,
-        text_font: str | None = None,
-    ) -> None:
-        if not can_post(interaction.channel):
-            await ui.deny_interaction(
-                interaction, "Capyslop isn't enabled in this channel."
-            )
-            return
-        try:
-            await interaction.response.defer()
-        except discord.InteractionResponded:
-            pass
-        except (discord.NotFound, discord.HTTPException):
-            return
-        uid = interaction.user.id
-        if theme is not None and math_font is None and text_font is None:
-            # Changing theme keeps explicit fonts if set, else uses theme defaults
-            _, cur_m, cur_f = self.search_store.get_user_math_style(uid)
-            t_k, m_k, f_k = self.search_store.set_user_math_style(
-                uid, theme=theme, math_font=cur_m or "", text_font=cur_f or ""
-            )
-        else:
-            t_k, m_k, f_k = self.search_store.set_user_math_style(
-                uid, theme=theme, math_font=math_font, text_font=text_font
-            )
-        new_style = resolve_math_style(theme=t_k, math_font=m_k, text_font=f_k)
-        header = (
-            f"{new_style.theme.name} · {new_style.math_font.label} "
-            f"+ {new_style.text_font.label}"
-        )
-        try:
-            png = await render_user_math_png(
-                STUDIO_SAMPLE_LATEX,
-                mode="latex",
-                style=new_style,
-                header_tag=header,
-                cache_dir=self.cache_dir,
-            )
-        except MathRenderError:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.followup.send(
-                    "⚠️ Could not preview that math style — try another option.",
-                    ephemeral=True,
-                    allowed_mentions=ui.NONE,
-                )
-            return
-        self.style = new_style
-        self.pages = [_format_studio_text(new_style)]
-        self.build()
-        with contextlib.suppress(discord.NotFound, discord.HTTPException):
-            await interaction.edit_original_response(
-                view=self,
-                attachments=[discord.File(io.BytesIO(png), filename="math.png")],
-                allowed_mentions=ui.NONE,
-            )
-
-
-class MathRenderCard(ui.Card):
-    """Multi-page rendered LaTeX/Typst card with 1-click inline theme switcher."""
-
-    def __init__(
-        self,
-        *,
-        raw_input: str,
-        mode: str,
-        style: MathStyle,
-        macros: dict[str, str],
-        cache_dir: Path | None,
-        result: RenderResult,
-    ) -> None:
-        self.raw_input = raw_input
-        self.mode = mode
-        self.style = style
-        self.macros = dict(macros)
-        self.cache_dir = cache_dir
-        self.result = result
-        self.png_pages: tuple[bytes, ...] = result.pages
-        self.initial_png: bytes | None = result.pages[0] if result.pages else None
-        super().__init__(
-            self._page_captions(),
-            ui.ART,
-            image="math.png" if self.initial_png is not None else "",
-        )
-        self.timeout = ui.TIMEOUT
-
-    def _page_captions(self) -> list[str]:
-        total = max(1, len(self.png_pages))
-        timing = "cached" if self.result.cached else f"{self.result.compile_ms}ms"
-        captions: list[str] = []
-        for idx in range(total):
-            pg = f" · page {idx + 1}/{total}" if total > 1 else ""
-            captions.append(
-                f"-# 📐 **{self.result.engine}** ({timing}){pg} · "
-                f"{self.style.theme.name} · {self.style.math_font.label} · "
-                "`?tex style`"
-            )
-        return captions
-
-    def make_initial_file(self) -> discord.File | None:
-        if self.initial_png is None:
-            return None
-        return discord.File(io.BytesIO(self.initial_png), filename="math.png")
-
-    @override
-    def rows(self) -> list[discord.ui.ActionRow[ui.Card]]:
-        rows = super().rows()
-        if self.closed:
-            return rows
-        rows.append(
-            discord.ui.ActionRow(
-                _ThemeSelect(
-                    self.style.theme.key,
-                    placeholder="🎨 Restyle this formula (quick theme switch)",
-                )
-            )
-        )
-        return rows
-
-    @override
-    async def turn(self, interaction: discord.Interaction, page: int) -> None:
-        if not can_post(interaction.channel):
-            await ui.deny_interaction(
-                interaction, "Capyslop isn't enabled in this channel."
-            )
-            return
-        self.page = max(0, min(page, len(self.png_pages) - 1))
-        self.image = "math.png"
-        self.build()
-        png = self.png_pages[self.page]
-        with contextlib.suppress(discord.NotFound, discord.HTTPException):
-            await interaction.response.edit_message(
-                view=self,
-                attachments=[discord.File(io.BytesIO(png), filename="math.png")],
-                allowed_mentions=ui.NONE,
-            )
-
-    async def restyle(self, interaction: discord.Interaction, *, theme: str) -> None:
-        if not can_post(interaction.channel):
-            await ui.deny_interaction(
-                interaction, "Capyslop isn't enabled in this channel."
-            )
-            return
-        try:
-            await interaction.response.defer()
-        except discord.InteractionResponded:
-            pass
-        except (discord.NotFound, discord.HTTPException):
-            return
-        new_style = resolve_math_style(
-            theme=theme,
-            math_font=self.style.math_font.key,
-            text_font=self.style.text_font.key,
-        )
-        try:
-            new_res = await render_math_pipeline(
-                self.raw_input,
-                mode=self.mode,
-                style=new_style,
-                macros=self.macros,
-                cache_dir=self.cache_dir,
-            )
-        except MathRenderError:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.followup.send(
-                    "⚠️ Could not restyle that formula — try another theme.",
-                    ephemeral=True,
-                    allowed_mentions=ui.NONE,
-                )
-            return
-        self.style = new_style
-        self.result = new_res
-        self.png_pages = new_res.pages
-        self.page = min(self.page, len(self.png_pages) - 1)
-        self.pages = self._page_captions()
-        self.build()
-        with contextlib.suppress(discord.NotFound, discord.HTTPException):
-            await interaction.edit_original_response(
-                view=self,
-                attachments=[
-                    discord.File(
-                        io.BytesIO(self.png_pages[self.page]), filename="math.png"
-                    )
-                ],
-                allowed_mentions=ui.NONE,
-            )
-
-
-class RenderMathButton(discord.ui.Button["ui.Card"]):
-    def __init__(self) -> None:
-        super().__init__(label="📐 Render Math", style=ui.SECONDARY)
-
-    @override
-    async def callback(self, interaction: discord.Interaction) -> None:
-        if isinstance(self.view, SearchCard):
-            await self.view.render_current_math(interaction)
-
-
-class SearchCard(ui.Card):
-    """Search card with optional Tier-2 Typst PNG math rendering & on-demand button."""
-
-    def __init__(
-        self,
-        pages: Sequence[str],
-        colour: int,
-        *,
-        topics: Sequence[str] = (),
-        page_math: Sequence[Sequence[str]] = (),
-        cache_dir: Path | None = None,
-        initial_png: bytes | None = None,
-        style: MathStyle | None = None,
-        search_store: SearchStore | None = None,
-    ) -> None:
-        self.page_math: list[list[str]] = [list(m) for m in page_math]
-        self.cache_dir: Path | None = cache_dir
-        self.initial_png: bytes | None = initial_png
-        self.style: MathStyle | None = style
-        self.search_store: SearchStore | None = search_store
-        self._rendered_pages: dict[int, bytes] = (
-            {0: initial_png} if initial_png is not None else {}
-        )
-        self._spec_scope = f"search_card:{id(self)}"
-        self._spec_epoch = 0
-        super().__init__(
-            pages,
-            colour,
-            topics=topics,
-            image="math.png" if initial_png is not None else "",
-        )
-        if any(self.page_math) and self.timeout is None:
-            self.timeout = ui.TIMEOUT
-        self._schedule_math_prefetch()
-
-    def _math_spec_key(self, page: int, style: MathStyle | None) -> str:
-        st_sig = (
-            f"{style.theme.key}:{style.math_font.key}:{style.text_font.key}"
-            if style is not None
-            else "default"
-        )
-        return f"{self._spec_scope}:p{page}:{st_sig}"
-
-    def _schedule_math_prefetch(self) -> None:
-        """Speculatively pre-render at most 1 upcoming math page (pure, read-only)."""
-        if self.closed or not self.page_math:
-            return
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        target_page: int | None = None
-        for cand in (self.page, self.page + 1):
-            if (
-                0 <= cand < len(self.page_math)
-                and self.page_math[cand]
-                and cand not in self._rendered_pages
-            ):
-                target_page = cand
-                break
-        if target_page is None:
-            return
-        formulas = list(self.page_math[target_page])
-        style = self.style
-        key = self._math_spec_key(target_page, style)
-        default_governor().submit(
-            "search.page_math",
-            key,
-            lambda f=formulas, st=style: render_typst_png(
-                f, style=st, cache_dir=self.cache_dir
-            ),
-            scope=self._spec_scope,
-            epoch=self._spec_epoch,
-            resource="math_compiler",
-            ttl_s=float(ui.TIMEOUT),
-        )
-
-    @override
-    async def on_timeout(self) -> None:
-        default_governor().cancel_scope(self._spec_scope)
-        await super().on_timeout()
-
-    def make_initial_file(self) -> discord.File | None:
-        if self.initial_png is None:
-            return None
-        return discord.File(io.BytesIO(self.initial_png), filename="math.png")
-
-    @override
-    def rows(self) -> list[discord.ui.ActionRow[ui.Card]]:
-        rows = super().rows()
-        if self.closed:
-            return rows
-        has_math = self.page < len(self.page_math) and bool(self.page_math[self.page])
-        if has_math and not self.image:
-            rows.append(discord.ui.ActionRow(RenderMathButton()))
-        return rows
-
-    @override
-    async def turn(self, interaction: discord.Interaction, page: int) -> None:
-        if not can_post(interaction.channel):
-            await ui.deny_interaction(
-                interaction, "Capyslop isn't enabled in this channel."
-            )
-            return
-        self.page = max(0, min(page, len(self.pages) - 1))
-        cached_png = self._rendered_pages.get(self.page)
-        self.image = "math.png" if cached_png is not None else ""
-        self.build()
-        files = (
-            [discord.File(io.BytesIO(cached_png), filename="math.png")]
-            if cached_png is not None
-            else []
-        )
-        with contextlib.suppress(discord.NotFound, discord.HTTPException):
-            await interaction.response.edit_message(
-                view=self, attachments=files, allowed_mentions=ui.NONE
-            )
-        self._schedule_math_prefetch()
-
-    async def render_current_math(self, interaction: discord.Interaction) -> None:
-        if not can_post(interaction.channel):
-            await ui.deny_interaction(
-                interaction, "Capyslop isn't enabled in this channel."
-            )
-            return
-        if self.page >= len(self.page_math) or not self.page_math[self.page]:
-            return
-        try:
-            await interaction.response.defer()
-        except discord.InteractionResponded:
-            pass
-        except (discord.NotFound, discord.HTTPException):
-            return
-        active_style = self.style
-        if self.search_store is not None:
-            t_k, m_k, f_k = self.search_store.get_user_math_style(interaction.user.id)
-            if t_k or m_k or f_k:
-                active_style = resolve_math_style(
-                    theme=t_k, math_font=m_k, text_font=f_k
-                )
-        png = self._rendered_pages.get(self.page)
-        if png is None:
-            spec_key = self._math_spec_key(self.page, active_style)
-            got = await default_governor().consume(
-                spec_key,
-                scope=self._spec_scope,
-                expected_epoch=self._spec_epoch,
-            )
-            if isinstance(got, bytes) and got:
-                png = got
-        if png is None:
-            png = await render_typst_png(
-                self.page_math[self.page],
-                style=active_style,
-                cache_dir=self.cache_dir,
-            )
-        if png is None:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await interaction.followup.send(
-                    "⚠️ Could not render math for this page right now.",
-                    ephemeral=True,
-                    allowed_mentions=ui.NONE,
-                )
-            return
-        self._rendered_pages[self.page] = png
-        self.image = "math.png"
-        self.build()
-        with contextlib.suppress(discord.NotFound, discord.HTTPException):
-            await interaction.edit_original_response(
-                view=self,
-                attachments=[discord.File(io.BytesIO(png), filename="math.png")],
-                allowed_mentions=ui.NONE,
-            )
-        self._schedule_math_prefetch()
-
-
-def _extract_hit_formulas(hit: SearchHit) -> list[str]:
-    if not hit.raw_math:
-        return []
-    return [ln.strip() for ln in hit.raw_math.splitlines() if ln.strip()][:3]
-
-
-def _should_auto_render_hit(hit: SearchHit) -> bool:
-    if not hit.raw_math:
-        return False
-    if hit.source_id == "cas":
-        return any(
-            tok in hit.raw_math
-            for tok in ("\\frac", "\\int", "\\sum", "\\sqrt", "\\lim", "\\begin{", "^")
-        )
-    return needs_typst_render(hit.raw_math)
-
-
-def build_search_card(
-    response: SearchResponse,
-    *,
-    cache_dir: Path | None = None,
-    initial_png: bytes | None = None,
-    style: MathStyle | None = None,
-    search_store: SearchStore | None = None,
-) -> ui.Card:
-    if response.notice and not response.hits:
-        return ui.card(f"🔍 {response.notice}", ui.ART)
-    if not response.hits:
-        msg = (
-            f"🔍 No free results found for `{response.parsed.query}`.\n"
-            "-# Try a bang like `!w`, `!dict`, `!oeis`, `!pi`, `!stacks`, "
-            "`!nlab`, `!loogle`, `!arxiv`, `!zb`, or `!cas`."
-        )
-        return ui.card(msg, ui.ART)
-
-    pages: list[str] = []
-    topics: list[str] = []
-    page_math: list[list[str]] = []
-    total = len(response.hits)
-    for idx, hit in enumerate(response.hits):
-        pages.append(format_hit_page(hit, response, index=idx, total=total))
-        label = f"{hit.source_label}: {hit.title}"
-        topics.append(label[:95])
-        page_math.append(_extract_hit_formulas(hit))
-
-    return SearchCard(
-        pages,
-        ui.ART,
-        topics=topics if len(pages) > 1 else (),
-        page_math=page_math,
-        cache_dir=cache_dir,
-        initial_png=initial_png,
-        style=style,
-        search_store=search_store,
-    )
+extract_message_source = _extract_message_source
 
 
 def build_sources_card(engine: UniversalSearchEngine) -> ui.Card:
@@ -803,6 +201,66 @@ def build_sources_card(engine: UniversalSearchEngine) -> ui.Card:
         "Owners can refresh Tier A dumps with `?s sync <stacks|rmzoo|isgci|oeis>`."
     )
     return ui.card("\n".join([*tier_a_lines, "", *tier_b_lines]), ui.ART)
+
+
+SEARCH_SOURCE_CHOICES: tuple[tuple[str, str], ...] = (
+    ("Auto (smart routing)", ""),
+    ("SymPy CAS (symbolic math)", "cas"),
+    ("OEIS (integer sequences)", "oeis"),
+    ("LMFDB (elliptic curves / number fields)", "lmfdb"),
+    ("π-Base (topological spaces)", "pibase"),
+    ("Stacks Project (algebraic geometry)", "stacks"),
+    ("Kerodon (Lurie, ∞-categories)", "kerodon"),
+    ("Adjectives Project (scheme morphisms)", "adjectives"),
+    ("Computability / RM Zoo", "rmzoo"),
+    ("Complexity Zoo", "czoo"),
+    ("ISGCI (graph classes)", "isgci"),
+    ("nLab (category theory)", "nlab"),
+    ("KnotInfo (knots & invariants)", "knotinfo"),
+    ("Triangle Centers (ETC X(n))", "etc"),
+    ("Math Reference Books (Friedl, GR, Hatcher, Vakil…)", "refs"),
+    ("Loogle (Lean 4 / Mathlib4)", "loogle"),
+    ("arXiv (preprints)", "arxiv"),
+    ("zbMATH Open (math reviews)", "zbmath"),
+    ("MathOverflow", "mathoverflow"),
+    ("Math StackExchange", "mathse"),
+    ("NIST DLMF (special functions)", "dlmf"),
+    ("GroupNames (finite groups)", "groupnames"),
+    ("Wikipedia", "wikipedia"),
+    ("Wiktionary (free dictionary)", "wiktionary"),
+    ("Urban Dictionary (NSFW channels only)", "urbandict"),
+)
+
+_MATH_EDIT_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("?tex", "latex"),
+    ("?latex", "latex"),
+    ("?typst", "typst"),
+    ("?typ", "typst"),
+)
+
+
+def default_search_db_path(store_path: Path | None) -> Path | str:
+    override_path = os.environ.get("DISCORD_BOT_SEARCH_DB", "").strip()
+    if override_path:
+        return Path(override_path).expanduser()
+    if store_path is not None:
+        return store_path.parent / "search.db"
+    return ":memory:"
+
+
+def _parse_math_edit_prefix(content: str) -> tuple[str | None, str]:
+    text = content.strip()
+    folded = text.casefold()
+    for pfx, mode in _MATH_EDIT_PREFIXES:
+        if folded == pfx or folded.startswith(pfx + " "):
+            return mode, text[len(pfx) :].strip()
+    return None, ""
+
+
+def _card_initial_file(card: ui.Card) -> discord.File | None:
+    make_file = getattr(card, "make_initial_file", None)
+    initial_file = make_file() if callable(make_file) else None
+    return initial_file if isinstance(initial_file, discord.File) else None
 
 
 class Search(commands.Cog):
@@ -914,55 +372,114 @@ class Search(commands.Cog):
             initial_png=png,
         )
 
+    def _macro_list_card(self, user_id: int) -> ui.Card:
+        macros = self.search_store.list_user_macros(user_id)
+        if not macros:
+            return ui.card(
+                "🧩 **Your Math Macros** *(none saved yet)*\n"
+                "Add shorthands with `?tex macro add \\R \\mathbb{R}` "
+                "or `?tex macro add \\Spec \\operatorname{Spec}`.",
+                ui.ART,
+            )
+        lines = [f"🧩 **Your Math Macros** ({len(macros)}/40)"]
+        lines.extend(f"• `{k}` → `{v}`" for k, v in macros.items())
+        lines.append("-# Remove with `?tex macro del \\name` or `?tex macro clear`.")
+        return ui.card("\n".join(lines), ui.ART)
+
+    def _macro_add_card(self, user_id: int, tokens: list[str]) -> ui.Card:
+        if len(tokens) < 3:
+            return ui.card(
+                "Usage: `?tex macro add <\\name> <expansion>` "
+                "(e.g. `?tex macro add \\R \\mathbb{R}`).",
+                ui.ART,
+            )
+        try:
+            canon, exp = validate_macro(tokens[1], tokens[2])
+            count = self.search_store.set_user_macro(user_id, canon, exp)
+        except (MathRenderError, ValueError) as exc:
+            return ui.card(f"🧩 {exc}", ui.ART)
+        return ui.card(
+            f"🧩 Saved macro `{canon}` → `{exp}` ({count}/40 saved).",
+            ui.ART,
+        )
+
+    def _macro_delete_card(self, user_id: int, tokens: list[str]) -> ui.Card:
+        if len(tokens) < 2:
+            return ui.card("Usage: `?tex macro del <\\name>`.", ui.ART)
+        raw_n = tokens[1].strip()
+        canon = raw_n if raw_n.startswith("\\") else f"\\{raw_n}"
+        if self.search_store.delete_user_macro(user_id, canon):
+            return ui.card(f"🧩 Deleted macro `{canon}`.", ui.ART)
+        return ui.card(f"🧩 No saved macro named `{canon}`.", ui.ART)
+
     def _handle_macro_subcommand(self, user_id: int, rest: str) -> ui.Card:
         tokens = rest.strip().split(None, 2)
         action = tokens[0].casefold() if tokens else "list"
         if action in {"list", "ls", "show"}:
-            macros = self.search_store.list_user_macros(user_id)
-            if not macros:
-                return ui.card(
-                    "🧩 **Your Math Macros** *(none saved yet)*\n"
-                    "Add shorthands with `?tex macro add \\R \\mathbb{R}` "
-                    "or `?tex macro add \\Spec \\operatorname{Spec}`.",
-                    ui.ART,
-                )
-            lines = [f"🧩 **Your Math Macros** ({len(macros)}/40)"]
-            for k, v in macros.items():
-                lines.append(f"• `{k}` → `{v}`")
-            lines.append(
-                "-# Remove with `?tex macro del \\name` or `?tex macro clear`."
-            )
-            return ui.card("\n".join(lines), ui.ART)
+            return self._macro_list_card(user_id)
         if action in {"add", "set"}:
-            if len(tokens) < 3:
-                return ui.card(
-                    "Usage: `?tex macro add <\\name> <expansion>` "
-                    "(e.g. `?tex macro add \\R \\mathbb{R}`).",
-                    ui.ART,
-                )
-            try:
-                canon, exp = validate_macro(tokens[1], tokens[2])
-                count = self.search_store.set_user_macro(user_id, canon, exp)
-            except (MathRenderError, ValueError) as exc:
-                return ui.card(f"🧩 {exc}", ui.ART)
-            return ui.card(
-                f"🧩 Saved macro `{canon}` → `{exp}` ({count}/40 saved).",
-                ui.ART,
-            )
+            return self._macro_add_card(user_id, tokens)
         if action in {"del", "rm", "remove", "delete"}:
-            if len(tokens) < 2:
-                return ui.card("Usage: `?tex macro del <\\name>`.", ui.ART)
-            raw_n = tokens[1].strip()
-            canon = raw_n if raw_n.startswith("\\") else f"\\{raw_n}"
-            if self.search_store.delete_user_macro(user_id, canon):
-                return ui.card(f"🧩 Deleted macro `{canon}`.", ui.ART)
-            return ui.card(f"🧩 No saved macro named `{canon}`.", ui.ART)
+            return self._macro_delete_card(user_id, tokens)
         if action == "clear":
             n = self.search_store.clear_user_macros(user_id)
             return ui.card(f"🧩 Cleared **{n}** saved macro(s).", ui.ART)
         return ui.card(
             "Macro commands: `?tex macro list`, `?tex macro add \\R \\mathbb{R}`, "
             "`?tex macro del \\R`, `?tex macro clear`.",
+            ui.ART,
+        )
+
+    def _preamble_show_card(
+        self, user_id: int, mode: str, label: str, cmd: str
+    ) -> ui.Card:
+        saved = self.search_store.get_user_preamble(user_id, mode)
+        if not saved:
+            return ui.card(
+                f"📜 **Your {label} Preamble** *(using built-in defaults)*\n"
+                f"Set your own instantly (no approval needed) with:\n"
+                f"`{cmd} preamble set <declarations>` or attach a `.tex`/`.typ` "
+                f"file with `{cmd} preamble set`.\n"
+                "-# Built-in LaTeX includes `amsmath`, `amssymb`, `amsthm`, "
+                "`mathtools`, `stmaryrd`, `mathrsfs`, `dsfont`, `bm`, `cancel`, "
+                "`tikz-cd`, `ebproof`, `bussproofs`, `xypic`, `booktabs`, "
+                "`enumitem`, and standard theorem/shorthand macros.",
+                ui.ART,
+            )
+        preview = saved if len(saved) <= 1500 else saved[:1499] + "…"
+        return ui.card(
+            f"📜 **Your {label} Preamble** ({len(saved):,} chars)\n"
+            f"```tex\n{preview}\n```\n"
+            f"-# Update with `{cmd} preamble set …` or reset with "
+            f"`{cmd} preamble clear`.",
+            ui.ART,
+        )
+
+    async def _preamble_set_card(
+        self,
+        user_id: int,
+        mode: str,
+        label: str,
+        cmd: str,
+        candidate: str,
+    ) -> ui.Card:
+        if not candidate.strip():
+            return ui.card(
+                f"Provide preamble declarations after `{cmd} preamble set` "
+                "or attach a `.tex`/`.typ` preamble file.",
+                ui.ART,
+            )
+        style = self.user_math_style(user_id)
+        try:
+            sanitized = await validate_and_dryrun_preamble(
+                candidate, mode=mode, style=style
+            )
+        except MathRenderError as exc:
+            return ui.card(f"📜 Preamble rejected:\n{exc}", ui.ART)
+        self.search_store.set_user_preamble(user_id, mode, sanitized)
+        return ui.card(
+            f"📜 Saved & verified your {label} preamble "
+            f"({len(sanitized):,} chars — dry-run compile passed).",
             ui.ART,
         )
 
@@ -981,28 +498,7 @@ class Search(commands.Cog):
         arg = tokens[1].strip() if len(tokens) > 1 else ""
 
         if action in {"show", "list", "view", "get"} and not attached_text:
-            saved = self.search_store.get_user_preamble(user_id, mode)
-            if not saved:
-                return ui.card(
-                    f"📜 **Your {label} Preamble** *(using built-in defaults)*\n"
-                    f"Set your own instantly (no approval needed) with:\n"
-                    f"`{cmd} preamble set <declarations>` or attach a `.tex`/`.typ` "
-                    f"file with `{cmd} preamble set`.\n"
-                    "-# Built-in LaTeX includes `amsmath`, `amssymb`, `amsthm`, "
-                    "`mathtools`, `stmaryrd`, `mathrsfs`, `dsfont`, `bm`, `cancel`, "
-                    "`tikz-cd`, `ebproof`, `bussproofs`, `xypic`, `booktabs`, "
-                    "`enumitem`, and standard theorem/shorthand macros.",
-                    ui.ART,
-                )
-            preview = saved if len(saved) <= 1500 else saved[:1499] + "…"
-            return ui.card(
-                f"📜 **Your {label} Preamble** ({len(saved):,} chars)\n"
-                f"```tex\n{preview}\n```\n"
-                f"-# Update with `{cmd} preamble set …` or reset with "
-                f"`{cmd} preamble clear`.",
-                ui.ART,
-            )
-
+            return self._preamble_show_card(user_id, mode, label, cmd)
         if action in {"clear", "reset", "del", "delete"}:
             cleared = self.search_store.clear_user_preamble(user_id, mode)
             msg = (
@@ -1011,29 +507,10 @@ class Search(commands.Cog):
                 else f"📜 You don't have a custom {label} preamble saved."
             )
             return ui.card(msg, ui.ART)
-
         if action in {"set", "add", "update"} or attached_text:
-            candidate = attached_text or arg
-            if not candidate.strip():
-                return ui.card(
-                    f"Provide preamble declarations after `{cmd} preamble set` "
-                    "or attach a `.tex`/`.typ` preamble file.",
-                    ui.ART,
-                )
-            style = self.user_math_style(user_id)
-            try:
-                sanitized = await validate_and_dryrun_preamble(
-                    candidate, mode=mode, style=style
-                )
-            except MathRenderError as exc:
-                return ui.card(f"📜 Preamble rejected:\n{exc}", ui.ART)
-            self.search_store.set_user_preamble(user_id, mode, sanitized)
-            return ui.card(
-                f"📜 Saved & verified your {label} preamble "
-                f"({len(sanitized):,} chars — dry-run compile passed).",
-                ui.ART,
+            return await self._preamble_set_card(
+                user_id, mode, label, cmd, attached_text or arg
             )
-
         return ui.card(
             f"Preamble commands: `{cmd} preamble`, `{cmd} preamble set <code>` "
             f"(or attach a file), `{cmd} preamble clear`.",
@@ -1047,7 +524,9 @@ class Search(commands.Cog):
         theme_key: str,
         math_font_key: str,
         text_font_key: str,
-    ):
+    ) -> Callable[
+        [str, str, bool, bool], Awaitable[tuple[RenderResult | None, RenderTrace]]
+    ]:
         async def _recompile(
             source: str,
             mode: str,
@@ -1172,6 +651,83 @@ class Search(commands.Cog):
                 return exc.trace, None
             raise
 
+    async def _lookup_trace_from_target(
+        self,
+        target: str,
+        *,
+        user_id: int,
+        mode: str | None,
+        channel: object,
+        source_msg: discord.Message | None,
+        visual_debug: bool,
+    ) -> tuple[
+        RenderTrace | None, bytes | None, str | None, discord.Message | None, bool
+    ]:
+        parsed = parse_debug_target(target)
+        if parsed.render_id:
+            trace = self.render_traces.get_by_id(parsed.render_id)
+            if trace is None:
+                err = (
+                    f"No active render trace found for `{parsed.render_id}` "
+                    "(traces expire after 30 minutes)."
+                )
+                return None, None, err, source_msg, True
+            return trace, None, None, source_msg, False
+        if parsed.message_id:
+            trace = self.render_traces.get_by_message(parsed.message_id)
+            if trace is None and isinstance(channel, discord.abc.Messageable):
+                with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                    source_msg = await channel.fetch_message(parsed.message_id)
+            return trace, None, None, source_msg, False
+        tr, png = await self._compile_debug_trace(
+            target,
+            mode=mode or "latex",
+            user_id=user_id,
+            raw_discord_content=target,
+            visual_debug=visual_debug,
+        )
+        return tr, png, None, source_msg, True
+
+    async def _resolve_trace_from_message(
+        self,
+        source_msg: discord.Message,
+        *,
+        user_id: int,
+        mode: str | None,
+        visual_debug: bool,
+    ) -> tuple[RenderTrace | None, bytes | None, str | None, bool]:
+        trace = self.render_traces.get_by_message(source_msg.id)
+        if (
+            trace is None
+            and source_msg.reference is not None
+            and source_msg.reference.message_id is not None
+        ):
+            trace = self.render_traces.get_by_message(source_msg.reference.message_id)
+        if trace is not None:
+            return trace, None, None, False
+        inferred_mode, payload = infer_message_render_spec(source_msg.content)
+        try:
+            inline, extra = await extract_message_source(source_msg, payload)
+        except MathRenderError as exc:
+            return None, None, str(exc), True
+        if not inline.strip() and not extra.strip():
+            return (
+                None,
+                None,
+                "No stored render trace or LaTeX/Typst source found on that message.",
+                True,
+            )
+        tr, png = await self._compile_debug_trace(
+            inline,
+            mode=mode or inferred_mode,
+            user_id=user_id,
+            raw_discord_content=source_msg.content,
+            attached_text=extra,
+            visual_debug=visual_debug,
+            trigger_message_id=source_msg.id,
+        )
+        return tr, png, None, True
+
     async def resolve_or_compile_debug_trace(
         self,
         user_id: int,
@@ -1179,7 +735,7 @@ class Search(commands.Cog):
         target: str = "",
         mode: str | None = None,
         formula: str = "",
-        channel: Any = None,
+        channel: object = None,
         message: discord.Message | None = None,
         visual_debug: bool = False,
     ) -> tuple[RenderTrace | None, bytes | None, str | None]:
@@ -1196,72 +752,27 @@ class Search(commands.Cog):
 
         trace: RenderTrace | None = None
         source_msg: discord.Message | None = message
-
         if target.strip():
-            parsed = parse_debug_target(target)
-            if parsed.render_id:
-                trace = self.render_traces.get_by_id(parsed.render_id)
-                if trace is None:
-                    return (
-                        None,
-                        None,
-                        f"No active render trace found for `{parsed.render_id}` "
-                        "(traces expire after 30 minutes).",
-                    )
-            elif parsed.message_id:
-                trace = self.render_traces.get_by_message(parsed.message_id)
-                if trace is None and isinstance(channel, discord.abc.Messageable):
-                    with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                        source_msg = await channel.fetch_message(parsed.message_id)
-            else:
-                # Treat freeform non-ID text after `?tex debug ...` as inline snippet
-                tr, png = await self._compile_debug_trace(
-                    target,
-                    mode=mode or "latex",
-                    user_id=user_id,
-                    raw_discord_content=target,
-                    visual_debug=visual_debug,
-                )
-                return tr, png, None
-
-        if trace is None and source_msg is not None:
-            trace = self.render_traces.get_by_message(source_msg.id)
-            if (
-                trace is None
-                and source_msg.reference is not None
-                and source_msg.reference.message_id is not None
-            ):
-                trace = self.render_traces.get_by_message(
-                    source_msg.reference.message_id
-                )
-
-        if trace is None and source_msg is not None:
-            inferred_mode, payload = infer_message_render_spec(source_msg.content)
-            try:
-                inline, extra = await _extract_message_source(source_msg, payload)
-            except MathRenderError as exc:
-                return None, None, str(exc)
-            if not inline.strip() and not extra.strip():
-                return (
-                    None,
-                    None,
-                    "No stored render trace or LaTeX/Typst source found "
-                    "on that message.",
-                )
-            tr, png = await self._compile_debug_trace(
-                inline,
-                mode=mode or inferred_mode,
+            trace, png, err, source_msg, done = await self._lookup_trace_from_target(
+                target,
                 user_id=user_id,
-                raw_discord_content=source_msg.content,
-                attached_text=extra,
+                mode=mode,
+                channel=channel,
+                source_msg=source_msg,
                 visual_debug=visual_debug,
-                trigger_message_id=source_msg.id,
             )
-            return tr, png, None
+            if done:
+                return trace, png, err
+
+        if trace is None and source_msg is not None:
+            trace, png, err, done = await self._resolve_trace_from_message(
+                source_msg, user_id=user_id, mode=mode, visual_debug=visual_debug
+            )
+            if done:
+                return trace, png, err
 
         if trace is None and not target.strip():
             trace = self.render_traces.get_last_for_user(user_id)
-
         if trace is None:
             return (
                 None,
@@ -1269,22 +780,19 @@ class Search(commands.Cog):
                 "No recent render trace found. Render something with `?tex` / `?typst` "
                 "or pass a render ID, message link, or inline formula to `/debug`.",
             )
-
-        overlay_png: bytes | None = None
-        if visual_debug:
-            src = trace.extracted_snippet or trace.raw_discord_content
-            vtrace, vpng = await self._compile_debug_trace(
-                src,
-                mode=trace.mode,
-                user_id=user_id,
-                raw_discord_content=trace.raw_discord_content,
-                attached_text=trace.attached_text,
-                visual_debug=True,
-                trigger_message_id=trace.trigger_message_id,
-            )
-            trace = vtrace
-            overlay_png = vpng
-        return trace, overlay_png, None
+        if not visual_debug:
+            return trace, None, None
+        src = trace.extracted_snippet or trace.raw_discord_content
+        vtrace, vpng = await self._compile_debug_trace(
+            src,
+            mode=trace.mode,
+            user_id=user_id,
+            raw_discord_content=trace.raw_discord_content,
+            attached_text=trace.attached_text,
+            visual_debug=True,
+            trigger_message_id=trace.trigger_message_id,
+        )
+        return vtrace, vpng, None
 
     async def open_debug_from_context_menu(
         self, interaction: discord.Interaction, message: discord.Message
@@ -1384,6 +892,49 @@ class Search(commands.Cog):
                 allowed_mentions=ui.NONE,
             )
 
+    async def _dispatch_math_subcommand(
+        self,
+        expr: str,
+        *,
+        mode: str,
+        user_id: int,
+        attached_text: str,
+        visual_debug: bool,
+    ) -> MathRenderOutput | None:
+        low = expr.strip().casefold()
+        if low in {"style", "styles", "theme", "themes", "font", "fonts"}:
+            return MathRenderOutput(card=await self.build_style_studio(user_id))
+        if low in {"macro", "macros"} or low.startswith(("macro ", "macros ")):
+            rest = expr.strip().split(None, 1)[1] if " " in expr.strip() else "list"
+            return MathRenderOutput(card=self._handle_macro_subcommand(user_id, rest))
+        if low == "preamble" or low.startswith("preamble "):
+            rest = expr.strip().split(None, 1)[1] if " " in expr.strip() else "show"
+            return MathRenderOutput(
+                card=await self._handle_preamble_subcommand(
+                    user_id, mode, rest, attached_text=attached_text
+                )
+            )
+        if low == "debug" or low.startswith(("debug ", "debug\n")):
+            rest = expr.strip()[5:].strip()
+            tr, png, err = await self.resolve_or_compile_debug_trace(
+                user_id,
+                target=rest,
+                mode=mode,
+                formula=attached_text if attached_text and not rest else "",
+                visual_debug=visual_debug,
+            )
+            if err is not None or tr is None:
+                return MathRenderOutput(error=err or "No render trace found.")
+            dview = self.build_debug_view(
+                tr,
+                owner_id=user_id,
+                initial_tab="warnings" if visual_debug else "diagnostics",
+                overlay_png=png if visual_debug else None,
+                preview_png=None if visual_debug else png,
+            )
+            return MathRenderOutput(debug_view=dview, trace=tr, engine=tr.engine)
+        return None
+
     async def run_math_render(
         self,
         raw_input: str,
@@ -1400,42 +951,15 @@ class Search(commands.Cog):
     ) -> MathRenderOutput:
         """Render LaTeX/Typst to bare PNG pages (or config/debug view / error)."""
         flag_t, flag_m, flag_f, expr = parse_style_flags(raw_input)
-        low = expr.strip().casefold()
-
-        if low in {"style", "styles", "theme", "themes", "font", "fonts"}:
-            return MathRenderOutput(card=await self.build_style_studio(user_id or 0))
-        if low == "macro" or low == "macros" or low.startswith(("macro ", "macros ")):
-            rest = expr.strip().split(None, 1)[1] if " " in expr.strip() else "list"
-            return MathRenderOutput(
-                card=self._handle_macro_subcommand(user_id or 0, rest)
-            )
-        if low == "preamble" or low.startswith("preamble "):
-            rest = expr.strip().split(None, 1)[1] if " " in expr.strip() else "show"
-            return MathRenderOutput(
-                card=await self._handle_preamble_subcommand(
-                    user_id or 0, mode, rest, attached_text=attached_text
-                )
-            )
-        if low == "debug" or low.startswith(("debug ", "debug\n")):
-            rest = expr.strip()[5:].strip()
-            uid = user_id or 0
-            tr, png, err = await self.resolve_or_compile_debug_trace(
-                uid,
-                target=rest,
-                mode=mode,
-                formula=attached_text if attached_text and not rest else "",
-                visual_debug=visual_debug,
-            )
-            if err is not None or tr is None:
-                return MathRenderOutput(error=err or "No render trace found.")
-            dview = self.build_debug_view(
-                tr,
-                owner_id=uid,
-                initial_tab="warnings" if visual_debug else "diagnostics",
-                overlay_png=png if visual_debug else None,
-                preview_png=None if visual_debug else png,
-            )
-            return MathRenderOutput(debug_view=dview, trace=tr, engine=tr.engine)
+        sub_out = await self._dispatch_math_subcommand(
+            expr,
+            mode=mode,
+            user_id=user_id or 0,
+            attached_text=attached_text,
+            visual_debug=visual_debug,
+        )
+        if sub_out is not None:
+            return sub_out
 
         source_text = attached_text if attached_text and not expr.strip() else expr
         if attached_text and expr.strip():
@@ -1545,95 +1069,59 @@ class Search(commands.Cog):
         while len(self._recent_renders) > 200:
             self._recent_renders.popitem(last=False)
 
+    async def _send_debug_view_output(
+        self, ctx: commands.Context[commands.Bot], dview: MathDebugView
+    ) -> discord.Message:
+        files = dview.make_initial_files()
+        try:
+            sent = (
+                await ctx.reply(view=dview, files=files, allowed_mentions=ui.NONE)
+                if files
+                else await ctx.reply(view=dview, allowed_mentions=ui.NONE)
+            )
+        except discord.HTTPException:
+            sent = (
+                await ctx.send(view=dview, files=files, allowed_mentions=ui.NONE)
+                if files
+                else await ctx.send(view=dview, allowed_mentions=ui.NONE)
+            )
+        dview.message = sent
+        return sent
+
+    @staticmethod
+    async def _reply_or_send(
+        ctx: commands.Context[commands.Bot],
+        *,
+        content: str | None = None,
+        files: list[discord.File] | None = None,
+    ) -> discord.Message:
+        try:
+            if content is not None:
+                return await ctx.reply(content, allowed_mentions=ui.NONE)
+            return await ctx.reply(files=files or [], allowed_mentions=ui.NONE)
+        except discord.HTTPException:
+            if content is not None:
+                return await ctx.send(content, allowed_mentions=ui.NONE)
+            return await ctx.send(files=files or [], allowed_mentions=ui.NONE)
+
     async def _send_math_output(
         self,
         ctx: commands.Context[commands.Bot],
         out: MathRenderOutput,
     ) -> discord.Message | None:
         if out.debug_view is not None:
-            files = out.debug_view.make_initial_files()
-            kwargs: dict[str, Any] = {
-                "view": out.debug_view,
-                "allowed_mentions": ui.NONE,
-            }
-            if files:
-                kwargs["files"] = files
-            try:
-                sent = await ctx.reply(**kwargs)
-            except discord.HTTPException:
-                sent = await ctx.send(**kwargs)
-            out.debug_view.message = sent
-            return sent
+            return await self._send_debug_view_output(ctx, out.debug_view)
         if out.card is not None:
-            make_file = getattr(out.card, "make_initial_file", None)
-            initial_file = make_file() if callable(make_file) else None
-            await ui.show(
-                ctx,
-                out.card,
-                file=initial_file if isinstance(initial_file, discord.File) else None,
-            )
+            await ui.show(ctx, out.card, file=_card_initial_file(out.card))
             return out.card.message
         if out.error is not None:
-            try:
-                return await ctx.reply(out.error[:1950], allowed_mentions=ui.NONE)
-            except discord.HTTPException:
-                return await ctx.send(out.error[:1950], allowed_mentions=ui.NONE)
+            return await self._reply_or_send(ctx, content=out.error[:1950])
         files = out.make_files()
-        if not files:
-            return None
-        try:
-            return await ctx.reply(files=files, allowed_mentions=ui.NONE)
-        except discord.HTTPException:
-            return await ctx.send(files=files, allowed_mentions=ui.NONE)
+        return await self._reply_or_send(ctx, files=files) if files else None
 
-    @commands.Cog.listener("on_message_edit")
-    async def on_math_message_edit(
-        self, before: discord.Message, after: discord.Message
+    async def _edit_reply_with_output(
+        self, reply_msg: discord.Message, out: MathRenderOutput
     ) -> None:
-        if after.author.bot or before.content == after.content:
-            return
-        reply_msg = self._recent_renders.get(after.id)
-        if reply_msg is None or not can_post(after.channel):
-            return
-        text = after.content.strip()
-        mode: str | None = None
-        payload = ""
-        for pfx, m in (
-            ("?tex", "latex"),
-            ("?latex", "latex"),
-            ("?typst", "typst"),
-            ("?typ", "typst"),
-        ):
-            if text.casefold() == pfx or text.casefold().startswith(pfx + " "):
-                mode = m
-                payload = text[len(pfx) :].strip()
-                break
-        if mode is None:
-            return
-        try:
-            inline, extra = await _extract_message_source(after, payload)
-        except MathRenderError as exc:
-            with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                await reply_msg.edit(
-                    content=str(exc)[:1950],
-                    attachments=[],
-                    view=None,
-                    allowed_mentions=ui.NONE,
-                )
-            return
-        out = await self.run_math_render(
-            inline,
-            mode=mode,
-            user_id=after.author.id,
-            attached_text=extra,
-            raw_discord_content=after.content,
-        )
-        if out.trace is not None:
-            self.render_traces.bind_messages(
-                out.trace,
-                trigger_message_id=after.id,
-                reply_message_id=reply_msg.id,
-            )
         with contextlib.suppress(discord.NotFound, discord.HTTPException):
             if out.png_pages:
                 await reply_msg.edit(
@@ -1658,9 +1146,8 @@ class Search(commands.Cog):
                 )
                 out.debug_view.message = reply_msg
             elif out.card is not None:
-                make_file = getattr(out.card, "make_initial_file", None)
-                initial_file = make_file() if callable(make_file) else None
-                files = [initial_file] if isinstance(initial_file, discord.File) else []
+                initial_file = _card_initial_file(out.card)
+                files = [initial_file] if initial_file is not None else []
                 await reply_msg.edit(
                     content=None,
                     view=out.card,
@@ -1668,6 +1155,44 @@ class Search(commands.Cog):
                     allowed_mentions=ui.NONE,
                 )
                 out.card.message = reply_msg
+
+    @commands.Cog.listener("on_message_edit")
+    async def on_math_message_edit(
+        self, before: discord.Message, after: discord.Message
+    ) -> None:
+        if after.author.bot or before.content == after.content:
+            return
+        reply_msg = self._recent_renders.get(after.id)
+        if reply_msg is None or not can_post(after.channel):
+            return
+        mode, payload = _parse_math_edit_prefix(after.content)
+        if mode is None:
+            return
+        try:
+            inline, extra = await extract_message_source(after, payload)
+        except MathRenderError as exc:
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await reply_msg.edit(
+                    content=str(exc)[:1950],
+                    attachments=[],
+                    view=None,
+                    allowed_mentions=ui.NONE,
+                )
+            return
+        out = await self.run_math_render(
+            inline,
+            mode=mode,
+            user_id=after.author.id,
+            attached_text=extra,
+            raw_discord_content=after.content,
+        )
+        if out.trace is not None:
+            self.render_traces.bind_messages(
+                out.trace,
+                trigger_message_id=after.id,
+                reply_message_id=reply_msg.id,
+            )
+        await self._edit_reply_with_output(reply_msg, out)
 
     @commands.Cog.listener("on_message_delete")
     async def on_math_message_delete(self, message: discord.Message) -> None:
@@ -1681,7 +1206,7 @@ class Search(commands.Cog):
         self,
         raw_query: str,
         *,
-        channel: Any,
+        channel: object,
         forced_source: str | None = None,
         user_id: int | None = None,
     ) -> ui.Card:
@@ -1697,8 +1222,8 @@ class Search(commands.Cog):
             return ui.card(f"🔍 {exc}", ui.ART)
         style = self.user_math_style(user_id)
         initial_png: bytes | None = None
-        if response.hits and _should_auto_render_hit(response.hits[0]):
-            formulas = _extract_hit_formulas(response.hits[0])
+        if response.hits and should_auto_render_hit(response.hits[0]):
+            formulas = extract_hit_formulas(response.hits[0])
             if formulas:
                 initial_png = await render_typst_png(
                     formulas, style=style, cache_dir=self.math_cache_dir
@@ -1774,6 +1299,25 @@ class Search(commands.Cog):
         )
         await ui.show(ctx, card, file=initial_file)
 
+    async def _run_math_command(
+        self, ctx: commands.Context[commands.Bot], mode: str, formula: str
+    ) -> None:
+        try:
+            inline, extra = await extract_message_source(ctx.message, formula)
+        except MathRenderError as exc:
+            msg = await self._send_math_output(ctx, MathRenderOutput(error=str(exc)))
+            self._track_render_reply(ctx.message.id, msg)
+            return
+        out = await self.run_math_render(
+            inline,
+            mode=mode,
+            user_id=ctx.author.id,
+            attached_text=extra,
+            raw_discord_content=ctx.message.content,
+        )
+        msg = await self._send_math_output(ctx, out)
+        self._track_render_reply(ctx.message.id, msg, trace=out.trace)
+
     @commands.command(
         name="tex",
         aliases=["latex"],
@@ -1790,21 +1334,7 @@ class Search(commands.Cog):
     async def render_latex_cmd(
         self, ctx: commands.Context[commands.Bot], *, formula: str = ""
     ) -> None:
-        try:
-            inline, extra = await _extract_message_source(ctx.message, formula)
-        except MathRenderError as exc:
-            msg = await self._send_math_output(ctx, MathRenderOutput(error=str(exc)))
-            self._track_render_reply(ctx.message.id, msg)
-            return
-        out = await self.run_math_render(
-            inline,
-            mode="latex",
-            user_id=ctx.author.id,
-            attached_text=extra,
-            raw_discord_content=ctx.message.content,
-        )
-        msg = await self._send_math_output(ctx, out)
-        self._track_render_reply(ctx.message.id, msg, trace=out.trace)
+        await self._run_math_command(ctx, "latex", formula)
 
     @commands.command(
         name="typst",
@@ -1820,21 +1350,7 @@ class Search(commands.Cog):
     async def render_typst_cmd(
         self, ctx: commands.Context[commands.Bot], *, formula: str = ""
     ) -> None:
-        try:
-            inline, extra = await _extract_message_source(ctx.message, formula)
-        except MathRenderError as exc:
-            msg = await self._send_math_output(ctx, MathRenderOutput(error=str(exc)))
-            self._track_render_reply(ctx.message.id, msg)
-            return
-        out = await self.run_math_render(
-            inline,
-            mode="typst",
-            user_id=ctx.author.id,
-            attached_text=extra,
-            raw_discord_content=ctx.message.content,
-        )
-        msg = await self._send_math_output(ctx, out)
-        self._track_render_reply(ctx.message.id, msg, trace=out.trace)
+        await self._run_math_command(ctx, "typst", formula)
 
     @commands.command(
         name="debug",

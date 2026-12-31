@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from typing import override
 
 import aiohttp
+import discord
 from discord.ext import commands
 
 from friendbot import config
@@ -20,8 +21,9 @@ from friendbot.gemini_live import (
     GeminiLiveError,
     GeminiQuotaError,
 )
+from friendbot.personas import DEFAULT_PERSONA, persona_of
 from friendbot.speculate import current_priority, default_governor
-from friendbot.speech import Speech
+from friendbot.speech import Clip, Speech, names_in, speech_parts
 
 log = logging.getLogger(__name__)
 
@@ -140,3 +142,35 @@ class AskClient(commands.Cog):
                 exc_info=True,
             )
             return None
+
+    async def speak(
+        self,
+        ctx: commands.Context[commands.Bot],
+        text: str,
+        message: discord.Message,
+        persona: str = DEFAULT_PERSONA,
+        *,
+        use_super: bool = False,
+    ) -> None:
+        if self.speech is None:
+            return
+        custom_synth = None
+        if use_super and self.gemini_live is not None and self.gemini_live.available():
+            live = self.gemini_live
+            parts = speech_parts(text, names_in(ctx, text))
+            script = " ".join(
+                f"({part.text})" if part.narrator else part.text for part in parts
+            )
+            if script:
+
+                async def synth() -> Clip:
+                    return await live.synthesize_ogg(script, persona_key=persona)
+
+                custom_synth = synth
+        await self.speech.submit(
+            ctx,
+            text,
+            message,
+            persona_of(persona).voice,
+            custom_synth=custom_synth,
+        )

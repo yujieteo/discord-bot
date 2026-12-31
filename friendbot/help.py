@@ -134,12 +134,10 @@ def _pack_blocks(
             current.append(block)
             continue
         flush()
-        # Try placing the whole block on a fresh page first.
-        single = render([block], not pages)
-        if len(single) <= limit:
+        fits_fresh_page = len(render([block], not pages)) <= limit
+        if fits_fresh_page:
             current.append(block)
             continue
-        # Block itself is too large for one page — split cleanly on line boundaries.
         prefix = page_prefix(not pages)
         overhead = (len(prefix) + 2 if prefix else 0) + (
             len(footer) + 2 if footer else 0

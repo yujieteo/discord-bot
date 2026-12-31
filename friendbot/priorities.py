@@ -20,7 +20,6 @@ import discord
 from discord.ext import commands
 
 from friendbot import bot_players, ui
-from friendbot.ask import Ask
 from friendbot.ask_errors import LlmError
 from friendbot.frames import Sleep
 from friendbot.phases import PrioritiesPhase
@@ -100,7 +99,7 @@ class Priorities(commands.Cog):
         self,
         store: Store,
         rng: random.Random | None = None,
-        ask: Ask | None = None,
+        ask: bot_players.AskClient | None = None,
         *,
         sleep: Sleep = asyncio.sleep,
         lobby_seconds: float = LOBBY_SECONDS,
@@ -146,9 +145,8 @@ class Priorities(commands.Cog):
             if isinstance(view, RankerOpenView):
                 view.close_all()
             else:
-                if hasattr(view, "closed"):
-                    with contextlib.suppress(Exception):
-                        view.closed = True  # type: ignore[attr-defined]
+                if isinstance(view, (PrioritiesLobbyView, TeamDraftView)):
+                    view.closed = True
                 view.stop()
             if msg is not None:
                 with contextlib.suppress(RuntimeError):
@@ -275,7 +273,6 @@ class Priorities(commands.Cog):
             else ()
         )
 
-        # Reserve slot synchronously before any await to prevent duplicate starts.
         placeholder = create_game(
             [host_id], human_ids={host_id}, rng=self.rng, start_in_lobby=True
         )
@@ -388,16 +385,105 @@ class Priorities(commands.Cog):
                 reply=False,
             )
 
-    async def _run_round(
+    async def _run_human_rank_step(
         self, ctx: commands.Context[commands.Bot], session: PrioritiesSession
-    ) -> RoundOutcome | None:
-        bot_quip = ""
-        # Phase 1: RANKING (secret)
+    ) -> str:
+        ranker_id = session.state.ranker_id
+        assert ranker_id is not None
+        rank_done = asyncio.Event()
+        swap_requested = False
+
+        def _on_secret_locked(rnum: int, uid: int, order: tuple[int, ...]) -> bool:
+            if (
+                session.cancelled
+                or session.state.round_num != rnum
+                or session.state.phase != PrioritiesPhase.RANKING
+            ):
+                return False
+            try:
+                session.state = submit_ranker_order(session.state, uid, order)
+            except (ValueError, PermissionError):
+                return False
+            rank_done.set()
+            return True
+
+        def _on_skip_ranker(rnum: int) -> bool:
+            nonlocal swap_requested
+            if (
+                session.cancelled
+                or session.state.round_num != rnum
+                or session.state.phase != PrioritiesPhase.RANKING
+            ):
+                return False
+            swap_requested = True
+            rank_done.set()
+            return True
+
+        rank_view = RankerOpenView(
+            state=session.state,
+            names=session.names,
+            host_id=session.host_id,
+            on_secret_locked=_on_secret_locked,
+            on_skip_ranker=_on_skip_ranker if len(session.state.players) > 1 else None,
+            timeout=self.rank_seconds + 10.0,
+        )
+        rank_msg = await ctx.send(
+            rank_view.render_text(), view=rank_view, allowed_mentions=ui.NONE
+        )
+        rank_view.message = rank_msg
+        self._track_view(session, rank_view, rank_msg)
+        await self._wait_event(rank_done, self.rank_seconds)
+        rank_view.close_all()
+        self._untrack_view(session, rank_view)
+        return await self._finish_rank_step(
+            session, rank_msg, ranker_id, swap_requested
+        )
+
+    async def _finish_rank_step(
+        self,
+        session: PrioritiesSession,
+        rank_msg: discord.Message,
+        ranker_id: int,
+        swap_requested: bool,
+    ) -> str:
+        if session.cancelled:
+            with contextlib.suppress(discord.HTTPException):
+                await rank_msg.edit(view=None)
+            return "abort"
+        ranker_name = session.names.get(ranker_id, "Ranker")
+        if session.state.phase == PrioritiesPhase.DISCUSSING:
+            with contextlib.suppress(discord.HTTPException):
+                await rank_msg.edit(
+                    content=f"🔒 **{ranker_name}** locked in their secret 1-5 ranking!",
+                    view=None,
+                )
+            return "done"
+        if swap_requested and len(session.state.players) > 1:
+            session.state = reassign_ranker(session.state)
+            new_name = session.names.get(session.state.ranker_id or 0, "Next player")
+            with contextlib.suppress(discord.HTTPException):
+                await rank_msg.edit(
+                    content=f"⏭️ Swapped Ranker — **{new_name}** is up!", view=None
+                )
+            return "swap"
+        with contextlib.suppress(discord.HTTPException):
+            await rank_msg.edit(
+                content=(
+                    f"⏱️ **{ranker_name}** timed out before locking a ranking "
+                    "— ending Priorities."
+                ),
+                view=None,
+            )
+        session.state = cancel_game(session.state)
+        return "abort"
+
+    async def _run_ranking_phase(
+        self, ctx: commands.Context[commands.Bot], session: PrioritiesSession
+    ) -> tuple[bool, str]:
         while session.state.phase == PrioritiesPhase.RANKING and not session.cancelled:
             ranker_id = session.state.ranker_id
             assert ranker_id is not None
             bot_ranker = session.bots_by_id.get(ranker_id)
-
             if bot_ranker is not None:
                 order, bot_quip = await bot_players.rank_priorities_cards(
                     bot_ranker,
@@ -406,115 +492,31 @@ class Priorities(commands.Cog):
                     rng=self.rng,
                 )
                 session.state = submit_ranker_order(session.state, ranker_id, order)
-                break
+                return True, bot_quip
+            step_result = await self._run_human_rank_step(ctx, session)
+            if step_result == "done":
+                return True, ""
+            if step_result == "abort":
+                return False, ""
+        return not session.cancelled, ""
 
-            rank_done = asyncio.Event()
-            swap_requested = False
-
-            def _on_secret_locked(
-                rnum: int,
-                uid: int,
-                order: tuple[int, ...],
-                ev: asyncio.Event = rank_done,
-            ) -> bool:
-                if (
-                    session.cancelled
-                    or session.state.round_num != rnum
-                    or session.state.phase != PrioritiesPhase.RANKING
-                ):
-                    return False
-                try:
-                    session.state = submit_ranker_order(session.state, uid, order)
-                except (ValueError, PermissionError):
-                    return False
-                ev.set()
-                return True
-
-            def _on_skip_ranker(rnum: int, ev: asyncio.Event = rank_done) -> bool:
-                nonlocal swap_requested
-                if (
-                    session.cancelled
-                    or session.state.round_num != rnum
-                    or session.state.phase != PrioritiesPhase.RANKING
-                ):
-                    return False
-                swap_requested = True
-                ev.set()
-                return True
-
-            rank_view = RankerOpenView(
-                state=session.state,
-                names=session.names,
-                host_id=session.host_id,
-                on_secret_locked=_on_secret_locked,
-                on_skip_ranker=_on_skip_ranker
-                if len(session.state.players) > 1
-                else None,
-                timeout=self.rank_seconds + 10.0,
+    def _build_draft_view(
+        self,
+        session: PrioritiesSession,
+        discuss_done: asyncio.Event,
+        locked_outcome: list[RoundOutcome],
+    ) -> TeamDraftView:
+        def _active(rnum: int) -> bool:
+            return (
+                not session.cancelled
+                and session.state.round_num == rnum
+                and session.state.phase == PrioritiesPhase.DISCUSSING
             )
-            rank_msg = await ctx.send(
-                rank_view.render_text(), view=rank_view, allowed_mentions=ui.NONE
-            )
-            rank_view.message = rank_msg
-            self._track_view(session, rank_view, rank_msg)
-
-            await self._wait_event(rank_done, self.rank_seconds)
-            rank_view.close_all()
-            self._untrack_view(session, rank_view)
-
-            if session.cancelled:
-                with contextlib.suppress(discord.HTTPException):
-                    await rank_msg.edit(view=None)
-                return None
-
-            if session.state.phase == PrioritiesPhase.DISCUSSING:
-                with contextlib.suppress(discord.HTTPException):
-                    ranker_name = session.names.get(ranker_id, "Ranker")
-                    await rank_msg.edit(
-                        content=(
-                            f"🔒 **{ranker_name}** locked in their secret 1-5 ranking!"
-                        ),
-                        view=None,
-                    )
-                break
-
-            if swap_requested and len(session.state.players) > 1:
-                session.state = reassign_ranker(session.state)
-                with contextlib.suppress(discord.HTTPException):
-                    new_name = session.names.get(
-                        session.state.ranker_id or 0, "Next player"
-                    )
-                    await rank_msg.edit(
-                        content=f"⏭️ Swapped Ranker — **{new_name}** is up!",
-                        view=None,
-                    )
-                continue
-
-            # Timed out without locking in -> auto-shuffle a fallback or end cleanly
-            with contextlib.suppress(discord.HTTPException):
-                ranker_name = session.names.get(ranker_id, "Ranker")
-                await rank_msg.edit(
-                    content=(
-                        f"⏱️ **{ranker_name}** timed out before locking a ranking "
-                        "— ending Priorities."
-                    ),
-                    view=None,
-                )
-            session.state = cancel_game(session.state)
-            return None
-
-        # Phase 2: DISCUSSING (cooperative live draft controlled by Captain)
-        discuss_done = asyncio.Event()
-        locked_outcome: list[RoundOutcome] = []
 
         def _on_draft_change(
             rnum: int, uid: int, draft: tuple[int, ...]
         ) -> PrioritiesState | None:
-            if (
-                session.cancelled
-                or session.state.round_num != rnum
-                or session.state.phase != PrioritiesPhase.DISCUSSING
-            ):
+            if not _active(rnum):
                 return None
             try:
                 session.state = update_team_draft(session.state, uid, draft)
@@ -523,11 +525,7 @@ class Priorities(commands.Cog):
             return session.state
 
         def _on_take_over(rnum: int, uid: int) -> PrioritiesState | None:
-            if (
-                session.cancelled
-                or session.state.round_num != rnum
-                or session.state.phase != PrioritiesPhase.DISCUSSING
-            ):
+            if not _active(rnum):
                 return None
             try:
                 session.state = take_over_captain(session.state, uid)
@@ -536,11 +534,7 @@ class Priorities(commands.Cog):
             return session.state
 
         def _on_lock(rnum: int, uid: int, guess: tuple[int, ...]) -> bool:
-            if (
-                session.cancelled
-                or session.state.round_num != rnum
-                or session.state.phase != PrioritiesPhase.DISCUSSING
-            ):
+            if not _active(rnum):
                 return False
             try:
                 next_state, out = lock_team_guess(session.state, uid, guess)
@@ -551,7 +545,7 @@ class Priorities(commands.Cog):
             discuss_done.set()
             return True
 
-        draft_view = TeamDraftView(
+        return TeamDraftView(
             state=session.state,
             names=session.names,
             on_draft_change=_on_draft_change,
@@ -559,53 +553,61 @@ class Priorities(commands.Cog):
             on_lock=_on_lock,
             timeout=self.discuss_seconds + 10.0,
         )
+
+    async def _run_discussion_phase(
+        self, ctx: commands.Context[commands.Bot], session: PrioritiesSession
+    ) -> RoundOutcome | None:
+        discuss_done = asyncio.Event()
+        locked_outcome: list[RoundOutcome] = []
+        draft_view = self._build_draft_view(session, discuss_done, locked_outcome)
         draft_msg = await ctx.send(
             draft_view.render_text(), view=draft_view, allowed_mentions=ui.NONE
         )
         draft_view.message = draft_msg
         self._track_view(session, draft_view, draft_msg)
-
         await self._wait_event(discuss_done, self.discuss_seconds)
         draft_view.closed = True
         draft_view.stop()
         self._untrack_view(session, draft_view)
-
         if session.cancelled:
             with contextlib.suppress(discord.HTTPException):
                 await draft_msg.edit(view=None)
             return None
-
         if not locked_outcome:
-            # Time expired: fill any remaining unplaced cards in natural order
-            # so the round still resolves instead of vanishing!
-            partial = list(session.state.team_draft)
-            for idx in range(HAND_SIZE):
-                if idx not in partial:
-                    partial.append(idx)
+            partial = list(session.state.team_draft) + [
+                idx for idx in range(HAND_SIZE) if idx not in session.state.team_draft
+            ]
             cap_id = session.state.captain_id
             assert cap_id is not None
             session.state, out = lock_team_guess(session.state, cap_id, tuple(partial))
             locked_outcome.append(out)
             with contextlib.suppress(discord.HTTPException):
                 await draft_msg.edit(
-                    content=draft_view.render_text()
-                    + "\n\n⏱️ **Time's up! Auto-locking draft!**",
+                    content=(
+                        draft_view.render_text()
+                        + "\n\n⏱️ **Time's up! Auto-locking draft!**"
+                    ),
                     view=None,
                 )
+        return locked_outcome[0]
 
-        outcome = locked_outcome[0]
-
-        # Phase 3: REVEALING (card-by-card letter flips)
+    async def _run_reveal_phase(
+        self,
+        ctx: commands.Context[commands.Bot],
+        session: PrioritiesSession,
+        outcome: RoundOutcome,
+        bot_quip: str,
+    ) -> bool:
         reveal_msg = await ctx.send(
             render_reveal_progress(outcome, session.names, revealed_count=1),
             allowed_mentions=ui.NONE,
         )
         for step in range(2, HAND_SIZE + 1):
             if session.cancelled:
-                return None
+                return False
             await self.sleep(self.reveal_beat_seconds)
             if session.cancelled:
-                return None
+                return False
             with contextlib.suppress(discord.HTTPException):
                 await reveal_msg.edit(
                     content=render_reveal_progress(
@@ -615,13 +617,24 @@ class Priorities(commands.Cog):
                         bot_quip=bot_quip if step == HAND_SIZE else "",
                     )
                 )
-
         ranker_name = session.names.get(outcome.ranker_id, "Ranker")
         reaction = await self._capy_reaction(outcome, ranker_name)
         if reaction and not session.cancelled:
             with contextlib.suppress(discord.HTTPException):
                 await ctx.send(f"🦫 *{reaction}*", allowed_mentions=ui.NONE)
+        return True
 
+    async def _run_round(
+        self, ctx: commands.Context[commands.Bot], session: PrioritiesSession
+    ) -> RoundOutcome | None:
+        ok, bot_quip = await self._run_ranking_phase(ctx, session)
+        if not ok:
+            return None
+        outcome = await self._run_discussion_phase(ctx, session)
+        if outcome is None:
+            return None
+        if not await self._run_reveal_phase(ctx, session, outcome, bot_quip):
+            return None
         return outcome
 
     @override

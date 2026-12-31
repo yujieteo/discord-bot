@@ -38,7 +38,7 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 DEFAULT_MAX_ENTRIES = 256
-DEFAULT_MAX_BYTES = 48 * 1024 * 1024  # 48 MiB bounded cache
+DEFAULT_MAX_BYTES = 48 * 1024 * 1024
 DEFAULT_SPAN_CAPACITY = 2048
 DEFAULT_EWMA_ALPHA = 0.15
 DEFAULT_BREAKER_MIN_SAMPLES = 8
@@ -75,11 +75,6 @@ def current_priority() -> Priority:
 def is_speculative_context() -> bool:
     """Return True when executing inside a speculative task."""
     return _CURRENT_PRIORITY.get() is Priority.SPECULATIVE
-
-
-# ---------------------------------------------------------------------------
-# Stage-level latency instrumentation (monotonic perf_counter_ns)
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,11 +223,6 @@ def _percentile(sorted_vals: list[float], q: float) -> float:
     return sorted_vals[lo] + frac * (sorted_vals[hi] - sorted_vals[lo])
 
 
-# ---------------------------------------------------------------------------
-# Cancel-safe process-group subprocess termination
-# ---------------------------------------------------------------------------
-
-
 async def kill_process_group(
     proc: asyncio.subprocess.Process,
     *,
@@ -275,11 +265,6 @@ async def communicate_cancel_safe(
     except BaseException:
         await kill_process_group(proc)
         raise
-
-
-# ---------------------------------------------------------------------------
-# Priority resource gate: strict FOREGROUND > SPECULATIVE with preemption
-# ---------------------------------------------------------------------------
 
 
 @dataclass(slots=True)
@@ -378,7 +363,6 @@ class PriorityResourceGate:
     ) -> AsyncIterator[None]:
         held = _HELD_GATES.get()
         if (self.name, priority) in held:
-            # Re-entrant acquisition at the same priority within the same task
             yield
             return
 
@@ -403,14 +387,12 @@ class PriorityResourceGate:
                 self._wake_next_foreground()
             return
 
-        # Foreground acquisition
         t0 = time.perf_counter_ns()
         acquired = False
         if self.total_active < self.capacity and not self._fg_waiters:
             self._active_fg += 1
             acquired = True
         else:
-            # Immediately preempt a speculative holder on single/full slots
             if self.total_active >= self.capacity:
                 self._preempt_one_speculative()
             fut: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -419,7 +401,6 @@ class PriorityResourceGate:
                 await fut
                 acquired = True
             except BaseException:
-                # If woken concurrently before cancellation took effect, release slot
                 if fut.done() and not fut.cancelled():
                     self._active_fg = max(0, self._active_fg - 1)
                     self._wake_next_foreground()
@@ -449,11 +430,6 @@ class PriorityResourceGate:
             if acquired:
                 self._active_fg = max(0, self._active_fg - 1)
                 self._wake_next_foreground()
-
-
-# ---------------------------------------------------------------------------
-# Adaptive per-trigger circuit breaker & telemetry
-# ---------------------------------------------------------------------------
 
 
 @dataclass(slots=True)
@@ -494,7 +470,6 @@ class TriggerStats:
         self.ewma_hit_rate = (
             1.0 - DEFAULT_EWMA_ALPHA
         ) * self.ewma_hit_rate + DEFAULT_EWMA_ALPHA * 1.0
-        # Successful half-open probe closes the breaker and resets backoff
         if self.breaker_half_open_probe:
             self.breaker_half_open_probe = False
             self.breaker_open_until = 0.0
@@ -536,7 +511,6 @@ class TriggerStats:
         if now < self.breaker_open_until:
             return False
         if not self.breaker_half_open_probe:
-            # Allow exactly one half-open probe
             self.breaker_half_open_probe = True
             return True
         return False
@@ -562,11 +536,6 @@ class TriggerStats:
             "wasted_compute_ms_total": round(self.wasted_compute_ms_total, 2),
             "max_cancel_latency_ms": round(self.max_cancel_latency_ms, 2),
         }
-
-
-# ---------------------------------------------------------------------------
-# Unified Speculative Governor
-# ---------------------------------------------------------------------------
 
 
 def estimate_payload_bytes(value: Any) -> int:
@@ -625,33 +594,25 @@ def _env_speculation_enabled() -> bool:
     return raw not in {"0", "false", "no", "off"}
 
 
+_DEFAULT_GATE_SPECS: tuple[tuple[str, int, int, bool], ...] = (
+    ("llama_cpp", 1, 1, True),
+    ("kokoro", 1, 1, True),
+    ("sd_server", 1, 1, True),
+    ("math_compiler", 2, 1, True),
+    ("yt_dlp", 2, 1, False),
+    ("adventure_art", 5, 4, False),
+    ("gemini", 2, 1, False),
+    ("search_http", 4, 2, False),
+)
+
+
 def default_resource_gates() -> dict[str, PriorityResourceGate]:
     """Host-accurate resource gates reflecting capyslop's real desktop limits."""
     return {
-        "llama_cpp": PriorityResourceGate(
-            "llama_cpp", capacity=1, max_speculative=1, preempt_speculative=True
-        ),
-        "kokoro": PriorityResourceGate(
-            "kokoro", capacity=1, max_speculative=1, preempt_speculative=True
-        ),
-        "sd_server": PriorityResourceGate(
-            "sd_server", capacity=1, max_speculative=1, preempt_speculative=True
-        ),
-        "math_compiler": PriorityResourceGate(
-            "math_compiler", capacity=2, max_speculative=1, preempt_speculative=True
-        ),
-        "yt_dlp": PriorityResourceGate(
-            "yt_dlp", capacity=2, max_speculative=1, preempt_speculative=False
-        ),
-        "adventure_art": PriorityResourceGate(
-            "adventure_art", capacity=5, max_speculative=4, preempt_speculative=False
-        ),
-        "gemini": PriorityResourceGate(
-            "gemini", capacity=2, max_speculative=1, preempt_speculative=False
-        ),
-        "search_http": PriorityResourceGate(
-            "search_http", capacity=4, max_speculative=2, preempt_speculative=False
-        ),
+        name: PriorityResourceGate(
+            name, capacity=cap, max_speculative=max_spec, preempt_speculative=preempt
+        )
+        for name, cap, max_spec, preempt in _DEFAULT_GATE_SPECS
     }
 
 
@@ -685,8 +646,6 @@ class SpeculativeGovernor:
         self._cache_bytes: int = 0
         self._stats: dict[str, TriggerStats] = {}
 
-    # -- resource gates -----------------------------------------------------
-
     def gate(self, name: str) -> PriorityResourceGate:
         g = self._gates.get(name)
         if g is None:
@@ -696,10 +655,7 @@ class SpeculativeGovernor:
 
     @contextlib.asynccontextmanager
     async def foreground(
-        self,
-        resource: str,
-        *,
-        feature: str = "",
+        self, resource: str, *, feature: str = ""
     ) -> AsyncIterator[None]:
         async with self.gate(resource).acquire(
             Priority.FOREGROUND, spans=self.spans, feature=feature
@@ -708,18 +664,13 @@ class SpeculativeGovernor:
 
     @contextlib.asynccontextmanager
     async def gate_current(
-        self,
-        resource: str,
-        *,
-        feature: str = "",
+        self, resource: str, *, feature: str = ""
     ) -> AsyncIterator[None]:
         """Acquire `resource` using the current task's ContextVar priority."""
         async with self.gate(resource).acquire(
             current_priority(), spans=self.spans, feature=feature
         ):
             yield
-
-    # -- stats & epochs -----------------------------------------------------
 
     def trigger_stats(self, trigger: str) -> TriggerStats:
         st = self._stats.get(trigger)
@@ -738,7 +689,12 @@ class SpeculativeGovernor:
         self.cancel_scope(scope)
         return nxt
 
-    # -- cache hygiene ------------------------------------------------------
+    def _account_evicted(self, entry: _CacheEntry, now: float) -> None:
+        self._cache_bytes = max(0, self._cache_bytes - entry.size_bytes)
+        st = self.trigger_stats(entry.trigger)
+        st.evicted += 1
+        if not entry.consumed:
+            st.record_miss(entry.compute_ms, now=now)
 
     def _evict_expired(self) -> None:
         now = self._clock()
@@ -746,11 +702,7 @@ class SpeculativeGovernor:
         for key in expired:
             entry = self._cache.pop(key, None)
             if entry is not None:
-                self._cache_bytes = max(0, self._cache_bytes - entry.size_bytes)
-                st = self.trigger_stats(entry.trigger)
-                st.evicted += 1
-                if not entry.consumed:
-                    st.record_miss(entry.compute_ms, now=now)
+                self._account_evicted(entry, now)
 
     def _put_cache(self, entry: _CacheEntry) -> None:
         self._evict_expired()
@@ -766,11 +718,7 @@ class SpeculativeGovernor:
             or self._cache_bytes + entry.size_bytes > self.max_bytes
         ):
             _, victim = self._cache.popitem(last=False)
-            self._cache_bytes = max(0, self._cache_bytes - victim.size_bytes)
-            vst = self.trigger_stats(victim.trigger)
-            vst.evicted += 1
-            if not victim.consumed:
-                vst.record_miss(victim.compute_ms, now=now)
+            self._account_evicted(victim, now)
         self._cache[entry.key] = entry
         self._cache_bytes += entry.size_bytes
 
@@ -785,7 +733,143 @@ class SpeculativeGovernor:
             )
         return True
 
-    # -- submission & consumption -------------------------------------------
+    def _resolve_submit_epoch(
+        self, scope: str, epoch: int | None, st: TriggerStats
+    ) -> int | None:
+        if epoch is None:
+            return self.current_epoch(scope)
+        cur = self._epochs.get(scope, 0)
+        if epoch > cur:
+            self._epochs[scope] = epoch
+        elif epoch < cur:
+            st.stale_squashed += 1
+            return None
+        return epoch
+
+    def _try_coalesce_submit[T](
+        self, handle: SpeculativeHandle[T], now: float, st: TriggerStats
+    ) -> SpeculativeHandle[T] | None:
+        cached = self._cache.get(handle.key)
+        if (
+            cached is not None
+            and cached.scope == handle.scope
+            and cached.epoch == handle.epoch
+            and cached.expires_at > now
+        ):
+            self._cache.move_to_end(handle.key)
+            st.coalesced += 1
+            return handle
+
+        inflight = self._inflight.get(handle.key)
+        if inflight is not None and not inflight.task.done():
+            if inflight.scope == handle.scope and inflight.epoch == handle.epoch:
+                st.coalesced += 1
+                return handle
+            inflight.task.cancel()
+            self._inflight.pop(handle.key, None)
+        return None
+
+    def _record_spec_span(
+        self, trigger: str, scope: str, duration_ms: float, outcome: str
+    ) -> None:
+        self.spans.record(
+            trigger,
+            "compute",
+            duration_ms,
+            priority=Priority.SPECULATIVE,
+            outcome=outcome,
+            metadata={"scope": scope},
+        )
+
+    def _store_speculative_result[T](
+        self,
+        handle: SpeculativeHandle[T],
+        result: T,
+        compute_ms: float,
+        ttl_s: float,
+        size_bytes: int,
+        st: TriggerStats,
+    ) -> T | None:
+        self._record_spec_span(handle.trigger, handle.scope, compute_ms, "ok")
+        if self.current_epoch(handle.scope) != handle.epoch:
+            st.stale_squashed += 1
+            st.record_miss(compute_ms, now=self._clock())
+            return None
+        st.completed += 1
+        self._put_cache(
+            _CacheEntry(
+                trigger=handle.trigger,
+                scope=handle.scope,
+                key=handle.key,
+                epoch=handle.epoch,
+                value=result,
+                size_bytes=max(0, size_bytes),
+                compute_ms=compute_ms,
+                expires_at=self._clock() + max(0.01, ttl_s),
+            )
+        )
+        return result
+
+    async def _run_speculative_task[T](
+        self,
+        handle: SpeculativeHandle[T],
+        coro_factory: Callable[[], Awaitable[T]],
+        resource: str | None,
+        ttl_s: float,
+        size_fn: Callable[[T], int] | None,
+        delay_s: float,
+        st: TriggerStats,
+    ) -> T | None:
+        t_run_0 = time.perf_counter_ns()
+        prio_tok = _CURRENT_PRIORITY.set(Priority.SPECULATIVE)
+        try:
+            if delay_s > 0.0:
+                await asyncio.sleep(delay_s)
+                if self.current_epoch(handle.scope) != handle.epoch:
+                    st.stale_squashed += 1
+                    return None
+            if resource is not None:
+                async with self.gate(resource).acquire(
+                    Priority.SPECULATIVE, spans=self.spans, feature=handle.trigger
+                ):
+                    result = await coro_factory()
+            else:
+                result = await coro_factory()
+            compute_ms = (time.perf_counter_ns() - t_run_0) / 1_000_000.0
+            sz = (
+                size_fn(result)
+                if size_fn is not None
+                else estimate_payload_bytes(result)
+            )
+            return self._store_speculative_result(
+                handle, result, compute_ms, ttl_s, sz, st
+            )
+        except SpeculationShed:
+            st.shed_contention += 1
+            return None
+        except asyncio.CancelledError:
+            cancel_ms = (time.perf_counter_ns() - t_run_0) / 1_000_000.0
+            st.cancelled += 1
+            st.max_cancel_latency_ms = max(st.max_cancel_latency_ms, cancel_ms)
+            st.wasted_compute_ms_total += cancel_ms
+            self._record_spec_span(handle.trigger, handle.scope, cancel_ms, "cancelled")
+            raise
+        except Exception:
+            err_ms = (time.perf_counter_ns() - t_run_0) / 1_000_000.0
+            st.record_error(err_ms, now=self._clock())
+            self._record_spec_span(handle.trigger, handle.scope, err_ms, "error")
+            log.debug(
+                "Speculative task %s (%s) failed",
+                handle.trigger,
+                handle.key,
+                exc_info=True,
+            )
+            return None
+        finally:
+            _CURRENT_PRIORITY.reset(prio_tok)
+            cur = self._inflight.get(handle.key)
+            if cur is not None and cur.task is asyncio.current_task():
+                self._inflight.pop(handle.key, None)
 
     def submit[T](
         self,
@@ -809,45 +893,20 @@ class SpeculativeGovernor:
 
         now = self._clock()
         self._evict_expired()
+        active_epoch = self._resolve_submit_epoch(scope, epoch, st)
+        if active_epoch is None:
+            return None
 
-        if epoch is None:
-            active_epoch = self.current_epoch(scope)
-        else:
-            active_epoch = epoch
-            if epoch > self._epochs.get(scope, 0):
-                self._epochs[scope] = epoch
-            elif epoch < self._epochs.get(scope, 0):
-                st.stale_squashed += 1
-                return None
+        handle: SpeculativeHandle[T] = SpeculativeHandle(
+            trigger, scope, key, active_epoch
+        )
+        coalesced = self._try_coalesce_submit(handle, now, st)
+        if coalesced is not None:
+            return coalesced
 
-        # Single-flight dedupe: cached hit at matching epoch
-        cached = self._cache.get(key)
-        if (
-            cached is not None
-            and cached.scope == scope
-            and cached.epoch == active_epoch
-            and cached.expires_at > now
-        ):
-            self._cache.move_to_end(key)
-            st.coalesced += 1
-            return SpeculativeHandle(trigger, scope, key, active_epoch)
-
-        # Single-flight dedupe: already in-flight at matching epoch
-        inflight = self._inflight.get(key)
-        if inflight is not None and not inflight.task.done():
-            if inflight.scope == scope and inflight.epoch == active_epoch:
-                st.coalesced += 1
-                return SpeculativeHandle(trigger, scope, key, active_epoch)
-            # Supersede stale in-flight task for same key
-            inflight.task.cancel()
-            self._inflight.pop(key, None)
-
-        # Adaptive circuit breaker
         if not st.allow_admission(now):
             st.shed_breaker += 1
             return None
-
-        # Pre-check resource gate so we don't even spawn a task if fg is active
         if resource is not None and not self.gate(resource).can_admit_speculative():
             st.shed_contention += 1
             self.gate(resource).stats.spec_shed += 1
@@ -855,97 +914,12 @@ class SpeculativeGovernor:
 
         st.admitted += 1
         started_ns = time.perf_counter_ns()
-
-        async def _runner() -> Any:
-            t_run_0 = time.perf_counter_ns()
-            prio_tok = _CURRENT_PRIORITY.set(Priority.SPECULATIVE)
-            try:
-                if delay_s > 0.0:
-                    await asyncio.sleep(delay_s)
-                    # Re-check epoch & contention after sleep
-                    if self.current_epoch(scope) != active_epoch:
-                        st.stale_squashed += 1
-                        return None
-                if resource is not None:
-                    async with self.gate(resource).acquire(
-                        Priority.SPECULATIVE, spans=self.spans, feature=trigger
-                    ):
-                        result = await coro_factory()
-                else:
-                    result = await coro_factory()
-                compute_ms = (time.perf_counter_ns() - t_run_0) / 1_000_000.0
-                self.spans.record(
-                    trigger,
-                    "compute",
-                    compute_ms,
-                    priority=Priority.SPECULATIVE,
-                    outcome="ok",
-                    metadata={"scope": scope},
-                )
-                # Epoch fence before caching: squash stale completion
-                if self.current_epoch(scope) != active_epoch:
-                    st.stale_squashed += 1
-                    st.record_miss(compute_ms, now=self._clock())
-                    return None
-                st.completed += 1
-                sz = (
-                    size_fn(result)
-                    if size_fn is not None
-                    else estimate_payload_bytes(result)
-                )
-                self._put_cache(
-                    _CacheEntry(
-                        trigger=trigger,
-                        scope=scope,
-                        key=key,
-                        epoch=active_epoch,
-                        value=result,
-                        size_bytes=max(0, sz),
-                        compute_ms=compute_ms,
-                        expires_at=self._clock() + max(0.01, ttl_s),
-                    )
-                )
-                return result
-            except SpeculationShed:
-                st.shed_contention += 1
-                return None
-            except asyncio.CancelledError:
-                cancel_ms = (time.perf_counter_ns() - t_run_0) / 1_000_000.0
-                st.cancelled += 1
-                if cancel_ms > st.max_cancel_latency_ms:
-                    st.max_cancel_latency_ms = cancel_ms
-                st.wasted_compute_ms_total += cancel_ms
-                self.spans.record(
-                    trigger,
-                    "compute",
-                    cancel_ms,
-                    priority=Priority.SPECULATIVE,
-                    outcome="cancelled",
-                    metadata={"scope": scope},
-                )
-                raise
-            except Exception:
-                err_ms = (time.perf_counter_ns() - t_run_0) / 1_000_000.0
-                st.record_error(err_ms, now=self._clock())
-                self.spans.record(
-                    trigger,
-                    "compute",
-                    err_ms,
-                    priority=Priority.SPECULATIVE,
-                    outcome="error",
-                    metadata={"scope": scope},
-                )
-                log.debug(
-                    "Speculative task %s (%s) failed", trigger, key, exc_info=True
-                )
-                return None
-            finally:
-                _CURRENT_PRIORITY.reset(prio_tok)
-                cur = self._inflight.get(key)
-                if cur is not None and cur.task is asyncio.current_task():
-                    self._inflight.pop(key, None)
-
-        task = asyncio.create_task(_runner(), name=f"spec:{trigger}:{key[:48]}")
+        task = asyncio.create_task(
+            self._run_speculative_task(
+                handle, coro_factory, resource, ttl_s, size_fn, delay_s, st
+            ),
+            name=f"spec:{trigger}:{key[:48]}",
+        )
         self._inflight[key] = _InFlightEntry(
             trigger=trigger,
             scope=scope,
@@ -956,7 +930,20 @@ class SpeculativeGovernor:
             ttl_s=ttl_s,
             size_fn=size_fn,
         )
-        return SpeculativeHandle(trigger, scope, key, active_epoch)
+        return handle
+
+    def _is_entry_stale(
+        self,
+        entry_scope: str,
+        entry_epoch: int,
+        scope: str | None,
+        expected_epoch: int | None,
+    ) -> bool:
+        return (
+            (scope is not None and entry_scope != scope)
+            or (expected_epoch is not None and entry_epoch != expected_epoch)
+            or self.current_epoch(entry_scope) != entry_epoch
+        )
 
     def peek_cached(
         self,
@@ -968,15 +955,81 @@ class SpeculativeGovernor:
         """Non-blocking cache check (does not consume or await)."""
         self._evict_expired()
         entry = self._cache.get(key)
-        if entry is None:
-            return None
-        if scope is not None and entry.scope != scope:
-            return None
-        if expected_epoch is not None and entry.epoch != expected_epoch:
-            return None
-        if self.current_epoch(entry.scope) != entry.epoch:
+        if entry is None or self._is_entry_stale(
+            entry.scope, entry.epoch, scope, expected_epoch
+        ):
             return None
         return entry.value
+
+    def _take_cache_hit(
+        self,
+        entry: _CacheEntry,
+        keep_in_cache: bool,
+        saved_ms: float,
+        dispatch_ms: float,
+        outcome: str,
+    ) -> object:
+        entry.consumed = True
+        if not keep_in_cache:
+            self._drop_cache_key(entry.key, count_miss=False)
+        else:
+            self._cache.move_to_end(entry.key)
+        self.trigger_stats(entry.trigger).record_hit(saved_ms)
+        self.spans.record(
+            entry.trigger,
+            "dispatch",
+            dispatch_ms,
+            priority=Priority.FOREGROUND,
+            outcome=outcome,
+            metadata={"saved_ms": round(saved_ms, 2)},
+        )
+        return entry.value
+
+    def _consume_cached(
+        self,
+        key: str,
+        scope: str | None,
+        expected_epoch: int | None,
+        keep_in_cache: bool,
+    ) -> tuple[bool, object]:
+        entry = self._cache.get(key)
+        if entry is None:
+            return False, None
+        if self._is_entry_stale(entry.scope, entry.epoch, scope, expected_epoch):
+            self.trigger_stats(entry.trigger).stale_squashed += 1
+            self._drop_cache_key(key, count_miss=False)
+            return True, None
+        val = self._take_cache_hit(
+            entry, keep_in_cache, entry.compute_ms, 0.0, "spec_hit_cached"
+        )
+        return True, val
+
+    def _finalize_inflight_consume(
+        self,
+        key: str,
+        inflight: _InFlightEntry,
+        val: object,
+        expected_epoch: int | None,
+        keep_in_cache: bool,
+        t_consume_0: int,
+    ) -> object:
+        if self._is_entry_stale(inflight.scope, inflight.epoch, None, expected_epoch):
+            self.trigger_stats(inflight.trigger).stale_squashed += 1
+            self._drop_cache_key(key, count_miss=False)
+            return None
+
+        elapsed_before_ms = max(0.0, (t_consume_0 - inflight.started_ns) / 1_000_000.0)
+        cached = self._cache.get(key)
+        if cached is not None:
+            saved_ms = min(elapsed_before_ms, cached.compute_ms)
+            dispatch_ms = (time.perf_counter_ns() - t_consume_0) / 1_000_000.0
+            return self._take_cache_hit(
+                cached, keep_in_cache, saved_ms, dispatch_ms, "spec_hit_inflight"
+            )
+        if val is None:
+            return None
+        self.trigger_stats(inflight.trigger).record_hit(elapsed_before_ms)
+        return val
 
     async def consume(
         self,
@@ -992,42 +1045,16 @@ class SpeculativeGovernor:
         self._evict_expired()
         t_consume_0 = time.perf_counter_ns()
 
-        # 1. Check completed cache first
-        entry = self._cache.get(key)
-        if entry is not None:
-            if (
-                (scope is not None and entry.scope != scope)
-                or (expected_epoch is not None and entry.epoch != expected_epoch)
-                or self.current_epoch(entry.scope) != entry.epoch
-            ):
-                self.trigger_stats(entry.trigger).stale_squashed += 1
-                self._drop_cache_key(key, count_miss=False)
-                return None
-            entry.consumed = True
-            if not keep_in_cache:
-                self._drop_cache_key(key, count_miss=False)
-            else:
-                self._cache.move_to_end(key)
-            self.trigger_stats(entry.trigger).record_hit(entry.compute_ms)
-            self.spans.record(
-                entry.trigger,
-                "dispatch",
-                0.0,
-                priority=Priority.FOREGROUND,
-                outcome="spec_hit_cached",
-                metadata={"saved_ms": round(entry.compute_ms, 2)},
-            )
-            return entry.value
+        found_cached, cached_value = self._consume_cached(
+            key, scope, expected_epoch, keep_in_cache
+        )
+        if found_cached:
+            return cached_value
 
-        # 2. Check in-flight speculative task
         inflight = self._inflight.get(key)
         if inflight is None or not wait_if_inflight:
             return None
-        if (
-            (scope is not None and inflight.scope != scope)
-            or (expected_epoch is not None and inflight.epoch != expected_epoch)
-            or self.current_epoch(inflight.scope) != inflight.epoch
-        ):
+        if self._is_entry_stale(inflight.scope, inflight.epoch, scope, expected_epoch):
             self.trigger_stats(inflight.trigger).stale_squashed += 1
             if not inflight.task.done():
                 inflight.task.cancel()
@@ -1035,47 +1062,20 @@ class SpeculativeGovernor:
             return None
 
         done, _ = await asyncio.wait({inflight.task}, timeout=timeout_s)
-        if not done or inflight.task.cancelled():
-            return None
-        if inflight.task.exception() is not None:
-            return None
-        val = inflight.task.result()
-
-        # Re-verify epoch after awaiting
         if (
-            expected_epoch is not None and inflight.epoch != expected_epoch
-        ) or self.current_epoch(inflight.scope) != inflight.epoch:
-            self.trigger_stats(inflight.trigger).stale_squashed += 1
-            self._drop_cache_key(key, count_miss=False)
+            not done
+            or inflight.task.cancelled()
+            or inflight.task.exception() is not None
+        ):
             return None
-
-        # Pull from cache if _runner populated it, so consumed flag is marked accurately
-        cached = self._cache.get(key)
-        if cached is not None:
-            cached.consumed = True
-            if not keep_in_cache:
-                self._drop_cache_key(key, count_miss=False)
-            else:
-                self._cache.move_to_end(key)
-            # Saved latency = time elapsed before consume() started
-            saved_ms = max(0.0, (t_consume_0 - inflight.started_ns) / 1_000_000.0)
-            saved_ms = min(saved_ms, cached.compute_ms)
-            self.trigger_stats(inflight.trigger).record_hit(saved_ms)
-            self.spans.record(
-                inflight.trigger,
-                "dispatch",
-                (time.perf_counter_ns() - t_consume_0) / 1_000_000.0,
-                priority=Priority.FOREGROUND,
-                outcome="spec_hit_inflight",
-                metadata={"saved_ms": round(saved_ms, 2)},
-            )
-            return cached.value
-
-        if val is None:
-            return None
-        saved_ms = max(0.0, (t_consume_0 - inflight.started_ns) / 1_000_000.0)
-        self.trigger_stats(inflight.trigger).record_hit(saved_ms)
-        return val
+        return self._finalize_inflight_consume(
+            key,
+            inflight,
+            inflight.task.result(),
+            expected_epoch,
+            keep_in_cache,
+            t_consume_0,
+        )
 
     def cancel_scope(
         self,

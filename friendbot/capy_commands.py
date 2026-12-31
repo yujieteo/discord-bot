@@ -27,6 +27,7 @@ from friendbot.scenes import (
     SCENE_LIMIT,
 )
 from friendbot.storage import CapyEvent, Store
+from friendbot.tts_presets import in_voice_text_channel as in_voice_text_channel
 
 log = logging.getLogger("friendbot.capy")
 
@@ -49,26 +50,6 @@ PLAY_MUSIC_ACTION = ui.Action(
 )
 PLAY_VOICE_ACTION = ui.Action("🎙️ Voice & Super", "voice")
 PLAY_CAPY_ACTION = ui.Action("🎲 Play Capy Game", "play capy")
-
-
-def in_voice_text_channel(ctx: commands.Context[commands.Bot]) -> bool:
-    ch = getattr(ctx, "channel", None)
-    if isinstance(ch, (discord.VoiceChannel, discord.StageChannel)):
-        return True
-    ch_type = getattr(ch, "type", None)
-    if ch_type in (discord.ChannelType.voice, discord.ChannelType.stage_voice):
-        return True
-    ch_id = getattr(ch, "id", None)
-    if ch_id is not None:
-        voice = getattr(ctx.author, "voice", None)
-        vch = getattr(voice, "channel", None)
-        if vch is not None and getattr(vch, "id", None) == ch_id:
-            return True
-        vc = getattr(ctx.guild, "voice_client", None)
-        bch = getattr(vc, "channel", None)
-        if bch is not None and getattr(bch, "id", None) == ch_id:
-            return True
-    return False
 
 
 def play_action(ctx: commands.Context[commands.Bot]) -> ui.Action:

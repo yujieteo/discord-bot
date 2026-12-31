@@ -173,7 +173,7 @@ class PinnedOverride:
 class EditOp:
     """Declarative edit operation supporting coalescing/batching."""
 
-    kind: str  # "edit_line" | "override_reading" | "toggle_fold"
+    kind: str
     line_index: int = 0
     text: str = ""
     token_ref: int | str = 0
@@ -221,7 +221,6 @@ def _project_override_reading(
         pron, auto_rom, ipa = apply_korean_phonology(rd)
         syls = max(1, sum(1 for c in rd if is_hangul_syllable(c)))
         return pron, (romaji.strip() if romaji else auto_rom), ipa, syls
-    # Direct romaji override (e.g. "asu" or "sadame")
     chosen_rom = (romaji or rd or surface).strip()
     vowel_groups = sum(
         1
@@ -246,7 +245,6 @@ def _distribute_mora_timings(
     safe_start = max(0.0, start_sec)
     safe_end = max(safe_start + 0.04 * n, end_sec)
 
-    # Reuse exact existing word timings when token count & surfaces align
     if len(existing_words) == n and all(
         w.text == t.surface
         for w, t in zip(existing_words, analyzed_tokens, strict=True)
@@ -261,7 +259,6 @@ def _distribute_mora_timings(
         ]
         return _enforce_monotonic_spans(raw, safe_start, safe_end)
 
-    # Mora/syllable-weighted distribution across [safe_start, safe_end]
     weights = [float(max(1, tok.mora_count)) for tok in analyzed_tokens]
     total_w = sum(weights) or float(n)
     span = safe_end - safe_start
@@ -309,6 +306,148 @@ def _token_occurrences(surfaces: Sequence[str]) -> list[int]:
         out.append(occ)
         counts[surf] = occ + 1
     return out
+
+
+def _make_token_span(
+    tok: AnalyzedToken,
+    ts: float,
+    te: float,
+    conf: float,
+    span_id: str,
+    *,
+    pinned: PinnedOverride | None = None,
+) -> TokenSpan:
+    if pinned is not None:
+        return TokenSpan(
+            span_id=pinned.span_id,
+            surface=tok.surface,
+            char_start=tok.char_start,
+            char_end=tok.char_end,
+            reading=pinned.reading,
+            romaji=pinned.romaji,
+            phonemes=pinned.phonemes,
+            mora_count=pinned.mora_count,
+            start_sec=ts,
+            end_sec=te,
+            confidence=conf,
+            language=tok.language,
+            pos=tok.pos,
+            alternatives=tok.alternatives,
+            override_pinned=True,
+            override_source=pinned.source,
+        )
+    return TokenSpan(
+        span_id=span_id,
+        surface=tok.surface,
+        char_start=tok.char_start,
+        char_end=tok.char_end,
+        reading=tok.reading,
+        romaji=tok.romaji,
+        phonemes=tok.phonemes,
+        mora_count=tok.mora_count,
+        start_sec=ts,
+        end_sec=te,
+        confidence=conf,
+        language=tok.language,
+        pos=tok.pos,
+        alternatives=tok.alternatives,
+        override_pinned=False,
+        override_source="",
+    )
+
+
+def _match_old_tokens(
+    old_tokens: Sequence[TokenSpan],
+    new_analyzed: Sequence[AnalyzedToken],
+) -> dict[int, TokenSpan]:
+    old_surfs = [t.surface for t in old_tokens]
+    new_surfs = [t.surface for t in new_analyzed]
+    matcher = difflib.SequenceMatcher(a=old_surfs, b=new_surfs, autojunk=False)
+    matched: dict[int, TokenSpan] = {}
+    for tag, i1, i2, j1, _j2 in matcher.get_opcodes():
+        if tag == "equal":
+            for k in range(i2 - i1):
+                matched[j1 + k] = old_tokens[i1 + k]
+    return matched
+
+
+def _blend_edited_timings(
+    old_ph: LyricPhraseSpan,
+    new_analyzed: Sequence[AnalyzedToken],
+    matched_old_for_new: dict[int, TokenSpan],
+) -> list[tuple[float, float, float]]:
+    raw_timings = _distribute_mora_timings(
+        new_analyzed, old_ph.start_sec, old_ph.end_sec
+    )
+    same_len = len(new_analyzed) == len(old_ph.tokens)
+    blended = [
+        (old_tok.start_sec, old_tok.end_sec, old_tok.confidence)
+        if (same_len and (old_tok := matched_old_for_new.get(j)) is not None)
+        else timing
+        for j, timing in enumerate(raw_timings)
+    ]
+    return _enforce_monotonic_spans(blended, old_ph.start_sec, old_ph.end_sec)
+
+
+def _resolve_token_index(
+    ph: LyricPhraseSpan, token_ref: int | str, line_index: int
+) -> int:
+    if isinstance(token_ref, int):
+        if 0 <= token_ref < len(ph.tokens):
+            return token_ref
+    else:
+        ref_s = token_ref.strip()
+        for i, t in enumerate(ph.tokens):
+            if t.surface == ref_s or t.romaji.casefold() == ref_s.casefold():
+                return i
+    msg = f"Token {token_ref!r} not found in line {line_index + 1}"
+    raise KeyError(msg)
+
+
+def _disambiguate_phrase_tokens(
+    ph: LyricPhraseSpan,
+) -> tuple[LyricPhraseSpan | None, int]:
+    if ph.language not in ("ja", "mixed"):
+        return None, 0
+    unambig_dur = 0.0
+    unambig_morae = 0
+    for tok in ph.tokens:
+        if not tok.is_ambiguous and tok.language == "ja":
+            unambig_dur += max(0.0, tok.end_sec - tok.start_sec)
+            unambig_morae += max(1, tok.mora_count)
+    if unambig_morae <= 0 or unambig_dur <= 0.0:
+        return None, 0
+    sec_per_mora = unambig_dur / float(unambig_morae)
+
+    updated = 0
+    new_tokens: list[TokenSpan] = []
+    for tok in ph.tokens:
+        if tok.override_pinned or not tok.is_ambiguous:
+            new_tokens.append(tok)
+            continue
+        best = disambiguate_reading_by_mora_duration(
+            tok.alternatives, tok.end_sec - tok.start_sec, sec_per_mora
+        )
+        if best is not None and best.reading != tok.reading:
+            new_tokens.append(
+                replace(
+                    tok,
+                    reading=best.reading,
+                    romaji=best.romaji,
+                    phonemes=best.phonemes,
+                    mora_count=count_kana_morae(best.reading),
+                )
+            )
+            updated += 1
+        else:
+            new_tokens.append(tok)
+    if not updated:
+        return None, 0
+    rom_line = " ".join(t.romaji for t in new_tokens if t.romaji).strip()
+    ipa_line = " ".join(t.phonemes for t in new_tokens if t.phonemes).strip()
+    return replace(
+        ph, romaji=rom_line, phonemes=ipa_line, tokens=tuple(new_tokens)
+    ), updated
 
 
 class KaraokeDocument:
@@ -411,48 +550,10 @@ class KaraokeDocument:
                 if overrides_by_key is not None
                 else None
             )
-            if pinned is not None:
-                spans.append(
-                    TokenSpan(
-                        span_id=pinned.span_id,
-                        surface=tok.surface,
-                        char_start=tok.char_start,
-                        char_end=tok.char_end,
-                        reading=pinned.reading,
-                        romaji=pinned.romaji,
-                        phonemes=pinned.phonemes,
-                        mora_count=pinned.mora_count,
-                        start_sec=ts,
-                        end_sec=te,
-                        confidence=conf,
-                        language=tok.language,
-                        pos=tok.pos,
-                        alternatives=tok.alternatives,
-                        override_pinned=True,
-                        override_source=pinned.source,
-                    )
-                )
-            else:
-                spans.append(
-                    TokenSpan(
-                        span_id=self._alloc_span_id(phrase_id),
-                        surface=tok.surface,
-                        char_start=tok.char_start,
-                        char_end=tok.char_end,
-                        reading=tok.reading,
-                        romaji=tok.romaji,
-                        phonemes=tok.phonemes,
-                        mora_count=tok.mora_count,
-                        start_sec=ts,
-                        end_sec=te,
-                        confidence=conf,
-                        language=tok.language,
-                        pos=tok.pos,
-                        alternatives=tok.alternatives,
-                        override_pinned=False,
-                        override_source="",
-                    )
-                )
+            span_id = (
+                pinned.span_id if pinned is not None else self._alloc_span_id(phrase_id)
+            )
+            spans.append(_make_token_span(tok, ts, te, conf, span_id, pinned=pinned))
 
         romaji_line = " ".join(sp.romaji for sp in spans if sp.romaji).strip()
         phonemes_line = " ".join(sp.phonemes for sp in spans if sp.phonemes).strip()
@@ -489,7 +590,6 @@ class KaraokeDocument:
                     line_to_group[i] = gid
 
         self.fold_groups = new_groups
-        # Prune folded_groups that no longer exist
         self.folded_groups &= set(new_groups)
 
         updated: list[LyricPhraseSpan] = []
@@ -524,40 +624,11 @@ class KaraokeDocument:
         """Diff & update one phrase; returns (reanalyzed=1, preserved_overrides)."""
         old_ph = self.phrases[line_index]
         analyzed = analyze_phrase(new_text)
-        old_tokens = old_ph.tokens
         new_analyzed = analyzed.tokens
+        new_occs = _token_occurrences([t.surface for t in new_analyzed])
+        matched_old_for_new = _match_old_tokens(old_ph.tokens, new_analyzed)
+        final_timings = _blend_edited_timings(old_ph, new_analyzed, matched_old_for_new)
 
-        old_surfs = [t.surface for t in old_tokens]
-        new_surfs = [t.surface for t in new_analyzed]
-        new_occs = _token_occurrences(new_surfs)
-
-        matcher = difflib.SequenceMatcher(a=old_surfs, b=new_surfs, autojunk=False)
-        matched_old_for_new: dict[int, TokenSpan] = {}
-        for tag, i1, i2, j1, _j2 in matcher.get_opcodes():
-            if tag == "equal":
-                for k in range(i2 - i1):
-                    matched_old_for_new[j1 + k] = old_tokens[i1 + k]
-
-        # Build updated timing array preserving matched token anchors where valid
-        raw_timings = _distribute_mora_timings(
-            new_analyzed,
-            old_ph.start_sec,
-            old_ph.end_sec,
-        )
-        blended_timings: list[tuple[float, float, float]] = []
-        for j, (ds, de, dconf) in enumerate(raw_timings):
-            old_tok = matched_old_for_new.get(j)
-            if old_tok is not None and len(new_analyzed) == len(old_tokens):
-                blended_timings.append(
-                    (old_tok.start_sec, old_tok.end_sec, old_tok.confidence)
-                )
-            else:
-                blended_timings.append((ds, de, dconf))
-        final_timings = _enforce_monotonic_spans(
-            blended_timings, old_ph.start_sec, old_ph.end_sec
-        )
-
-        # Prune old phrase's overrides and re-anchor surviving pinned overrides
         old_override_ids = {
             sid
             for sid, ov in self.pinned_overrides.items()
@@ -571,60 +642,25 @@ class KaraokeDocument:
             zip(new_analyzed, final_timings, new_occs, strict=True)
         ):
             old_tok = matched_old_for_new.get(j)
-            if old_tok is not None and old_tok.override_pinned:
-                ov = self.pinned_overrides.get(old_tok.span_id)
-                if ov is not None:
-                    kept_ids.add(ov.span_id)
-                    preserved_count += 1
-                    # Keep occurrence index exact so cold rebuild reproduces identically
-                    self.pinned_overrides[ov.span_id] = replace(ov, occurrence=occ)
-                    new_spans.append(
-                        TokenSpan(
-                            span_id=ov.span_id,
-                            surface=tok.surface,
-                            char_start=tok.char_start,
-                            char_end=tok.char_end,
-                            reading=ov.reading,
-                            romaji=ov.romaji,
-                            phonemes=ov.phonemes,
-                            mora_count=ov.mora_count,
-                            start_sec=ts,
-                            end_sec=te,
-                            confidence=conf,
-                            language=tok.language,
-                            pos=tok.pos,
-                            alternatives=tok.alternatives,
-                            override_pinned=True,
-                            override_source=ov.source,
-                        )
-                    )
-                    continue
-
-            span_id = (
-                old_tok.span_id
-                if old_tok is not None
-                else self._alloc_span_id(old_ph.phrase_id)
+            ov = (
+                self.pinned_overrides.get(old_tok.span_id)
+                if (old_tok is not None and old_tok.override_pinned)
+                else None
             )
-            new_spans.append(
-                TokenSpan(
-                    span_id=span_id,
-                    surface=tok.surface,
-                    char_start=tok.char_start,
-                    char_end=tok.char_end,
-                    reading=tok.reading,
-                    romaji=tok.romaji,
-                    phonemes=tok.phonemes,
-                    mora_count=tok.mora_count,
-                    start_sec=ts,
-                    end_sec=te,
-                    confidence=conf,
-                    language=tok.language,
-                    pos=tok.pos,
-                    alternatives=tok.alternatives,
-                    override_pinned=False,
-                    override_source="",
+            if ov is not None:
+                kept_ids.add(ov.span_id)
+                preserved_count += 1
+                self.pinned_overrides[ov.span_id] = replace(ov, occurrence=occ)
+                new_spans.append(
+                    _make_token_span(tok, ts, te, conf, ov.span_id, pinned=ov)
                 )
-            )
+            else:
+                span_id = (
+                    old_tok.span_id
+                    if old_tok is not None
+                    else self._alloc_span_id(old_ph.phrase_id)
+                )
+                new_spans.append(_make_token_span(tok, ts, te, conf, span_id))
 
         for stale_sid in old_override_ids - kept_ids:
             self.pinned_overrides.pop(stale_sid, None)
@@ -685,6 +721,60 @@ class KaraokeDocument:
             + (f" (+{len(targets) - 1} folded repeats)" if len(targets) > 1 else ""),
         )
 
+    def _apply_override_to_phrase(
+        self,
+        l_idx: int,
+        origin_line_index: int,
+        target_tok_idx: int,
+        target_surface: str,
+        projected: tuple[str, str, str, int],
+        source: str,
+    ) -> bool:
+        proj_rd, proj_rom, proj_ipa, proj_morae = projected
+        cur_ph = self.phrases[l_idx]
+        occs = _token_occurrences([t.surface for t in cur_ph.tokens])
+        new_tokens: list[TokenSpan] = []
+        changed = False
+        for t_idx, (tok, occ) in enumerate(zip(cur_ph.tokens, occs, strict=True)):
+            match_here = (
+                t_idx == target_tok_idx
+                if l_idx == origin_line_index
+                else tok.surface == target_surface
+            )
+            if not match_here:
+                new_tokens.append(tok)
+                continue
+            self.pinned_overrides[tok.span_id] = PinnedOverride(
+                span_id=tok.span_id,
+                phrase_id=cur_ph.phrase_id,
+                surface=tok.surface,
+                occurrence=occ,
+                reading=proj_rd,
+                romaji=proj_rom,
+                phonemes=proj_ipa,
+                mora_count=proj_morae,
+                source=source,
+            )
+            new_tokens.append(
+                replace(
+                    tok,
+                    reading=proj_rd,
+                    romaji=proj_rom,
+                    phonemes=proj_ipa,
+                    mora_count=proj_morae,
+                    override_pinned=True,
+                    override_source=source,
+                )
+            )
+            changed = True
+        if changed:
+            rom_line = " ".join(t.romaji for t in new_tokens if t.romaji).strip()
+            ipa_line = " ".join(t.phonemes for t in new_tokens if t.phonemes).strip()
+            self.phrases[l_idx] = replace(
+                cur_ph, romaji=rom_line, phonemes=ipa_line, tokens=tuple(new_tokens)
+            )
+        return changed
+
     def override_token_reading(
         self,
         line_index: int,
@@ -702,86 +792,26 @@ class KaraokeDocument:
             raise IndexError(msg)
 
         ph = self.phrases[line_index]
-        target_tok_idx: int | None = None
-        if isinstance(token_ref, int):
-            if 0 <= token_ref < len(ph.tokens):
-                target_tok_idx = token_ref
-        else:
-            ref_s = token_ref.strip()
-            for i, t in enumerate(ph.tokens):
-                if t.surface == ref_s or t.romaji.casefold() == ref_s.casefold():
-                    target_tok_idx = i
-                    break
-        if target_tok_idx is None:
-            msg = f"Token {token_ref!r} not found in line {line_index + 1}"
-            raise KeyError(msg)
-
+        target_tok_idx = _resolve_token_index(ph, token_ref, line_index)
         if _record_undo:
             self._push_undo()
 
         target_surface = ph.tokens[target_tok_idx].surface
-        proj_rd, proj_rom, proj_ipa, proj_morae = _project_override_reading(
-            target_surface, reading, romaji
+        projected = _project_override_reading(target_surface, reading, romaji)
+        gid = ph.fold_group
+        target_lines = (
+            list(self.fold_groups.get(gid, [line_index]))
+            if (propagate_fold and gid is not None)
+            else [line_index]
         )
 
-        # Target phrases: this line plus any sibling lines in the same fold group
-        gid = ph.fold_group
-        if propagate_fold and gid is not None:
-            target_lines = list(self.fold_groups.get(gid, [line_index]))
-        else:
-            target_lines = [line_index]
-
-        touched: list[int] = []
-        for l_idx in target_lines:
-            cur_ph = self.phrases[l_idx]
-            occs = _token_occurrences([t.surface for t in cur_ph.tokens])
-            new_tokens: list[TokenSpan] = []
-            changed = False
-            for t_idx, (tok, occ) in enumerate(zip(cur_ph.tokens, occs, strict=True)):
-                match_here = (
-                    t_idx == target_tok_idx
-                    if l_idx == line_index
-                    else tok.surface == target_surface
-                )
-                if match_here:
-                    ov = PinnedOverride(
-                        span_id=tok.span_id,
-                        phrase_id=cur_ph.phrase_id,
-                        surface=tok.surface,
-                        occurrence=occ,
-                        reading=proj_rd,
-                        romaji=proj_rom,
-                        phonemes=proj_ipa,
-                        mora_count=proj_morae,
-                        source=source,
-                    )
-                    self.pinned_overrides[tok.span_id] = ov
-                    new_tokens.append(
-                        replace(
-                            tok,
-                            reading=proj_rd,
-                            romaji=proj_rom,
-                            phonemes=proj_ipa,
-                            mora_count=proj_morae,
-                            override_pinned=True,
-                            override_source=source,
-                        )
-                    )
-                    changed = True
-                else:
-                    new_tokens.append(tok)
-            if changed:
-                rom_line = " ".join(t.romaji for t in new_tokens if t.romaji).strip()
-                ipa_line = " ".join(
-                    t.phonemes for t in new_tokens if t.phonemes
-                ).strip()
-                self.phrases[l_idx] = replace(
-                    cur_ph,
-                    romaji=rom_line,
-                    phonemes=ipa_line,
-                    tokens=tuple(new_tokens),
-                )
-                touched.append(l_idx)
+        touched = [
+            l_idx
+            for l_idx in target_lines
+            if self._apply_override_to_phrase(
+                l_idx, line_index, target_tok_idx, target_surface, projected, source
+            )
+        ]
 
         self.version += 1
         return EditPatch(
@@ -789,7 +819,9 @@ class KaraokeDocument:
             touched_lines=tuple(touched),
             reanalyzed_phrases=0,
             preserved_overrides=len(self.pinned_overrides),
-            summary=f"Pinned {target_surface} → {proj_rom} on {len(touched)} line(s)",
+            summary=(
+                f"Pinned {target_surface} → {projected[1]} on {len(touched)} line(s)"
+            ),
         )
 
     def toggle_fold_group(
@@ -823,7 +855,6 @@ class KaraokeDocument:
             return EditPatch(self.version, (), 0, len(self.pinned_overrides), "No-op")
         self._push_undo()
 
-        # Coalesce consecutive edit_line operations on the same (line_index, propagate)
         reduced: list[EditOp] = []
         for op in ops:
             if (
@@ -916,52 +947,10 @@ class KaraokeDocument:
         """
         updated_count = 0
         for l_idx, ph in enumerate(self.phrases):
-            if ph.language not in ("ja", "mixed"):
-                continue
-            # Estimate line singing tempo (sec/mora) from unambiguous tokens
-            unambig_dur = 0.0
-            unambig_morae = 0
-            for tok in ph.tokens:
-                if not tok.is_ambiguous and tok.language == "ja":
-                    unambig_dur += max(0.0, tok.end_sec - tok.start_sec)
-                    unambig_morae += max(1, tok.mora_count)
-            if unambig_morae <= 0 or unambig_dur <= 0.0:
-                continue
-            sec_per_mora = unambig_dur / float(unambig_morae)
-
-            changed = False
-            new_tokens: list[TokenSpan] = []
-            for tok in ph.tokens:
-                if tok.override_pinned or not tok.is_ambiguous:
-                    new_tokens.append(tok)
-                    continue
-                obs_dur = tok.end_sec - tok.start_sec
-                best = disambiguate_reading_by_mora_duration(
-                    tok.alternatives, obs_dur, sec_per_mora
-                )
-                if best is not None and best.reading != tok.reading:
-                    morae = count_kana_morae(best.reading)
-                    new_tokens.append(
-                        replace(
-                            tok,
-                            reading=best.reading,
-                            romaji=best.romaji,
-                            phonemes=best.phonemes,
-                            mora_count=morae,
-                        )
-                    )
-                    changed = True
-                    updated_count += 1
-                else:
-                    new_tokens.append(tok)
-            if changed:
-                rom_line = " ".join(t.romaji for t in new_tokens if t.romaji).strip()
-                ipa_line = " ".join(
-                    t.phonemes for t in new_tokens if t.phonemes
-                ).strip()
-                self.phrases[l_idx] = replace(
-                    ph, romaji=rom_line, phonemes=ipa_line, tokens=tuple(new_tokens)
-                )
+            new_ph, count = _disambiguate_phrase_tokens(ph)
+            if new_ph is not None:
+                self.phrases[l_idx] = new_ph
+                updated_count += count
         if updated_count:
             self.version += 1
         return updated_count

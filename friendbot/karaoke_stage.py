@@ -23,6 +23,8 @@ from friendbot.voice_mixer import MixerClockSnapshot
 log = logging.getLogger(__name__)
 
 FRAME_MS = 20.0
+HARD_SNAP_ERROR_MS = 45.0
+PHASE_LOCK_BLEND = 0.35
 DEFAULT_STAGE_HOST = "127.0.0.1"
 DEFAULT_STAGE_PORT = 8765
 HTML_PATH = Path(__file__).with_name("karaoke_stage.html")
@@ -200,12 +202,11 @@ class ClockSyncClient:
         midpoint = t0_client_ms + 0.5 * rtt
         offset = server_ms - midpoint
         self._samples.append((rtt, offset))
-        # Use median of lowest-RTT half to reject asymmetric network jitter spikes
-        by_rtt = sorted(self._samples, key=lambda item: item[0])
-        keep_n = max(1, (len(by_rtt) + 1) // 2)
-        offsets = sorted(off for _, off in by_rtt[:keep_n])
+        lowest_rtt_samples = sorted(self._samples, key=lambda item: item[0])
+        keep_n = max(1, (len(lowest_rtt_samples) + 1) // 2)
+        offsets = sorted(off for _, off in lowest_rtt_samples[:keep_n])
         self.clock_offset_ms = offsets[len(offsets) // 2]
-        self.best_rtt_ms = by_rtt[0][0]
+        self.best_rtt_ms = lowest_rtt_samples[0][0]
         return self.clock_offset_ms
 
     def apply_anchor(
@@ -223,19 +224,16 @@ class ClockSyncClient:
             self.has_anchor = True
             return
 
-        # Compute predicted audio ms at the anchor's server timestamp
         predicted_ms = self.anchor_frame * frame_ms + max(
             0.0, server_monotonic_ms - self.anchor_server_ms
         )
         measured_ms = emitted_music_frame * frame_ms
         err = measured_ms - predicted_ms
-        if abs(err) >= 45.0:
-            # Hard snap on seek, stall recovery, or initial lock
+        if abs(err) >= HARD_SNAP_ERROR_MS:
             self.anchor_frame = emitted_music_frame
             self.anchor_server_ms = server_monotonic_ms
         else:
-            # Gentle phase-locked adjustment to eliminate frame quantization jitter
-            blended_ms = predicted_ms + 0.35 * err
+            blended_ms = predicted_ms + PHASE_LOCK_BLEND * err
             self.anchor_frame = emitted_music_frame
             self.anchor_server_ms = server_monotonic_ms + (measured_ms - blended_ms)
 
@@ -271,12 +269,11 @@ def active_word_at(
         ls = float(ln.get("start_ms", 0.0))
         le = float(ln.get("end_ms", ls))
         if ls <= audio_ms <= le:
-            # Between words inside this line: report the last started word
-            last_wi = -1
+            last_started_word_idx = -1
             for wi, w in enumerate(words):
                 if float(w.get("start_ms", 0.0)) <= audio_ms:
-                    last_wi = wi
-            return li, last_wi, 1.0 if last_wi >= 0 else 0.0
+                    last_started_word_idx = wi
+            return li, last_started_word_idx, 1.0 if last_started_word_idx >= 0 else 0.0
     return -1, -1, 0.0
 
 

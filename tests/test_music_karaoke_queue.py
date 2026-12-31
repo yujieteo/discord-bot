@@ -497,7 +497,7 @@ class KaraokeQueueTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "friendbot.music.extract_track",
+                "friendbot.music_extract.extract_track",
                 new=AsyncMock(side_effect=[t1, t2, t3, t4]),
             ),
             patch(
@@ -661,7 +661,7 @@ class KaraokeQueueTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch(
-                "friendbot.music.extract_track",
+                "friendbot.music_extract.extract_track",
                 new=AsyncMock(side_effect=[_track("K1"), _track("K2"), _track("K3")]),
             ),
             patch(
@@ -867,7 +867,7 @@ class KaraokeQueueTests(unittest.IsolatedAsyncioTestCase):
             return _track(q.title())
 
         with (
-            patch("friendbot.music.extract_track", side_effect=fake_extract),
+            patch("friendbot.music_extract.extract_track", side_effect=fake_extract),
             patch(
                 "friendbot.karaoke.download_stream_to_wav",
                 new=AsyncMock(side_effect=fake_download),

@@ -55,6 +55,8 @@ LAYER_MAP: dict[str, int] = {
     "quip_text": 0,
     "retirement": 0,
     "scenes": 0,
+    "search_math": 0,
+    "search_text": 0,
     "social_messages": 0,
     "speculate": 0,
     "search_ref_seed": 1,
@@ -102,9 +104,7 @@ LAYER_MAP: dict[str, int] = {
     "quip_engine": 2,
     "quip_judge": 2,
     "search_cas": 2,
-    "search_math": 2,
     "search_sources": 2,
-    "search_text": 2,
     "sfx": 2,
     "skit": 2,
     "speech": 2,
@@ -129,14 +129,12 @@ LAYER_MAP: dict[str, int] = {
     "capy_text": 3,
     "capy_types": 3,
     "channel_governor": 3,
-    "cog_protocols": 3,
     "math_debug_ui": 3,
     "menus": 3,
     "music_playlists": 3,
     "priorities_ui": 3,
     "ui": 3,
     "ui_parts": 3,
-    "vc_helpers": 3,
     "about": 4,
     "ask": 4,
     "capy": 4,
@@ -486,11 +484,7 @@ def serialize_baseline(snap: Snapshot) -> str:
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
 
-def evaluate_regressions(
-    snap: Snapshot,
-    base_files: dict[str, FileMetrics],
-    base_dag: list[str],
-) -> list[str]:
+def evaluate_hard_invariants(snap: Snapshot) -> list[str]:
     errors: list[str] = []
     if snap.unreachable:
         errors.append(f"Unreachable modules: {', '.join(snap.unreachable)}")
@@ -500,10 +494,32 @@ def evaluate_regressions(
         errors.append(
             f"Unmapped modules (add to LAYER_MAP): {', '.join(snap.unmapped)}"
         )
-    allowed_dag = set(base_dag)
     for edge in snap.dag_violations:
-        if edge not in allowed_dag:
-            errors.append(f"New DAG violation: {edge}")
+        errors.append(f"DAG violation (zero-tolerance): {edge}")
+    for rel, cur in sorted(snap.files.items()):
+        if cur.comments > 0:
+            errors.append(
+                f"{rel}: has {cur.comments} non-directive comment(s) (zero-tolerance)"
+            )
+        if cur.type_ignores > 0:
+            errors.append(
+                f"{rel}: has {cur.type_ignores} # type: ignore(s) (zero-tolerance)"
+            )
+        if cur.long_functions > 0:
+            errors.append(
+                f"{rel}: has {cur.long_functions} function(s) > {MAX_FUNC_LOC} LOC "
+                "(zero-tolerance)"
+            )
+    return errors
+
+
+def evaluate_regressions(
+    snap: Snapshot,
+    base_files: dict[str, FileMetrics],
+    base_dag: list[str] | None = None,
+) -> list[str]:
+    del base_dag
+    errors = evaluate_hard_invariants(snap)
     for rel, cur in sorted(snap.files.items()):
         prev = base_files.get(rel)
         if prev is None:
@@ -515,18 +531,10 @@ def evaluate_regressions(
 
 def _check_new_file(rel: str, cur: FileMetrics) -> list[str]:
     errs: list[str] = []
-    if cur.comments > 0:
-        errs.append(f"New file {rel} has {cur.comments} non-directive comment(s)")
-    if cur.type_ignores > 0:
-        errs.append(f"New file {rel} has {cur.type_ignores} # type: ignore(s)")
     if cur.any_refs > 0:
         errs.append(f"New file {rel} has {cur.any_refs} Any/cast(Any) ref(s)")
     if cur.over_700_loc > 0:
         errs.append(f"New file {rel} exceeds {MAX_FILE_LOC} LOC (+{cur.over_700_loc})")
-    if cur.long_functions > 0:
-        errs.append(
-            f"New file {rel} has {cur.long_functions} function(s) > {MAX_FUNC_LOC} LOC"
-        )
     if cur.ruff_complexity > 0:
         errs.append(
             f"New file {rel} has {cur.ruff_complexity} ruff complexity finding(s)"
@@ -536,11 +544,8 @@ def _check_new_file(rel: str, cur: FileMetrics) -> list[str]:
 
 def _check_existing_file(rel: str, cur: FileMetrics, prev: FileMetrics) -> list[str]:
     checks = (
-        ("comments", cur.comments, prev.comments),
-        ("type_ignores", cur.type_ignores, prev.type_ignores),
         ("any_refs", cur.any_refs, prev.any_refs),
         ("over_700_loc", cur.over_700_loc, prev.over_700_loc),
-        ("long_functions", cur.long_functions, prev.long_functions),
         ("ruff_complexity", cur.ruff_complexity, prev.ruff_complexity),
     )
     return [
@@ -616,17 +621,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.report or (not args.check and not args.update_baseline):
         print_report(snap)
     if args.update_baseline:
+        hard = evaluate_hard_invariants(snap)
+        if hard:
+            for msg in hard:
+                print(f"ERROR: {msg}", file=sys.stderr)
+            return 1
         if baseline_path.is_file() and not args.force:
             base_files, base_dag = load_baseline(baseline_path)
             regressions = evaluate_regressions(snap, base_files, base_dag)
             if regressions:
                 for msg in regressions:
-                    print(f"ERROR: {msg}", file=sys.stderr)
-                return 1
-        elif not args.force:
-            hard = evaluate_regressions(snap, snap.files, snap.dag_violations)
-            if hard:
-                for msg in hard:
                     print(f"ERROR: {msg}", file=sys.stderr)
                 return 1
         baseline_path.write_text(serialize_baseline(snap), encoding="utf-8")

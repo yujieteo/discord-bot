@@ -13,6 +13,7 @@ import discord
 StageActivity = Literal[
     "idle", "music", "karaoke", "trivia", "wyr", "quip", "priorities"
 ]
+type StagePayload = dict[str, Any]
 
 DEFAULT_DISCORD_EDIT_INTERVAL = 1.5
 
@@ -25,10 +26,10 @@ class StageSnapshot:
     phase: str
     title: str
     subtitle: str = ""
-    payload: dict[str, Any] = field(default_factory=dict)
+    payload: StagePayload = field(default_factory=dict)
     updated_at: float = 0.0
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> StagePayload:
         return {
             "guild_id": self.guild_id,
             "seq": self.seq,
@@ -58,6 +59,172 @@ def _fmt_mmss(seconds: float) -> str:
     return f"{mins}:{secs:02d}"
 
 
+def _render_music_lines(p: StagePayload) -> list[str]:
+    lines: list[str] = []
+    track = str(p.get("track") or "Nothing playing")
+    requester = str(p.get("requester") or "")
+    elapsed = float(p.get("elapsed", 0.0))
+    duration = float(p.get("duration", 0.0))
+    paused = bool(p.get("paused", False))
+    badge = "⏸️ Paused" if paused else "▶️ Now Playing"
+    req_note = f" *(requested by {requester})*" if requester else ""
+    lines.append(f"{badge}: **{track}**{req_note}")
+    if duration > 0:
+        bar = _bar(elapsed, duration, 14)
+        lines.append(f"`{bar}` `{_fmt_mmss(elapsed)} / {_fmt_mmss(duration)}`")
+    queue = p.get("queue") or []
+    if queue:
+        preview = ", ".join(str(q) for q in queue[:3])
+        more = f" (+{len(queue) - 3} more)" if len(queue) > 3 else ""
+        lines.append(f"Up next: {preview}{more}")
+    return lines
+
+
+def _render_karaoke_lines(p: StagePayload) -> list[str]:
+    lines: list[str] = []
+    track = str(p.get("track") or "Karaoke idle")
+    elapsed = float(p.get("elapsed", 0.0))
+    duration = float(p.get("duration", 0.0))
+    paused = bool(p.get("paused", False))
+    pitch = int(p.get("pitch_semitones", 0) or 0)
+    offset = float(p.get("lyric_offset_sec", 0.0) or 0.0)
+    badge = "⏸️ Paused" if paused else "🎤 Karaoke Live"
+    meta: list[str] = ["🎹 Backing track"]
+    if pitch:
+        meta.append(f"Key {pitch:+d} st")
+    if abs(offset) >= 0.01:
+        meta.append(f"Sync {offset:+.2f}s")
+    lines.append(f"{badge}: **{track}** · {' · '.join(meta)}")
+    if duration > 0:
+        bar = _bar(elapsed, duration, 14)
+        lines.append(f"`{bar}` `{_fmt_mmss(elapsed)} / {_fmt_mmss(duration)}`")
+    current_line = str(p.get("current_line") or "")
+    next_line = str(p.get("next_line") or "")
+    if current_line:
+        lines.append(f"> **{current_line}**")
+    if next_line:
+        lines.append(f"-# Next: {next_line}")
+    beam_url = str(p.get("beam_url") or "")
+    if beam_url:
+        lines.append(f"📺 60 fps synced lyrics: {beam_url}")
+    return lines
+
+
+def _render_trivia_lines(p: StagePayload) -> list[str]:
+    lines: list[str] = []
+    question = str(p.get("question") or "")
+    if question:
+        lines.append(f"**{question}**")
+    choices = p.get("choices") or []
+    correct_idx = p.get("correct_index")
+    for idx, ch in enumerate(choices[:4]):
+        letter = "ABCD"[idx]
+        mark = "✅ " if correct_idx == idx else ""
+        lines.append(f"{mark}**{letter}.** {ch}")
+    explanation = str(p.get("explanation") or "")
+    if explanation:
+        lines.append(f"> {explanation}")
+    scores = p.get("scores") or []
+    if scores:
+        top = ", ".join(f"**{row['name']}** ({row['score']})" for row in scores[:5])
+        lines.append(f"🏆 {top}")
+    return lines
+
+
+def _render_wyr_lines(p: StagePayload) -> list[str]:
+    lines: list[str] = []
+    opt_a = str(p.get("opt_a") or "")
+    opt_b = str(p.get("opt_b") or "")
+    count_a = int(p.get("count_a", 0))
+    count_b = int(p.get("count_b", 0))
+    total = count_a + count_b
+    if opt_a:
+        bar_a = f" `{_bar(count_a, total, 10)}` ({count_a})" if total > 0 else ""
+        lines.append(f"🅰️ **{opt_a}**{bar_a}")
+    if opt_b:
+        bar_b = f" `{_bar(count_b, total, 10)}` ({count_b})" if total > 0 else ""
+        lines.append(f"🅱️ **{opt_b}**{bar_b}")
+    for take in (p.get("bot_takes") or [])[:3]:
+        lines.append(f"- {take}")
+    banter = str(p.get("banter") or "")
+    if banter:
+        lines.append(f"🦫 {banter}")
+    return lines
+
+
+def _render_quip_lines(p: StagePayload, phase: str) -> list[str]:
+    lines: list[str] = []
+    prompt = str(p.get("prompt") or "")
+    if prompt:
+        lines.append(f"**{prompt}**")
+    players = p.get("players") or []
+    if phase == "lobby" and players:
+        lines.append("Players: " + ", ".join(f"**{n}**" for n in players))
+    progress = str(p.get("progress") or "")
+    if progress:
+        lines.append(progress)
+    total_v = int(p.get("total_votes", 0))
+    for item in p.get("revealed") or []:
+        tag = str(item.get("tag") or "•")
+        text = str(item.get("text") or "")
+        author = item.get("author")
+        votes = item.get("votes")
+        pts = item.get("points")
+        if author is not None:
+            bar_s = (
+                f" `{_bar(int(votes), total_v, 8)}`"
+                if votes is not None and total_v > 0
+                else ""
+            )
+            pts_s = f" **+{pts} pts**" if pts is not None else ""
+            lines.append(f"{tag} **{text}** — **{author}**{bar_s}{pts_s}")
+        else:
+            lines.append(f"{tag} **{text}**")
+    banner = str(p.get("banner") or "")
+    if banner:
+        lines.append(banner)
+    scores = p.get("scores") or []
+    if scores:
+        top = ", ".join(f"**{row['name']}** {row['score']:,}" for row in scores[:6])
+        lines.append(f"🏆 {top}")
+    return lines
+
+
+def _render_priorities_lines(p: StagePayload, phase: str) -> list[str]:
+    lines: list[str] = []
+    players_board = str(p.get("players_board") or "")
+    capy_board = str(p.get("capy_board") or "")
+    if players_board:
+        lines.append(f"👥 Players: {players_board}")
+    if capy_board:
+        lines.append(f"🦫 Capyslop: {capy_board}")
+    roster = p.get("players") or []
+    if phase == "lobby" and roster:
+        lines.append("Team: " + ", ".join(f"**{n}**" for n in roster))
+    ranker = str(p.get("ranker") or "")
+    captain = str(p.get("captain") or "")
+    if ranker and phase in ("ranking", "discussing"):
+        cap_note = f" · Captain: **{captain}**" if captain else ""
+        lines.append(f"🎯 Ranker: **{ranker}**{cap_note}")
+    draft = p.get("draft") or []
+    if draft:
+        lines.extend(
+            f"**#{pos}.** {card_txt}" for pos, card_txt in enumerate(draft[:5], start=1)
+        )
+    elif (cards := p.get("cards") or []) and phase in ("ranking", "discussing"):
+        lines.extend(
+            f"{idx}. {card_txt}" for idx, card_txt in enumerate(cards[:5], start=1)
+        )
+    lines.extend(str(row) for row in (p.get("revealed") or [])[:5])
+    banter = str(p.get("banter") or "")
+    if banter:
+        lines.append(f"🦫 {banter}")
+    banner = str(p.get("banner") or "")
+    if banner:
+        lines.append(banner)
+    return lines
+
+
 def render_discord_stage(snap: StageSnapshot) -> str:
     """Render any ``StageSnapshot`` into a single-message Discord VC stage card."""
     p = snap.payload
@@ -70,150 +237,17 @@ def render_discord_stage(snap: StageSnapshot) -> str:
             "Waiting for a VC activity — start `?play`, `?karaoke`, or `?gameshow`!"
         )
     elif snap.activity == "music":
-        track = str(p.get("track") or "Nothing playing")
-        requester = str(p.get("requester") or "")
-        elapsed = float(p.get("elapsed", 0.0))
-        duration = float(p.get("duration", 0.0))
-        paused = bool(p.get("paused", False))
-        badge = "⏸️ Paused" if paused else "▶️ Now Playing"
-        req_note = f" *(requested by {requester})*" if requester else ""
-        lines.append(f"{badge}: **{track}**{req_note}")
-        if duration > 0:
-            bar = _bar(elapsed, duration, 14)
-            lines.append(f"`{bar}` `{_fmt_mmss(elapsed)} / {_fmt_mmss(duration)}`")
-        queue = p.get("queue") or []
-        if queue:
-            preview = ", ".join(str(q) for q in queue[:3])
-            more = f" (+{len(queue) - 3} more)" if len(queue) > 3 else ""
-            lines.append(f"Up next: {preview}{more}")
+        lines.extend(_render_music_lines(p))
     elif snap.activity == "karaoke":
-        track = str(p.get("track") or "Karaoke idle")
-        elapsed = float(p.get("elapsed", 0.0))
-        duration = float(p.get("duration", 0.0))
-        paused = bool(p.get("paused", False))
-        pitch = int(p.get("pitch_semitones", 0) or 0)
-        offset = float(p.get("lyric_offset_sec", 0.0) or 0.0)
-        badge = "⏸️ Paused" if paused else "🎤 Karaoke Live"
-        meta: list[str] = ["🎹 Backing track"]
-        if pitch:
-            meta.append(f"Key {pitch:+d} st")
-        if abs(offset) >= 0.01:
-            meta.append(f"Sync {offset:+.2f}s")
-        lines.append(f"{badge}: **{track}** · {' · '.join(meta)}")
-        if duration > 0:
-            bar = _bar(elapsed, duration, 14)
-            lines.append(f"`{bar}` `{_fmt_mmss(elapsed)} / {_fmt_mmss(duration)}`")
-        current_line = str(p.get("current_line") or "")
-        next_line = str(p.get("next_line") or "")
-        if current_line:
-            lines.append(f"> **{current_line}**")
-        if next_line:
-            lines.append(f"-# Next: {next_line}")
-        beam_url = str(p.get("beam_url") or "")
-        if beam_url:
-            lines.append(f"📺 60 fps synced lyrics: {beam_url}")
+        lines.extend(_render_karaoke_lines(p))
     elif snap.activity == "trivia":
-        question = str(p.get("question") or "")
-        if question:
-            lines.append(f"**{question}**")
-        choices = p.get("choices") or []
-        correct_idx = p.get("correct_index")
-        for idx, ch in enumerate(choices[:4]):
-            letter = "ABCD"[idx]
-            mark = "✅ " if correct_idx == idx else ""
-            lines.append(f"{mark}**{letter}.** {ch}")
-        explanation = str(p.get("explanation") or "")
-        if explanation:
-            lines.append(f"> {explanation}")
-        scores = p.get("scores") or []
-        if scores:
-            top = ", ".join(f"**{row['name']}** ({row['score']})" for row in scores[:5])
-            lines.append(f"🏆 {top}")
+        lines.extend(_render_trivia_lines(p))
     elif snap.activity == "wyr":
-        opt_a = str(p.get("opt_a") or "")
-        opt_b = str(p.get("opt_b") or "")
-        count_a = int(p.get("count_a", 0))
-        count_b = int(p.get("count_b", 0))
-        total = count_a + count_b
-        if opt_a:
-            bar_a = f" `{_bar(count_a, total, 10)}` ({count_a})" if total > 0 else ""
-            lines.append(f"🅰️ **{opt_a}**{bar_a}")
-        if opt_b:
-            bar_b = f" `{_bar(count_b, total, 10)}` ({count_b})" if total > 0 else ""
-            lines.append(f"🅱️ **{opt_b}**{bar_b}")
-        takes = p.get("bot_takes") or []
-        for take in takes[:3]:
-            lines.append(f"- {take}")
-        banter = str(p.get("banter") or "")
-        if banter:
-            lines.append(f"🦫 {banter}")
+        lines.extend(_render_wyr_lines(p))
     elif snap.activity == "quip":
-        prompt = str(p.get("prompt") or "")
-        if prompt:
-            lines.append(f"**{prompt}**")
-        players = p.get("players") or []
-        if snap.phase == "lobby" and players:
-            lines.append("Players: " + ", ".join(f"**{n}**" for n in players))
-        progress = str(p.get("progress") or "")
-        if progress:
-            lines.append(progress)
-        revealed = p.get("revealed") or []
-        for item in revealed:
-            tag = str(item.get("tag") or "•")
-            text = str(item.get("text") or "")
-            author = item.get("author")
-            votes = item.get("votes")
-            pts = item.get("points")
-            if author is not None:
-                total_v = int(p.get("total_votes", 0))
-                bar_s = (
-                    f" `{_bar(int(votes), total_v, 8)}`"
-                    if votes is not None and total_v > 0
-                    else ""
-                )
-                pts_s = f" **+{pts} pts**" if pts is not None else ""
-                lines.append(f"{tag} **{text}** — **{author}**{bar_s}{pts_s}")
-            else:
-                lines.append(f"{tag} **{text}**")
-        banner = str(p.get("banner") or "")
-        if banner:
-            lines.append(banner)
-        scores = p.get("scores") or []
-        if scores:
-            top = ", ".join(f"**{row['name']}** {row['score']:,}" for row in scores[:6])
-            lines.append(f"🏆 {top}")
+        lines.extend(_render_quip_lines(p, snap.phase))
     elif snap.activity == "priorities":
-        players_board = str(p.get("players_board") or "")
-        capy_board = str(p.get("capy_board") or "")
-        if players_board:
-            lines.append(f"👥 Players: {players_board}")
-        if capy_board:
-            lines.append(f"🦫 Capyslop: {capy_board}")
-        roster = p.get("players") or []
-        if snap.phase == "lobby" and roster:
-            lines.append("Team: " + ", ".join(f"**{n}**" for n in roster))
-        ranker = str(p.get("ranker") or "")
-        captain = str(p.get("captain") or "")
-        if ranker and snap.phase in ("ranking", "discussing"):
-            cap_note = f" · Captain: **{captain}**" if captain else ""
-            lines.append(f"🎯 Ranker: **{ranker}**{cap_note}")
-        draft = p.get("draft") or []
-        if draft:
-            for pos, card_txt in enumerate(draft[:5], start=1):
-                lines.append(f"**#{pos}.** {card_txt}")
-        cards = p.get("cards") or []
-        if cards and not draft and snap.phase in ("ranking", "discussing"):
-            for idx, card_txt in enumerate(cards[:5], start=1):
-                lines.append(f"{idx}. {card_txt}")
-        revealed = p.get("revealed") or []
-        for row in revealed[:5]:
-            lines.append(str(row))
-        banter = str(p.get("banter") or "")
-        if banter:
-            lines.append(f"🦫 {banter}")
-        banner = str(p.get("banner") or "")
-        if banner:
-            lines.append(banner)
+        lines.extend(_render_priorities_lines(p, snap.phase))
 
     lines.append(f"-# Stage #{snap.seq} • {snap.activity.upper()} ({snap.phase})")
     return "\n".join(lines)[:1950]
@@ -325,7 +359,7 @@ class VCStageHub:
         phase: str,
         title: str,
         subtitle: str = "",
-        payload: dict[str, Any] | None = None,
+        payload: StagePayload | None = None,
         urgent: bool = False,
     ) -> StageSnapshot:
         next_seq = self._seq.get(guild_id, 0) + 1

@@ -14,7 +14,7 @@ import psutil
 from discord.ext import commands
 
 from friendbot import config, messages, ui
-from friendbot.ask import llm_url
+from friendbot.ask_text import llm_url
 from friendbot.caprules import DAY, HOUR
 from friendbot.message_text import plural
 from friendbot.speculate import communicate_cancel_safe

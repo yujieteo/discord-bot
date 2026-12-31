@@ -198,7 +198,6 @@ def _interleaved_no_bot_pairs(
         rand.shuffle(h)
         rand.shuffle(b)
         cand: list[int] = []
-        # Place each bot strictly between two humans (wrapping around the cycle)
         for idx, human in enumerate(h):
             cand.append(human)
             if idx < len(b):
@@ -270,6 +269,41 @@ def _find_disjoint_cycle(
     return None
 
 
+def _pick_round_pairs(
+    roster: list[int],
+    prev: set[frozenset[int]],
+    bot_set: set[int],
+    rand: random.Random,
+) -> list[tuple[int, int]]:
+    n = len(roster)
+    if n == 1:
+        return [(roster[0], CAPY_ID)]
+    if n == 2:
+        u, v = roster[0], roster[1]
+        return [(v, u)] if rand.randrange(2) == 1 else [(u, v)]
+    best_cycle = _find_disjoint_cycle(roster, prev, rand, disallowed_pair_check=bot_set)
+    if best_cycle is None:
+        best_cost = n * 20 + 1
+        trials = 64 if (prev or len(bot_set) >= 2) else 1
+        for _ in range(trials):
+            cand = list(roster)
+            rand.shuffle(cand)
+            edges = [(cand[i], cand[(i + 1) % n]) for i in range(n)]
+            overlap = sum(1 for u, v in edges if frozenset((u, v)) in prev)
+            bot_duels = sum(1 for u, v in edges if u in bot_set and v in bot_set)
+            cost = bot_duels * 10 + overlap
+            if cost < best_cost:
+                best_cost, best_cycle = cost, cand
+                if cost == 0:
+                    break
+    assert best_cycle is not None
+    raw_pairs: list[tuple[int, int]] = []
+    for i in range(n):
+        u, v = best_cycle[i], best_cycle[(i + 1) % n]
+        raw_pairs.append((v, u) if rand.randrange(2) == 1 else (u, v))
+    return raw_pairs
+
+
 def schedule_round_matchups(
     players: Sequence[int],
     prompts: Sequence[str],
@@ -279,17 +313,7 @@ def schedule_round_matchups(
     bot_ids: Iterable[int] = (),
     rng: random.Random | None = None,
 ) -> list[DuelMatchup]:
-    """Schedule balanced 1v1 head-to-head matchups for a duel round.
-
-    Invariants for all ``N >= 1``:
-    - Zero self-matchups.
-    - Balanced prompt load: 1 prompt per player for ``N <= 2``, exactly 2
-      prompts per player for every ``N >= 3``.
-    - Zero repeated opponent pairs within a round for every ``N >= 2``.
-    - Non-competing human voters guaranteed for ``N >= 3``; explicit AI judge
-      fallback enabled when ``N <= 2`` and no audience is present.
-    - Avoids bot-vs-bot duels whenever enough humans are present.
-    """
+    """Schedule balanced 1v1 head-to-head matchups for a duel round."""
     rand = rng or random.Random()
     roster = _unique_preserve(players)
     if not roster:
@@ -298,45 +322,9 @@ def schedule_round_matchups(
         raise ValueError("schedule_round_matchups requires at least 1 prompt")
 
     audience_set = frozenset(audience) - frozenset(roster)
-    prev = previous_pairs or set()
-    bot_set = set(bot_ids) & set(roster)
-    n = len(roster)
-
-    raw_pairs: list[tuple[int, int]]
-    if n == 1:
-        raw_pairs = [(roster[0], CAPY_ID)]
-    elif n == 2:
-        u, v = roster[0], roster[1]
-        if rand.randrange(2) == 1:
-            u, v = v, u
-        raw_pairs = [(u, v)]
-    else:
-        best_cycle = _find_disjoint_cycle(
-            roster, prev, rand, disallowed_pair_check=bot_set
-        )
-        if best_cycle is None:
-            best_cost = n * 20 + 1
-            trials = 64 if (prev or len(bot_set) >= 2) else 1
-            for _ in range(trials):
-                cand = list(roster)
-                rand.shuffle(cand)
-                edges = [(cand[i], cand[(i + 1) % n]) for i in range(n)]
-                overlap = sum(1 for u, v in edges if frozenset((u, v)) in prev)
-                bot_duels = sum(1 for u, v in edges if u in bot_set and v in bot_set)
-                cost = bot_duels * 10 + overlap
-                if cost < best_cost:
-                    best_cost = cost
-                    best_cycle = cand
-                    if cost == 0:
-                        break
-        assert best_cycle is not None
-        raw_pairs = []
-        for i in range(n):
-            u, v = best_cycle[i], best_cycle[(i + 1) % n]
-            if rand.randrange(2) == 1:
-                u, v = v, u
-            raw_pairs.append((u, v))
-
+    raw_pairs = _pick_round_pairs(
+        roster, previous_pairs or set(), set(bot_ids) & set(roster), rand
+    )
     order = list(range(len(raw_pairs)))
     rand.shuffle(order)
 
@@ -344,13 +332,12 @@ def schedule_round_matchups(
     matchups: list[DuelMatchup] = []
     for mid, idx in enumerate(order):
         author_a, author_b = raw_pairs[idx]
-        prompt = prompts[mid % len(prompts)]
         competing = frozenset((author_a, author_b))
         eligible = (roster_set | audience_set) - competing - frozenset((CAPY_ID,))
         matchups.append(
             DuelMatchup(
                 matchup_id=mid,
-                prompt=prompt,
+                prompt=prompts[mid % len(prompts)],
                 author_a=author_a,
                 author_b=author_b,
                 eligible_human_voters=eligible,
@@ -372,6 +359,36 @@ def player_prompt_assignments(
     return assigned
 
 
+def _duel_outcome(
+    matchup: DuelMatchup,
+    answer_a: str,
+    answer_b: str,
+    *,
+    votes_a: int = 0,
+    votes_b: int = 0,
+    points_a: int = 0,
+    points_b: int = 0,
+    winner_ids: tuple[int, ...] = (),
+    kind: Literal["win", "quiplash", "tie", "jinx", "judge", "silent"] = "silent",
+    sweep_bonus: int = 0,
+) -> DuelOutcome:
+    return DuelOutcome(
+        matchup_id=matchup.matchup_id,
+        prompt=matchup.prompt,
+        author_a=matchup.author_a,
+        author_b=matchup.author_b,
+        answer_a=answer_a,
+        answer_b=answer_b,
+        votes_a=votes_a,
+        votes_b=votes_b,
+        points_a=points_a,
+        points_b=points_b,
+        winner_ids=winner_ids,
+        kind=kind,
+        sweep_bonus=sweep_bonus,
+    )
+
+
 def score_duel(
     matchup: DuelMatchup,
     answer_a: str,
@@ -386,91 +403,35 @@ def score_duel(
     a, b = matchup.author_a, matchup.author_b
     pinch = set(pinch_hit_authors)
     pool = BASE_DUEL_POOL * max(1, multiplier)
-
     if is_jinx(answer_a, answer_b):
-        return DuelOutcome(
-            matchup_id=matchup.matchup_id,
-            prompt=matchup.prompt,
-            author_a=a,
-            author_b=b,
-            answer_a=answer_a,
-            answer_b=answer_b,
-            votes_a=0,
-            votes_b=0,
-            points_a=0,
-            points_b=0,
-            winner_ids=(),
-            kind="jinx",
-        )
+        return _duel_outcome(matchup, answer_a, answer_b, kind="jinx")
 
-    votes_a = 0
-    votes_b = 0
-    for voter_id, target in votes.items():
-        if not matchup.can_vote(voter_id):
-            continue
-        if target == a:
-            votes_a += 1
-        elif target == b:
-            votes_b += 1
-
+    votes_a = sum(
+        1 for vid, target in votes.items() if matchup.can_vote(vid) and target == a
+    )
+    votes_b = sum(
+        1 for vid, target in votes.items() if matchup.can_vote(vid) and target == b
+    )
     total = votes_a + votes_b
     if total == 0:
-        if judge_winner == a:
-            pts_a = 0 if a in pinch else pool
-            return DuelOutcome(
-                matchup_id=matchup.matchup_id,
-                prompt=matchup.prompt,
-                author_a=a,
-                author_b=b,
-                answer_a=answer_a,
-                answer_b=answer_b,
-                votes_a=0,
-                votes_b=0,
-                points_a=pts_a,
-                points_b=0,
-                winner_ids=(a,),
+        if judge_winner in (a, b):
+            return _duel_outcome(
+                matchup,
+                answer_a,
+                answer_b,
+                points_a=0 if (judge_winner != a or a in pinch) else pool,
+                points_b=0 if (judge_winner != b or b in pinch) else pool,
+                winner_ids=(judge_winner,),
                 kind="judge",
             )
-        if judge_winner == b:
-            pts_b = 0 if b in pinch else pool
-            return DuelOutcome(
-                matchup_id=matchup.matchup_id,
-                prompt=matchup.prompt,
-                author_a=a,
-                author_b=b,
-                answer_a=answer_a,
-                answer_b=answer_b,
-                votes_a=0,
-                votes_b=0,
-                points_a=0,
-                points_b=pts_b,
-                winner_ids=(b,),
-                kind="judge",
-            )
-        return DuelOutcome(
-            matchup_id=matchup.matchup_id,
-            prompt=matchup.prompt,
-            author_a=a,
-            author_b=b,
-            answer_a=answer_a,
-            answer_b=answer_b,
-            votes_a=0,
-            votes_b=0,
-            points_a=0,
-            points_b=0,
-            winner_ids=(),
-            kind="silent",
-        )
+        return _duel_outcome(matchup, answer_a, answer_b, kind="silent")
 
     if votes_a == votes_b:
         half = pool // 2
-        return DuelOutcome(
-            matchup_id=matchup.matchup_id,
-            prompt=matchup.prompt,
-            author_a=a,
-            author_b=b,
-            answer_a=answer_a,
-            answer_b=answer_b,
+        return _duel_outcome(
+            matchup,
+            answer_a,
+            answer_b,
             votes_a=votes_a,
             votes_b=votes_b,
             points_a=0 if a in pinch else half,
@@ -481,44 +442,20 @@ def score_duel(
 
     pts_a = round(pool * votes_a / total)
     pts_b = pool - pts_a
-    sweep = QUIPLASH_SWEEP_BONUS * max(1, multiplier)
     is_sweep = total >= 2 and (votes_a == total or votes_b == total)
-
-    if votes_a > votes_b:
-        bonus = sweep if is_sweep else 0
-        final_a = 0 if a in pinch else pts_a + bonus
-        final_b = 0 if b in pinch else pts_b
-        return DuelOutcome(
-            matchup_id=matchup.matchup_id,
-            prompt=matchup.prompt,
-            author_a=a,
-            author_b=b,
-            answer_a=answer_a,
-            answer_b=answer_b,
-            votes_a=votes_a,
-            votes_b=votes_b,
-            points_a=final_a,
-            points_b=final_b,
-            winner_ids=(a,),
-            kind="quiplash" if is_sweep else "win",
-            sweep_bonus=bonus,
-        )
-
-    bonus = sweep if is_sweep else 0
-    final_a = 0 if a in pinch else pts_a
-    final_b = 0 if b in pinch else pts_b + bonus
-    return DuelOutcome(
-        matchup_id=matchup.matchup_id,
-        prompt=matchup.prompt,
-        author_a=a,
-        author_b=b,
-        answer_a=answer_a,
-        answer_b=answer_b,
+    bonus = QUIPLASH_SWEEP_BONUS * max(1, multiplier) if is_sweep else 0
+    winner = a if votes_a > votes_b else b
+    final_a = 0 if a in pinch else pts_a + (bonus if winner == a else 0)
+    final_b = 0 if b in pinch else pts_b + (bonus if winner == b else 0)
+    return _duel_outcome(
+        matchup,
+        answer_a,
+        answer_b,
         votes_a=votes_a,
         votes_b=votes_b,
         points_a=final_a,
         points_b=final_b,
-        winner_ids=(b,),
+        winner_ids=(winner,),
         kind="quiplash" if is_sweep else "win",
         sweep_bonus=bonus,
     )
@@ -535,6 +472,73 @@ def last_lash_medal_weights(eligible_option_count: int) -> tuple[int, ...]:
     return ()
 
 
+def _find_jinx_authors(answers: Mapping[int, str]) -> tuple[set[int], list[str]]:
+    by_norm: dict[str, list[int]] = {}
+    for uid, ans in answers.items():
+        norm = normalize_for_jinx(ans)
+        if norm:
+            by_norm.setdefault(norm, []).append(uid)
+    jinx_authors: set[int] = set()
+    jinx_answers: list[str] = []
+    for uids in by_norm.values():
+        if len(uids) >= 2:
+            jinx_authors.update(uids)
+            jinx_answers.append(answers[uids[0]])
+    return jinx_authors, jinx_answers
+
+
+def _tally_last_lash_ballots(
+    answers: Mapping[int, str],
+    active_authors: list[int],
+    ballots: Mapping[int, Sequence[int]],
+) -> tuple[
+    int,
+    dict[int, int],
+    dict[int, int],
+    dict[int, int],
+    dict[int, int],
+    dict[int, int],
+    dict[int, int],
+]:
+    active_set = set(active_authors)
+    weight = dict.fromkeys(answers, 0)
+    golds = dict.fromkeys(answers, 0)
+    silvers = dict.fromkeys(answers, 0)
+    bronzes = dict.fromkeys(answers, 0)
+    max_weight = dict.fromkeys(answers, 0)
+    gold_voters = dict.fromkeys(answers, 0)
+    medal_bins = (golds, silvers, bronzes)
+    valid_ballots = 0
+    for voter_id, raw_picks in ballots.items():
+        eligible = [u for u in active_authors if u != voter_id]
+        weights = last_lash_medal_weights(len(eligible))
+        if not weights:
+            continue
+        cleaned: list[int] = []
+        seen: set[int] = set()
+        for target in raw_picks:
+            if (
+                target != voter_id
+                and target in active_set
+                and target not in seen
+                and len(cleaned) < len(weights)
+            ):
+                seen.add(target)
+                cleaned.append(target)
+        if not cleaned:
+            continue
+        valid_ballots += 1
+        top_w = weights[0]
+        for u in eligible:
+            max_weight[u] += top_w
+            gold_voters[u] += 1
+        for rank, target in enumerate(cleaned):
+            weight[target] += weights[rank]
+            if rank < len(medal_bins):
+                medal_bins[rank][target] += 1
+    return valid_ballots, weight, golds, silvers, bronzes, max_weight, gold_voters
+
+
 def score_last_lash(
     prompt: str,
     answers: Mapping[int, str],
@@ -543,81 +547,25 @@ def score_last_lash(
     pinch_hit_authors: Iterable[int] = (),
     judge_winner: int | None = None,
 ) -> LastLashOutcome:
-    """Score the shared-prompt Final Round ('The Last Lash') with ranked medals.
-
-    Scale-invariant across lobby sizes ``N = 2..12``: each player's base score
-    is ``round(LAST_LASH_MAX_SCORE * weight / max_possible_weight)`` plus a
-    ``LAST_LASH_SWEEP_BONUS`` when every eligible voter awards them Gold.
-    """
+    """Score the shared-prompt Final Round ('The Last Lash') with ranked medals."""
     pinch = set(pinch_hit_authors)
-    by_norm: dict[str, list[int]] = {}
-    for uid, ans in answers.items():
-        norm = normalize_for_jinx(ans)
-        if norm:
-            by_norm.setdefault(norm, []).append(uid)
-
-    jinx_authors: set[int] = set()
-    jinx_answers: list[str] = []
-    for uids in by_norm.values():
-        if len(uids) >= 2:
-            jinx_authors.update(uids)
-            jinx_answers.append(answers[uids[0]])
-
+    jinx_authors, jinx_answers = _find_jinx_authors(answers)
     active_authors = [u for u in answers if u not in jinx_authors]
     active_set = set(active_authors)
-
-    weight: dict[int, int] = dict.fromkeys(answers, 0)
-    golds: dict[int, int] = dict.fromkeys(answers, 0)
-    silvers: dict[int, int] = dict.fromkeys(answers, 0)
-    bronzes: dict[int, int] = dict.fromkeys(answers, 0)
-    max_weight: dict[int, int] = dict.fromkeys(answers, 0)
-    gold_voters: dict[int, int] = dict.fromkeys(answers, 0)
-
-    valid_ballots = 0
-    for voter_id, raw_picks in ballots.items():
-        eligible = [u for u in active_authors if u != voter_id]
-        weights = last_lash_medal_weights(len(eligible))
-        if not weights:
-            continue
-        cleaned_picks: list[int] = []
-        seen: set[int] = set()
-        for target in raw_picks:
-            if (
-                target != voter_id
-                and target in active_set
-                and target not in seen
-                and len(cleaned_picks) < len(weights)
-            ):
-                seen.add(target)
-                cleaned_picks.append(target)
-        if not cleaned_picks:
-            continue
-        valid_ballots += 1
-        top_w = weights[0]
-        for u in eligible:
-            max_weight[u] += top_w
-            gold_voters[u] += 1
-        for rank, target in enumerate(cleaned_picks):
-            weight[target] += weights[rank]
-            if rank == 0:
-                golds[target] += 1
-            elif rank == 1:
-                silvers[target] += 1
-            elif rank == 2:
-                bronzes[target] += 1
-
+    valid_ballots, weight, golds, silvers, bronzes, max_weight, gold_voters = (
+        _tally_last_lash_ballots(answers, active_authors, ballots)
+    )
     points_by_author: dict[int, int] = {}
     gold_sweep_by_author: dict[int, bool] = {}
-    used_judge = False
-
-    if valid_ballots == 0 and judge_winner is not None and judge_winner in active_set:
-        used_judge = True
+    used_judge = (
+        valid_ballots == 0 and judge_winner is not None and judge_winner in active_set
+    )
+    if used_judge:
         for u in answers:
             gold_sweep_by_author[u] = False
-            if u == judge_winner and u not in pinch:
-                points_by_author[u] = LAST_LASH_MAX_SCORE
-            else:
-                points_by_author[u] = 0
+            points_by_author[u] = (
+                LAST_LASH_MAX_SCORE if (u == judge_winner and u not in pinch) else 0
+            )
     else:
         for u in answers:
             if u in jinx_authors or u in pinch or max_weight[u] <= 0:
@@ -626,31 +574,28 @@ def score_last_lash(
                 continue
             base = round(LAST_LASH_MAX_SCORE * weight[u] / max_weight[u])
             is_sweep = gold_voters[u] >= 2 and golds[u] == gold_voters[u]
-            bonus = LAST_LASH_SWEEP_BONUS if is_sweep else 0
-            points_by_author[u] = base + bonus
+            points_by_author[u] = base + (LAST_LASH_SWEEP_BONUS if is_sweep else 0)
             gold_sweep_by_author[u] = is_sweep
 
-    entries = [
-        LastLashEntry(
-            author_id=u,
-            answer=answers[u],
-            weight=weight[u],
-            gold_count=golds[u],
-            silver_count=silvers[u],
-            bronze_count=bronzes[u],
-            points=points_by_author[u],
-            is_gold_sweep=gold_sweep_by_author[u],
-            is_jinx=u in jinx_authors,
-        )
-        for u in answers
-    ]
-    entries.sort(key=lambda e: (-e.points, -e.gold_count, -e.weight, e.is_jinx))
-    top_pts = entries[0].points if entries else 0
-    winners = (
-        tuple(e.author_id for e in entries if e.points == top_pts and top_pts > 0)
-        if entries
-        else ()
+    entries = sorted(
+        (
+            LastLashEntry(
+                author_id=u,
+                answer=answers[u],
+                weight=weight[u],
+                gold_count=golds[u],
+                silver_count=silvers[u],
+                bronze_count=bronzes[u],
+                points=points_by_author[u],
+                is_gold_sweep=gold_sweep_by_author[u],
+                is_jinx=u in jinx_authors,
+            )
+            for u in answers
+        ),
+        key=lambda e: (-e.points, -e.gold_count, -e.weight, e.is_jinx),
     )
+    top_pts = entries[0].points if entries else 0
+    winners = tuple(e.author_id for e in entries if e.points == top_pts and top_pts > 0)
     return LastLashOutcome(
         prompt=prompt,
         entries=tuple(entries),

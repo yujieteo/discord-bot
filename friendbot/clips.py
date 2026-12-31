@@ -6,12 +6,9 @@ import asyncio
 import contextlib
 import io
 import logging
-import re
-import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, override
-from urllib.parse import urlparse
+from typing import override
 from weakref import WeakValueDictionary
 
 import discord
@@ -27,11 +24,36 @@ from friendbot.clips_media import (
     build_blob_store,
     sanitize_filename,
 )
+from friendbot.clips_payload import (
+    CHANNEL_BURST_WINDOW_S,
+    MAX_CONTENT_LEN,
+    MAX_EMBED_DESC_LEN,
+    USER_RECALL_BURST_MAX,
+    USER_RECALL_BURST_WINDOW_S,
+    USER_SAVE_DAY_MAX,
+    USER_SAVE_MINUTE_MAX,
+    ClipPermissionError,
+    ClipRateLimiter,
+    ClipRateLimitError,
+    ClipSaveHandler,
+    ExtractedMediaSource,
+    ExtractedMessagePayload,
+    MessageTarget,
+    SaveClipModal,
+    can_modify_clip,
+    extract_message_payload,
+    format_bytes,
+    guild_upload_limit,
+    is_channel_nsfw,
+    is_channel_private,
+    is_clip_admin,
+    is_clip_mod,
+    parse_message_target,
+    user_can_read_channel,
+)
 from friendbot.limits import can_post
 from friendbot.storage import Store
 from friendbot.storage_clips import (
-    DEFAULT_MAX_FILE_BYTES,
-    MAX_ATTACHMENTS_PER_CLIP,
     ClipRecord,
     ClipStorageError,
     GuildClipSettings,
@@ -41,552 +63,195 @@ from friendbot.storage_clips import (
 
 log = logging.getLogger(__name__)
 
-_MESSAGE_LINK_RE = re.compile(
-    r"^https?://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)/?$"
+_fmt_bytes = format_bytes
+_guild_upload_limit = guild_upload_limit
+
+__all__ = [
+    "CHANNEL_BURST_WINDOW_S",
+    "DISCORD_MEDIA_HOSTS",
+    "GIF_EMBED_HOSTS",
+    "MAX_CONTENT_LEN",
+    "MAX_EMBED_DESC_LEN",
+    "USER_RECALL_BURST_MAX",
+    "USER_RECALL_BURST_WINDOW_S",
+    "USER_SAVE_DAY_MAX",
+    "USER_SAVE_MINUTE_MAX",
+    "ClipPermissionError",
+    "ClipRateLimitError",
+    "ClipRateLimiter",
+    "ClipSaveHandler",
+    "Clips",
+    "ExtractedMediaSource",
+    "ExtractedMessagePayload",
+    "MessageTarget",
+    "SaveClipModal",
+    "can_modify_clip",
+    "extract_message_payload",
+    "format_bytes",
+    "guild_upload_limit",
+    "is_channel_nsfw",
+    "is_channel_private",
+    "is_clip_admin",
+    "is_clip_mod",
+    "parse_message_target",
+    "user_can_read_channel",
+]
+
+_CLIP_ACTION_ERRORS = (
+    ClipPermissionError,
+    ClipRateLimitError,
+    ClipStorageError,
+    MediaError,
 )
-_SNOWFLAKE_RE = re.compile(r"^\d{17,22}$")
-_GIF_PAGE_URL_RE = re.compile(
-    r"^https?://(?:www\.)?(?:tenor\.com/view/\S+|giphy\.com/gifs/\S+|media\.tenor\.com/\S+|media\d*\.giphy\.com/\S+)$",
-    re.IGNORECASE,
-)
-
-USER_RECALL_BURST_MAX = 5
-USER_RECALL_BURST_WINDOW_S = 30.0
-CHANNEL_BURST_WINDOW_S = 10.0
-USER_SAVE_MINUTE_MAX = 5
-USER_SAVE_DAY_MAX = 30
-MAX_CONTENT_LEN = 2000
-MAX_EMBED_DESC_LEN = 4096
 
 
-class ClipPermissionError(Exception):
-    """Raised when guild, channel, NSFW, private, or RBAC checks fail."""
+def _int_attr(obj: object, attr: str, default: int = 0) -> int:
+    val = getattr(obj, attr, default)
+    return int(val) if isinstance(val, int) else default
 
 
-class ClipRateLimitError(Exception):
-    """Raised when user or channel clip rate limits are exceeded."""
+def _parse_save_args(
+    ctx: commands.Context[commands.Bot], guild_id: int, rest: str
+) -> tuple[MessageTarget | None, bool, str | None]:
+    overwrite = False
+    target_token = ""
+    for tok in rest.split():
+        if tok.casefold() in {"--overwrite", "--force", "-f"}:
+            overwrite = True
+        elif not target_token:
+            target_token = tok
 
-    def __init__(self, retry_after: float, message: str) -> None:
-        self.retry_after = max(1.0, retry_after)
-        super().__init__(message)
-
-
-@dataclass(frozen=True, slots=True)
-class MessageTarget:
-    guild_id: int
-    channel_id: int
-    message_id: int
-
-
-@dataclass(frozen=True, slots=True)
-class ExtractedMediaSource:
-    url: str
-    original_filename: str
-    source_kind: str
-    allowed_hosts: frozenset[str]
-    declared_size: int | None = None
-    description: str | None = None
-    is_spoiler: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class ExtractedMessagePayload:
-    content_text: str | None
-    media_sources: tuple[ExtractedMediaSource, ...]
-    was_forwarded: bool
-    skipped_lottie_stickers: int = 0
-
-
-def parse_message_target(
-    raw: str,
-    *,
-    current_guild_id: int,
-    current_channel_id: int,
-) -> MessageTarget | None:
-    """Parse a Discord message jump URL or raw snowflake ID."""
-    token = raw.strip().strip("<>")
-    if not token:
-        return None
-    link_match = _MESSAGE_LINK_RE.fullmatch(token)
-    if link_match is not None:
-        return MessageTarget(
-            guild_id=int(link_match.group(1)),
-            channel_id=int(link_match.group(2)),
-            message_id=int(link_match.group(3)),
+    if target_token:
+        target = parse_message_target(
+            target_token,
+            current_guild_id=guild_id,
+            current_channel_id=ctx.channel.id,
         )
-    if _SNOWFLAKE_RE.fullmatch(token):
-        return MessageTarget(
-            guild_id=current_guild_id,
-            channel_id=current_channel_id,
-            message_id=int(token),
-        )
-    return None
+        if target is None:
+            return (
+                None,
+                overwrite,
+                "Invalid message link or ID. Reply to a message with "
+                "`?clip save <name>`, or pass a valid Discord message link/ID.",
+            )
+        return target, overwrite, None
 
-
-def is_channel_nsfw(channel: Any) -> bool:
-    """Return True if the channel (or its parent for threads) is age-restricted."""
-    if channel is None:
-        return False
-    is_nsfw_fn = getattr(channel, "is_nsfw", None)
-    if callable(is_nsfw_fn) and bool(is_nsfw_fn()):
-        return True
-    if bool(getattr(channel, "nsfw", False)):
-        return True
-    parent = getattr(channel, "parent", None)
-    if parent is not None and parent is not channel:
-        return is_channel_nsfw(parent)
-    return False
-
-
-def is_channel_private(channel: Any, guild: Any) -> bool:
-    """Return True if @everyone lacks VIEW_CHANNEL on the channel/thread."""
-    if channel is None or guild is None:
-        return False
-    ch_type = getattr(channel, "type", None)
-    if ch_type == discord.ChannelType.private_thread:
-        return True
-    target = getattr(channel, "parent", None) or channel
-    default_role = getattr(guild, "default_role", None)
-    perms_for = getattr(target, "permissions_for", None)
-    if default_role is None or not callable(perms_for):
-        return False
-    perms = perms_for(default_role)
-    return not bool(getattr(perms, "view_channel", True))
-
-
-def user_can_read_channel(channel: Any, member: Any) -> bool:
-    """Verify the invoking user has VIEW_CHANNEL and READ_MESSAGE_HISTORY."""
-    if channel is None or member is None:
-        return False
-    perms_for = getattr(channel, "permissions_for", None)
-    if not callable(perms_for):
-        return True
-    perms = perms_for(member)
-    return bool(getattr(perms, "view_channel", False)) and bool(
-        getattr(perms, "read_message_history", False)
-    )
-
-
-def is_clip_admin(member: Any, guild: Any) -> bool:
-    if member is None or guild is None:
-        return False
-    if getattr(guild, "owner_id", None) == getattr(member, "id", None):
-        return True
-    perms = getattr(member, "guild_permissions", None)
-    return bool(
-        getattr(perms, "administrator", False) or getattr(perms, "manage_guild", False)
-    )
-
-
-def is_clip_mod(member: Any, guild: Any, settings: GuildClipSettings) -> bool:
-    if is_clip_admin(member, guild):
-        return True
-    perms = getattr(member, "guild_permissions", None)
-    if bool(getattr(perms, "manage_messages", False)):
-        return True
-    if settings.mod_role_ids:
-        role_ids = {getattr(r, "id", 0) for r in getattr(member, "roles", ())}
-        if role_ids.intersection(settings.mod_role_ids):
-            return True
-    return False
-
-
-def can_modify_clip(
-    clip: ClipRecord,
-    member: Any,
-    guild: Any,
-    settings: GuildClipSettings,
-    *,
-    for_delete: bool = False,
-) -> bool:
-    if is_clip_mod(member, guild, settings):
-        return True
-    is_creator = getattr(member, "id", None) == clip.created_by_user_id
-    if not is_creator:
-        return False
-    return not (for_delete and not settings.creator_can_delete)
-
-
-def _sticker_media_url(sticker: Any) -> tuple[str, str] | None:
-    fmt = getattr(sticker, "format", None)
-    sticker_id = getattr(sticker, "id", None)
-    if sticker_id is None:
-        return None
-    if fmt == discord.StickerFormatType.lottie:
-        return None
-    if fmt == discord.StickerFormatType.gif:
+    ref = ctx.message.reference
+    if ref is not None and ref.message_id is not None:
         return (
-            f"https://media.discordapp.net/stickers/{sticker_id}.gif",
-            f"sticker_{sticker_id}.gif",
+            MessageTarget(
+                guild_id=ref.guild_id or guild_id,
+                channel_id=ref.channel_id,
+                message_id=ref.message_id,
+            ),
+            overwrite,
+            None,
         )
     return (
-        f"https://media.discordapp.net/stickers/{sticker_id}.png",
-        f"sticker_{sticker_id}.png",
+        None,
+        overwrite,
+        "Reply to the message you want to clip with `?clip save <name>`, "
+        "pass a message link/ID (`?clip save <name> <link>`), "
+        "or right-click the message → **Apps → Save as Clip**.",
     )
 
 
-def extract_message_payload(message: Any) -> ExtractedMessagePayload:
-    """Extract text, attachments, eligible stickers, and Tenor/Giphy gifv embeds."""
-    target = message
-    was_forwarded = False
+_INT_SETTINGS: dict[str, tuple[str, int, int, int, str]] = {
+    "cooldown": (
+        "user_cooldown_secs",
+        0,
+        120,
+        1,
+        "Cooldown must be between 0 and 120s.",
+    ),
+    "user_cooldown_secs": (
+        "user_cooldown_secs",
+        0,
+        120,
+        1,
+        "Cooldown must be between 0 and 120s.",
+    ),
+    "quota_mb": (
+        "storage_quota_bytes",
+        50,
+        10240,
+        1024 * 1024,
+        "Quota must be between 50 MiB and 10240 MiB.",
+    ),
+    "quota": (
+        "storage_quota_bytes",
+        50,
+        10240,
+        1024 * 1024,
+        "Quota must be between 50 MiB and 10240 MiB.",
+    ),
+    "max_clips": (
+        "max_clips",
+        10,
+        10000,
+        1,
+        "max_clips must be between 10 and 10000.",
+    ),
+}
 
-    raw_content = str(getattr(target, "content", "") or "")
-    attachments = list(getattr(target, "attachments", ()) or ())
-    stickers = list(getattr(target, "stickers", ()) or ())
-    embeds = list(getattr(target, "embeds", ()) or ())
+_BOOL_SETTINGS: dict[str, str] = {
+    "allow_private": "allow_private_source",
+    "allow_private_source": "allow_private_source",
+    "allow_nsfw": "allow_nsfw_clips",
+    "allow_nsfw_clips": "allow_nsfw_clips",
+    "creator_delete": "creator_can_delete",
+    "creator_can_delete": "creator_can_delete",
+}
 
-    # Unwrap Discord forwarded messages (message_snapshots) when outer payload is empty
-    snapshots = list(getattr(target, "message_snapshots", ()) or ())
-    if not (raw_content.strip() or attachments or stickers or embeds) and snapshots:
-        snap = snapshots[0]
-        inner = getattr(snap, "message", snap)
-        raw_content = str(getattr(inner, "content", "") or "")
-        attachments = list(getattr(inner, "attachments", ()) or ())
-        stickers = list(getattr(inner, "stickers", ()) or ())
-        embeds = list(getattr(inner, "embeds", ()) or ())
-        was_forwarded = True
 
-    sources: list[ExtractedMediaSource] = []
-    skipped_lottie = 0
+@dataclass(frozen=True, slots=True)
+class _SettingPatch:
+    allow_private_source: bool | None = None
+    allow_nsfw_clips: bool | None = None
+    creator_can_delete: bool | None = None
+    user_cooldown_secs: int | None = None
+    storage_quota_bytes: int | None = None
+    max_clips: int | None = None
 
-    for att in attachments:
-        url = str(getattr(att, "url", "") or "")
-        if not url:
-            continue
-        is_spoiler_fn = getattr(att, "is_spoiler", None)
-        spoiler = bool(is_spoiler_fn()) if callable(is_spoiler_fn) else False
-        fname = str(getattr(att, "filename", "attachment") or "attachment")
-        if fname.startswith("SPOILER_"):
-            spoiler = True
-        desc = getattr(att, "description", None)
-        size = getattr(att, "size", None)
-        sources.append(
-            ExtractedMediaSource(
-                url=url,
-                original_filename=fname,
-                source_kind="attachment",
-                allowed_hosts=DISCORD_MEDIA_HOSTS,
-                declared_size=int(size) if isinstance(size, int) else None,
-                description=str(desc) if desc else None,
-                is_spoiler=spoiler,
-            )
+
+def _parse_setting_update(key: str, value: str) -> tuple[_SettingPatch | None, str]:
+    k = key.strip().casefold()
+    v = value.strip().casefold()
+    if k in _BOOL_SETTINGS and v in {"on", "off"}:
+        flag = v == "on"
+        field = _BOOL_SETTINGS[k]
+        return (
+            _SettingPatch(
+                allow_private_source=flag if field == "allow_private_source" else None,
+                allow_nsfw_clips=flag if field == "allow_nsfw_clips" else None,
+                creator_can_delete=flag if field == "creator_can_delete" else None,
+            ),
+            "",
         )
-
-    for sticker in stickers:
-        fmt = getattr(sticker, "format", None)
-        if fmt == discord.StickerFormatType.lottie:
-            skipped_lottie += 1
-            continue
-        resolved = _sticker_media_url(sticker)
-        if resolved is None:
-            continue
-        url, fname = resolved
-        sources.append(
-            ExtractedMediaSource(
-                url=url,
-                original_filename=fname,
-                source_kind="sticker",
-                allowed_hosts=DISCORD_MEDIA_HOSTS,
-                description=str(getattr(sticker, "name", "") or "") or None,
+    if k in _INT_SETTINGS and v.isdigit():
+        field, lo, hi, scale, err = _INT_SETTINGS[k]
+        num = int(v)
+        if lo <= num <= hi:
+            scaled = num * scale
+            return (
+                _SettingPatch(
+                    user_cooldown_secs=(
+                        scaled if field == "user_cooldown_secs" else None
+                    ),
+                    storage_quota_bytes=(
+                        scaled if field == "storage_quota_bytes" else None
+                    ),
+                    max_clips=scaled if field == "max_clips" else None,
+                ),
+                "",
             )
-        )
-
-    # Archive allowlisted Tenor / Giphy gifv embeds so they don't rot
-    extracted_gif_embed = False
-    for emb in embeds:
-        emb_type = str(getattr(emb, "type", "") or "").lower()
-        video = getattr(emb, "video", None)
-        thumb = getattr(emb, "thumbnail", None)
-        candidate_url = ""
-        if emb_type == "gifv" and video is not None and getattr(video, "url", None):
-            candidate_url = str(video.url)
-        elif emb_type in ("gifv", "image") and thumb is not None:
-            cand = str(getattr(thumb, "url", "") or "")
-            host = (urlparse(cand).hostname or "").lower()
-            if host in GIF_EMBED_HOSTS:
-                candidate_url = cand
-        if not candidate_url:
-            continue
-        host = (urlparse(candidate_url).hostname or "").lower()
-        if host not in GIF_EMBED_HOSTS:
-            continue
-        ext = ".mp4" if candidate_url.lower().split("?")[0].endswith(".mp4") else ".gif"
-        sources.append(
-            ExtractedMediaSource(
-                url=candidate_url,
-                original_filename=f"clip_gif{ext}",
-                source_kind="gif_embed",
-                allowed_hosts=GIF_EMBED_HOSTS,
-            )
-        )
-        extracted_gif_embed = True
-
-    cleaned_text: str | None = raw_content.strip() or None
-    if (
-        extracted_gif_embed
-        and cleaned_text is not None
-        and _GIF_PAGE_URL_RE.fullmatch(cleaned_text)
-    ):
-        cleaned_text = None
-
-    return ExtractedMessagePayload(
-        content_text=cleaned_text,
-        media_sources=tuple(sources[:MAX_ATTACHMENTS_PER_CLIP]),
-        was_forwarded=was_forwarded,
-        skipped_lottie_stickers=skipped_lottie,
+        return None, err
+    return (
+        None,
+        "Unknown setting or value. Supported keys: `allow_private on|off`, "
+        "`allow_nsfw on|off`, `creator_delete on|off`, `cooldown <0-120>`, "
+        "`quota_mb <50-10240>`, `max_clips <10-10000>`.",
     )
-
-
-class ClipRateLimiter:
-    """Multi-tier in-memory window limiter for clip recall and save abuse control."""
-
-    _PRUNE_INTERVAL_S = 300.0
-    _MAX_KEYS_BEFORE_PRUNE = 256
-    _LAST_RECALL_TTL_S = 3600.0
-
-    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
-        self._clock = clock
-        self._user_last_recall: dict[tuple[int, int], float] = {}
-        self._user_recalls: dict[tuple[int, int], list[float]] = {}
-        self._channel_recalls: dict[int, list[float]] = {}
-        self._user_saves: dict[tuple[int, int], list[float]] = {}
-        self._last_prune: float = self._clock()
-
-    def prune(self, now: float | None = None) -> None:
-        now_ts = self._clock() if now is None else now
-        self._last_prune = now_ts
-        recall_cutoff = now_ts - self._LAST_RECALL_TTL_S
-        for ukey in [
-            k for k, ts in self._user_last_recall.items() if ts < recall_cutoff
-        ]:
-            self._user_last_recall.pop(ukey, None)
-
-        user_burst_cutoff = now_ts - USER_RECALL_BURST_WINDOW_S
-        for ukey in list(self._user_recalls):
-            kept = [t for t in self._user_recalls[ukey] if t >= user_burst_cutoff]
-            if kept:
-                self._user_recalls[ukey] = kept
-            else:
-                self._user_recalls.pop(ukey, None)
-
-        ch_burst_cutoff = now_ts - CHANNEL_BURST_WINDOW_S
-        for cid in list(self._channel_recalls):
-            kept = [t for t in self._channel_recalls[cid] if t >= ch_burst_cutoff]
-            if kept:
-                self._channel_recalls[cid] = kept
-            else:
-                self._channel_recalls.pop(cid, None)
-
-        save_cutoff = now_ts - 86400.0
-        for ukey in list(self._user_saves):
-            kept = [t for t in self._user_saves[ukey] if t >= save_cutoff]
-            if kept:
-                self._user_saves[ukey] = kept
-            else:
-                self._user_saves.pop(ukey, None)
-
-    def _maybe_prune(self, now: float) -> None:
-        if (
-            now - self._last_prune >= self._PRUNE_INTERVAL_S
-            or len(self._user_last_recall) > self._MAX_KEYS_BEFORE_PRUNE
-            or len(self._user_recalls) > self._MAX_KEYS_BEFORE_PRUNE
-            or len(self._channel_recalls) > self._MAX_KEYS_BEFORE_PRUNE
-            or len(self._user_saves) > self._MAX_KEYS_BEFORE_PRUNE
-        ):
-            self.prune(now)
-
-    def check_and_record_recall(
-        self,
-        *,
-        guild_id: int,
-        channel_id: int,
-        user_id: int,
-        user_cooldown_secs: int,
-        channel_burst_limit: int,
-    ) -> None:
-        now = self._clock()
-        self._maybe_prune(now)
-        ukey = (guild_id, user_id)
-
-        last = self._user_last_recall.get(ukey)
-        if last is not None and user_cooldown_secs > 0:
-            elapsed = now - last
-            if elapsed < user_cooldown_secs:
-                wait = user_cooldown_secs - elapsed
-                raise ClipRateLimitError(
-                    wait, f"Slow down — try again in {max(1, round(wait))}s."
-                )
-
-        recent_u = [
-            t
-            for t in self._user_recalls.get(ukey, [])
-            if t >= now - USER_RECALL_BURST_WINDOW_S
-        ]
-        if len(recent_u) >= USER_RECALL_BURST_MAX:
-            wait = recent_u[0] + USER_RECALL_BURST_WINDOW_S - now
-            raise ClipRateLimitError(
-                wait, f"Too many clips too fast — wait {max(1, round(wait))}s."
-            )
-
-        recent_c = [
-            t
-            for t in self._channel_recalls.get(channel_id, [])
-            if t >= now - CHANNEL_BURST_WINDOW_S
-        ]
-        if len(recent_c) >= channel_burst_limit:
-            wait = recent_c[0] + CHANNEL_BURST_WINDOW_S - now
-            raise ClipRateLimitError(
-                wait,
-                "This channel is cooling down from clips — "
-                f"wait {max(1, round(wait))}s.",
-            )
-
-        self._user_last_recall[ukey] = now
-        recent_u.append(now)
-        self._user_recalls[ukey] = recent_u
-        recent_c.append(now)
-        self._channel_recalls[channel_id] = recent_c
-
-    def check_and_record_save(self, *, guild_id: int, user_id: int) -> None:
-        now = self._clock()
-        self._maybe_prune(now)
-        ukey = (guild_id, user_id)
-        day_recent = [t for t in self._user_saves.get(ukey, []) if t >= now - 86400.0]
-        min_recent = [t for t in day_recent if t >= now - 60.0]
-        if len(min_recent) >= USER_SAVE_MINUTE_MAX:
-            wait = min_recent[0] + 60.0 - now
-            raise ClipRateLimitError(
-                wait,
-                f"Save rate limit reached (5/min) — wait {max(1, round(wait))}s.",
-            )
-        if len(day_recent) >= USER_SAVE_DAY_MAX:
-            wait = day_recent[0] + 86400.0 - now
-            raise ClipRateLimitError(
-                wait, "Daily clip save limit reached (30/day). Try again tomorrow."
-            )
-        day_recent.append(now)
-        self._user_saves[ukey] = day_recent
-
-
-def _fmt_bytes(n: int) -> str:
-    if n >= 1024 * 1024 * 1024:
-        return f"{n / (1024 * 1024 * 1024):.2f} GiB"
-    if n >= 1024 * 1024:
-        return f"{n / (1024 * 1024):.2f} MiB"
-    if n >= 1024:
-        return f"{n / 1024:.1f} KiB"
-    return f"{n} B"
-
-
-def _guild_upload_limit(guild: Any, interaction: Any = None) -> int:
-    if interaction is not None:
-        inter_limit = getattr(interaction, "attachment_size_limit", None)
-        if isinstance(inter_limit, int) and inter_limit > 0:
-            return inter_limit
-    guild_limit = getattr(guild, "filesize_limit", None)
-    if isinstance(guild_limit, int) and guild_limit > 0:
-        return guild_limit
-    return DEFAULT_MAX_FILE_BYTES
-
-
-class SaveClipModal(discord.ui.Modal, title="Save as Clip"):
-    """Modal opened by the 'Save as Clip' Message Context Menu."""
-
-    clip_name: discord.ui.TextInput[SaveClipModal] = discord.ui.TextInput(
-        label="Clip Name",
-        placeholder="e.g. laugh, capy-fall, clutch",
-        min_length=1,
-        max_length=32,
-        required=True,
-    )
-    aliases_input: discord.ui.TextInput[SaveClipModal] = discord.ui.TextInput(
-        label="Aliases (optional, comma-separated)",
-        placeholder="e.g. lol, lmao",
-        max_length=120,
-        required=False,
-    )
-    overwrite_input: discord.ui.TextInput[SaveClipModal] = discord.ui.TextInput(
-        label="Overwrite existing clip? (yes/blank)",
-        placeholder="Leave blank to keep existing clips safe",
-        max_length=10,
-        required=False,
-    )
-
-    def __init__(self, cog: Clips, target_message: discord.Message) -> None:
-        super().__init__(timeout=300.0)
-        self._cog = cog
-        self._target_message = target_message
-
-    @override
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        if interaction.guild is None:
-            await interaction.response.send_message(
-                "Clips only work inside a server.", ephemeral=True
-            )
-            return
-        if not can_post(interaction.channel):
-            await interaction.response.send_message(
-                "Capyslop isn't enabled in this channel.", ephemeral=True
-            )
-            return
-        try:
-            await interaction.response.defer(ephemeral=True)
-        except discord.HTTPException:
-            return
-
-        aliases = [
-            part.strip() for part in self.aliases_input.value.split(",") if part.strip()
-        ]
-        overwrite = self.overwrite_input.value.strip().casefold() in {
-            "y",
-            "yes",
-            "true",
-            "1",
-        }
-        try:
-            clip, dedup_count = await self._cog.ingest_and_save_message(
-                guild=interaction.guild,
-                member=interaction.user,
-                source_message=self._target_message,
-                raw_name=self.clip_name.value,
-                overwrite=overwrite,
-                extra_aliases=aliases,
-                interaction=interaction,
-            )
-        except (
-            ClipPermissionError,
-            ClipRateLimitError,
-            ClipStorageError,
-            MediaError,
-        ) as exc:
-            await interaction.followup.send(
-                str(exc), ephemeral=True, allowed_mentions=ui.NONE
-            )
-            return
-        except Exception:
-            log.exception("Unexpected error saving clip via modal")
-            await interaction.followup.send(
-                "Failed to save clip due to an unexpected error.",
-                ephemeral=True,
-                allowed_mentions=ui.NONE,
-            )
-            return
-
-        summary = self._cog.format_saved_summary(clip, dedup_count=dedup_count)
-        await interaction.followup.send(
-            summary, ephemeral=True, allowed_mentions=ui.NONE
-        )
-
-    @override
-    async def on_error(
-        self, interaction: discord.Interaction, error: Exception, /
-    ) -> None:
-        await ui.handle_view_error(
-            self,
-            interaction,
-            error,
-            message="⚠️ Could not save that clip — try again.",
-        )
 
 
 class Clips(commands.Cog):
@@ -640,40 +305,44 @@ class Clips(commands.Cog):
                 await self.blob_store.delete(key)
         return len(keys)
 
-    def _resolve_guild_channel(self, guild: Any, channel_id: int) -> Any:
-        getter = getattr(guild, "get_channel_or_thread", None)
-        if callable(getter):
-            ch = getter(channel_id)
-            if ch is not None:
-                return ch
-        getter2 = getattr(guild, "get_channel", None)
-        if callable(getter2):
-            return getter2(channel_id)
+    def _resolve_guild_channel(self, guild: object, channel_id: int) -> object | None:
+        for attr in ("get_channel_or_thread", "get_channel"):
+            getter = getattr(guild, attr, None)
+            if callable(getter):
+                ch = getter(channel_id)
+                if ch is not None:
+                    return ch
         return None
 
-    async def _fetch_target_message(
-        self,
-        *,
-        guild: Any,
-        member: Any,
-        target: MessageTarget,
-    ) -> Any:
-        if target.guild_id != guild.id:
-            raise ClipPermissionError(
-                "Cross-server clipping is disabled. "
-                "Only messages from this server can be clipped."
-            )
-        channel = self._resolve_guild_channel(guild, target.channel_id)
+    async def _fetch_guild_channel(self, guild: object, channel_id: int) -> object:
+        channel = self._resolve_guild_channel(guild, channel_id)
         if channel is None:
-            fetch_ch: Any = getattr(guild, "fetch_channel", None)
-            if fetch_ch is not None:
+            fetch_ch = getattr(guild, "fetch_channel", None)
+            if callable(fetch_ch):
                 try:
-                    channel = await fetch_ch(target.channel_id)
+                    fetched = fetch_ch(channel_id)
+                    channel = await fetched if isinstance(fetched, Awaitable) else None
                 except (discord.NotFound, discord.Forbidden, discord.HTTPException):
                     channel = None
         if channel is None:
             raise ClipPermissionError("Could not find that channel in this server.")
-        if getattr(getattr(channel, "guild", None), "id", guild.id) != guild.id:
+        return channel
+
+    async def _fetch_target_message(
+        self,
+        *,
+        guild: object,
+        member: object,
+        target: MessageTarget,
+    ) -> object:
+        guild_id = _int_attr(guild, "id")
+        if target.guild_id != guild_id:
+            raise ClipPermissionError(
+                "Cross-server clipping is disabled. "
+                "Only messages from this server can be clipped."
+            )
+        channel = await self._fetch_guild_channel(guild, target.channel_id)
+        if getattr(getattr(channel, "guild", None), "id", guild_id) != guild_id:
             raise ClipPermissionError(
                 "Cross-server clipping is disabled. "
                 "Only messages from this server can be clipped."
@@ -682,8 +351,18 @@ class Clips(commands.Cog):
             raise ClipPermissionError(
                 "You do not have permission to view messages in that channel."
             )
+        fetch_msg = getattr(channel, "fetch_message", None)
+        if not callable(fetch_msg):
+            raise ClipPermissionError(
+                "That channel does not support fetching messages."
+            )
         try:
-            return await channel.fetch_message(target.message_id)
+            fetched = fetch_msg(target.message_id)
+            if not isinstance(fetched, Awaitable):
+                raise ClipPermissionError(
+                    "That channel does not support fetching messages."
+                )
+            return await fetched
         except discord.NotFound as exc:
             raise ClipStorageError("That source message no longer exists.") from exc
         except discord.Forbidden as exc:
@@ -693,50 +372,112 @@ class Clips(commands.Cog):
         except discord.HTTPException as exc:
             raise ClipStorageError(f"Failed to fetch target message ({exc}).") from exc
 
-    async def ingest_and_save_message(
+    def _validate_source_access(
         self,
         *,
-        guild: Any,
-        member: Any,
-        source_message: Any,
-        raw_name: str,
-        overwrite: bool = False,
-        extra_aliases: list[str] | None = None,
-        interaction: Any = None,
-    ) -> tuple[ClipRecord, int]:
+        guild: object,
+        member: object,
+        source_message: object,
+    ) -> tuple[GuildClipSettings, object, bool, bool]:
+        guild_id = _int_attr(guild, "id")
         source_guild = getattr(source_message, "guild", None)
-        if source_guild is not None and getattr(source_guild, "id", None) != guild.id:
+        if source_guild is not None and getattr(source_guild, "id", None) != guild_id:
             raise ClipPermissionError(
                 "Cross-server clipping is disabled. "
                 "Only messages from this server can be clipped."
             )
-
         source_channel = getattr(source_message, "channel", None)
         if not user_can_read_channel(source_channel, member):
             raise ClipPermissionError(
                 "You do not have permission to view messages in that channel."
             )
-
-        settings = self.store.get_clip_settings(guild.id)
+        settings = self.store.get_clip_settings(guild_id)
         source_private = is_channel_private(source_channel, guild)
         if source_private and not settings.allow_private_source:
             raise ClipPermissionError(
                 "Clipping messages from private channels is disabled in this server "
                 "to prevent leaks into public channels."
             )
-
         source_nsfw = is_channel_nsfw(source_channel)
         if source_nsfw and not settings.allow_nsfw_clips:
             raise ClipPermissionError(
                 "Saving clips from age-restricted (NSFW) channels is disabled here."
             )
+        return settings, source_channel, source_private, source_nsfw
 
+    async def _ingest_media_sources(
+        self,
+        sources: tuple[ExtractedMediaSource, ...],
+        *,
+        effective_file_cap: int,
+        max_clip_bytes: int,
+    ) -> tuple[list[NewClipAttachment], int]:
+        ingested: list[NewClipAttachment] = []
+        dedup_count = 0
+        total_media_bytes = 0
+        for src in sources:
+            if src.declared_size is not None and src.declared_size > effective_file_cap:
+                raise MediaError(
+                    f"`{src.original_filename}` ({format_bytes(src.declared_size)}) "
+                    "exceeds this server's "
+                    f"{format_bytes(effective_file_cap)} replay cap."
+                )
+            blob = await self.downloader.ingest_url(
+                src.url,
+                max_bytes=effective_file_cap,
+                allowed_hosts=src.allowed_hosts,
+            )
+            total_media_bytes += blob.byte_size
+            if total_media_bytes > max_clip_bytes:
+                raise MediaError(
+                    f"Combined clip media exceeds {format_bytes(max_clip_bytes)}."
+                )
+            if blob.deduplicated:
+                dedup_count += 1
+            safe_name = sanitize_filename(
+                src.original_filename,
+                blob.mime_type,
+                is_spoiler=src.is_spoiler,
+            )
+            ingested.append(
+                NewClipAttachment(
+                    sha256=blob.sha256,
+                    storage_key=blob.storage_key,
+                    mime_type=blob.mime_type,
+                    byte_size=blob.byte_size,
+                    original_filename=safe_name,
+                    source_kind=src.source_kind,
+                    description=src.description,
+                    is_spoiler=src.is_spoiler,
+                    width=blob.width,
+                    height=blob.height,
+                )
+            )
+        return ingested, dedup_count
+
+    async def ingest_and_save_message(
+        self,
+        *,
+        guild: object,
+        member: object,
+        source_message: object,
+        raw_name: str,
+        overwrite: bool = False,
+        extra_aliases: list[str] | None = None,
+        interaction: object = None,
+    ) -> tuple[ClipRecord, int]:
+        guild_id = _int_attr(guild, "id")
+        member_id = _int_attr(member, "id")
+        settings, source_channel, source_private, source_nsfw = (
+            self._validate_source_access(
+                guild=guild, member=member, source_message=source_message
+            )
+        )
         normalized, _ = normalize_clip_name(raw_name)
-        self.rate_limiter.check_and_record_save(guild_id=guild.id, user_id=member.id)
+        self.rate_limiter.check_and_record_save(guild_id=guild_id, user_id=member_id)
 
-        lock = self._lock_for(guild.id, normalized)
-        async with lock:
-            existing = self.store.get_clip(guild.id, normalized)
+        async with self._lock_for(guild_id, normalized):
+            existing = self.store.get_clip(guild_id, normalized)
             if existing is not None:
                 if not overwrite:
                     raise ClipStorageError(
@@ -748,8 +489,9 @@ class Clips(commands.Cog):
                         f"Only `{existing.display_name}`'s creator or a mod "
                         "can overwrite it."
                     )
-
-            payload = extract_message_payload(source_message)
+            payload = extract_message_payload(
+                source_message, discord_media_hosts=DISCORD_MEDIA_HOSTS
+            )
             if payload.content_text is None and not payload.media_sources:
                 if payload.skipped_lottie_stickers:
                     raise ClipStorageError(
@@ -759,79 +501,32 @@ class Clips(commands.Cog):
                 raise ClipStorageError(
                     "That message has no text or supported media to clip."
                 )
-
             effective_file_cap = min(
-                settings.max_file_bytes,
-                _guild_upload_limit(guild, interaction),
+                settings.max_file_bytes, guild_upload_limit(guild, interaction)
             )
-            ingested_attachments: list[NewClipAttachment] = []
-            dedup_count = 0
-            total_media_bytes = 0
-
-            for src in payload.media_sources:
-                if (
-                    src.declared_size is not None
-                    and src.declared_size > effective_file_cap
-                ):
-                    raise MediaError(
-                        f"`{src.original_filename}` ({_fmt_bytes(src.declared_size)}) "
-                        "exceeds this server's "
-                        f"{_fmt_bytes(effective_file_cap)} replay cap."
-                    )
-                blob = await self.downloader.ingest_url(
-                    src.url,
-                    max_bytes=effective_file_cap,
-                    allowed_hosts=src.allowed_hosts,
-                )
-                total_media_bytes += blob.byte_size
-                if total_media_bytes > settings.max_clip_bytes:
-                    raise MediaError(
-                        "Combined clip media exceeds "
-                        f"{_fmt_bytes(settings.max_clip_bytes)}."
-                    )
-                if blob.deduplicated:
-                    dedup_count += 1
-                safe_name = sanitize_filename(
-                    src.original_filename,
-                    blob.mime_type,
-                    is_spoiler=src.is_spoiler,
-                )
-                ingested_attachments.append(
-                    NewClipAttachment(
-                        sha256=blob.sha256,
-                        storage_key=blob.storage_key,
-                        mime_type=blob.mime_type,
-                        byte_size=blob.byte_size,
-                        original_filename=safe_name,
-                        source_kind=src.source_kind,
-                        description=src.description,
-                        is_spoiler=src.is_spoiler,
-                        width=blob.width,
-                        height=blob.height,
-                    )
-                )
-
+            ingested, dedup_count = await self._ingest_media_sources(
+                payload.media_sources,
+                effective_file_cap=effective_file_cap,
+                max_clip_bytes=settings.max_clip_bytes,
+            )
             created_dt = getattr(source_message, "created_at", None)
             source_ts = int(created_dt.timestamp()) if created_dt is not None else None
-            author = getattr(source_message, "author", None)
-            source_author_id = int(getattr(author, "id", 0))
-            source_channel_id = int(getattr(source_channel, "id", 0))
-            source_message_id = int(getattr(source_message, "id", 0))
-
             clip = self.store.save_clip(
-                guild_id=guild.id,
+                guild_id=guild_id,
                 raw_name=raw_name,
                 content_text=payload.content_text,
-                attachments=ingested_attachments,
-                source_guild_id=guild.id,
-                source_channel_id=source_channel_id,
-                source_message_id=source_message_id,
-                source_author_id=source_author_id,
+                attachments=ingested,
+                source_guild_id=guild_id,
+                source_channel_id=_int_attr(source_channel, "id"),
+                source_message_id=_int_attr(source_message, "id"),
+                source_author_id=_int_attr(
+                    getattr(source_message, "author", None), "id"
+                ),
                 source_created_at=source_ts,
                 source_is_nsfw=source_nsfw,
                 source_is_private=source_private,
                 source_was_forwarded=payload.was_forwarded,
-                actor_user_id=member.id,
+                actor_user_id=member_id,
                 overwrite=overwrite,
                 extra_aliases=extra_aliases,
             )
@@ -842,7 +537,7 @@ class Clips(commands.Cog):
         details: list[str] = []
         if clip.attachments:
             details.append(
-                f"{len(clip.attachments)} file(s), {_fmt_bytes(clip.total_bytes)}"
+                f"{len(clip.attachments)} file(s), {format_bytes(clip.total_bytes)}"
             )
             if dedup_count:
                 details.append(f"{dedup_count} deduped")
@@ -860,40 +555,19 @@ class Clips(commands.Cog):
         )
         return " ".join(bits[:2]) + bits[2]
 
-    async def replay_clip_to_channel(
+    def _check_replay_policy(
         self,
+        clip: ClipRecord,
         *,
-        guild: Any,
-        channel: Any,
-        member: Any,
-        raw_name: str,
-        sender: Callable[..., Any],
-        interaction: Any = None,
-    ) -> ClipRecord:
-        settings = self.store.get_clip_settings(guild.id)
-        clip = self.store.get_clip(guild.id, raw_name)
-        if clip is None:
-            suggestions = self.store.autocomplete_clips(
-                guild.id,
-                raw_name,
-                include_nsfw=is_channel_nsfw(channel),
-                limit=3,
-            )
-            if suggestions:
-                hint = ", ".join(f"`{s.canonical_name}`" for s in suggestions)
-                raise ClipStorageError(
-                    f"No clip named `{raw_name}` found. Did you mean {hint}?"
-                )
-            raise ClipStorageError(
-                f"No clip named `{raw_name}` found. Try `?clip list`."
-            )
-
+        guild: object,
+        channel: object,
+        settings: GuildClipSettings,
+    ) -> None:
         if clip.source_is_nsfw and not is_channel_nsfw(channel):
             raise ClipPermissionError(
                 "This clip came from an age-restricted (NSFW) channel and can only "
                 "be replayed inside an NSFW channel."
             )
-
         if clip.source_is_private and not settings.allow_private_source:
             raise ClipPermissionError(
                 "This clip originated in a private channel and cannot be replayed here."
@@ -907,21 +581,47 @@ class Clips(commands.Cog):
                 "Private-channel clips cannot be replayed into public channels."
             )
 
+    async def replay_clip_to_channel(
+        self,
+        *,
+        guild: object,
+        channel: object,
+        member: object,
+        raw_name: str,
+        sender: Callable[..., Awaitable[object]],
+        interaction: object = None,
+    ) -> ClipRecord:
+        guild_id = _int_attr(guild, "id")
+        settings = self.store.get_clip_settings(guild_id)
+        clip = self.store.get_clip(guild_id, raw_name)
+        if clip is None:
+            suggestions = self.store.autocomplete_clips(
+                guild_id, raw_name, include_nsfw=is_channel_nsfw(channel), limit=3
+            )
+            if suggestions:
+                hint = ", ".join(f"`{s.canonical_name}`" for s in suggestions)
+                raise ClipStorageError(
+                    f"No clip named `{raw_name}` found. Did you mean {hint}?"
+                )
+            raise ClipStorageError(
+                f"No clip named `{raw_name}` found. Try `?clip list`."
+            )
+        self._check_replay_policy(clip, guild=guild, channel=channel, settings=settings)
         self.rate_limiter.check_and_record_recall(
-            guild_id=guild.id,
-            channel_id=int(getattr(channel, "id", 0)),
-            user_id=int(getattr(member, "id", 0)),
+            guild_id=guild_id,
+            channel_id=_int_attr(channel, "id"),
+            user_id=_int_attr(member, "id"),
             user_cooldown_secs=settings.user_cooldown_secs,
             channel_burst_limit=settings.channel_burst_limit,
         )
-
-        upload_limit = _guild_upload_limit(guild, interaction)
+        upload_limit = guild_upload_limit(guild, interaction)
         files: list[discord.File] = []
         for att in clip.attachments:
             if att.byte_size > upload_limit:
                 raise MediaError(
-                    f"`{att.original_filename}` ({_fmt_bytes(att.byte_size)}) exceeds "
-                    f"this channel's current upload limit ({_fmt_bytes(upload_limit)})."
+                    f"`{att.original_filename}` ({format_bytes(att.byte_size)}) "
+                    "exceeds this channel's current upload limit "
+                    f"({format_bytes(upload_limit)})."
                 )
             data = await self.blob_store.read_bytes(att.storage_key)
             files.append(
@@ -932,13 +632,11 @@ class Clips(commands.Cog):
                     description=att.description,
                 )
             )
-
-        send_kwargs: dict[str, Any] = {
+        send_kwargs: dict[str, object] = {
             "allowed_mentions": discord.AllowedMentions.none(),
         }
         if files:
             send_kwargs["files"] = files
-
         if clip.content_text:
             if len(clip.content_text) <= MAX_CONTENT_LEN:
                 send_kwargs["content"] = clip.content_text
@@ -947,9 +645,8 @@ class Clips(commands.Cog):
                     description=clip.content_text[:MAX_EMBED_DESC_LEN],
                     colour=ui.FRIENDS,
                 )
-
         await sender(**send_kwargs)
-        self.store.record_clip_use(guild.id, clip.id)
+        self.store.record_clip_use(guild_id, clip.id)
         return clip
 
     def build_info_card(self, clip: ClipRecord) -> ui.Card:
@@ -966,13 +663,15 @@ class Clips(commands.Cog):
         ]
         if clip.aliases:
             lines.append("• **Aliases:** " + ", ".join(f"`{a}`" for a in clip.aliases))
-        flags: list[str] = []
-        if clip.source_is_nsfw:
-            flags.append("🔞 NSFW")
-        if clip.source_is_private:
-            flags.append("🔒 Private")
-        if clip.source_was_forwarded:
-            flags.append("↪️ Forwarded")
+        flags = [
+            label
+            for active, label in (
+                (clip.source_is_nsfw, "🔞 NSFW"),
+                (clip.source_is_private, "🔒 Private"),
+                (clip.source_was_forwarded, "↪️ Forwarded"),
+            )
+            if active
+        ]
         if flags:
             lines.append("• **Flags:** " + " · ".join(flags))
         if clip.content_text:
@@ -983,12 +682,12 @@ class Clips(commands.Cog):
         if clip.attachments:
             att_lines = [
                 f"  {a.position + 1}. `{a.original_filename}` ({a.mime_type}, "
-                f"{_fmt_bytes(a.byte_size)}, `sha256:{a.blob_sha256[:10]}`)"
+                f"{format_bytes(a.byte_size)}, `sha256:{a.blob_sha256[:10]}`)"
                 for a in clip.attachments
             ]
             media_hdr = (
                 f"• **Media ({len(clip.attachments)}, "
-                f"{_fmt_bytes(clip.total_bytes)}):**\n"
+                f"{format_bytes(clip.total_bytes)}):**\n"
             )
             lines.append(media_hdr + "\n".join(att_lines))
         lines.append(f"-# Clip ID: `{clip.id}`")
@@ -998,7 +697,7 @@ class Clips(commands.Cog):
         self,
         *,
         guild_id: int,
-        channel: Any,
+        channel: object,
         query: str = "",
         sort: str = "popular",
     ) -> ui.Card:
@@ -1020,7 +719,6 @@ class Clips(commands.Cog):
                 "`?clip save <name>` or right-click → **Apps → Save as Clip**."
             )
             return ui.card(msg, ui.FRIENDS)
-
         pages: list[str] = []
         for chunk in ui.chunks(hits, 10):
             lines = [header]
@@ -1055,9 +753,9 @@ class Clips(commands.Cog):
             "📊 **Clip Storage & Usage**",
             f"• **Active clips:** {stats.active_clips} / {stats.settings.max_clips}",
             f"• **Soft-deleted (restorable ≤30d):** {stats.soft_deleted_clips}",
-            f"• **Storage used:** {_fmt_bytes(stats.logical_bytes)} / "
-            f"{_fmt_bytes(stats.settings.storage_quota_bytes)} ({pct:.1f}%)",
-            f"• **Unique deduplicated blobs:** {_fmt_bytes(stats.unique_blob_bytes)}",
+            f"• **Storage used:** {format_bytes(stats.logical_bytes)} / "
+            f"{format_bytes(stats.settings.storage_quota_bytes)} ({pct:.1f}%)",
+            f"• **Unique deduplicated blobs:** {format_bytes(stats.unique_blob_bytes)}",
             f"• **Total replays:** {stats.total_uses}",
             f"• **Policies:** private source=`{stats.settings.allow_private_source}`, "
             f"nsfw=`{stats.settings.allow_nsfw_clips}`, "
@@ -1080,8 +778,6 @@ class Clips(commands.Cog):
             )
             return
         await interaction.response.send_modal(SaveClipModal(self, message))
-
-    # ── Prefix Commands ──────────────────────────────────────────────
 
     @commands.command(
         name="c",
@@ -1106,12 +802,7 @@ class Clips(commands.Cog):
                 raw_name=name,
                 sender=ctx.send,
             )
-        except (
-            ClipPermissionError,
-            ClipRateLimitError,
-            ClipStorageError,
-            MediaError,
-        ) as exc:
+        except _CLIP_ACTION_ERRORS as exc:
             await ui.show(ctx, ui.card(str(exc), ui.FRIENDS))
 
     @commands.group(
@@ -1157,56 +848,10 @@ class Clips(commands.Cog):
     ) -> None:
         if ctx.guild is None:
             return
-        tokens = rest.split()
-        overwrite = False
-        target_token = ""
-        for tok in tokens:
-            if tok.casefold() in {"--overwrite", "--force", "-f"}:
-                overwrite = True
-            elif not target_token:
-                target_token = tok
-
-        target: MessageTarget | None = None
-        if target_token:
-            target = parse_message_target(
-                target_token,
-                current_guild_id=ctx.guild.id,
-                current_channel_id=ctx.channel.id,
-            )
-            if target is None:
-                await ui.show(
-                    ctx,
-                    ui.card(
-                        "Invalid message link or ID. Reply to a message with "
-                        "`?clip save <name>`, or pass a valid Discord message link/ID.",
-                        ui.FRIENDS,
-                    ),
-                )
-                return
-        elif (
-            ctx.message.reference is not None
-            and ctx.message.reference.message_id is not None
-        ):
-            ref = ctx.message.reference
-            ref_msg_id = ref.message_id
-            assert ref_msg_id is not None
-            target = MessageTarget(
-                guild_id=ref.guild_id or ctx.guild.id,
-                channel_id=ref.channel_id,
-                message_id=ref_msg_id,
-            )
-        else:
-            await ui.show(
-                ctx,
-                ui.card(
-                    "Reply to the message you want to clip with `?clip save <name>`, "
-                    "pass a message link/ID (`?clip save <name> <link>`), "
-                    "or right-click the message → **Apps → Save as Clip**.",
-                    ui.FRIENDS,
-                ),
-            )
+        target, overwrite, err = _parse_save_args(ctx, ctx.guild.id, rest)
+        if target is None:
+            await ui.show(ctx, ui.card(err or "Invalid target.", ui.FRIENDS))
             return
-
         try:
             source_msg = await self._fetch_target_message(
                 guild=ctx.guild, member=ctx.author, target=target
@@ -1218,15 +863,9 @@ class Clips(commands.Cog):
                 raw_name=name,
                 overwrite=overwrite,
             )
-        except (
-            ClipPermissionError,
-            ClipRateLimitError,
-            ClipStorageError,
-            MediaError,
-        ) as exc:
+        except _CLIP_ACTION_ERRORS as exc:
             await ui.show(ctx, ui.card(str(exc), ui.FRIENDS))
             return
-
         await ui.show(
             ctx, ui.card(self.format_saved_summary(clip, dedup_count=dedup), ui.FRIENDS)
         )
@@ -1276,6 +915,49 @@ class Clips(commands.Cog):
             return
         await ui.show(ctx, self.build_info_card(clip))
 
+    def _run_alias_action(
+        self,
+        guild: discord.Guild,
+        author: discord.abc.User,
+        settings: GuildClipSettings,
+        action_or_alias: str,
+        args: tuple[str, ...],
+    ) -> str:
+        low = action_or_alias.casefold()
+        if low in {"remove", "rm", "del", "delete"}:
+            if not args:
+                raise ClipStorageError("Usage: `?clip alias remove <alias>`")
+            existing = self.store.get_clip(guild.id, args[0])
+            if existing is not None and not can_modify_clip(
+                existing, author, guild, settings
+            ):
+                raise ClipPermissionError(
+                    "Only the clip creator or a moderator can remove aliases."
+                )
+            clip, removed = self.store.remove_clip_alias(
+                guild.id, args[0], actor_user_id=author.id
+            )
+            return f"Removed alias `{removed}` from clip `{clip.display_name}`."
+        if low == "add":
+            if len(args) < 2:
+                raise ClipStorageError("Usage: `?clip alias add <alias> <target_clip>`")
+            alias_name, target_name = args[0], args[1]
+        else:
+            if not args:
+                raise ClipStorageError("Usage: `?clip alias <alias> <target_clip>`")
+            alias_name, target_name = action_or_alias, args[0]
+        existing = self.store.get_clip(guild.id, target_name)
+        if existing is not None and not can_modify_clip(
+            existing, author, guild, settings
+        ):
+            raise ClipPermissionError(
+                "Only the clip creator or a moderator can add aliases."
+            )
+        clip, added = self.store.add_clip_alias(
+            guild.id, target_name, alias_name, actor_user_id=author.id
+        )
+        return f"Added alias `{added}` → `{clip.display_name}`."
+
     @clip_group.command(
         name="alias",
         usage="<add|remove> <alias> [target]",
@@ -1291,51 +973,12 @@ class Clips(commands.Cog):
         if ctx.guild is None:
             return
         settings = self.store.get_clip_settings(ctx.guild.id)
-        low = action_or_alias.casefold()
         try:
-            if low in {"remove", "rm", "del", "delete"}:
-                if not args:
-                    raise ClipStorageError("Usage: `?clip alias remove <alias>`")
-                alias_name = args[0]
-                existing = self.store.get_clip(ctx.guild.id, alias_name)
-                if existing is not None and not can_modify_clip(
-                    existing, ctx.author, ctx.guild, settings
-                ):
-                    raise ClipPermissionError(
-                        "Only the clip creator or a moderator can remove aliases."
-                    )
-                clip, removed = self.store.remove_clip_alias(
-                    ctx.guild.id, alias_name, actor_user_id=ctx.author.id
-                )
-                msg = f"Removed alias `{removed}` from clip `{clip.display_name}`."
-            else:
-                if low == "add":
-                    if len(args) < 2:
-                        raise ClipStorageError(
-                            "Usage: `?clip alias add <alias> <target_clip>`"
-                        )
-                    alias_name, target_name = args[0], args[1]
-                else:
-                    if not args:
-                        raise ClipStorageError(
-                            "Usage: `?clip alias <alias> <target_clip>`"
-                        )
-                    alias_name, target_name = action_or_alias, args[0]
-
-                existing = self.store.get_clip(ctx.guild.id, target_name)
-                if existing is not None and not can_modify_clip(
-                    existing, ctx.author, ctx.guild, settings
-                ):
-                    raise ClipPermissionError(
-                        "Only the clip creator or a moderator can add aliases."
-                    )
-                clip, added = self.store.add_clip_alias(
-                    ctx.guild.id, target_name, alias_name, actor_user_id=ctx.author.id
-                )
-                msg = f"Added alias `{added}` → `{clip.display_name}`."
+            msg = self._run_alias_action(
+                ctx.guild, ctx.author, settings, action_or_alias, args
+            )
         except (ClipPermissionError, ClipStorageError) as exc:
-            await ui.show(ctx, ui.card(str(exc), ui.FRIENDS))
-            return
+            msg = str(exc)
         await ui.show(ctx, ui.card(msg, ui.FRIENDS))
 
     @clip_group.command(
@@ -1391,6 +1034,45 @@ class Clips(commands.Cog):
             ),
         )
 
+    def _apply_clip_edit(
+        self,
+        guild: discord.Guild,
+        author: discord.abc.User,
+        settings: GuildClipSettings,
+        existing: ClipRecord,
+        name: str,
+        spec: str,
+    ) -> str:
+        stripped = spec.strip()
+        if stripped.lower().startswith("--nsfw "):
+            val = stripped[7:].strip().casefold()
+            if val not in {"on", "off", "true", "false"}:
+                return "Use `--nsfw on` or `--nsfw off`."
+            want_nsfw = val in {"on", "true"}
+            if (
+                not want_nsfw
+                and existing.source_is_nsfw
+                and not is_clip_mod(author, guild, settings)
+            ):
+                return "Only a moderator can clear the NSFW flag on a clip."
+            updated = self.store.edit_clip_metadata(
+                guild.id, name, actor_user_id=author.id, source_is_nsfw=want_nsfw
+            )
+            return (
+                f"Updated `{updated.display_name}` NSFW flag to "
+                f"`{updated.source_is_nsfw}`."
+            )
+        if stripped.lower().startswith("--caption"):
+            caption = stripped[9:].strip()
+            updated = self.store.edit_clip_metadata(
+                guild.id, name, actor_user_id=author.id, content_text=caption or None
+            )
+            return f"Updated caption for `{updated.display_name}`."
+        return (
+            "Usage: `?clip edit <name> --nsfw on|off` or "
+            "`?clip edit <name> --caption <text>`."
+        )
+
     @clip_group.command(
         name="edit",
         usage="<name> <--nsfw on|off | --caption text>",
@@ -1419,71 +1101,13 @@ class Clips(commands.Cog):
                 ),
             )
             return
-
-        stripped = spec.strip()
-        if stripped.lower().startswith("--nsfw "):
-            val = stripped[7:].strip().casefold()
-            if val not in {"on", "off", "true", "false"}:
-                await ui.show(
-                    ctx, ui.card("Use `--nsfw on` or `--nsfw off`.", ui.FRIENDS)
-                )
-                return
-            want_nsfw = val in {"on", "true"}
-            if (
-                not want_nsfw
-                and existing.source_is_nsfw
-                and not is_clip_mod(ctx.author, ctx.guild, settings)
-            ):
-                await ui.show(
-                    ctx,
-                    ui.card(
-                        "Only a moderator can clear the NSFW flag on a clip.",
-                        ui.FRIENDS,
-                    ),
-                )
-                return
-            updated = self.store.edit_clip_metadata(
-                ctx.guild.id,
-                name,
-                actor_user_id=ctx.author.id,
-                source_is_nsfw=want_nsfw,
+        try:
+            msg = self._apply_clip_edit(
+                ctx.guild, ctx.author, settings, existing, name, spec
             )
-            await ui.show(
-                ctx,
-                ui.card(
-                    f"Updated `{updated.display_name}` NSFW flag to "
-                    f"`{updated.source_is_nsfw}`.",
-                    ui.FRIENDS,
-                ),
-            )
-            return
-
-        if stripped.lower().startswith("--caption"):
-            caption = stripped[9:].strip()
-            try:
-                updated = self.store.edit_clip_metadata(
-                    ctx.guild.id,
-                    name,
-                    actor_user_id=ctx.author.id,
-                    content_text=caption or None,
-                )
-            except ClipStorageError as exc:
-                await ui.show(ctx, ui.card(str(exc), ui.FRIENDS))
-                return
-            await ui.show(
-                ctx,
-                ui.card(f"Updated caption for `{updated.display_name}`.", ui.FRIENDS),
-            )
-            return
-
-        await ui.show(
-            ctx,
-            ui.card(
-                "Usage: `?clip edit <name> --nsfw on|off` or "
-                "`?clip edit <name> --caption <text>`.",
-                ui.FRIENDS,
-            ),
-        )
+        except ClipStorageError as exc:
+            msg = str(exc)
+        await ui.show(ctx, ui.card(msg, ui.FRIENDS))
 
     @clip_group.command(
         name="delete",
@@ -1646,53 +1270,18 @@ class Clips(commands.Cog):
         if not key:
             await ui.show(ctx, self.build_stats_card(ctx.guild.id))
             return
-        k = key.strip().casefold()
-        v = value.strip().casefold()
-        kwargs: dict[str, Any] = {}
-        if k in {"allow_private", "allow_private_source"} and v in {"on", "off"}:
-            kwargs["allow_private_source"] = v == "on"
-        elif k in {"allow_nsfw", "allow_nsfw_clips"} and v in {"on", "off"}:
-            kwargs["allow_nsfw_clips"] = v == "on"
-        elif k in {"creator_delete", "creator_can_delete"} and v in {"on", "off"}:
-            kwargs["creator_can_delete"] = v == "on"
-        elif k in {"cooldown", "user_cooldown_secs"} and v.isdigit():
-            secs = int(v)
-            if not (0 <= secs <= 120):
-                await ui.show(
-                    ctx, ui.card("Cooldown must be between 0 and 120s.", ui.FRIENDS)
-                )
-                return
-            kwargs["user_cooldown_secs"] = secs
-        elif k in {"quota_mb", "quota"} and v.isdigit():
-            mb = int(v)
-            if not (50 <= mb <= 10240):
-                await ui.show(
-                    ctx,
-                    ui.card("Quota must be between 50 MiB and 10240 MiB.", ui.FRIENDS),
-                )
-                return
-            kwargs["storage_quota_bytes"] = mb * 1024 * 1024
-        elif k == "max_clips" and v.isdigit():
-            mc = int(v)
-            if not (10 <= mc <= 10000):
-                await ui.show(
-                    ctx, ui.card("max_clips must be between 10 and 10000.", ui.FRIENDS)
-                )
-                return
-            kwargs["max_clips"] = mc
-        else:
-            await ui.show(
-                ctx,
-                ui.card(
-                    "Unknown setting or value. Supported keys: `allow_private on|off`, "
-                    "`allow_nsfw on|off`, `creator_delete on|off`, `cooldown <0-120>`, "
-                    "`quota_mb <50-10240>`, `max_clips <10-10000>`.",
-                    ui.FRIENDS,
-                ),
-            )
+        patch, err = _parse_setting_update(key, value)
+        if patch is None:
+            await ui.show(ctx, ui.card(err, ui.FRIENDS))
             return
-
         self.store.update_clip_settings(
-            ctx.guild.id, actor_user_id=ctx.author.id, **kwargs
+            ctx.guild.id,
+            actor_user_id=ctx.author.id,
+            allow_private_source=patch.allow_private_source,
+            allow_nsfw_clips=patch.allow_nsfw_clips,
+            creator_can_delete=patch.creator_can_delete,
+            user_cooldown_secs=patch.user_cooldown_secs,
+            storage_quota_bytes=patch.storage_quota_bytes,
+            max_clips=patch.max_clips,
         )
         await ui.show(ctx, self.build_stats_card(ctx.guild.id))

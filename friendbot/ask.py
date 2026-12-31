@@ -24,7 +24,7 @@ from friendbot.engagement import (
 )
 from friendbot.gemini_api import GeminiApi, ImageInput, extract_images
 from friendbot.gemini_live import GeminiLive
-from friendbot.imagegen import SKILL
+from friendbot.image_prompts import SKILL
 from friendbot.limits import can_use_super
 from friendbot.messages import ASLEEP_REPLY, EMPTY_REPLY
 from friendbot.personas import (
@@ -36,7 +36,7 @@ from friendbot.personas import (
     pick_persona,
     requested_persona,
 )
-from friendbot.speech import Clip, Speech, names_in, speech_parts
+from friendbot.speech import Speech
 from friendbot.storage import Store
 
 if TYPE_CHECKING:
@@ -285,38 +285,6 @@ class Ask(AskClient):
             message = await ctx.send(view=card, allowed_mentions=ui.NONE)
         await self.speak(ctx, text, message, persona, use_super=super_voice)
         return message
-
-    async def speak(
-        self,
-        ctx: commands.Context[commands.Bot],
-        text: str,
-        message: discord.Message,
-        persona: str = DEFAULT_PERSONA,
-        *,
-        use_super: bool = False,
-    ) -> None:
-        if self.speech is None:
-            return
-        custom_synth = None
-        if use_super and self.gemini_live is not None and self.gemini_live.available():
-            live = self.gemini_live
-            parts = speech_parts(text, names_in(ctx, text))
-            script = " ".join(
-                f"({part.text})" if part.narrator else part.text for part in parts
-            )
-            if script:
-
-                async def synth() -> Clip:
-                    return await live.synthesize_ogg(script, persona_key=persona)
-
-                custom_synth = synth
-        await self.speech.submit(
-            ctx,
-            text,
-            message,
-            persona_of(persona).voice,
-            custom_synth=custom_synth,
-        )
 
     def status_text(self, ctx: commands.Context[commands.Bot]) -> str:
         if self.status is None or ctx.guild is None:

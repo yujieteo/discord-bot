@@ -58,9 +58,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# Discord protocol constants
 DISCORD_EPOCH_MS = 1420070400000
-BULK_MAX_AGE_MS = 14 * 86400 * 1000 - 60_000  # 14d minus 60s skew guard
+BULK_AGE_SKEW_GUARD_MS = 60_000
+BULK_MAX_AGE_MS = 14 * 86400 * 1000 - BULK_AGE_SKEW_GUARD_MS
 MAX_BULK_BATCH = 100
 NOTICE_COALESCE_SECONDS = 15.0
 SINGLE_DELETE_PACING_S = 0.05
@@ -68,125 +68,42 @@ DEFAULT_MAX_LEASE_S = 3600
 CAN_MANAGE_TTL_NS = 300_000_000_000
 CAN_MANAGE_MAX_ENTRIES = 2048
 
-# Execution-port cost weights (mirroring CPU issue-port latencies)
 COST_FREE = 0
 COST_CHEAP = 1
 COST_MEDIA = 2
 COST_LLM = 4
 COST_HEAVY = 6
 
-_FREE_COMMANDS: frozenset[str] = frozenset(
-    {
-        "stop",
-        "skip",
-        "pause",
-        "resume",
-        "leave",
-        "dc",
-        "disconnect",
-        "purge",
-        "tidy",
-        "autotts",
-    }
+
+def _cmd_set(raw: str) -> frozenset[str]:
+    return frozenset(raw.split())
+
+
+_FREE_COMMANDS: frozenset[str] = _cmd_set(
+    "stop skip pause resume leave dc disconnect purge tidy autotts"
 )
-_MEDIA_COMMANDS: frozenset[str] = frozenset(
-    {
-        "tts",
-        "say",
-        "speak",
-        "sing",
-        "choir",
-        "translate",
-        "play",
-        "p",
-        "karaoke",
-        "kar",
-        "parody",
-        "search",
-        "s",
-        "math",
-        "tex",
-        "latex",
-        "typst",
-        "art",
-        "paint",
-        "intro",
-    }
+_MEDIA_COMMANDS: frozenset[str] = _cmd_set(
+    "tts say speak sing choir translate play p karaoke kar parody search s "
+    "math tex latex typst art paint intro"
 )
-_LLM_COMMANDS: frozenset[str] = frozenset(
-    {
-        "ask",
-        "court",
-        "review",
-        "skit",
-        "party",
-        "gameshow",
-        "adventure",
-        "adv",
-        "quip",
-        "wyr",
-        "givecapy",
-        "remix",
-        "execute",
-        "oracle",
-    }
+_LLM_COMMANDS: frozenset[str] = _cmd_set(
+    "ask court review skit party gameshow adventure adv quip wyr givecapy "
+    "remix execute oracle"
 )
-_HEAVY_COMMANDS: frozenset[str] = frozenset(
-    {
-        "draw",
-        "super",
-        "superask",
-        "superdraw",
-        "supercourt",
-        "superreview",
-        "supergivecapy",
-        "superremix",
-        "supergameshow",
-    }
+_HEAVY_COMMANDS: frozenset[str] = _cmd_set(
+    "draw super superask superdraw supercourt superreview supergivecapy "
+    "superremix supergameshow"
 )
 
-# Commands safe to suppress when repeated identically within `dedup_window_s`
-IDEMPOTENT_COMMANDS: frozenset[str] = frozenset(
-    {
-        "help",
-        "menu",
-        "about",
-        "capy",
-        "status",
-        "queue",
-        "q",
-        "voice",
-        "filters",
-        "museum",
-        "stage",
-        "search",
-        "s",
-        "math",
-        "tex",
-        "latex",
-        "typst",
-        "clips",
-        "tidy",
-    }
+IDEMPOTENT_COMMANDS: frozenset[str] = _cmd_set(
+    "help menu about capy status queue q voice filters museum stage search s "
+    "math tex latex typst clips tidy"
 )
 
-# Direct-mapped singleton channel slots: a new card evicts the prior card immediately
-SINGLETON_SLOT_COMMANDS: frozenset[str] = frozenset(
-    {
-        "help",
-        "menu",
-        "about",
-        "capy",
-        "queue",
-        "q",
-        "voice",
-        "filters",
-        "tidy",
-    }
+SINGLETON_SLOT_COMMANDS: frozenset[str] = _cmd_set(
+    "help menu about capy queue q voice filters tidy"
 )
 
-# All configured bot channels from limits.py default to call-governor enabled
-# (auto-delete TTLs and channel live-window eviction default to 0 / disabled)
 DEFAULT_MANAGED_CHANNELS: frozenset[int] = frozenset().union(*ALLOWED_CHANNELS.values())
 
 _WS_RE = re.compile(r"\s+")
@@ -218,11 +135,6 @@ def command_cost(name: str) -> int:
 
 def normalize_call_args(raw: str) -> str:
     return _WS_RE.sub(" ", raw.strip().casefold())[:160]
-
-
-# ---------------------------------------------------------------------------
-# Pure-Python reference mirrors (exact equivalence to C11 libcapyfast kernels)
-# ---------------------------------------------------------------------------
 
 
 def _py_gcra_eval_one(
@@ -338,22 +250,15 @@ class PyGcraTable:
         return admitted, verdicts, retries
 
 
-def py_wc_plan_deletes(
+def _wc_filter_and_dedup(
     channel_ids: Sequence[int],
     msg_ids: Sequence[int],
     flags: Sequence[int],
-    now_ms: int,
-    max_batch: int = MAX_BULK_BATCH,
-) -> tuple[list[tuple[int, int, list[int]]], tuple[int, ...]]:
-    """Pure-Python reference mirror of `capy_wc_plan_deletes`."""
-    n = len(msg_ids)
-    if n == 0:
-        return [], (0, 0, 0, 0, 0, 0, 0, 0)
-    mb = max(2, min(100, max_batch))
+) -> tuple[list[tuple[int, int, int]], int, int, int]:
     skipped_leased = 0
     skipped_perms = 0
     retained: list[tuple[int, int, int]] = []
-    for i in range(n):
+    for i in range(len(msg_ids)):
         fl = int(flags[i])
         if fl & fast.WC_FLAG_LEASED:
             skipped_leased += 1
@@ -373,6 +278,70 @@ def py_wc_plan_deletes(
             deduped += 1
         else:
             uniq.append((ch, mid, fl))
+    return uniq, deduped, skipped_perms, skipped_leased
+
+
+def _wc_plan_channel_ops(
+    ch: int,
+    entries: Sequence[tuple[int, int, int]],
+    now_ms: int,
+    max_batch: int,
+) -> tuple[list[tuple[int, int, list[int]]], int, int, int, int]:
+    bulk_list: list[int] = []
+    single_list: list[int] = []
+    too_old = 0
+    for _, mid, fl in entries:
+        created_ms = (mid >> 22) + DISCORD_EPOCH_MS
+        age_ok = (
+            (now_ms - created_ms) < BULK_MAX_AGE_MS if now_ms >= created_ms else True
+        )
+        if (fl & fast.WC_FLAG_CAN_MANAGE) and age_ok:
+            bulk_list.append(mid)
+        else:
+            if (fl & fast.WC_FLAG_CAN_MANAGE) and not age_ok:
+                too_old += 1
+            single_list.append(mid)
+
+    ops: list[tuple[int, int, list[int]]] = []
+    bulk_batches = 0
+    bulk_msgs = 0
+    if len(bulk_list) >= 2:
+        pos = 0
+        nb = len(bulk_list)
+        while pos < nb:
+            rem = nb - pos
+            if rem == 1:
+                single_list.append(bulk_list[pos])
+                break
+            chunk = max_batch if rem > max_batch else rem
+            if rem == max_batch + 1 and max_batch > 2:
+                chunk = max_batch - 1
+            ops.append((ch, 1, bulk_list[pos : pos + chunk]))
+            bulk_batches += 1
+            bulk_msgs += chunk
+            pos += chunk
+    elif len(bulk_list) == 1:
+        single_list.append(bulk_list[0])
+
+    for mid in single_list:
+        ops.append((ch, 0, [mid]))
+    return ops, bulk_batches, bulk_msgs, len(single_list), too_old
+
+
+def py_wc_plan_deletes(
+    channel_ids: Sequence[int],
+    msg_ids: Sequence[int],
+    flags: Sequence[int],
+    now_ms: int,
+    max_batch: int = MAX_BULK_BATCH,
+) -> tuple[list[tuple[int, int, list[int]]], tuple[int, ...]]:
+    """Pure-Python reference mirror of `capy_wc_plan_deletes`."""
+    if not msg_ids:
+        return [], (0, 0, 0, 0, 0, 0, 0, 0)
+    mb = max(2, min(100, max_batch))
+    uniq, deduped, skipped_perms, skipped_leased = _wc_filter_and_dedup(
+        channel_ids, msg_ids, flags
+    )
 
     ops: list[tuple[int, int, list[int]]] = []
     bulk_batches = 0
@@ -387,45 +356,14 @@ def py_wc_plan_deletes(
         j = i
         while j < u and uniq[j][0] == ch:
             j += 1
-        bulk_list: list[int] = []
-        single_list: list[int] = []
-        for k in range(i, j):
-            _, mid, fl = uniq[k]
-            created_ms = (mid >> 22) + DISCORD_EPOCH_MS
-            age_ok = (
-                (now_ms - created_ms) < BULK_MAX_AGE_MS
-                if now_ms >= created_ms
-                else True
-            )
-            if (fl & fast.WC_FLAG_CAN_MANAGE) and age_ok:
-                bulk_list.append(mid)
-            else:
-                if (fl & fast.WC_FLAG_CAN_MANAGE) and not age_ok:
-                    too_old += 1
-                single_list.append(mid)
-
-        if len(bulk_list) >= 2:
-            pos = 0
-            nb = len(bulk_list)
-            while pos < nb:
-                rem = nb - pos
-                if rem == 1:
-                    single_list.append(bulk_list[pos])
-                    break
-                chunk = mb if rem > mb else rem
-                if rem == mb + 1 and mb > 2:
-                    chunk = mb - 1
-                ops.append((ch, 1, bulk_list[pos : pos + chunk]))
-                bulk_batches += 1
-                bulk_msgs += chunk
-                pos += chunk
-        elif len(bulk_list) == 1:
-            single_list.append(bulk_list[0])
-
-        for mid in single_list:
-            ops.append((ch, 0, [mid]))
-            single_deletes += 1
-
+        ch_ops, ch_batches, ch_bulk, ch_single, ch_old = _wc_plan_channel_ops(
+            ch, uniq[i:j], now_ms, mb
+        )
+        ops.extend(ch_ops)
+        bulk_batches += ch_batches
+        bulk_msgs += ch_bulk
+        single_deletes += ch_single
+        too_old += ch_old
         i = j
 
     stats = (
@@ -463,7 +401,6 @@ class PyTimingWheel:
     def __init__(self, capacity_pow2: int = 4096, start_sec: int = 0) -> None:
         del capacity_pow2
         self._cur_sec = start_sec
-        # msg_id -> [channel_id, expire_sec, flags, slot]
         self._entries: dict[int, list[int]] = {}
         self._slots: list[set[int]] = [set() for _ in range(512)]
 
@@ -581,11 +518,6 @@ def make_timing_wheel(
     return PyTimingWheel(capacity_pow2, start_sec)
 
 
-# ---------------------------------------------------------------------------
-# Telemetry & Admission Data Structures
-# ---------------------------------------------------------------------------
-
-
 @dataclass(frozen=True, slots=True)
 class AdmissionDecision:
     allowed: bool
@@ -639,11 +571,6 @@ class GovernorStats:
         return round(self.rest_delete_calls_naive / self.rest_delete_calls_actual, 2)
 
 
-# ---------------------------------------------------------------------------
-# Unified ChannelGovernor
-# ---------------------------------------------------------------------------
-
-
 class ChannelGovernor:
     """Controls command call admission and write-combined channel auto-deletion."""
 
@@ -670,48 +597,36 @@ class ChannelGovernor:
         self.wheel = make_timing_wheel(wheel_capacity, int(clock_wall()))
         self.stats = GovernorStats()
 
-        # Policy cache: channel_id -> ChannelTidyPolicy
         self._policies: dict[int, ChannelTidyPolicy] = {}
         self._policies_loaded = False
 
-        # MSHR (in-flight canonical requests) & L1 idempotent response dedup cache
         self._mshr_inflight: dict[tuple[int, int, str, str], float] = {}
         self._dedup_recent: dict[tuple[int, int, str, str], float] = {}
 
-        # Interrupt-coalesced backpressure notice table: (channel_id, user_id) -> mono_s
         self._last_notice_s: dict[tuple[int, int], float] = {}
 
-        # Channel live-window ring & direct-mapped singleton slots
         self._live_ring: dict[int, deque[int]] = {}
         self._singleton_slots: dict[tuple[int, str], int] = {}
-        self._msg_meta: dict[
-            int, tuple[int, int, int]
-        ] = {}  # mid -> (ch_id, guild_id, kind)
+        self._msg_meta: dict[int, tuple[int, int, int]] = {}
         self._leased_ids: set[int] = set()
         self._lease_deadlines: dict[int, int] = {}
 
-        # Channel manage_messages capability cache (TTL + LRU bounded)
         self._can_manage_cache: OrderedDict[int, tuple[bool, int]] = OrderedDict()
 
-        # Write-combining staging buffer (coalesces over coalesce_window_s)
         self._wc_channels: array[int] = array("Q")
         self._wc_msgs: array[int] = array("Q")
         self._wc_flags: array[int] = array("B")
         self._wc_oldest_mono_ns: int = 0
 
-        # Write-back WAL dirty sets (coalesced over 5s or >=64 dirty rows)
         self._wal_dirty_upserts: dict[
             int, tuple[int, int, int, int, int, int, int]
         ] = {}
         self._wal_dirty_deletes: set[int] = set()
         self._wal_last_flush_ns: int = int(clock_mono_ns())
 
-        # Background single-task sweeper
         self._sweeper_task: asyncio.Task[None] | None = None
         self._flush_lock = asyncio.Lock()
         self._closed = False
-
-    # -- Policy & capability resolution ------------------------------------
 
     def _ensure_policies_loaded(self) -> None:
         if self._policies_loaded or self.store is None:
@@ -799,7 +714,86 @@ class ChannelGovernor:
         owner_ids = getattr(self.bot, "owner_ids", None)
         return bool(isinstance(owner_ids, set | frozenset) and user_id in owner_ids)
 
-    # -- Stage 1-3: Front-end Admission Pipeline ---------------------------
+    def _check_mshr_and_dedup(
+        self,
+        ch_id: int,
+        user_id: int,
+        mshr_key: tuple[int, int, str, str],
+        *,
+        is_idemp: bool,
+        dedup_window_s: float,
+        cost: int,
+        now_s: float,
+    ) -> AdmissionDecision | None:
+        inflight_ts = self._mshr_inflight.get(mshr_key)
+        if inflight_ts is not None and (now_s - inflight_ts) < 60.0:
+            self.stats.calls_mshr_coalesced += 1
+            return AdmissionDecision(
+                allowed=False,
+                reason="mshr_in_flight",
+                retry_after_s=1.0,
+                cost=cost,
+                should_notify=self._should_emit_notice(ch_id, user_id, now_s),
+            )
+
+        if is_idemp and dedup_window_s > 0.0:
+            last_done = self._dedup_recent.get(mshr_key)
+            if last_done is not None:
+                rem = dedup_window_s - (now_s - last_done)
+                if rem > 0.0:
+                    self.stats.calls_dedup_suppressed += 1
+                    return AdmissionDecision(
+                        allowed=False,
+                        reason="dedup_cache",
+                        retry_after_s=rem,
+                        cost=cost,
+                        should_notify=self._should_emit_notice(ch_id, user_id, now_s),
+                    )
+                del self._dedup_recent[mshr_key]
+        return None
+
+    def _eval_gcra_admission(
+        self,
+        ch_id: int,
+        user_id: int,
+        policy: ChannelTidyPolicy,
+        *,
+        cost: int,
+        now_ns: int,
+        now_s: float,
+    ) -> AdmissionDecision | None:
+        u_em_ns = policy.user_emission_ms * 1_000_000
+        u_burst_ns = u_em_ns * policy.user_burst_units
+        c_em_ns = policy.channel_emission_ms * 1_000_000
+        c_burst_ns = c_em_ns * policy.channel_burst_units
+
+        t0 = time.perf_counter_ns()
+        rc, retry_ns = self.gcra.check_pair(
+            ch_id,
+            user_id,
+            now_ns,
+            cost,
+            u_em_ns,
+            u_burst_ns,
+            c_em_ns,
+            c_burst_ns,
+        )
+        self.stats.gcra_eval_ns_total += time.perf_counter_ns() - t0
+        if rc == 0:
+            return None
+        if rc == 1:
+            self.stats.calls_gcra_user_rejected += 1
+            reason: AdmissionReason = "gcra_user"
+        else:
+            self.stats.calls_gcra_channel_rejected += 1
+            reason = "gcra_channel"
+        return AdmissionDecision(
+            allowed=False,
+            reason=reason,
+            retry_after_s=max(0.1, retry_ns / 1_000_000_000.0),
+            cost=cost,
+            should_notify=self._should_emit_notice(ch_id, user_id, now_s),
+        )
 
     def admit_call(
         self,
@@ -838,72 +832,28 @@ class ChannelGovernor:
 
         now_ns = int(self._clock_mono_ns())
         now_s = now_ns / 1_000_000_000.0
-        norm_args = normalize_call_args(raw_args)
         is_idemp = cmd in IDEMPOTENT_COMMANDS
-        # Idempotent read-only commands coalesce channel-wide (scope user = 0);
-        # personal commands coalesce per (channel, user).
-        mshr_key = (ch_id, 0 if is_idemp else user_id, cmd, norm_args)
+        scope_user_id = 0 if is_idemp else user_id
+        mshr_key = (ch_id, scope_user_id, cmd, normalize_call_args(raw_args))
 
-        # Prune stale MSHR (> 60s safety guard) and expired dedup entries lazily
-        inflight_ts = self._mshr_inflight.get(mshr_key)
-        if inflight_ts is not None and (now_s - inflight_ts) < 60.0:
-            self.stats.calls_mshr_coalesced += 1
-            return AdmissionDecision(
-                allowed=False,
-                reason="mshr_in_flight",
-                retry_after_s=1.0,
-                cost=cost,
-                should_notify=self._should_emit_notice(ch_id, user_id, now_s),
-            )
-
-        if is_idemp and policy.dedup_window_s > 0.0:
-            last_done = self._dedup_recent.get(mshr_key)
-            if last_done is not None:
-                rem = policy.dedup_window_s - (now_s - last_done)
-                if rem > 0.0:
-                    self.stats.calls_dedup_suppressed += 1
-                    return AdmissionDecision(
-                        allowed=False,
-                        reason="dedup_cache",
-                        retry_after_s=rem,
-                        cost=cost,
-                        should_notify=self._should_emit_notice(ch_id, user_id, now_s),
-                    )
-                del self._dedup_recent[mshr_key]
-
-        # Stage 3: Hierarchical Dual-Stage GCRA (C11 L1d-packed table)
-        u_em_ns = policy.user_emission_ms * 1_000_000
-        u_burst_ns = u_em_ns * policy.user_burst_units
-        c_em_ns = policy.channel_emission_ms * 1_000_000
-        c_burst_ns = c_em_ns * policy.channel_burst_units
-
-        t0 = time.perf_counter_ns()
-        rc, retry_ns = self.gcra.check_pair(
+        rejected = self._check_mshr_and_dedup(
             ch_id,
             user_id,
-            now_ns,
-            cost,
-            u_em_ns,
-            u_burst_ns,
-            c_em_ns,
-            c_burst_ns,
+            mshr_key,
+            is_idemp=is_idemp,
+            dedup_window_s=policy.dedup_window_s,
+            cost=cost,
+            now_s=now_s,
+        ) or self._eval_gcra_admission(
+            ch_id,
+            user_id,
+            policy,
+            cost=cost,
+            now_ns=now_ns,
+            now_s=now_s,
         )
-        self.stats.gcra_eval_ns_total += time.perf_counter_ns() - t0
-
-        if rc != 0:
-            if rc == 1:
-                self.stats.calls_gcra_user_rejected += 1
-                reason: AdmissionReason = "gcra_user"
-            else:
-                self.stats.calls_gcra_channel_rejected += 1
-                reason = "gcra_channel"
-            return AdmissionDecision(
-                allowed=False,
-                reason=reason,
-                retry_after_s=max(0.1, retry_ns / 1_000_000_000.0),
-                cost=cost,
-                should_notify=self._should_emit_notice(ch_id, user_id, now_s),
-            )
+        if rejected is not None:
+            return rejected
 
         self.stats.calls_admitted += 1
         self._mshr_inflight[mshr_key] = now_s
@@ -928,7 +878,6 @@ class ChannelGovernor:
             now_s = self._clock_mono_ns() / 1_000_000_000.0
             self._dedup_recent[mshr_key] = now_s
             if len(self._dedup_recent) > 512:
-                # Bound memory strictly: evict oldest quarter
                 cutoff = now_s - 60.0
                 stale = [k for k, ts in self._dedup_recent.items() if ts < cutoff]
                 for k in stale:
@@ -947,8 +896,6 @@ class ChannelGovernor:
             for k in [k for k, ts in self._last_notice_s.items() if ts < cutoff]:
                 del self._last_notice_s[k]
         return True
-
-    # -- Tracking, Window Eviction, Hazard-Pointer Leases & Snooping -------
 
     def _record_wal_upsert(
         self,
@@ -1034,7 +981,6 @@ class ChannelGovernor:
             self._leased_ids.discard(msg_id)
             self._lease_deadlines.pop(msg_id, None)
 
-        # Direct-mapped singleton slot replacement (e.g. ?menu replaces old ?menu)
         if slot_key is not None and not is_error:
             skey = (ch_id, slot_key)
             prev_mid = self._singleton_slots.get(skey)
@@ -1042,7 +988,6 @@ class ChannelGovernor:
             if prev_mid is not None and prev_mid != msg_id:
                 self._evict_now(prev_mid, reason="slot")
 
-        # N-way channel live-window eviction
         if not already_tracked and not is_error and policy.max_live_messages > 0:
             ring = self._live_ring.setdefault(ch_id, deque())
             ring.append(msg_id)
@@ -1120,7 +1065,6 @@ class ChannelGovernor:
         ring = self._live_ring.get(channel_id)
         if ring is None:
             return
-        # Count unleased live tracked messages in the ring
         unleased = [
             mid for mid in ring if mid in self._msg_meta and mid not in self._leased_ids
         ]
@@ -1206,8 +1150,6 @@ class ChannelGovernor:
                 count += 1
         return count
 
-    # -- Crash-safe WAL Replay & Write-Combining Sweeper -------------------
-
     def replay_persisted_gc(self) -> int:
         """Reload pending tombstones from SQLite WAL after a bot restart."""
         if self.store is None:
@@ -1216,8 +1158,6 @@ class ChannelGovernor:
         now_sec = int(self._clock_wall())
         count = 0
         for row in rows:
-            # On restart, any previously leased interactive view is dead -> release it
-            # with a modest grace window if not already expired.
             ch = (
                 self.bot.get_channel(row.channel_id)
                 if hasattr(self.bot, "get_channel")
@@ -1276,7 +1216,6 @@ class ChannelGovernor:
     def _effective_coalesce_ns(self) -> int:
         if not self._wc_channels:
             return 2_500_000_000
-        # Use the minimum coalesce window among channels currently staged
         min_s = 2.5
         seen: set[int] = set()
         for ch_id in self._wc_channels:
@@ -1307,7 +1246,6 @@ class ChannelGovernor:
                 self.flush_wal(force=False)
                 return 0
 
-            # Refresh permission bits & filter any externally-snooped deletions
             staged_ch = array("Q")
             staged_mid = array("Q")
             staged_fl = array("B")
@@ -1352,7 +1290,6 @@ class ChannelGovernor:
             for ch_id, kind, mids in ops:
                 deleted_total += await self._execute_delete_op(ch_id, kind, mids)
 
-            # Retire processed message IDs from metadata & WAL
             for mid in staged_mid:
                 mid_int = int(mid)
                 if mid_int not in self._leased_ids:
@@ -1388,7 +1325,6 @@ class ChannelGovernor:
             except discord.Forbidden:
                 self.set_channel_can_manage(channel_id, False)
                 self.stats.perm_demotions += 1
-                # Fall back to deleting only our own bot messages individually
                 bot_only = [
                     m
                     for m in msg_ids
@@ -1429,8 +1365,6 @@ class ChannelGovernor:
                 await asyncio.sleep(SINGLE_DELETE_PACING_S)
         return deleted
 
-    # -- Lifecycle (single background sweeper task for the whole bot) ------
-
     def start(self) -> None:
         if self._closed:
             return
@@ -1461,8 +1395,6 @@ class ChannelGovernor:
         self.flush_wal()
         self.gcra.close()
         self.wheel.close()
-
-    # -- Backpressure & Telemetry Formatting -------------------------------
 
     @staticmethod
     def rejection_message(decision: AdmissionDecision) -> str:

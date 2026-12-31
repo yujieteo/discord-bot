@@ -113,7 +113,7 @@ def strip_think(text: str) -> str:
         if open_m is not None:
             candidates.append((open_m.start(), "open", open_m))
         if close_m is not None:
-            candidates.append((close_m.start(), "close", close_m))
+            candidates.append((close_m.start(), "orphan_close", close_m))
         if fence_m is not None:
             candidates.append((fence_m.start(), "fence", fence_m))
         if not candidates:
@@ -124,8 +124,7 @@ def strip_think(text: str) -> str:
             out.append(text[pos : match.start()])
             pos = match.end()
             in_think = True
-        elif kind == "close":
-            # Orphan closing tag (e.g. prompt-prefilled <think>): drop prior reasoning.
+        elif kind == "orphan_close":
             out.clear()
             pos = match.end()
         else:
@@ -184,6 +183,43 @@ def join_sentences(parts: Sequence[str]) -> str:
     return out
 
 
+def _avoid_discord_token_split(text: str, cut: int) -> int:
+    for match in DISCORD_TOKEN.finditer(text):
+        if match.start() < cut < match.end():
+            return match.start()
+    return cut
+
+
+def _avoid_ascii_word_split(text: str, cut: int) -> int:
+    if not (
+        0 < cut < len(text)
+        and LATIN_ALNUM.match(text[cut - 1])
+        and LATIN_ALNUM.match(text[cut])
+    ):
+        return cut
+    window_start = max(0, cut - 24)
+    for idx in range(cut - 1, window_start - 1, -1):
+        ch = text[idx]
+        if ch.isspace():
+            return idx if idx > 0 else cut
+        if ch in CJK_BREAK_PUNCT:
+            return idx + 1
+    return cut
+
+
+def _finish_truncated_prefix(prefix: str, limit: int, ellipsis: str) -> str:
+    if prefix.count("```") % 2 == 1:
+        closer = "\n```"
+        room = limit - len(ellipsis) - len(closer)
+        if room > 0:
+            prefix = prefix[:room].rstrip()
+            if prefix.count("```") % 2 == 1:
+                return prefix + ellipsis + closer
+    if not prefix:
+        return ellipsis
+    return prefix + ellipsis
+
+
 def truncate_safe(
     text: str,
     limit: int,
@@ -196,41 +232,9 @@ def truncate_safe(
     if limit <= len(ellipsis):
         return ellipsis[:limit]
     cut = limit - len(ellipsis)
-    # Never slice through a Discord custom emoji, mention, channel, or timestamp token.
-    for match in DISCORD_TOKEN.finditer(text):
-        if match.start() < cut < match.end():
-            cut = match.start()
-            break
-    # Avoid splitting mid-ASCII-word when a nearby space or CJK punctuation exists.
-    if (
-        0 < cut < len(text)
-        and LATIN_ALNUM.match(text[cut - 1])
-        and LATIN_ALNUM.match(text[cut])
-    ):
-        window_start = max(0, cut - 24)
-        best = -1
-        for idx in range(cut - 1, window_start - 1, -1):
-            ch = text[idx]
-            if ch.isspace():
-                best = idx
-                break
-            if ch in CJK_BREAK_PUNCT:
-                best = idx + 1
-                break
-        if best > 0:
-            cut = best
-    prefix = text[:cut].rstrip()
-    # Close an unclosed triple-backtick code fence if truncation cut inside one.
-    if prefix.count("```") % 2 == 1:
-        closer = "\n```"
-        room = limit - len(ellipsis) - len(closer)
-        if room > 0:
-            prefix = prefix[:room].rstrip()
-            if prefix.count("```") % 2 == 1:
-                return prefix + ellipsis + closer
-    if not prefix:
-        return ellipsis
-    return prefix + ellipsis
+    cut = _avoid_discord_token_split(text, cut)
+    cut = _avoid_ascii_word_split(text, cut)
+    return _finish_truncated_prefix(text[:cut].rstrip(), limit, ellipsis)
 
 
 def split_cells(row: str) -> list[str]:

@@ -32,8 +32,6 @@ from friendbot.wordle_engine import (
 ADVERSARIAL_MAX_GUESSES = 8
 CLASSIC_MAX_GUESSES = 6
 
-# Proven everyday English openers against adversarial & classic Wordle.
-# All are common words in nyt-3209 (never obscure Scrabble words like TARSE/SALET).
 NORMAL_FRIENDLY_OPENERS: tuple[tuple[str, str], ...] = (
     ("layer", "tests 5 super common letters and splits the pond into tiny groups"),
     ("rated", "packs everyday letters (R, A, T, E, D) that corner a dodging capy fast"),
@@ -63,7 +61,7 @@ class GuessTurn:
 
 @dataclass(frozen=True, slots=True)
 class TrapInfo:
-    mask_display: str  # e.g. "_ I G H T"
+    mask_display: str
     fixed_count: int
     matching_count: int
     total_count: int
@@ -185,6 +183,19 @@ def _pattern_tile_counts(pat_int: int) -> tuple[int, int]:
     return greens, colored
 
 
+def _adversarial_histogram(candidates: Sequence[str], guess: str) -> Sequence[int]:
+    n = len(candidates)
+    if n >= 32 and len(guess) == 5 and fast.is_available():
+        packed = fast.wordle_pack_candidates(candidates)
+        hist = fast.wordle_histogram(packed, n, guess)
+        if hist is not None:
+            return hist[0]
+    arr = [0] * PATTERNS
+    for w in candidates:
+        arr[compute_score_int(w, guess)] += 1
+    return arr
+
+
 def choose_adversarial_pattern(
     candidates: Sequence[str], guess: str
 ) -> tuple[str, list[str]]:
@@ -203,19 +214,7 @@ def choose_adversarial_pattern(
         pat = compute_score(candidates[0], guess)
         return pat, [candidates[0]]
 
-    counts: Sequence[int] | None = None
-    if n >= 32 and len(guess) == 5 and fast.is_available():
-        packed = fast.wordle_pack_candidates(candidates)
-        hist = fast.wordle_histogram(packed, n, guess)
-        if hist is not None:
-            counts = hist[0]
-
-    if counts is None:
-        arr = [0] * PATTERNS
-        for w in candidates:
-            arr[compute_score_int(w, guess)] += 1
-        counts = arr
-
+    counts = _adversarial_histogram(candidates, guess)
     best_pat = -1
     best_key: tuple[int, int, int, int] = (-1, 0, 0, 0)
     for pat_int in range(PATTERNS):
@@ -234,8 +233,7 @@ def choose_adversarial_pattern(
         return ALL_GREEN, [guess]
 
     pat_str = pattern_from_int(best_pat)
-    survivors = filter_candidates(candidates, guess, pat_str)
-    return pat_str, survivors
+    return pat_str, filter_candidates(candidates, guess, pat_str)
 
 
 def explain_hard_mode_violation(guess: str, history: Sequence[GuessTurn]) -> str | None:
@@ -245,14 +243,12 @@ def explain_hard_mode_violation(guess: str, history: Sequence[GuessTurn]) -> str
             continue
         prev = turn.word
         pat = turn.pattern
-        # 1. Check locked green positions first
         for i in range(5):
             if pat[i] == "2" and guess[i] != prev[i]:
                 return (
                     f"capy taps the **Hard Mode** sign: spot **{i + 1}** must stay "
                     f"**`{prev[i].upper()}`** 🟩 (from `{prev.upper()}`)."
                 )
-        # 2. Check missing yellow/green minimum letter counts
         needed: Counter[str] = Counter()
         for i in range(5):
             if pat[i] in ("1", "2"):
@@ -345,57 +341,56 @@ def compute_keyboard_state(
     return state
 
 
+_TRAP_MASKS_BY_FIXED: dict[int, tuple[tuple[int, ...], ...]] = {
+    4: tuple((i,) for i in range(5)),
+    3: tuple((v1, v2) for v1 in range(5) for v2 in range(v1 + 1, 5)),
+}
+
+
+def _find_best_template(
+    candidates: Sequence[str], vary_tuples: tuple[tuple[int, ...], ...], min_group: int
+) -> tuple[tuple[str, ...] | None, list[str]]:
+    best_tpl: tuple[str, ...] | None = None
+    best_words: list[str] = []
+    for vary_set in vary_tuples:
+        templates: dict[tuple[str, ...], list[str]] = {}
+        for w in candidates:
+            tpl = tuple("_" if i in vary_set else w[i] for i in range(5))
+            templates.setdefault(tpl, []).append(w)
+        for tpl, grp in templates.items():
+            if len(grp) >= min_group and len(grp) > len(best_words):
+                best_tpl = tpl
+                best_words = grp
+    return best_tpl, best_words
+
+
 def detect_word_trap(candidates: Sequence[str]) -> TrapInfo | None:
     """Detect rhyme/letter-family traps like ``_IGHT`` or ``_A_ER`` in candidates."""
     n = len(candidates)
     if n < 3 or n > 45:
         return None
-    # Find the most common (3 or 4)-position template shared by >= 3 words (>= 60%)
     best_tpl: tuple[str, ...] | None = None
     best_words: list[str] = []
-    # Check 4-fixed templates first, then 3-fixed templates
-    for fixed_target in (4, 3):
-        templates: dict[tuple[str, ...], list[str]] = {}
-        if fixed_target == 4:
-            for vary in range(5):
-                templates.clear()
-                for w in candidates:
-                    tpl = tuple("_" if i == vary else w[i] for i in range(5))
-                    templates.setdefault(tpl, []).append(w)
-                for tpl, grp in templates.items():
-                    if len(grp) >= 3 and len(grp) > len(best_words):
-                        best_tpl = tpl
-                        best_words = grp
-        else:
-            for v1 in range(5):
-                for v2 in range(v1 + 1, 5):
-                    templates.clear()
-                    for w in candidates:
-                        tpl = tuple("_" if i in (v1, v2) else w[i] for i in range(5))
-                        templates.setdefault(tpl, []).append(w)
-                    for tpl, grp in templates.items():
-                        if len(grp) >= 4 and len(grp) > len(best_words):
-                            best_tpl = tpl
-                            best_words = grp
-        if best_tpl is not None and len(best_words) >= max(3, int(n * 0.55)):
+    min_share = max(3, int(n * 0.55))
+    for fixed_target, min_group in ((4, 3), (3, 4)):
+        tpl, words = _find_best_template(
+            candidates, _TRAP_MASKS_BY_FIXED[fixed_target], min_group
+        )
+        if tpl is not None and len(words) >= min_share:
+            best_tpl, best_words = tpl, words
             break
-        best_tpl = None
-        best_words = []
-
     if best_tpl is None:
         return None
     varying_pos = [i for i, ch in enumerate(best_tpl) if ch == "_"]
-    vary_counts: Counter[str] = Counter()
-    for w in best_words:
-        for pos in varying_pos:
-            vary_counts[w[pos]] += 1
-    varying_letters = tuple(ch for ch, _ in vary_counts.most_common(8))
+    vary_counts: Counter[str] = Counter(
+        w[pos] for w in best_words for pos in varying_pos
+    )
     return TrapInfo(
         mask_display=" ".join(ch.upper() if ch != "_" else "_" for ch in best_tpl),
         fixed_count=5 - len(varying_pos),
         matching_count=len(best_words),
         total_count=n,
-        varying_letters=varying_letters,
+        varying_letters=tuple(ch for ch, _ in vary_counts.most_common(8)),
     )
 
 
@@ -501,14 +496,111 @@ def _riddle_for_last_word(word: str) -> str:
     )
 
 
+def _opener_hint_bundle(game: CapyWordleGame) -> CapyHintBundle:
+    cands = game.candidates
+    openers = HARD_FRIENDLY_OPENERS if game.hard else NORMAL_FRIENDLY_OPENERS
+    suggestions: list[WordHint] = []
+    for w, desc in openers[:3]:
+        _, surv = choose_adversarial_pattern(cands, w)
+        suggestions.append(
+            WordHint(
+                word=w,
+                max_bucket=len(surv),
+                buckets=0,
+                in_candidates=True,
+                fresh_letters=tuple(dict.fromkeys(w)),
+                breaks_trap=False,
+                reason=f"{desc} (cuts 3,209 → at most **{len(surv)}**)",
+            )
+        )
+    return CapyHintBundle(
+        remaining=len(cands),
+        hard=game.hard,
+        adversarial=game.adversarial,
+        split_letters=("r", "t", "l", "n") if game.hard else ("e", "a", "r", "t"),
+        trap=None,
+        suggestions=tuple(suggestions),
+        only_word_clue="",
+        narrow_pattern="",
+    )
+
+
+def _midgame_hint_bundle(
+    bank: WordleBank,
+    game: CapyWordleGame,
+    *,
+    trap: TrapInfo | None,
+    split_letters: tuple[str, ...],
+    narrow: str,
+) -> CapyHintBundle:
+    cands = game.candidates
+    everyday_pool = bank.words_for(DEFAULT_DICT)
+    hist_pairs = [(t.word, t.pattern) for t in game.history]
+    tried_words = {t.word for t in game.history}
+    allowed = (
+        filter_hard_allowed(everyday_pool, hist_pairs)
+        if game.hard
+        else list(everyday_pool)
+    )
+    allowed = [w for w in allowed if w not in tried_words]
+    if not allowed:
+        allowed = [w for w in cands if w not in tried_words] or list(cands)
+
+    ranked = rank_live_guesses(
+        cands,
+        allowed,
+        limit=6,
+        strategy="greedy" if game.adversarial else "avg",
+        remaining_guesses=max(1, game.guesses_left),
+    )
+    untried = {
+        ch for ch, st in compute_keyboard_state(game.history).items() if st == "untried"
+    }
+    hints: list[WordHint] = []
+    seen_words: set[str] = set()
+    for s in ranked:
+        if s.guess in seen_words:
+            continue
+        seen_words.add(s.guess)
+        fresh, breaks_trap, reason = _describe_hint_word(
+            s.guess,
+            max_bucket=s.max_bucket,
+            in_candidates=s.in_candidates,
+            remaining=len(cands),
+            untried=untried,
+            trap=trap,
+            hard=game.hard,
+            adversarial=game.adversarial,
+        )
+        hints.append(
+            WordHint(
+                word=s.guess,
+                max_bucket=s.max_bucket,
+                buckets=s.buckets,
+                in_candidates=s.in_candidates,
+                fresh_letters=fresh,
+                breaks_trap=breaks_trap,
+                reason=reason,
+            )
+        )
+        if len(hints) >= 3:
+            break
+    return CapyHintBundle(
+        remaining=len(cands),
+        hard=game.hard,
+        adversarial=game.adversarial,
+        split_letters=split_letters,
+        trap=trap,
+        suggestions=tuple(hints),
+        only_word_clue="",
+        narrow_pattern=narrow,
+    )
+
+
 def build_capy_hint(bank: WordleBank, game: CapyWordleGame) -> CapyHintBundle:
     """Build a human-friendly hint bundle using everyday words (no obscure jargon)."""
     cands = game.candidates
     n = len(cands)
-    trap = detect_word_trap(cands)
-    split_letters = suggest_splitting_letters(cands, game.history)
-    narrow = _narrow_pattern_display(cands) if 1 < n <= 12 else ""
-
     if n == 0 or game.over:
         return CapyHintBundle(
             remaining=n,
@@ -520,7 +612,6 @@ def build_capy_hint(bank: WordleBank, game: CapyWordleGame) -> CapyHintBundle:
             only_word_clue="",
             narrow_pattern="",
         )
-
     if n == 1:
         only = cands[0]
         return CapyHintBundle(
@@ -543,104 +634,14 @@ def build_capy_hint(bank: WordleBank, game: CapyWordleGame) -> CapyHintBundle:
             only_word_clue=_riddle_for_last_word(only),
             narrow_pattern=" ".join(only.upper()),
         )
-
-    # Turn 0: use curated, familiar everyday English openers (fast & recognizable)
     if not game.history:
-        openers = HARD_FRIENDLY_OPENERS if game.hard else NORMAL_FRIENDLY_OPENERS
-        suggestions: list[WordHint] = []
-        for w, desc in openers[:3]:
-            # Quick exact worst-case bucket size for the opener
-            pat, surv = choose_adversarial_pattern(cands, w)
-            _ = pat
-            suggestions.append(
-                WordHint(
-                    word=w,
-                    max_bucket=len(surv),
-                    buckets=0,
-                    in_candidates=True,
-                    fresh_letters=tuple(dict.fromkeys(w)),
-                    breaks_trap=False,
-                    reason=f"{desc} (cuts 3,209 → at most **{len(surv)}**)",
-                )
-            )
-        return CapyHintBundle(
-            remaining=n,
-            hard=game.hard,
-            adversarial=game.adversarial,
-            split_letters=("e", "a", "r", "t")
-            if not game.hard
-            else ("r", "t", "l", "n"),
-            trap=None,
-            suggestions=tuple(suggestions),
-            only_word_clue="",
-            narrow_pattern="",
-        )
-
-    # Mid-game: rank ONLY everyday words from nyt-3209 (never obscure Scrabble words!)
-    everyday_pool = bank.words_for(DEFAULT_DICT)
-    hist_pairs = [(t.word, t.pattern) for t in game.history]
-    tried_words = {t.word for t in game.history}
-    allowed = (
-        filter_hard_allowed(everyday_pool, hist_pairs)
-        if game.hard
-        else list(everyday_pool)
-    )
-    allowed = [w for w in allowed if w not in tried_words]
-    if not allowed:
-        allowed = [w for w in cands if w not in tried_words] or list(cands)
-
-    strategy = "greedy" if game.adversarial else "avg"
-    ranked = rank_live_guesses(
-        cands,
-        allowed,
-        limit=6,
-        strategy=strategy,
-        remaining_guesses=max(1, game.guesses_left),
-    )
-
-    kb = compute_keyboard_state(game.history)
-    untried = {ch for ch, st in kb.items() if st == "untried"}
-
-    # Prefer distinct-letter everyday words first when buckets tie closely
-    hints: list[WordHint] = []
-    seen_words: set[str] = set()
-    for s in ranked:
-        if s.guess in seen_words:
-            continue
-        seen_words.add(s.guess)
-        fresh, breaks_trap, reason = _describe_hint_word(
-            s.guess,
-            max_bucket=s.max_bucket,
-            in_candidates=s.in_candidates,
-            remaining=n,
-            untried=untried,
-            trap=trap,
-            hard=game.hard,
-            adversarial=game.adversarial,
-        )
-        hints.append(
-            WordHint(
-                word=s.guess,
-                max_bucket=s.max_bucket,
-                buckets=s.buckets,
-                in_candidates=s.in_candidates,
-                fresh_letters=fresh,
-                breaks_trap=breaks_trap,
-                reason=reason,
-            )
-        )
-        if len(hints) >= 3:
-            break
-
-    return CapyHintBundle(
-        remaining=n,
-        hard=game.hard,
-        adversarial=game.adversarial,
-        split_letters=split_letters,
-        trap=trap,
-        suggestions=tuple(hints),
-        only_word_clue="",
-        narrow_pattern=narrow,
+        return _opener_hint_bundle(game)
+    return _midgame_hint_bundle(
+        bank,
+        game,
+        trap=detect_word_trap(cands),
+        split_letters=suggest_splitting_letters(cands, game.history),
+        narrow=_narrow_pattern_display(cands) if 1 < n <= 12 else "",
     )
 
 

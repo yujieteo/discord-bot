@@ -204,6 +204,48 @@ class Draw(commands.Cog):
         finally:
             self.queued -= 1
 
+    async def _enhance_super_prompt(
+        self, text: str, persona: str | None, base_prompt: str
+    ) -> tuple[str, bool]:
+        if self.gemini is None:
+            return base_prompt, False
+        chosen = None if persona is None else persona_of(persona)
+        style = image_prompts.STYLE if chosen is None else chosen.drawing
+        appearance = (
+            chosen.appearance
+            if chosen is not None and image_prompts.SELF_PORTRAIT.search(text)
+            else ""
+        )
+        try:
+            enhanced = await self.gemini.enhance_draw_prompt(
+                text, style, appearance=appearance
+            )
+            cleaned = clean_enhanced_prompt(enhanced) if enhanced else ""
+            if cleaned and not blocked(cleaned):
+                return cleaned, True
+        except (GeminiConfigError, GeminiQuotaError, GeminiLiveError):
+            log.warning(
+                "Gemini draw prompt enhancement failed; using local prompt",
+                exc_info=True,
+            )
+        return base_prompt, False
+
+    async def _try_gemini_auto_image(self, base_prompt: str) -> bytes | None:
+        if self.gemini is None:
+            return None
+        try:
+            if self.gemini.image_model:
+                return await self.gemini.generate_image(base_prompt)
+            return await self.gemini.generate_image(
+                base_prompt, model=DEFAULT_FALLBACK_IMAGE_MODEL
+            )
+        except (GeminiConfigError, GeminiQuotaError, GeminiLiveError):
+            log.warning(
+                "Gemini image generation failed; falling back to local SD",
+                exc_info=True,
+            )
+            return None
+
     async def picture_super(
         self, text: str, persona: str | None = None
     ) -> tuple[bytes, bool]:
@@ -219,42 +261,12 @@ class Draw(commands.Cog):
         if backend == "auto" and (
             self.gemini.image_model or self._prefer_gemini_auto()
         ):
-            try:
-                if self.gemini.image_model:
-                    return await self.gemini.generate_image(base_prompt), True
-                return (
-                    await self.gemini.generate_image(
-                        base_prompt, model=DEFAULT_FALLBACK_IMAGE_MODEL
-                    ),
-                    True,
-                )
-            except (GeminiConfigError, GeminiQuotaError, GeminiLiveError):
-                log.warning(
-                    "Gemini image generation failed; falling back to local SD",
-                    exc_info=True,
-                )
-        chosen = None if persona is None else persona_of(persona)
-        style = image_prompts.STYLE if chosen is None else chosen.drawing
-        appearance = (
-            chosen.appearance
-            if chosen is not None and image_prompts.SELF_PORTRAIT.search(text)
-            else ""
+            gemini_img = await self._try_gemini_auto_image(base_prompt)
+            if gemini_img is not None:
+                return gemini_img, True
+        prompt, enhanced_ok = await self._enhance_super_prompt(
+            text, persona, base_prompt
         )
-        prompt = base_prompt
-        enhanced_ok = False
-        try:
-            enhanced = await self.gemini.enhance_draw_prompt(
-                text, style, appearance=appearance
-            )
-            cleaned = clean_enhanced_prompt(enhanced) if enhanced else ""
-            if cleaned and not blocked(cleaned):
-                prompt = cleaned
-                enhanced_ok = True
-        except (GeminiConfigError, GeminiQuotaError, GeminiLiveError):
-            log.warning(
-                "Gemini draw prompt enhancement failed; using local prompt",
-                exc_info=True,
-            )
         if self.queued >= MAX_QUEUE:
             raise BusyError
         self.queued += 1

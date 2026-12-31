@@ -23,6 +23,8 @@ from friendbot import kokoro, kokoro_audio, voice_filters
 from friendbot.personas import DEFAULT_PERSONA, Voice
 from friendbot.speech import Clip
 
+type JsonDict = dict[str, Any]
+
 log = logging.getLogger(__name__)
 
 LIVE_ENDPOINT = (
@@ -38,12 +40,10 @@ MAX_SPEECH_SECONDS = 60
 MAX_SING_SECONDS = 40
 CONNECT_TIMEOUT = 15.0
 TURN_TIMEOUT = 75.0
-# Gemini 4 Live outputs mastered audio around -15.4 LUFS; -2.6 dB aligns it to -18 LUFS
-# while keeping whisper-to-shout dynamics without first-chunk gain pumping.
 GEMINI_STREAM_GAIN = 0.74
-PREROLL_BYTES = 48000 * 4 * 240 // 1000  # 240 ms jitter buffer (48 kHz stereo)
-LEAK_GUARD_BYTES = 48000 * 4 * 480 // 1000  # 480 ms prefix verification window
-LEAK_GUARD_MAX_BYTES = 48000 * 4 * 900 // 1000  # Wait up to 900 ms for first transcript
+PREROLL_BYTES = 48000 * 4 * 240 // 1000
+LEAK_GUARD_BYTES = 48000 * 4 * 480 // 1000
+LEAK_GUARD_MAX_BYTES = 48000 * 4 * 900 // 1000
 REST_TTS_QUOTA_COOLDOWN_SECONDS = 300.0
 REST_TTS_ERROR_COOLDOWN_SECONDS = 60.0
 STREAM_READ_WAIT = 0.45
@@ -280,8 +280,6 @@ def looks_like_meta_leak(
         if overlap < 0.6:
             return True
     if phonetic_mode:
-        # ASR output transcription approximates conlang phonemes in English spelling;
-        # only flag runaway verbose commentary, not lexical mismatch.
         return len(spoken_list) > max(18, 4 * max(1, len(expected_words)))
     if not expected_words or not spoken_list:
         return False
@@ -319,7 +317,6 @@ def looks_like_streaming_meta_leak(
             return True
     if phonetic_mode:
         return False
-    # 5+ spoken words with zero overlap against expected dialogue is off-script chatter
     return (
         len(spoken_list) >= 5
         and bool(expected_words)
@@ -348,7 +345,7 @@ def build_setup_payload(
     pronunciation_lang: str = "",
     language_code: str = "",
     delivery_cue: str = "",
-) -> dict[str, Any]:
+) -> JsonDict:
     if voice_note_cue:
         instruction = VOICE_NOTE_INSTRUCTION.format(cue=voice_note_cue)
     elif pronunciation_ipa:
@@ -369,7 +366,7 @@ def build_setup_payload(
         instruction = SPEAK_WITH_CUE_INSTRUCTION.format(cue=delivery_cue.strip())
     else:
         instruction = SPEAK_INSTRUCTION
-    speech_config: dict[str, Any] = {
+    speech_config: JsonDict = {
         "voiceConfig": {
             "prebuiltVoiceConfig": {
                 "voiceName": voice_name,
@@ -402,7 +399,7 @@ def build_turn_payload(
     style: str = "",
     pronunciation_ipa: str = "",
     pronunciation_lang: str = "",
-) -> dict[str, Any]:
+) -> JsonDict:
     safe = text.replace("</line>", "")
     if choir or sing:
         user_text = safe
@@ -502,7 +499,7 @@ def build_karaoke_setup_payload(
     voice_name: str,
     *,
     style: str = "",
-) -> dict[str, Any]:
+) -> JsonDict:
     instruction = KARAOKE_SING_INSTRUCTION.format(
         style=style.strip() or "upbeat melodic pop acapella"
     )
@@ -530,7 +527,7 @@ def build_karaoke_turn_payload(
     lyrics: str,
     ref_pcm16_16k: bytes = b"",
     target_duration_sec: float = 3.0,
-) -> dict[str, Any]:
+) -> JsonDict:
     """Send bare lyrics only (terse turn avoids Gemini Live meta-commentary leaks)."""
     _ = ref_pcm16_16k, target_duration_sec
     clean_lyrics = " ".join(lyrics.split()).strip()
@@ -558,7 +555,7 @@ def _require_api_key() -> str:
     return api_key
 
 
-def _iter_pcm_parts(server: dict[str, Any]) -> Iterator[tuple[bytes, int]]:
+def _iter_pcm_parts(server: JsonDict) -> Iterator[tuple[bytes, int]]:
     turn = server.get("modelTurn")
     if not isinstance(turn, dict):
         return
@@ -575,9 +572,9 @@ def _iter_pcm_parts(server: dict[str, Any]) -> Iterator[tuple[bytes, int]]:
         yield base64.b64decode(raw_b64), parse_sample_rate(mime)
 
 
-def parse_ws_json(msg: aiohttp.WSMessage) -> dict[str, Any] | None:
+def parse_ws_json(msg: aiohttp.WSMessage) -> JsonDict | None:
     if msg.type in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
-        data: Any = json.loads(msg.data)
+        data = json.loads(msg.data)
         return data if isinstance(data, dict) else None
     if msg.type in (
         aiohttp.WSMsgType.CLOSE,
@@ -626,7 +623,6 @@ class StreamingPCMSource(discord.AudioSource):
     def finish(self) -> None:
         with self._cond:
             if not self._aborted and len(self._buf) >= 16:
-                # Apply 6 ms raised-cosine fade-out on tail of buffered stereo PCM48
                 tail_pairs = min(288, len(self._buf) // 4)
                 tail_bytes = tail_pairs * 4
                 start = len(self._buf) - tail_bytes
@@ -674,7 +670,6 @@ class StreamingPCMSource(discord.AudioSource):
                 return tail + b"\x00" * (frame - len(tail)), False
             self._stalls += 1
             self.underruns += 1
-            # ~12 s tolerance at 20 ms cadence (600 frames) for a dead WS
             if self._stalls >= STREAM_MAX_STALLS * 24:
                 return b"", True
             return b"", False
@@ -754,8 +749,9 @@ class GeminiLive:
             ws = await ws_ctx.__aenter__()
         except aiohttp.WSServerHandshakeError as exc:
             if exc.status == 429:
-                msg = f"Gemini Live quota exceeded (HTTP {exc.status})"
-                raise GeminiQuotaError(msg) from exc
+                raise GeminiQuotaError(
+                    f"Gemini Live quota exceeded (HTTP {exc.status})"
+                ) from exc
             raise
         try:
             yield ws
@@ -765,8 +761,8 @@ class GeminiLive:
     async def _collect_ws_turn(
         self,
         api_key: str,
-        setup_payload: dict[str, Any],
-        turn_payload: dict[str, Any],
+        setup_payload: JsonDict,
+        turn_payload: JsonDict,
         max_bytes: int,
     ) -> tuple[bytes, int, str]:
         raw_chunks = bytearray()
@@ -777,12 +773,10 @@ class GeminiLive:
             await self._wait_setup(ws)
             await ws.send_json(turn_payload)
             deadline = time.perf_counter() + TURN_TIMEOUT
-            while True:
-                remaining = deadline - time.perf_counter()
-                if remaining <= 0:
-                    break
-                msg = await asyncio.wait_for(ws.receive(), timeout=remaining)
-                payload = parse_ws_json(msg)
+            while (remaining := deadline - time.perf_counter()) > 0:
+                payload = parse_ws_json(
+                    await asyncio.wait_for(ws.receive(), timeout=remaining)
+                )
                 if payload is None:
                     continue
                 server = payload.get("serverContent")
@@ -803,6 +797,189 @@ class GeminiLive:
                     break
         return bytes(raw_chunks), sample_rate, "".join(transcript_parts).strip()
 
+    @staticmethod
+    async def _level_and_filter_wav(
+        raw: bytes, rate: int, filter_name: str, ffmpeg: str | None = None
+    ) -> bytes:
+        leveled = await asyncio.to_thread(kokoro_audio.level_mono_pcm, raw, rate)
+        wav = await asyncio.to_thread(pcm_to_wav, leveled, rate)
+        if not filter_name:
+            return wav
+        try:
+            if ffmpeg is not None:
+                return await voice_filters.apply_filter_wav(wav, filter_name, ffmpeg)
+            return await voice_filters.apply_filter_wav(wav, filter_name)
+        except (OSError, RuntimeError, ValueError, TimeoutError):
+            log.warning("Voice filter %s failed; using dry audio", filter_name)
+            return wav
+
+    async def _stream_filtered_into(
+        self,
+        source: StreamingPCMSource,
+        body: str,
+        voice: Voice,
+        effective_filter: str,
+        setup_kwargs: JsonDict,
+    ) -> float:
+        started = time.perf_counter()
+        try:
+            raw, rate = await self._collect_mono_pcm(
+                body,
+                gemini_voice_for(voice),
+                language_code=gemini_language_for(voice),
+                delivery_cue=gemini_delivery_cue_for(voice),
+                **setup_kwargs,
+            )
+            filtered = await self._level_and_filter_wav(raw, rate, effective_filter)
+            pcm48 = await asyncio.to_thread(kokoro_audio.to_voice_pcm, filtered)
+            source.push(pcm48)
+            return (time.perf_counter() - started) * 1000
+        except BaseException:
+            source.abort()
+            raise
+        finally:
+            source.finish()
+
+    def _check_stream_leak(
+        self,
+        transcript_parts: list[str],
+        body: str,
+        *,
+        guard_active: bool,
+        complete: bool,
+        phonetic_mode: bool,
+    ) -> None:
+        if not guard_active:
+            return
+        joined = "".join(transcript_parts)
+        if looks_like_streaming_meta_leak(
+            joined, body, complete=complete, phonetic_mode=phonetic_mode
+        ):
+            label = "short" if complete else "streaming"
+            log.warning("Blocked Gemini Live %s meta-leak (%r)", label, joined[:120])
+            raise GeminiLiveError("Gemini Live produced off-script streaming audio")
+
+    async def _pump_live_stream(
+        self,
+        ws: aiohttp.ClientWebSocketResponse,
+        source: StreamingPCMSource,
+        body: str,
+        *,
+        started: float,
+        max_bytes: int,
+        guard_active: bool,
+        phonetic_mode: bool,
+    ) -> tuple[float, int, JsonDict]:
+        converter = kokoro_audio.StreamingPcmConverter(
+            DEFAULT_RATE, fixed_gain=GEMINI_STREAM_GAIN
+        )
+        deadline = time.perf_counter() + TURN_TIMEOUT
+        transcript_parts: list[str] = []
+        prefix_buf = bytearray()
+        released = not guard_active
+        ttfa_ms, raw_total = 0.0, 0
+        usage: JsonDict = {}
+        while (remaining := deadline - time.perf_counter()) > 0:
+            payload = parse_ws_json(
+                await asyncio.wait_for(ws.receive(), timeout=remaining)
+            )
+            if payload is None:
+                continue
+            if isinstance(payload.get("usageMetadata"), dict):
+                usage = payload["usageMetadata"]
+            server = payload.get("serverContent")
+            if not isinstance(server, dict):
+                continue
+            ot = server.get("outputTranscription")
+            if isinstance(ot, dict) and isinstance(ot.get("text"), str):
+                transcript_parts.append(ot["text"])
+                self._check_stream_leak(
+                    transcript_parts,
+                    body,
+                    guard_active=guard_active,
+                    complete=False,
+                    phonetic_mode=phonetic_mode,
+                )
+            for decoded, rate in _iter_pcm_parts(server):
+                if not raw_total:
+                    ttfa_ms = (time.perf_counter() - started) * 1000
+                budget = max_bytes - raw_total
+                if budget <= 0:
+                    break
+                if len(decoded) > budget:
+                    decoded = decoded[: budget - (budget % 2)]
+                raw_total += len(decoded)
+                pcm_chunk = await asyncio.to_thread(
+                    converter.convert_chunk, decoded, rate
+                )
+                if released:
+                    source.push(pcm_chunk)
+                else:
+                    prefix_buf.extend(pcm_chunk)
+                    if (
+                        len(prefix_buf) >= LEAK_GUARD_BYTES and transcript_parts
+                    ) or len(prefix_buf) >= LEAK_GUARD_MAX_BYTES:
+                        released = True
+                        source.push(bytes(prefix_buf))
+                        prefix_buf.clear()
+            if raw_total >= max_bytes or server.get("turnComplete") is True:
+                if not released and prefix_buf:
+                    self._check_stream_leak(
+                        transcript_parts,
+                        body,
+                        guard_active=guard_active,
+                        complete=True,
+                        phonetic_mode=phonetic_mode,
+                    )
+                    source.push(bytes(prefix_buf))
+                    prefix_buf.clear()
+                break
+        return ttfa_ms, raw_total, usage
+
+    @staticmethod
+    def _resolve_style_body(text: str, *, sing: bool, choir: bool) -> tuple[str, str]:
+        if choir:
+            return extract_style_cue(text, default=DEFAULT_CHOIR_STYLE)
+        if sing:
+            return extract_style_cue(text, default=DEFAULT_SING_STYLE)
+        return "", text
+
+    async def _run_live_ws_stream(
+        self,
+        api_key: str,
+        source: StreamingPCMSource,
+        voice: Voice,
+        body: str,
+        mode_kwargs: JsonDict,
+        started: float,
+    ) -> tuple[str, float, float, int, JsonDict]:
+        voice_name = gemini_voice_for(voice)
+        is_song = bool(mode_kwargs.get("sing") or mode_kwargs.get("choir"))
+        max_secs = sing_max_seconds(body) if is_song else MAX_SPEECH_SECONDS
+        async with self._open_live_ws(api_key) as ws:
+            await ws.send_json(
+                build_setup_payload(
+                    self.model,
+                    voice_name,
+                    language_code=gemini_language_for(voice),
+                    delivery_cue=gemini_delivery_cue_for(voice),
+                    **mode_kwargs,
+                )
+            )
+            await self._wait_setup(ws)
+            setup_ms = (time.perf_counter() - started) * 1000
+            await ws.send_json(build_turn_payload(body, **mode_kwargs))
+            ttfa_ms, raw_total, usage = await self._pump_live_stream(
+                ws,
+                source,
+                body,
+                started=started,
+                max_bytes=DEFAULT_RATE * 2 * max_secs,
+                guard_active=not mode_kwargs.get("translate_to"),
+                phonetic_mode=bool(mode_kwargs.get("pronunciation_ipa")),
+            )
+        return voice_name, setup_ms, ttfa_ms, raw_total, usage
+
     async def stream_into(
         self,
         source: StreamingPCMSource,
@@ -817,175 +994,37 @@ class GeminiLive:
         pronunciation_lang: str = "",
     ) -> float:
         effective_filter = filter_name or ("choir" if choir else "")
-        style = ""
-        body = text
-        if choir:
-            style, body = extract_style_cue(text, default=DEFAULT_CHOIR_STYLE)
-        elif sing:
-            style, body = extract_style_cue(text, default=DEFAULT_SING_STYLE)
+        style, body = self._resolve_style_body(text, sing=sing, choir=choir)
+        mode_kwargs: JsonDict = {
+            "sing": sing,
+            "translate_to": translate_to,
+            "choir": choir,
+            "style": style,
+            "pronunciation_ipa": pronunciation_ipa,
+            "pronunciation_lang": pronunciation_lang,
+        }
         if effective_filter:
-            started = time.perf_counter()
-            try:
-                raw, rate = await self._collect_mono_pcm(
-                    body,
-                    gemini_voice_for(voice),
-                    sing=sing,
-                    translate_to=translate_to,
-                    choir=choir,
-                    style=style,
-                    pronunciation_ipa=pronunciation_ipa,
-                    pronunciation_lang=pronunciation_lang,
-                    language_code=gemini_language_for(voice),
-                    delivery_cue=gemini_delivery_cue_for(voice),
-                )
-                leveled = await asyncio.to_thread(
-                    kokoro_audio.level_mono_pcm, raw, rate
-                )
-                wav = await asyncio.to_thread(pcm_to_wav, leveled, rate)
-                try:
-                    filtered = await voice_filters.apply_filter_wav(
-                        wav, effective_filter
-                    )
-                except (OSError, RuntimeError, ValueError, TimeoutError):
-                    log.warning("Filter %s failed; playing dry audio", effective_filter)
-                    filtered = wav
-                pcm48 = await asyncio.to_thread(kokoro_audio.to_voice_pcm, filtered)
-                source.push(pcm48)
-                return (time.perf_counter() - started) * 1000
-            except BaseException:
-                source.abort()
-                raise
-            finally:
-                source.finish()
+            return await self._stream_filtered_into(
+                source, body, voice, effective_filter, mode_kwargs
+            )
         try:
             api_key = _require_api_key()
         except GeminiConfigError:
             source.abort()
             raise
-        voice_name = gemini_voice_for(voice)
-        language_code = gemini_language_for(voice)
-        delivery_cue = gemini_delivery_cue_for(voice)
-        max_seconds = sing_max_seconds(body) if (sing or choir) else MAX_SPEECH_SECONDS
-        max_bytes = DEFAULT_RATE * 2 * max_seconds
         started = time.perf_counter()
-        converter = kokoro_audio.StreamingPcmConverter(
-            DEFAULT_RATE, fixed_gain=GEMINI_STREAM_GAIN
-        )
-        ttfa_ms = 0.0
-        setup_ms = 0.0
-        raw_total = 0
-        usage: dict[str, Any] = {}
         try:
-            async with self._open_live_ws(api_key) as ws:
-                await ws.send_json(
-                    build_setup_payload(
-                        self.model,
-                        voice_name,
-                        sing=sing,
-                        translate_to=translate_to,
-                        choir=choir,
-                        style=style,
-                        pronunciation_ipa=pronunciation_ipa,
-                        pronunciation_lang=pronunciation_lang,
-                        language_code=language_code,
-                        delivery_cue=delivery_cue,
-                    )
-                )
-                await self._wait_setup(ws)
-                setup_ms = (time.perf_counter() - started) * 1000
-                await ws.send_json(
-                    build_turn_payload(
-                        body,
-                        sing=sing,
-                        translate_to=translate_to,
-                        choir=choir,
-                        style=style,
-                        pronunciation_ipa=pronunciation_ipa,
-                        pronunciation_lang=pronunciation_lang,
-                    )
-                )
-                deadline = time.perf_counter() + TURN_TIMEOUT
-                transcript_parts: list[str] = []
-                prefix_buf = bytearray()
-                guard_active = not translate_to
-                released = not guard_active
-                while True:
-                    remaining = deadline - time.perf_counter()
-                    if remaining <= 0:
-                        break
-                    msg = await asyncio.wait_for(ws.receive(), timeout=remaining)
-                    payload = parse_ws_json(msg)
-                    if payload is None:
-                        continue
-                    if isinstance(payload.get("usageMetadata"), dict):
-                        usage = payload["usageMetadata"]
-                    server = payload.get("serverContent")
-                    if not isinstance(server, dict):
-                        continue
-                    ot = server.get("outputTranscription")
-                    if isinstance(ot, dict) and isinstance(ot.get("text"), str):
-                        transcript_parts.append(ot["text"])
-                        if guard_active and looks_like_streaming_meta_leak(
-                            "".join(transcript_parts),
-                            body,
-                            complete=False,
-                            phonetic_mode=bool(pronunciation_ipa),
-                        ):
-                            log.warning(
-                                "Blocked Gemini Live streaming meta-leak (%r)",
-                                "".join(transcript_parts)[:120],
-                            )
-                            leak_msg = "Gemini Live produced off-script streaming audio"
-                            raise GeminiLiveError(leak_msg)
-                    for decoded, rate in _iter_pcm_parts(server):
-                        if not raw_total:
-                            ttfa_ms = (time.perf_counter() - started) * 1000
-                        remaining_budget = max_bytes - raw_total
-                        if remaining_budget <= 0:
-                            break
-                        if len(decoded) > remaining_budget:
-                            decoded = decoded[
-                                : remaining_budget - (remaining_budget % 2)
-                            ]
-                        raw_total += len(decoded)
-                        pcm_chunk = await asyncio.to_thread(
-                            converter.convert_chunk, decoded, rate
-                        )
-                        if released:
-                            source.push(pcm_chunk)
-                        else:
-                            prefix_buf.extend(pcm_chunk)
-                            ready_to_release = (
-                                len(prefix_buf) >= LEAK_GUARD_BYTES
-                                and bool(transcript_parts)
-                            ) or len(prefix_buf) >= LEAK_GUARD_MAX_BYTES
-                            if ready_to_release:
-                                released = True
-                                source.push(bytes(prefix_buf))
-                                prefix_buf.clear()
-                    if raw_total >= max_bytes or server.get("turnComplete") is True:
-                        if not released and prefix_buf:
-                            if guard_active and looks_like_streaming_meta_leak(
-                                "".join(transcript_parts),
-                                body,
-                                complete=True,
-                                phonetic_mode=bool(pronunciation_ipa),
-                            ):
-                                log.warning(
-                                    "Blocked Gemini Live short meta-leak (%r)",
-                                    "".join(transcript_parts)[:120],
-                                )
-                                leak_msg = (
-                                    "Gemini Live produced off-script streaming audio"
-                                )
-                                raise GeminiLiveError(leak_msg)
-                            released = True
-                            source.push(bytes(prefix_buf))
-                            prefix_buf.clear()
-                        break
+            (
+                voice_name,
+                setup_ms,
+                ttfa_ms,
+                raw_total,
+                usage,
+            ) = await self._run_live_ws_stream(
+                api_key, source, voice, body, mode_kwargs, started
+            )
             if raw_total == 0:
-                msg = "Gemini Live returned no audio"
-                raise GeminiLiveError(msg)
+                raise GeminiLiveError("Gemini Live returned no audio")
             log.info(
                 "TTS gemini stream model=%s voice=%s sing=%s choir=%s translate=%s "
                 "setup_ms=%.1f ttfa_ms=%.1f total_ms=%.1f bytes=%d tokens=%s",
@@ -1053,12 +1092,8 @@ class GeminiLive:
             if not leaked:
                 return raw, sample_rate
         if last_leaked:
-            msg = (
-                "Gemini Live produced off-script singing audio"
-                if (sing or choir)
-                else "Gemini Live produced off-script meta commentary"
-            )
-            raise GeminiLiveError(msg)
+            kind = "singing audio" if (sing or choir) else "meta commentary"
+            raise GeminiLiveError(f"Gemini Live produced off-script {kind}")
         assert last_result is not None
         return last_result
 
@@ -1113,10 +1148,10 @@ class GeminiLive:
         if clean_result is not None:
             return clean_result
         if last_leaked:
-            msg = "Gemini Live produced off-script meta commentary instead of singing"
-            raise GeminiLiveError(msg)
-        msg = "Gemini Live returned no karaoke singing audio"
-        raise GeminiLiveError(msg)
+            raise GeminiLiveError(
+                "Gemini Live produced off-script meta commentary instead of singing"
+            )
+        raise GeminiLiveError("Gemini Live returned no karaoke singing audio")
 
     async def _collect_mono_pcm_once(
         self,
@@ -1163,8 +1198,7 @@ class GeminiLive:
             DEFAULT_RATE * 2 * max_seconds,
         )
         if not raw_bytes:
-            msg = "Gemini Live returned no voice-note audio"
-            raise GeminiLiveError(msg)
+            raise GeminiLiveError("Gemini Live returned no voice-note audio")
         return raw_bytes, sample_rate, transcript
 
     async def _synthesize_rest_mono_pcm(
@@ -1172,12 +1206,11 @@ class GeminiLive:
     ) -> tuple[bytes, int]:
         api_key = _require_api_key()
         if not self.rest_tts_model:
-            msg = "REST TTS model is disabled"
-            raise GeminiLiveError(msg)
+            raise GeminiLiveError("REST TTS model is disabled")
         cue, body = extract_style_cue(text, default="")
         prompt = f"Speak in a {cue} tone: {body}" if cue else text
         url = f"{REST_API_BASE}/{self.rest_tts_model}:generateContent"
-        payload: dict[str, Any] = {
+        payload: JsonDict = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {
                 "responseModalities": ["AUDIO"],
@@ -1194,9 +1227,8 @@ class GeminiLive:
             timeout=aiohttp.ClientTimeout(total=25.0),
         ) as resp:
             if resp.status == 429:
-                msg = "Gemini REST TTS quota exceeded (HTTP 429)"
-                raise GeminiQuotaError(msg)
-            data: Any = await resp.json(content_type=None)
+                raise GeminiQuotaError("Gemini REST TTS quota exceeded (HTTP 429)")
+            data = await resp.json(content_type=None)
             if resp.status != 200:
                 detail = str(data)[:200]
                 msg = f"Gemini REST TTS HTTP {resp.status}: {detail}"
@@ -1205,8 +1237,7 @@ class GeminiLive:
                 raise GeminiLiveError(msg)
         candidates = data.get("candidates") if isinstance(data, dict) else None
         if not isinstance(candidates, list) or not candidates:
-            msg = "Gemini REST TTS returned no candidates"
-            raise GeminiLiveError(msg)
+            raise GeminiLiveError("Gemini REST TTS returned no candidates")
         parts = candidates[0].get("content", {}).get("parts") or []
         for part in parts:
             if not isinstance(part, dict):
@@ -1227,8 +1258,44 @@ class GeminiLive:
                     return pcm, rate
             if decoded:
                 return decoded, parse_sample_rate(mime)
-        msg = "Gemini REST TTS returned no audio data"
-        raise GeminiLiveError(msg)
+        raise GeminiLiveError("Gemini REST TTS returned no audio data")
+
+    async def _fetch_pcm_for_prefetch(
+        self, text: str, voice: Voice, voice_name: str
+    ) -> tuple[bytes, int, str]:
+        language_code = gemini_language_for(voice)
+        delivery_cue = gemini_delivery_cue_for(voice)
+        now = time.monotonic()
+        use_rest = (
+            bool(self.rest_tts_model)
+            and not needs_live_delivery(voice)
+            and now >= self._rest_tts_cooldown_until
+        )
+        if use_rest:
+            try:
+                raw, rate = await self._synthesize_rest_mono_pcm(text, voice_name)
+                return raw, rate, self.rest_tts_model
+            except (GeminiQuotaError, GeminiLiveError) as exc:
+                is_quota = isinstance(exc, GeminiQuotaError)
+                cooldown = (
+                    REST_TTS_QUOTA_COOLDOWN_SECONDS
+                    if is_quota
+                    else REST_TTS_ERROR_COOLDOWN_SECONDS
+                )
+                self._rest_tts_cooldown_until = now + cooldown
+                reason = "quota exceeded" if is_quota else "unavailable"
+                log.info(
+                    "Fast REST TTS %s (%s); pausing REST TTS for %.0fs "
+                    "and falling back to %s",
+                    reason,
+                    exc,
+                    cooldown,
+                    self.model,
+                )
+        raw, rate = await self._collect_mono_pcm(
+            text, voice_name, language_code=language_code, delivery_cue=delivery_cue
+        )
+        return raw, rate, self.model
 
     async def synthesize_pcm(
         self,
@@ -1239,72 +1306,16 @@ class GeminiLive:
     ) -> bytes:
         started = time.perf_counter()
         voice_name = gemini_voice_for(voice)
-        language_code = gemini_language_for(voice)
-        delivery_cue = gemini_delivery_cue_for(voice)
-        used_model = self.model
-        raw: bytes
-        sample_rate: int
-        now = time.monotonic()
-        use_rest = (
-            bool(self.rest_tts_model)
-            and not needs_live_delivery(voice)
-            and now >= self._rest_tts_cooldown_until
+        raw, sample_rate, used_model = await self._fetch_pcm_for_prefetch(
+            text, voice, voice_name
         )
-        if use_rest:
-            try:
-                raw, sample_rate = await self._synthesize_rest_mono_pcm(
-                    text, voice_name
-                )
-                used_model = self.rest_tts_model
-            except GeminiQuotaError as exc:
-                self._rest_tts_cooldown_until = now + REST_TTS_QUOTA_COOLDOWN_SECONDS
-                log.info(
-                    "Fast REST TTS quota exceeded (%s); pausing REST TTS for %.0fs "
-                    "and falling back to %s",
-                    exc,
-                    REST_TTS_QUOTA_COOLDOWN_SECONDS,
-                    self.model,
-                )
-                raw, sample_rate = await self._collect_mono_pcm(
-                    text,
-                    voice_name,
-                    language_code=language_code,
-                    delivery_cue=delivery_cue,
-                )
-            except GeminiLiveError as exc:
-                self._rest_tts_cooldown_until = now + REST_TTS_ERROR_COOLDOWN_SECONDS
-                log.info(
-                    "Fast REST TTS unavailable (%s); pausing REST TTS for %.0fs "
-                    "and falling back to %s",
-                    exc,
-                    REST_TTS_ERROR_COOLDOWN_SECONDS,
-                    self.model,
-                )
-                raw, sample_rate = await self._collect_mono_pcm(
-                    text,
-                    voice_name,
-                    language_code=language_code,
-                    delivery_cue=delivery_cue,
-                )
-        else:
-            raw, sample_rate = await self._collect_mono_pcm(
-                text,
-                voice_name,
-                language_code=language_code,
-                delivery_cue=delivery_cue,
-            )
-        leveled = await asyncio.to_thread(kokoro_audio.level_mono_pcm, raw, sample_rate)
         if filter_name:
-            wav = await asyncio.to_thread(pcm_to_wav, leveled, sample_rate)
-            try:
-                wav = await voice_filters.apply_filter_wav(wav, filter_name)
-            except (OSError, RuntimeError, ValueError, TimeoutError):
-                log.warning(
-                    "Voice filter %s failed on speculative TTS; using dry audio",
-                    filter_name,
-                )
+            wav = await self._level_and_filter_wav(raw, sample_rate, filter_name)
             pcm48 = await asyncio.to_thread(kokoro_audio.to_voice_pcm, wav)
         else:
+            leveled = await asyncio.to_thread(
+                kokoro_audio.level_mono_pcm, raw, sample_rate
+            )
             pcm48 = await asyncio.to_thread(
                 kokoro_audio.raw_mono_to_voice_pcm, leveled, sample_rate
             )
@@ -1334,20 +1345,16 @@ class GeminiLive:
     ) -> Clip:
         started = time.perf_counter()
         if voice is not None:
-            voice_name = gemini_voice_for(voice)
-            language_code = gemini_language_for(voice)
-            delivery_cue = gemini_delivery_cue_for(voice)
-            cue = ""
+            voice_name, language_code, delivery_cue, cue = (
+                gemini_voice_for(voice),
+                gemini_language_for(voice),
+                gemini_delivery_cue_for(voice),
+                "",
+            )
         else:
             voice_name, cue = persona_voice_for(persona_key)
-            language_code = ""
-            delivery_cue = ""
-        style = ""
-        body = text
-        if choir:
-            style, body = extract_style_cue(text, default=DEFAULT_CHOIR_STYLE)
-        elif sing:
-            style, body = extract_style_cue(text, default=DEFAULT_SING_STYLE)
+            language_code, delivery_cue = "", ""
+        style, body = self._resolve_style_body(text, sing=sing, choir=choir)
         raw, sample_rate = await self._collect_mono_pcm(
             body,
             voice_name,
@@ -1361,19 +1368,11 @@ class GeminiLive:
             language_code=language_code,
             delivery_cue=delivery_cue,
         )
-        leveled = await asyncio.to_thread(kokoro_audio.level_mono_pcm, raw, sample_rate)
-        wav = await asyncio.to_thread(pcm_to_wav, leveled, sample_rate)
         ffmpeg = encoder or os.environ.get("KOKORO_FFMPEG", "ffmpeg")
         effective_filter = filter_name or ("choir" if choir else "")
-        if effective_filter:
-            try:
-                wav = await voice_filters.apply_filter_wav(
-                    wav, effective_filter, ffmpeg
-                )
-            except (OSError, RuntimeError, ValueError, TimeoutError):
-                log.warning(
-                    "Voice filter %s failed; encoding dry audio", effective_filter
-                )
+        wav = await self._level_and_filter_wav(
+            raw, sample_rate, effective_filter, ffmpeg
+        )
         clip = await kokoro.encode(
             wav,
             ffmpeg,
@@ -1402,18 +1401,14 @@ class GeminiLive:
         encoder: str | None = None,
     ) -> Clip:
         if not segments:
-            msg = "No skit segments to synthesize"
-            raise ValueError(msg)
+            raise ValueError("No skit segments to synthesize")
         wavs: list[bytes] = []
         for text, persona_key in segments:
             voice_name, cue = persona_voice_for(persona_key)
             raw, sample_rate = await self._collect_mono_pcm(
                 text, voice_name, voice_note_cue=cue
             )
-            leveled = await asyncio.to_thread(
-                kokoro_audio.level_mono_pcm, raw, sample_rate
-            )
-            wavs.append(await asyncio.to_thread(pcm_to_wav, leveled, sample_rate))
+            wavs.append(await self._level_and_filter_wav(raw, sample_rate, ""))
         joined = await asyncio.to_thread(kokoro_audio.combine, wavs)
         ffmpeg = encoder or os.environ.get("KOKORO_FFMPEG", "ffmpeg")
         if filter_name:
@@ -1422,15 +1417,13 @@ class GeminiLive:
 
     async def _wait_setup(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         deadline = time.perf_counter() + CONNECT_TIMEOUT
-        while True:
-            remaining = deadline - time.perf_counter()
-            if remaining <= 0:
-                msg = "Timed out waiting for Gemini Live setupComplete"
-                raise GeminiLiveError(msg)
-            msg = await asyncio.wait_for(ws.receive(), timeout=remaining)
-            payload = parse_ws_json(msg)
+        while (remaining := deadline - time.perf_counter()) > 0:
+            payload = parse_ws_json(
+                await asyncio.wait_for(ws.receive(), timeout=remaining)
+            )
             if payload is not None and "setupComplete" in payload:
                 return
+        raise GeminiLiveError("Timed out waiting for Gemini Live setupComplete")
 
     async def close(self) -> None:
         if self.session is not None and not self.session.closed:

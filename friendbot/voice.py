@@ -1,9 +1,12 @@
+import asyncio
 import logging
 import random
 import re
 from collections.abc import Callable, Sequence
+from typing import Protocol
 
-from friendbot.ask import DEADPAN, PERSONA, Ask, LlmError, chill
+from friendbot.ask_errors import LlmError
+from friendbot.ask_text import DEADPAN, PERSONA, chill
 from friendbot.discord_md import (
     join_sentences,
     split_sentences,
@@ -108,8 +111,19 @@ def news_text(news: Sequence[str]) -> str:
     return "\n".join(f"- {item}" for item in kept)
 
 
+class TextRequester(Protocol):
+    lock: asyncio.Lock
+
+    async def request(
+        self,
+        chat: list[dict[str, str]],
+        max_tokens: int = ...,
+        temperature: float | None = None,
+    ) -> str: ...
+
+
 class Voice:
-    def __init__(self, ask: Ask, rng: random.Random) -> None:
+    def __init__(self, ask: TextRequester, rng: random.Random) -> None:
         self.ask = ask
         self.rng = rng
 

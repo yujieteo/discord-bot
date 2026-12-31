@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import datetime
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -246,6 +247,64 @@ def _guild_purge_targets(guild: discord.Guild) -> list[Any]:
     return targets
 
 
+async def _purge_targets(
+    targets: Sequence[object],
+    *,
+    bot_id: int,
+    cutoff: datetime.datetime,
+    include_tester: bool,
+    me: object,
+    skip_ids: frozenset[int],
+) -> PurgeCounts:
+    total_bot = 0
+    total_tester = 0
+    total_skipped = 0
+    total_channels = 0
+    for ch in targets:
+        res = await purge_single_channel(
+            ch,
+            bot_id=bot_id,
+            cutoff=cutoff,
+            include_tester=include_tester,
+            me=me,
+            skip_ids=skip_ids,
+        )
+        total_bot += res.bot_deleted
+        total_tester += res.tester_deleted
+        total_skipped += res.tester_skipped_perms
+        total_channels += res.channels_touched
+    return PurgeCounts(total_bot, total_tester, total_skipped, total_channels)
+
+
+def _format_purge_summary(
+    parsed: ParsedPurge,
+    counts: PurgeCounts,
+    *,
+    tester_deleted: int,
+) -> str:
+    scope = (
+        f"across **{counts.channels_touched}** channel(s)"
+        if parsed.all_channels
+        else "in this channel"
+    )
+    tester_id, tester_name = active_tester()
+    tester_label = f"`{tester_name}`" if tester_name else "tester"
+    if parsed.bot_only or (tester_id is None and not tester_name):
+        detail = f"**{counts.bot_deleted}** bot message(s)"
+    else:
+        detail = (
+            f"**{counts.bot_deleted}** bot + **{tester_deleted}** "
+            f"{tester_label} message(s)"
+        )
+    lines = [f"🧹 Purged {detail} from the last **{parsed.label}** {scope}."]
+    if counts.tester_skipped_perms:
+        lines.append(
+            f"-# Skipped {counts.tester_skipped_perms} {tester_label} message(s) "
+            "(grant **Manage Messages** so I can delete your messages too)."
+        )
+    return "\n".join(lines)
+
+
 class Purge(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -287,57 +346,30 @@ class Purge(commands.Cog):
         )
         include_tester = not parsed.bot_only
         trigger_id = getattr(ctx.message, "id", 0)
-        targets: list[Any] = (
+        targets: Sequence[object] = (
             _guild_purge_targets(guild) if parsed.all_channels else [ctx.channel]
         )
+        counts = await _purge_targets(
+            targets,
+            bot_id=bot_user.id,
+            cutoff=cutoff,
+            include_tester=include_tester,
+            me=guild.me,
+            skip_ids=frozenset({trigger_id}) if trigger_id else frozenset(),
+        )
 
-        total_bot = 0
-        total_tester = 0
-        total_skipped = 0
-        total_channels = 0
-        for ch in targets:
-            res = await purge_single_channel(
-                ch,
-                bot_id=bot_user.id,
-                cutoff=cutoff,
-                include_tester=include_tester,
-                me=guild.me,
-                skip_ids=frozenset({trigger_id}) if trigger_id else frozenset(),
-            )
-            total_bot += res.bot_deleted
-            total_tester += res.tester_deleted
-            total_skipped += res.tester_skipped_perms
-            total_channels += res.channels_touched
-
+        tester_deleted = counts.tester_deleted
         if include_tester and is_tester_author(ctx.author):
             with contextlib.suppress(
                 discord.Forbidden, discord.NotFound, discord.HTTPException
             ):
                 await ctx.message.delete()
-                total_tester += 1
+                tester_deleted += 1
 
-        scope = (
-            f"across **{total_channels}** channel(s)"
-            if parsed.all_channels
-            else "in this channel"
-        )
-        _tester_id, tester_name = active_tester()
-        tester_label = f"`{tester_name}`" if tester_name else "tester"
-        if parsed.bot_only or (_tester_id is None and not tester_name):
-            detail = f"**{total_bot}** bot message(s)"
-        else:
-            detail = (
-                f"**{total_bot}** bot + **{total_tester}** {tester_label} message(s)"
-            )
-        lines = [f"🧹 Purged {detail} from the last **{parsed.label}** {scope}."]
-        if total_skipped:
-            lines.append(
-                f"-# Skipped {total_skipped} {tester_label} message(s) "
-                "(grant **Manage Messages** so I can delete your messages too)."
-            )
+        summary = _format_purge_summary(parsed, counts, tester_deleted=tester_deleted)
         with contextlib.suppress(discord.HTTPException):
             await ctx.send(
-                view=ui.card("\n".join(lines), ui.OTHER),
+                view=ui.card(summary, ui.OTHER),
                 allowed_mentions=ui.NONE,
                 delete_after=CONFIRM_DELETE_AFTER,
             )

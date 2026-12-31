@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import random
 import re
@@ -7,8 +8,9 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from friendbot import quip_text as text
-from friendbot.ask import CAPY_ETHOS, COSY_FUNNY, DISCORD_STYLE, Ask, LlmError, chill
-from friendbot.voice import FACTS_ARE_DATA, Voice, first_sentences
+from friendbot.ask_errors import LlmError
+from friendbot.ask_text import CAPY_ETHOS, COSY_FUNNY, DISCORD_STYLE, PERSONA, chill
+from friendbot.voice import FACTS_ARE_DATA, LINE_TOKENS, first_sentences
 
 log = logging.getLogger(__name__)
 
@@ -165,11 +167,21 @@ def build_judge_messages(prompt: str, answers: Sequence[str]) -> list[dict[str, 
     ]
 
 
+class AskClient(Protocol):
+    lock: asyncio.Lock
+
+    async def request(
+        self,
+        chat: list[dict[str, str]],
+        max_tokens: int = ...,
+        temperature: float | None = ...,
+    ) -> str: ...
+
+
 class Judge:
-    def __init__(self, ask: Ask, rng: random.Random) -> None:
+    def __init__(self, ask: AskClient, rng: random.Random) -> None:
         self.ask = ask
         self.rng = rng
-        self.voice = Voice(ask, rng)
 
     def fallback(self, count: int) -> Ruling:
         return Ruling(self.rng.randrange(count), self.rng.choice(text.JUDGE_LINES))
@@ -190,4 +202,15 @@ class Judge:
 
     async def rival(self, prompt: str) -> str:
         task = RIVAL_PROMPT.format(prompt=prompt)
-        return await self.voice.line(task, text.RIVAL_ANSWERS, clean=clean_rival)
+        chat = [
+            {"role": "system", "content": PERSONA},
+            {"role": "user", "content": task},
+        ]
+        try:
+            async with self.ask.lock:
+                reply = await self.ask.request(chat, LINE_TOKENS, None)
+            cleaned = clean_rival(reply)
+        except LlmError:
+            log.exception("Quip rival request failed")
+            cleaned = ""
+        return chill(cleaned) or self.rng.choice(text.RIVAL_ANSWERS)

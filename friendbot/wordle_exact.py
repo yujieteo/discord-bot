@@ -24,7 +24,6 @@ from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 log = logging.getLogger(__name__)
 
@@ -142,17 +141,22 @@ def isa_info() -> str:
     return _ISA if _load() is not None else "unavailable"
 
 
-def decode_exact_tree(raw: Any) -> ExactCompactTree:
+def decode_exact_tree(raw: object) -> ExactCompactTree:
     if isinstance(raw, str):
         return raw
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        raise ValueError("Invalid exact Wordle tree node")
     guess = str(raw[0])
+    raw_children = raw[1]
+    if not isinstance(raw_children, dict):
+        raise ValueError("Invalid exact Wordle tree children")
     children: dict[str, ExactCompactTree] = {
-        str(k): decode_exact_tree(v) for k, v in raw[1].items()
+        str(k): decode_exact_tree(v) for k, v in raw_children.items()
     }
     return (guess, children)
 
 
-def encode_exact_tree(node: ExactCompactTree) -> Any:
+def encode_exact_tree(node: ExactCompactTree) -> object:
     if isinstance(node, str):
         return node
     return [node[0], {k: encode_exact_tree(v) for k, v in node[1].items()}]
@@ -284,7 +288,9 @@ class ExactWordleCache:
             return None
         try:
             with gzip.open(path, "rt", encoding="utf-8") as fh:
-                payload: dict[str, Any] = json.load(fh)
+                payload: object = json.load(fh)
+            if not isinstance(payload, dict):
+                raise TypeError("Expected JSON object")
             total = int(payload["total"])
             max_d = int(payload["maxDepth"])
             tree = decode_exact_tree(payload["tree"])
@@ -325,6 +331,37 @@ class ExactWordleCache:
         except OSError:
             log.debug("Could not persist exact Wordle cache to %s", path, exc_info=True)
 
+    def _cache_lookup(
+        self, key: str, *, allow_disk: bool = True
+    ) -> ExactSolveResult | None:
+        hit = self._mem_get(key)
+        if hit is not None:
+            return hit
+        return self._disk_get(key) if allow_disk else None
+
+    @staticmethod
+    def _consume_c_string(lib: ctypes.CDLL, out_ptr: ctypes.c_void_p) -> str | None:
+        if not out_ptr.value:
+            return None
+        try:
+            raw_bytes = ctypes.cast(out_ptr, ctypes.c_char_p).value
+            return raw_bytes.decode("utf-8") if raw_bytes else None
+        finally:
+            lib.capy_wordle_exact_free_str(out_ptr)
+
+    def _store_solved_tree(
+        self, key: str, total: int, max_d: int, raw_str: str, *, persist: bool
+    ) -> ExactSolveResult:
+        tree = decode_exact_tree(json.loads(raw_str))
+        self._mem_put(key, total, max_d, tree)
+        if persist:
+            self._disk_put(key, total, max_d, raw_str)
+        with self._lock:
+            self._solves += 1
+        return ExactSolveResult(
+            total=total, max_depth=max_d, tree=tree, from_cache=False
+        )
+
     def solve_starter(
         self,
         dict_id: str,
@@ -339,19 +376,18 @@ class ExactWordleCache:
         if len(word) != 5 or not (word.isascii() and word.isalpha()):
             return None
         key = f"starter_{dict_id}_{'h' if hard else 'n'}_d{max_depth}_{word}"
-        if (hit := self._mem_get(key)) is not None:
+        if (hit := self._cache_lookup(key)) is not None:
             return hit
-        if (hit := self._disk_get(key)) is not None:
-            return hit
-
         lib = _load()
         handle = self._get_handle(guesses_path, answers_path)
         if lib is None or handle is None:
             return None
 
-        out_total = ctypes.c_int(0)
-        out_max_d = ctypes.c_int(0)
-        out_ptr = ctypes.c_void_p(0)
+        out_total, out_max_d, out_ptr = (
+            ctypes.c_int(0),
+            ctypes.c_int(0),
+            ctypes.c_void_p(0),
+        )
         rc = lib.capy_wordle_exact_solve_starter(
             ctypes.c_void_p(handle),
             word.encode("ascii"),
@@ -361,71 +397,43 @@ class ExactWordleCache:
             ctypes.byref(out_max_d),
             ctypes.byref(out_ptr),
         )
-        if rc != 0 or not out_ptr.value:
-            if out_ptr.value:
-                lib.capy_wordle_exact_free_str(out_ptr)
-            return None
-        try:
-            raw_bytes = ctypes.cast(out_ptr, ctypes.c_char_p).value
-            if not raw_bytes:
-                return None
-            raw_str = raw_bytes.decode("utf-8")
-        finally:
+        raw_str = self._consume_c_string(lib, out_ptr) if rc == 0 else None
+        if rc != 0 and out_ptr.value:
             lib.capy_wordle_exact_free_str(out_ptr)
-
-        total = int(out_total.value)
-        max_d = int(out_max_d.value)
-        tree = decode_exact_tree(json.loads(raw_str))
-        self._mem_put(key, total, max_d, tree)
-        self._disk_put(key, total, max_d, raw_str)
-        with self._lock:
-            self._solves += 1
-        return ExactSolveResult(
-            total=total, max_depth=max_d, tree=tree, from_cache=False
+        if raw_str is None:
+            return None
+        return self._store_solved_tree(
+            key, int(out_total.value), int(out_max_d.value), raw_str, persist=True
         )
 
-    def solve_subset(
-        self,
+    @staticmethod
+    def _subset_cache_key(
         dict_id: str,
-        guesses_path: Path,
-        answers_path: Path,
-        candidates: Sequence[str],
-        history: Sequence[tuple[str, str]] = (),
+        sorted_cands: list[str],
+        hist_clean: list[tuple[str, str]],
         *,
-        hard: bool = False,
-        max_depth: int = 6,
-        persist_min_size: int = 20,
-    ) -> ExactSolveResult | None:
-        if not candidates:
-            return None
-        sorted_cands = sorted(
-            {w.strip().lower() for w in candidates if len(w.strip()) == 5}
-        )
-        if not sorted_cands:
-            return None
-        hist_clean = [(g.strip().lower(), p) for g, p in history] if hard else []
+        hard: bool,
+        max_depth: int,
+    ) -> str:
         h = hashlib.sha256()
         h.update(",".join(sorted_cands).encode("ascii"))
         if hist_clean:
             h.update(b"|")
             h.update(",".join(f"{g}:{p}" for g, p in hist_clean).encode("ascii"))
-        digest = h.hexdigest()[:24]
         mode_tag = "h" if hard else "n"
-        key = f"sub_{dict_id}_{mode_tag}_d{max_depth}_{len(sorted_cands)}_{digest}"
+        digest = h.hexdigest()[:24]
+        return f"sub_{dict_id}_{mode_tag}_d{max_depth}_{len(sorted_cands)}_{digest}"
 
-        if (hit := self._mem_get(key)) is not None:
-            return hit
-        if (
-            len(sorted_cands) >= persist_min_size
-            and (hit := self._disk_get(key)) is not None
-        ):
-            return hit
-
-        lib = _load()
-        handle = self._get_handle(guesses_path, answers_path)
-        if lib is None or handle is None:
-            return None
-
+    def _run_native_subset_solve(
+        self,
+        lib: ctypes.CDLL,
+        handle: int,
+        sorted_cands: list[str],
+        hist_clean: list[tuple[str, str]],
+        *,
+        hard: bool,
+        max_depth: int,
+    ) -> tuple[str, int, int] | None:
         cands_5b = "".join(sorted_cands).encode("ascii")
         n_hist = len(hist_clean)
         hist_5b = "".join(g for g, _ in hist_clean).encode("ascii") if n_hist else b""
@@ -434,11 +442,6 @@ class ExactWordleCache:
             if n_hist
             else None
         )
-
-        # Try requested depth first; if off-tree recovery needs more, relax up to 8.
-        raw_str: str | None = None
-        total = 0
-        max_d = 0
         for try_depth in range(max(1, max_depth), max(max_depth, 8) + 1):
             out_total = ctypes.c_int(0)
             out_max_d = ctypes.c_int(0)
@@ -457,31 +460,51 @@ class ExactWordleCache:
                 ctypes.byref(out_ptr),
             )
             if rc == 0 and out_ptr.value:
-                try:
-                    raw_bytes = ctypes.cast(out_ptr, ctypes.c_char_p).value
-                    if raw_bytes:
-                        raw_str = raw_bytes.decode("utf-8")
-                        total = int(out_total.value)
-                        max_d = int(out_max_d.value)
-                finally:
-                    lib.capy_wordle_exact_free_str(out_ptr)
-                break
+                raw_str = self._consume_c_string(lib, out_ptr)
+                if raw_str is None:
+                    return None
+                return raw_str, int(out_total.value), int(out_max_d.value)
             if out_ptr.value:
                 lib.capy_wordle_exact_free_str(out_ptr)
-            if rc != 1:  # Hard error (not infeasibility)
+            if rc != 1:
                 return None
+        return None
 
-        if raw_str is None:
-            return None
-        tree = decode_exact_tree(json.loads(raw_str))
-        self._mem_put(key, total, max_d, tree)
-        if len(sorted_cands) >= persist_min_size:
-            self._disk_put(key, total, max_d, raw_str)
-        with self._lock:
-            self._solves += 1
-        return ExactSolveResult(
-            total=total, max_depth=max_d, tree=tree, from_cache=False
+    def solve_subset(
+        self,
+        dict_id: str,
+        guesses_path: Path,
+        answers_path: Path,
+        candidates: Sequence[str],
+        history: Sequence[tuple[str, str]] = (),
+        *,
+        hard: bool = False,
+        max_depth: int = 6,
+        persist_min_size: int = 20,
+    ) -> ExactSolveResult | None:
+        sorted_cands = sorted(
+            {w.strip().lower() for w in candidates if len(w.strip()) == 5}
         )
+        if not sorted_cands:
+            return None
+        hist_clean = [(g.strip().lower(), p) for g, p in history] if hard else []
+        key = self._subset_cache_key(
+            dict_id, sorted_cands, hist_clean, hard=hard, max_depth=max_depth
+        )
+        persist = len(sorted_cands) >= persist_min_size
+        if (hit := self._cache_lookup(key, allow_disk=persist)) is not None:
+            return hit
+        lib = _load()
+        handle = self._get_handle(guesses_path, answers_path)
+        if lib is None or handle is None:
+            return None
+        solved = self._run_native_subset_solve(
+            lib, handle, sorted_cands, hist_clean, hard=hard, max_depth=max_depth
+        )
+        if solved is None:
+            return None
+        raw_str, total, max_d = solved
+        return self._store_solved_tree(key, total, max_d, raw_str, persist=persist)
 
     def self_test(self, guesses_path: Path, answers_path: Path) -> bool:
         lib = _load()

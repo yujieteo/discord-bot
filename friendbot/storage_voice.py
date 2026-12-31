@@ -520,6 +520,24 @@ class VoiceStorage(Database):
                 ).close()
         return added
 
+    def _reindex_playlist_tracks(
+        self, playlist_id: int, items: Sequence[PlaylistTrackRecord], ts: int
+    ) -> None:
+        for idx, item in enumerate(items):
+            self.db.execute(
+                "UPDATE music_playlist_tracks SET position = ? WHERE id = ?",
+                (-(idx + 1), item.id),
+            ).close()
+        for idx, item in enumerate(items):
+            self.db.execute(
+                "UPDATE music_playlist_tracks SET position = ? WHERE id = ?",
+                (idx, item.id),
+            ).close()
+        self.db.execute(
+            "UPDATE music_playlists SET updated_at = ? WHERE id = ?",
+            (ts, playlist_id),
+        ).close()
+
     def remove_playlist_track(
         self, playlist_id: int, index_0: int
     ) -> PlaylistTrackRecord | None:
@@ -534,21 +552,7 @@ class VoiceStorage(Database):
                 "DELETE FROM music_playlist_tracks WHERE id = ?",
                 (removed.id,),
             ).close()
-            # Shift via negative positions to avoid UNIQUE(playlist_id, position) clash
-            for idx, item in enumerate(remaining):
-                self.db.execute(
-                    "UPDATE music_playlist_tracks SET position = ? WHERE id = ?",
-                    (-(idx + 1), item.id),
-                ).close()
-            for idx, item in enumerate(remaining):
-                self.db.execute(
-                    "UPDATE music_playlist_tracks SET position = ? WHERE id = ?",
-                    (idx, item.id),
-                ).close()
-            self.db.execute(
-                "UPDATE music_playlists SET updated_at = ? WHERE id = ?",
-                (ts, playlist_id),
-            ).close()
+            self._reindex_playlist_tracks(playlist_id, remaining, ts)
         return removed
 
     def move_playlist_track(
@@ -567,20 +571,7 @@ class VoiceStorage(Database):
         items.insert(to_index_0, moved)
         ts = int(time.time())
         with self.db:
-            for idx, item in enumerate(items):
-                self.db.execute(
-                    "UPDATE music_playlist_tracks SET position = ? WHERE id = ?",
-                    (-(idx + 1), item.id),
-                ).close()
-            for idx, item in enumerate(items):
-                self.db.execute(
-                    "UPDATE music_playlist_tracks SET position = ? WHERE id = ?",
-                    (idx, item.id),
-                ).close()
-            self.db.execute(
-                "UPDATE music_playlists SET updated_at = ? WHERE id = ?",
-                (ts, playlist_id),
-            ).close()
+            self._reindex_playlist_tracks(playlist_id, items, ts)
         return True
 
     def bump_playlist_plays(self, playlist_id: int) -> None:

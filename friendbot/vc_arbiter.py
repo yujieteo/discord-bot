@@ -13,11 +13,6 @@ from typing import Literal, assert_never
 ActivityOwner = Literal["music", "karaoke", "gameshow"]
 
 
-# ---------------------------------------------------------------------------
-# Guild Voice & Session Arbiter (coupled product-state kernel)
-# ---------------------------------------------------------------------------
-
-
 @dataclass(frozen=True, slots=True)
 class Disconnected:
     """Bot is not connected to any voice channel in this guild."""
@@ -174,7 +169,6 @@ ArbiterEffect = (
     | EnsureAudioPlayingEffect
 )
 
-# Pre-allocated immutable effect tuples (zero per-transition heap allocation)
 _STOP_BY_OWNER: dict[ActivityOwner, tuple[ArbiterEffect, ...]] = {
     "music": (StopMusicEffect(),),
     "karaoke": (StopKaraokeEffect(),),
@@ -300,11 +294,6 @@ class GuildVoiceArbiter:
 
     def clear_guild(self, guild_id: int) -> None:
         self._states.pop(guild_id, None)
-
-
-# ---------------------------------------------------------------------------
-# Subprocess Worker Lifecycle Typestate (Kokoro / ImageWorker)
-# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)

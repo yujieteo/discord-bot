@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 from friendbot.search_text import clean_latex, clean_snippet, strip_html
 
-MAX_GLYPH_CORRUPTION_RATIO = 0.01  # Reject PDFs with >1% corrupted/PUA glyphs
+MAX_GLYPH_CORRUPTION_RATIO = 0.01
 
 _TEX_KIND_ALIAS: dict[str, str] = {
     "thm": "theorem",
@@ -114,7 +114,6 @@ def parse_tex_source(
 ) -> list[RefUnit]:
     """Extract numbered/labeled theorem & definition environments from raw LaTeX."""
     units: list[RefUnit] = []
-    # Track most recent section heading by offset
     sections: list[tuple[int, str]] = [
         (m.start(), clean_latex(m.group(1))) for m in _TEX_SECTION_RE.finditer(tex_text)
     ]
@@ -382,7 +381,6 @@ def parse_kerodon_search_html(
         is_num = bool(re.fullmatch(r"\d+(?:\.\d+)*", lbl))
         if tag in seen:
             if not is_num:
-                # Upgrade numeric breadcrumb label with descriptive text
                 numeric = [(t, label) for t, label in numeric if t != tag]
                 if not any(t == tag for t, _ in titled):
                     titled.append((tag, lbl))
@@ -401,19 +399,9 @@ def _strip_nlab_mathml(html_fragment: str) -> str:
     return _MATHML_TEX_RE.sub(lambda m: m.group(1), html_fragment)
 
 
-def parse_nlab_page_html(slug: str, html_text: str) -> tuple[str, str, str] | None:
-    """Parse an nLab `/nlab/show/{slug}` page -> ``(title, snippet, canonical_url)``."""
-    t_m = re.search(r"<title>(.*?)</title>", html_text, re.I | re.S)
-    raw_title = strip_html(t_m.group(1)) if t_m else slug.replace("+", " ")
-    title = re.sub(r"\s+in\s+nLab\s*$", "", raw_title, flags=re.I).strip()
-    if not title or title.lower() in {"page not found", "home page"}:
-        return None
-
-    body = html_text
-    rev_idx = body.find('id="revision"')
-    if rev_idx != -1:
-        body = body[rev_idx:]
-
+def _extract_nlab_section_html(html_text: str) -> str:
+    rev_idx = html_text.find('id="revision"')
+    body = html_text[rev_idx:] if rev_idx != -1 else html_text
     section_html = ""
     for sec_id in ('id="idea"', 'id="statement"', 'id="definition"', 'id="overview"'):
         pos = body.find(sec_id)
@@ -425,11 +413,18 @@ def parse_nlab_page_html(slug: str, html_text: str) -> tuple[str, str, str] | No
             r'<h2\b(?![^>]*id="sidebar_)[^>]*>.*?</h2>(.*)', body, re.I | re.S
         )
         section_html = h2_m.group(1)[:6000] if h2_m else body[:6000]
-
     next_h2 = re.search(r"<h2\b", section_html[20:], re.I)
-    if next_h2 is not None:
-        section_html = section_html[: 20 + next_h2.start()]
+    return section_html[: 20 + next_h2.start()] if next_h2 is not None else section_html
 
+
+def parse_nlab_page_html(slug: str, html_text: str) -> tuple[str, str, str] | None:
+    """Parse an nLab `/nlab/show/{slug}` page -> ``(title, snippet, canonical_url)``."""
+    t_m = re.search(r"<title>(.*?)</title>", html_text, re.I | re.S)
+    raw_title = strip_html(t_m.group(1)) if t_m else slug.replace("+", " ")
+    title = re.sub(r"\s+in\s+nLab\s*$", "", raw_title, flags=re.I).strip()
+    if not title or title.lower() in {"page not found", "home page"}:
+        return None
+    section_html = _extract_nlab_section_html(html_text)
     paragraphs: list[str] = []
     for pm in _NLAB_PARA_RE.finditer(section_html):
         text = clean_snippet(_strip_nlab_mathml(pm.group(1)), max_len=450)
@@ -437,14 +432,12 @@ def parse_nlab_page_html(slug: str, html_text: str) -> tuple[str, str, str] | No
             paragraphs.append(text)
         if len(paragraphs) >= 2 or sum(len(p) for p in paragraphs) >= 650:
             break
-
-    snippet = "\n\n".join(paragraphs)
-    if not snippet:
-        snippet = clean_snippet(_strip_nlab_mathml(section_html), max_len=650)
+    snippet = "\n\n".join(paragraphs) or clean_snippet(
+        _strip_nlab_mathml(section_html), max_len=650
+    )
     if not snippet:
         return None
-    canonical_url = f"https://ncatlab.org/nlab/show/{slug}"
-    return title, snippet, canonical_url
+    return title, snippet, f"https://ncatlab.org/nlab/show/{slug}"
 
 
 def parse_nlab_search_html(html_text: str, *, limit: int = 8) -> list[tuple[str, str]]:
@@ -513,12 +506,10 @@ def parse_stacks_search_html(
         tag = m.group(1).upper()
         lbl = clean_snippet(strip_html(m.group(2)), max_len=140)
         if not lbl or lbl.isdigit() or re.fullmatch(r"\d+(?:\.\d+)*", lbl):
-            # Prefer descriptive anchor labels when present
             if tag in seen:
                 continue
             lbl = f"Tag {tag}"
         if tag in seen:
-            # Upgrade bare tag label with richer description
             hits = [
                 (t, lbl if t == tag and prev.startswith("Tag ") else prev)
                 for t, prev in hits
@@ -531,18 +522,43 @@ def parse_stacks_search_html(
     return hits
 
 
-def _parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
-    """Minimal zero-dep YAML frontmatter parser for pi-Base / Adjectives files."""
+def _split_frontmatter_header(text: str) -> tuple[str, str]:
     stripped = text.lstrip()
     if stripped.startswith("---"):
         parts = stripped.split("---", 2)
         if len(parts) >= 3:
-            fm_text, body = parts[1], parts[2].strip()
-        else:
-            fm_text, body = stripped, ""
-    else:
-        fm_text, body = stripped, ""
+            return parts[1], parts[2].strip()
+    return stripped, ""
 
+
+def _unquote_yaml_scalar(value: str) -> object:
+    if value.startswith('"') and value.endswith('"'):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value.strip('"')
+    if value.startswith("'") and value.endswith("'"):
+        return value.strip("'")
+    return value
+
+
+def _parse_frontmatter_kv(
+    line: str, meta: dict[str, object]
+) -> tuple[str | None, str | None]:
+    key, val = line.split(":", 1)
+    k, v = key.strip(), val.strip()
+    if v in {"|", "|-", "|+", ">", ">-", ">+"}:
+        return None, k
+    if not v:
+        meta[k] = []
+        return k, None
+    meta[k] = _unquote_yaml_scalar(v)
+    return None, None
+
+
+def _parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
+    """Minimal zero-dep YAML frontmatter parser for pi-Base / Adjectives files."""
+    fm_text, body = _split_frontmatter_header(text)
     meta: dict[str, object] = {}
     cur_list_key: str | None = None
     cur_block_key: str | None = None
@@ -557,42 +573,19 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
 
     for line in fm_text.splitlines():
         if cur_block_key is not None:
-            if not line.strip():
-                block_lines.append("")
-                continue
-            if line.startswith((" ", "\t")):
+            if not line.strip() or line.startswith((" ", "\t")):
                 block_lines.append(line.strip())
                 continue
             _flush_block()
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         if line.startswith(("  - ", "- ")) and cur_list_key is not None:
-            item = line.split("-", 1)[1].strip().strip("\"'")
             lst = meta.get(cur_list_key)
             if isinstance(lst, list):
-                lst.append(item)
-            continue
-        if ":" in line and not line.startswith(" "):
-            key, val = line.split(":", 1)
-            k = key.strip()
-            v = val.strip()
-            if v in {"|", "|-", "|+", ">", ">-", ">+"}:
-                cur_list_key = None
-                cur_block_key = k
-                block_lines = []
-            elif not v:
-                meta[k] = []
-                cur_list_key = k
-            else:
-                cur_list_key = None
-                if v.startswith('"') and v.endswith('"'):
-                    try:
-                        v = json.loads(v)
-                    except ValueError:
-                        v = v.strip('"')
-                elif v.startswith("'") and v.endswith("'"):
-                    v = v.strip("'")
-                meta[k] = v
+                lst.append(line.split("-", 1)[1].strip().strip("\"'"))
+        elif ":" in line and not line.startswith(" "):
+            cur_list_key, cur_block_key = _parse_frontmatter_kv(line, meta)
+            block_lines = []
     _flush_block()
     return meta, body
 
@@ -613,7 +606,6 @@ def parse_pibase_tarball(
             if not member.isfile() or not member.name.endswith(".md"):
                 continue
             parts = member.name.split("/")
-            # Strip top-level archive folder (e.g. data-main/...)
             rel = parts[1:] if len(parts) > 1 else parts
             fobj = tf.extractfile(member)
             if fobj is None:
@@ -745,7 +737,6 @@ def parse_1lab_tarball(tar_gz_bytes: bytes, *, max_units: int = 1200) -> list[Re
             if fobj is None:
                 continue
             raw = fobj.read(12_000).decode("utf-8", "replace")
-            # Strip fenced agda code blocks to get human prose summary
             prose = re.sub(r"```.*?```", "", raw, flags=re.S)
             h1 = re.search(r"(?m)^#\s+(.+)$", prose)
             title = clean_snippet(h1.group(1), max_len=120) if h1 else mod_name

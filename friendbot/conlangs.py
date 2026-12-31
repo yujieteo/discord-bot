@@ -43,7 +43,6 @@ def _words(block: str) -> tuple[str, ...]:
     return tuple(block.split())
 
 
-# Canonical Klingon verb prefixes (longest-first for deterministic matching)
 KLINGON_VERB_PREFIXES: tuple[str, ...] = tuple(
     sorted(
         _words(
@@ -57,7 +56,6 @@ KLINGON_VERB_PREFIXES: tuple[str, ...] = tuple(
     )
 )
 
-# Canonical Klingon verb suffix slots (Type 1 -> Type 9) from Okrand's TKD
 KLINGON_VERB_SUFFIX_TYPE: dict[str, int] = {
     suf: slot
     for slot, sufs in (
@@ -77,8 +75,14 @@ KLINGON_VERB_ROVERS: frozenset[str] = frozenset({"be'", "Qo'", "Ha'", "qu'"})
 _ALL_KLINGON_VERB_SUFFIXES: tuple[str, ...] = tuple(
     sorted((*KLINGON_VERB_SUFFIX_TYPE, *KLINGON_VERB_ROVERS), key=len, reverse=True)
 )
+_KLINGON_NOUN_SUFFIXES: tuple[str, ...] = _words(
+    "mey Du' wIj wI' lIj Daj vam vetlh Daq vo' vaD 'e'"
+)
+_ATTESTED_KLINGON_VERB_ROOTS: tuple[str, ...] = _words(
+    "bIr nIv pIv tlho' chIm ghaj lo' moH nIH qet qIm rIn So' ta' tlhej vIH yIt"
+)
+_MIN_DETECTION_SCORE = 2.0
 
-# Common English irregular lemmas & synonyms for better lexicon RAG recall
 _EN_LEMMAS: dict[str, str] = {
     form: lemma
     for lemma, forms in (
@@ -114,7 +118,6 @@ _EN_LEMMAS: dict[str, str] = {
     for form in forms.split()
 }
 
-# Distinctive conlang words for auto-detection (avoiding common English)
 _DETECTION_MARKERS: dict[str, frozenset[str]] = {
     lang: frozenset(words.split())
     for lang, words in (
@@ -193,7 +196,6 @@ _DETECTION_MARKERS: dict[str, frozenset[str]] = {
     )
 }
 
-# Short / English-overlapping tokens requiring >=2 hits or distinctive companion
 _WEAK_TOKENS: frozenset[str] = frozenset(
     _words(
         """
@@ -389,7 +391,6 @@ def _klingon_case_signature(text: str) -> float:
             continue
         if "tlh" in word or "tlh" in word.lower():
             score += 2.0
-        # e.g. tlhIngan, nuqneH, Dajatlh'a', jIyajbe', Heghlu'meH
         if any(ch in word[1:] for ch in ("D", "H", "I", "Q", "S")) and any(
             ch.islower() for ch in word
         ):
@@ -422,28 +423,7 @@ def _klingon_verb_roots() -> frozenset[str]:
     for entry in spec.lexicon:
         if "v" in entry.pos.split("/"):
             roots.add(entry.word)
-    # Add classic attested verb roots from TKD / corpus
-    roots.update(
-        {
-            "bIr",
-            "nIv",
-            "pIv",
-            "tlho'",
-            "chIm",
-            "ghaj",
-            "lo'",
-            "moH",
-            "nIH",
-            "qet",
-            "qIm",
-            "rIn",
-            "So'",
-            "ta'",
-            "tlhej",
-            "vIH",
-            "yIt",
-        }
-    )
+    roots.update(_ATTESTED_KLINGON_VERB_ROOTS)
     return frozenset(roots)
 
 
@@ -456,37 +436,26 @@ def normalize_klingon_case(text: str) -> str:
         exact = case_map.get(word.casefold())
         if exact is not None:
             return exact
-        # Deterministic orthography normalization preserving q vs Q distinction
         out: list[str] = []
         i = 0
         n = len(word)
         while i < n:
             rem_low = word[i:].lower()
-            if rem_low.startswith("tlh"):
-                out.append("tlh")
-                i += 3
-                continue
-            if rem_low.startswith("ch"):
-                out.append("ch")
-                i += 2
-                continue
-            if rem_low.startswith("gh"):
-                out.append("gh")
-                i += 2
-                continue
-            if rem_low.startswith("ng"):
-                out.append("ng")
-                i += 2
-                continue
-            ch = word[i]
-            low = ch.lower()
-            if low in {"d", "h", "i", "s"}:
-                out.append(low.upper())
-            elif low == "q":
-                out.append("Q" if ch == "Q" else "q")
+            for multigraph in ("tlh", "ch", "gh", "ng"):
+                if rem_low.startswith(multigraph):
+                    out.append(multigraph)
+                    i += len(multigraph)
+                    break
             else:
-                out.append(low)
-            i += 1
+                ch = word[i]
+                low = ch.lower()
+                if low in {"d", "h", "i", "s"}:
+                    out.append(low.upper())
+                elif low == "q":
+                    out.append("Q" if ch == "Q" else "q")
+                else:
+                    out.append(low)
+                i += 1
         return "".join(out)
 
     return _KLINGON_WORD_SPLIT.sub(_fix_word, text)
@@ -530,7 +499,6 @@ def _check_klingon_verb_slots(word: str) -> list[str]:
             last_suf = ""
             for suf in suffixes:
                 if suf in KLINGON_VERB_ROVERS:
-                    # -Qo' cannot follow Type 9 suffixes
                     if suf == "Qo'" and last_type == 9:
                         errors.append(
                             f"In '{word}': rover -Qo' cannot follow Type 9 -{last_suf}"
@@ -565,7 +533,6 @@ def validate_klingon(text: str) -> KlingonValidation:
             valid=False, errors=("Empty Klingon text",), normalized=""
         )
     for word in _KLINGON_WORD_SPLIT.findall(cleaned):
-        # Verify every character in word parses as valid case-sensitive Klingon phonemes
         pos = 0
         invalid_spans: list[str] = []
         while pos < len(word):
@@ -596,7 +563,6 @@ def detect_conlang(text: str) -> ConlangSpec | None:
     norm_sent = _normalize_sentence(stripped)
     if not norm_sent:
         return None
-    # 1. Exact canonical corpus match
     for spec in _load_specs():
         for pair in spec.corpus:
             if _normalize_sentence(pair.dst) == norm_sent:
@@ -608,7 +574,6 @@ def detect_conlang(text: str) -> ConlangSpec | None:
     low_tokens = [tok.casefold() for tok in raw_tokens]
     scores: dict[str, float] = {}
 
-    # 2. Marker lexicon token matching
     for spec in _load_specs():
         markers = _DETECTION_MARKERS.get(spec.key, frozenset())
         strong_hits = 0
@@ -622,7 +587,6 @@ def detect_conlang(text: str) -> ConlangSpec | None:
         score = strong_hits * 2.0 + (
             weak_hits * 0.45 if strong_hits or weak_hits >= 3 else 0.0
         )
-        # Phonological / orthographic bonuses
         if spec.key == "klingon":
             ksig = _klingon_case_signature(stripped)
             if ksig > 0:
@@ -641,8 +605,7 @@ def detect_conlang(text: str) -> ConlangSpec | None:
     if not scores:
         return None
     best_key, best_score = max(scores.items(), key=lambda item: item[1])
-    # Require >= 2.0 to prevent false positives on English / European natural languages
-    if best_score < 2.0:
+    if best_score < _MIN_DETECTION_SCORE:
         return None
     return get_conlang(best_key)
 
@@ -677,28 +640,14 @@ def _strip_klingon_affixes(token: str) -> set[str]:
     for pref in KLINGON_VERB_PREFIXES:
         if token.startswith(pref) and len(token) > len(pref) + 1:
             candidates.append(token[len(pref) :])
+    all_suffixes = (*_ALL_KLINGON_VERB_SUFFIXES, *_KLINGON_NOUN_SUFFIXES)
     for cand in candidates:
         forms.add(cand)
         forms.add(cand.casefold())
-        # Iteratively trim known verb/noun suffixes from the right
         cur = cand
         for _ in range(3):
             trimmed = False
-            for suf in (
-                *_ALL_KLINGON_VERB_SUFFIXES,
-                "mey",
-                "Du'",
-                "wIj",
-                "wI'",
-                "lIj",
-                "Daj",
-                "vam",
-                "vetlh",
-                "Daq",
-                "vo'",
-                "vaD",
-                "'e'",
-            ):
+            for suf in all_suffixes:
                 if cur.endswith(suf) and len(cur) > len(suf) + 1:
                     cur = cur[: -len(suf)]
                     forms.add(cur)
@@ -708,6 +657,95 @@ def _strip_klingon_affixes(token: str) -> set[str]:
             if not trimmed:
                 break
     return forms
+
+
+def _score_lexicon_entry(
+    entry: LexiconEntry,
+    direction: Literal["to_conlang", "from_conlang"],
+    low_text: str,
+    en_stems: set[str],
+    conlang_forms: set[str],
+) -> float:
+    if direction == "to_conlang":
+        score = 0.0
+        for gloss in entry.english:
+            g_low = gloss.casefold()
+            if g_low in low_text and len(g_low) >= 3:
+                score += 3.0 if " " in g_low else 2.0
+            overlap = _english_stems(g_low) & en_stems
+            if overlap:
+                score += 1.5 * len(overlap)
+        return score
+    w_low = entry.word.casefold()
+    if entry.word in conlang_forms:
+        return 4.0
+    if w_low in conlang_forms:
+        return 3.0
+    return 1.5 if len(w_low) >= 3 and w_low in low_text else 0.0
+
+
+def _select_lexicon_entries(
+    spec: ConlangSpec,
+    direction: Literal["to_conlang", "from_conlang"],
+    low_text: str,
+    en_stems: set[str],
+    conlang_forms: set[str],
+    max_lexicon: int,
+) -> list[LexiconEntry]:
+    scored = [
+        (score, entry)
+        for entry in spec.lexicon
+        if (
+            score := _score_lexicon_entry(
+                entry, direction, low_text, en_stems, conlang_forms
+            )
+        )
+        > 0
+    ]
+    scored.sort(key=lambda pair: (-pair[0], len(pair[1].word)))
+    selected: list[LexiconEntry] = [e for _, e in scored[:max_lexicon]]
+    anchor_cap = min(14, max_lexicon)
+    if len(selected) < anchor_cap:
+        seen_words = {e.word for e in selected}
+        for entry in spec.lexicon:
+            if entry.word not in seen_words and entry.pos in {
+                "pron",
+                "conj",
+                "excl",
+                "part",
+                "cmavo",
+            }:
+                selected.append(entry)
+                seen_words.add(entry.word)
+                if len(selected) >= anchor_cap:
+                    break
+    return selected
+
+
+def _select_corpus_pairs(
+    spec: ConlangSpec,
+    text: str,
+    direction: Literal["to_conlang", "from_conlang"],
+    en_stems: set[str],
+    conlang_forms: set[str],
+    max_corpus: int,
+) -> list[CorpusPair]:
+    norm_text = _normalize_sentence(text)
+    folded_forms = {f.casefold() for f in conlang_forms}
+    scored: list[tuple[float, CorpusPair]] = []
+    for pair in spec.corpus:
+        if direction == "to_conlang":
+            overlap = _english_stems(pair.src) & en_stems
+            exact = _normalize_sentence(pair.src) == norm_text
+        else:
+            overlap = {t.casefold() for t in _tokenize_words(pair.dst)} & folded_forms
+            exact = _normalize_sentence(pair.dst) == norm_text
+        c_score = 2.0 * len(overlap) + (20.0 if exact else 0.0)
+        if c_score > 0:
+            scored.append((c_score, pair))
+    scored.sort(key=lambda item: -item[0])
+    chosen = [p for _, p in scored[:max_corpus]]
+    return chosen or list(spec.corpus[:2])
 
 
 def retrieve_lexicon_context(
@@ -721,73 +759,19 @@ def retrieve_lexicon_context(
     """Build primary-source lexicon + parallel corpus RAG context for an LLM prompt."""
     low_text = text.casefold().replace("’", "'")
     en_stems = _english_stems(text)
-    raw_tokens = _tokenize_words(text)
     conlang_forms: set[str] = set()
-    for tok in raw_tokens:
+    for tok in _tokenize_words(text):
         conlang_forms.add(tok)
         conlang_forms.add(tok.casefold())
         if spec.key == "klingon":
             conlang_forms.update(_strip_klingon_affixes(tok))
 
-    scored_lex: list[tuple[float, LexiconEntry]] = []
-    for entry in spec.lexicon:
-        score = 0.0
-        if direction == "to_conlang":
-            for gloss in entry.english:
-                g_low = gloss.casefold()
-                if g_low in low_text and len(g_low) >= 3:
-                    score += 3.0 if " " in g_low else 2.0
-                g_stems = _english_stems(g_low)
-                overlap = g_stems & en_stems
-                if overlap:
-                    score += 1.5 * len(overlap)
-        else:
-            w_low = entry.word.casefold()
-            if entry.word in conlang_forms:
-                score += 4.0
-            elif w_low in conlang_forms:
-                score += 3.0
-            elif len(w_low) >= 3 and w_low in low_text:
-                score += 1.5
-        if score > 0:
-            scored_lex.append((score, entry))
-
-    scored_lex.sort(key=lambda pair: (-pair[0], len(pair[1].word)))
-    selected_entries: list[LexiconEntry] = [e for _, e in scored_lex[:max_lexicon]]
-    # Keep core pronouns/particles as grounding anchors if room remains
-    seen_words = {e.word for e in selected_entries}
-    if len(selected_entries) < min(14, max_lexicon):
-        for entry in spec.lexicon:
-            if entry.word in seen_words:
-                continue
-            if entry.pos in {"pron", "conj", "excl", "part", "cmavo"}:
-                selected_entries.append(entry)
-                seen_words.add(entry.word)
-                if len(selected_entries) >= min(14, max_lexicon):
-                    break
-
-    scored_corpus: list[tuple[float, CorpusPair]] = []
-    for pair in spec.corpus:
-        c_score = 0.0
-        if direction == "to_conlang":
-            overlap = _english_stems(pair.src) & en_stems
-            if overlap:
-                c_score += 2.0 * len(overlap)
-            if _normalize_sentence(pair.src) == _normalize_sentence(text):
-                c_score += 20.0
-        else:
-            dst_toks = {t.casefold() for t in _tokenize_words(pair.dst)}
-            overlap = dst_toks & {f.casefold() for f in conlang_forms}
-            if overlap:
-                c_score += 2.0 * len(overlap)
-            if _normalize_sentence(pair.dst) == _normalize_sentence(text):
-                c_score += 20.0
-        if c_score > 0:
-            scored_corpus.append((c_score, pair))
-    scored_corpus.sort(key=lambda item: -item[0])
-    chosen_corpus = [p for _, p in scored_corpus[:max_corpus]]
-    if not chosen_corpus:
-        chosen_corpus = list(spec.corpus[:2])
+    selected_entries = _select_lexicon_entries(
+        spec, direction, low_text, en_stems, conlang_forms, max_lexicon
+    )
+    chosen_corpus = _select_corpus_pairs(
+        spec, text, direction, en_stems, conlang_forms, max_corpus
+    )
 
     lines: list[str] = [
         f"=== {spec.name} ({spec.autonym}) — Primary Source: {spec.source} ===",
@@ -925,7 +909,6 @@ def parse_conlang_reply(raw: str, *, fallback_text: str = "") -> ConlangTranslat
         ):
             notes = val
     if not translation:
-        # Fallback for plain single-line replies
         first = cleaned.splitlines()[0].strip().strip('"').strip()
         translation = first or fallback_text
     return ConlangTranslation(text=translation, gloss=gloss, notes=notes)

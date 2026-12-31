@@ -2,7 +2,7 @@ import random
 import re
 
 from friendbot import messages
-from friendbot.ask import (
+from friendbot.ask_text import (
     CAPY_ETHOS,
     COSY_FUNNY,
     DISCORD_STYLE,

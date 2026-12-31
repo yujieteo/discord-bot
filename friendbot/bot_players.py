@@ -6,12 +6,31 @@ import random
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 from friendbot import quip_engine
-from friendbot.ask import Ask
 from friendbot.ask_errors import LlmError
 from friendbot.personas import DEFAULT_PERSONA
 from friendbot.quip_judge import Judge, clean_answer, clean_rival
+
+
+class AskClient(Protocol):
+    lock: asyncio.Lock
+
+    async def request(
+        self,
+        chat: list[dict[str, str]],
+        max_tokens: int = ...,
+        temperature: float | None = ...,
+    ) -> str: ...
+
+    async def request_gemini(
+        self,
+        chat: list[dict[str, str]],
+        max_tokens: int = ...,
+        temperature: float | None = ...,
+    ) -> str | None: ...
+
 
 log = logging.getLogger(__name__)
 
@@ -255,8 +274,6 @@ def effective_trivia_accuracy(bot: BotContestant, question: str) -> float:
         return bot.trivia_accuracy
     lower = question.casefold()
     hit = any(kw in lower for kw in bot.strong_keywords)
-    # Slight balanced tilt so specialty questions boost accuracy without
-    # inflating the overall mean across diverse topics.
     shifted = bot.trivia_accuracy + (0.04 if hit else -0.01)
     return max(0.15, min(0.92, shifted))
 
@@ -282,7 +299,7 @@ async def write_quip_answer(
     bot: BotContestant,
     prompt: str,
     *,
-    ask: Ask | None,
+    ask: AskClient | None,
     avoid: Iterable[str] = (),
     use_super: bool = False,
     rng: random.Random | None = None,
@@ -331,7 +348,7 @@ async def _default_blind_duel_scorer(
     prompt: str,
     options: Sequence[str],
     *,
-    ask: Ask | None,
+    ask: AskClient | None,
     rng: random.Random,
 ) -> int:
     if ask is None:
@@ -347,7 +364,7 @@ async def vote_duel_blind(
     answer_a: str,
     answer_b: str,
     *,
-    ask: Ask | None = None,
+    ask: AskClient | None = None,
     rng: random.Random | None = None,
     blind_scorer: BlindScorer | None = None,
 ) -> int | None:
@@ -377,7 +394,7 @@ async def vote_last_lash_blind(
     prompt: str,
     answers: Mapping[int, str],
     *,
-    ask: Ask | None = None,
+    ask: AskClient | None = None,
     rng: random.Random | None = None,
 ) -> list[int]:
     """Cast a strictly blind ranked Last Lash ballot (up to 3 medals).
@@ -437,7 +454,7 @@ async def choose_wyr(
     opt_a: str,
     opt_b: str,
     *,
-    ask: Ask | None = None,
+    ask: AskClient | None = None,
     use_super: bool = False,
     rng: random.Random | None = None,
 ) -> tuple[int, str]:
@@ -512,7 +529,7 @@ async def rank_priorities_cards(
     bot: BotContestant,
     cards: Sequence[str],
     *,
-    ask: Ask | None = None,
+    ask: AskClient | None = None,
     use_super: bool = False,
     rng: random.Random | None = None,
 ) -> tuple[tuple[int, ...], str]:
@@ -573,7 +590,6 @@ async def rank_priorities_cards(
                 )
                 return tuple(picks), quip or rand.choice(bot.fallback_wyr_takes)
 
-    # Persona-flavored deterministic fallback: boost items matching strong_keywords.
     scored: list[tuple[float, int]] = []
     for idx, card_text in enumerate(cards):
         low = card_text.casefold()

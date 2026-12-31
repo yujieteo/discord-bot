@@ -7,13 +7,15 @@ import discord
 from discord.ext import commands
 
 from friendbot import menus, ui
-from friendbot.ask import Ask, LlmError, chill
+from friendbot.ask_client import AskClient
+from friendbot.ask_errors import LlmError
+from friendbot.ask_text import chill
 from friendbot.caprules import (
     MUSEUM_SIZE,
     faint_rolled,
     gift_hp,
 )
-from friendbot.capy_commands import CapyCommands, in_voice_text_channel
+from friendbot.capy_commands import CapyCommands
 from friendbot.capy_dreams import CapyDreams
 from friendbot.capy_gifts import CapyGifts
 from friendbot.capy_judgement import (
@@ -30,6 +32,7 @@ from friendbot.capy_types import (
 )
 from friendbot.frames import Sleep
 from friendbot.storage import Store
+from friendbot.tts_presets import in_voice_text_channel
 from friendbot.voice import Voice
 
 if TYPE_CHECKING:
@@ -44,7 +47,7 @@ class Capy(CapyDreams, CapyReplies, CapyScenes, CapyGifts, CapyCommands, command
         bot: commands.Bot,
         store: Store,
         rng: random.Random,
-        ask: Ask,
+        ask: AskClient,
         sleep: Sleep = asyncio.sleep,
     ) -> None:
         super().__init__()

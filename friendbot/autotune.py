@@ -6,7 +6,7 @@ import re
 import sys
 import wave
 from array import array
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from friendbot import fast
@@ -230,17 +230,14 @@ def _biquad_lowpass(
     k = math.tan(math.pi * cutoff_hz / rate)
     norm = 1.0 / (1.0 + math.sqrt(2.0) * k + k * k)
     b0 = k * k * norm
-    b1 = 2.0 * b0
-    b2 = b0
+    b1, b2 = 2.0 * b0, b0
     a1 = 2.0 * (k * k - 1.0) * norm
     a2 = (1.0 - math.sqrt(2.0) * k + k * k) * norm
-    z1 = 0.0
-    z2 = 0.0
+    z1 = z2 = 0.0
     out = [0.0] * n
     for i, x in enumerate(samples):
         y = b0 * x + z1
-        z1 = b1 * x - a1 * y + z2
-        z2 = b2 * x - a2 * y
+        z1, z2 = b1 * x - a1 * y + z2, b2 * x - a2 * y
         out[i] = y
     return out
 
@@ -265,12 +262,10 @@ def _dc_block(samples: list[float], rate: int) -> list[float]:
         return native
     r = math.exp(-2.0 * math.pi * 35.0 / rate)
     out = [0.0] * len(samples)
-    x_prev = 0.0
-    y_prev = 0.0
+    x_prev = y_prev = 0.0
     for i, x in enumerate(samples):
         y = x - x_prev + r * y_prev
-        x_prev = x
-        y_prev = y
+        x_prev, y_prev = x, y
         out[i] = y
     return out
 
@@ -313,7 +308,6 @@ def _yin_frame_candidates(
             cmndf_list[lag] = diff[lag] * lag / running if running > 1e-12 else 1.0
         cmndf = cmndf_list
 
-    # Collect all local minima within [min_lag, max_lag - 1]
     minima: list[tuple[float, int]] = []
     for lag in range(min_lag, max_lag):
         val = cmndf[lag]
@@ -326,7 +320,6 @@ def _yin_frame_candidates(
             minima.append((cmndf[cand], cand))
 
     minima.sort(key=lambda item: item[0])
-    # Keep up to 4 best valleys (true F0 + octave alternatives for Viterbi)
     candidates: list[tuple[float, float]] = []
     for val, lag in minima[:4]:
         left = cmndf[lag - 1]
@@ -336,11 +329,9 @@ def _yin_frame_candidates(
         shift = 0.5 * (left - right) / denom if abs(denom) > 1e-12 else 0.0
         refined = lag + max(-0.5, min(0.5, shift))
         if refined > 0.0:
-            # Slight bias toward shorter-lag true fundamental over subharmonics
             subharmonic_bias = 0.015 * (lag / max_lag)
             candidates.append((ds_rate / refined, val + subharmonic_bias))
 
-    # Always include unvoiced hypothesis with cost = YIN_VOICED_LIMIT
     candidates.append((0.0, YIN_VOICED_LIMIT))
     return candidates
 
@@ -360,9 +351,8 @@ def _viterbi_decode_f0(
     dp_costs.append([cost for _, cost in first])
     backptrs.append([-1] * len(first))
 
-    # Transition weights (in CMNDF-equivalent cost units)
     voicing_switch_cost = 0.14
-    semitone_step_cost = 0.055  # strongly penalizes 12-semitone octave jumps (~0.66)
+    semitone_step_cost = 0.055
 
     for t in range(1, n_frames):
         prev_cands = frame_cands[t - 1]
@@ -380,7 +370,6 @@ def _viterbi_decode_f0(
                     trans = voicing_switch_cost
                 else:
                     delta_st = abs(12.0 * math.log2(f_curr / f_prev))
-                    # Quadratic penalty on large leaps to crush octave flips
                     trans = semitone_step_cost * delta_st + 0.008 * delta_st * delta_st
                 total = prev_dp[j] + trans + emit_cost
                 if total < best_total:
@@ -391,7 +380,6 @@ def _viterbi_decode_f0(
         dp_costs.append(curr_dp)
         backptrs.append(curr_bp)
 
-    # Backtrack optimal pitch sequence
     last_dp = dp_costs[-1]
     state = min(range(len(last_dp)), key=lambda idx: last_dp[idx])
     path = [0.0] * n_frames
@@ -408,7 +396,6 @@ def estimate_f0_track(samples: Sequence[float], rate: int) -> tuple[list[float],
         return native
     stride = max(1, rate // DOWNSAMPLE_TARGET)
     if stride > 1:
-        # Anti-alias low-pass before decimation (cutoff well below Nyquist of ds_rate)
         cutoff = min(1400.0, (rate / stride) * 0.42)
         filtered = _biquad_lowpass(samples, rate, cutoff)
         ds = filtered[::stride]
@@ -432,7 +419,6 @@ def estimate_f0_track(samples: Sequence[float], rate: int) -> tuple[list[float],
 
     f0s = _viterbi_decode_f0(frame_cands)
 
-    # Remove isolated 1-frame voiced spikes & apply gentle 3-frame median smoothing
     cleaned = list(f0s)
     for i in range(1, len(f0s) - 1):
         tri = [v for v in (f0s[i - 1], f0s[i], f0s[i + 1]) if v > 0.0]
@@ -475,20 +461,17 @@ def _assign_weighted_slots(
         w = [max(0.25, float(x)) for x in weights]
     total_w = sum(w)
 
-    # Detect natural unvoiced gaps between voiced runs (word/syllable boundaries)
     gap_ranks = [
         rank
         for rank in range(1, total_voiced)
         if voiced_indices[rank] - voiced_indices[rank - 1] > 1
     ]
 
-    # Compute ideal cumulative cutpoints in voiced-frame rank coordinates
     cuts = [0]
     cum = 0.0
     for k in range(n_notes - 1):
         cum += w[k]
         ideal = round(total_voiced * cum / total_w)
-        # Snap cutpoint to nearest natural word/syllable gap within +/- 12% of a slot
         snap_radius = max(1, round(total_voiced / max(n_notes, 1) * 0.25))
         best = ideal
         best_dist = snap_radius + 1
@@ -542,7 +525,6 @@ def build_target_contour(
         for idx, note in assigned.items():
             targets[idx] = note
 
-    # Smooth pitch transitions (portamento glide) inside contiguous voiced runs
     hop_ms = hop_samples * 1000.0 / rate
     alpha = 1.0 - math.exp(-hop_ms / style.glide_ms) if style.glide_ms > 0.5 else 1.0
     smoothed = [0.0] * len(f0s)
@@ -560,7 +542,6 @@ def build_target_contour(
         )
         hz = midi_to_hz(prev + vib)
         src = f0s[i]
-        # Clamp extreme shift ratio smoothly without per-frame octave-flipping mid-note
         lo_hz = src * MIN_RATIO
         hi_hz = src * MAX_RATIO
         if hz > hi_hz:
@@ -621,9 +602,7 @@ def _place_pitch_marks(
         m_pos, m_per = native_marks
         return list(zip(m_pos, m_per, strict=True))
     seg = samples[seg_start:seg_end]
-    # Isolate fundamental glottal pulse without phase shift
     lp = _zero_phase_lowpass(seg, rate, 900.0)
-    # Pick consistent polarity across the entire voiced segment (eliminates phase flips)
     pos_peak = max(lp)
     neg_peak = -min(lp)
     sign = 1.0 if pos_peak >= neg_peak else -1.0
@@ -648,6 +627,32 @@ def _place_pitch_marks(
     return marks
 
 
+def _add_psola_grain(
+    samples: Sequence[float],
+    out: list[float],
+    norm: list[float],
+    hann_cache: dict[int, list[float]],
+    mark_pos: int,
+    src_period: int,
+    dst_center: int,
+) -> None:
+    win_len = 2 * src_period
+    hann = hann_cache.get(win_len)
+    if hann is None:
+        hann = [
+            0.5 * (1.0 - math.cos(2.0 * math.pi * k / win_len)) for k in range(win_len)
+        ]
+        hann_cache[win_len] = hann
+    n, out_len = len(samples), len(out)
+    for k in range(win_len):
+        src_i = mark_pos - src_period + k
+        dst_i = dst_center - src_period + k
+        if 0 <= src_i < n and 0 <= dst_i < out_len:
+            w = hann[k]
+            out[dst_i] += samples[src_i] * w
+            norm[dst_i] += w
+
+
 def _td_psola_segment(
     samples: Sequence[float],
     f0s: Sequence[float],
@@ -669,7 +674,6 @@ def _td_psola_segment(
     out = [0.0] * seg_len
     norm = [0.0] * seg_len
     hann_cache: dict[int, list[float]] = {}
-    n = len(samples)
     syn_pos = float(marks[0][0])
     mark_idx = 0
     while syn_pos < seg_end:
@@ -681,29 +685,20 @@ def _td_psola_segment(
         ) <= abs(marks[mark_idx][0] - syn_pos):
             mark_idx += 1
         mark_pos, src_period = marks[mark_idx]
-        win_len = 2 * src_period
-        hann = hann_cache.get(win_len)
-        if hann is None:
-            hann = [
-                0.5 * (1.0 - math.cos(2.0 * math.pi * k / win_len))
-                for k in range(win_len)
-            ]
-            hann_cache[win_len] = hann
-        syn_center = round(syn_pos)
-        for k in range(win_len):
-            src_i = mark_pos - src_period + k
-            dst_i = syn_center - src_period + k - seg_start
-            if 0 <= src_i < n and 0 <= dst_i < seg_len:
-                w = hann[k]
-                out[dst_i] += samples[src_i] * w
-                norm[dst_i] += w
+        _add_psola_grain(
+            samples,
+            out,
+            norm,
+            hann_cache,
+            mark_pos,
+            src_period,
+            round(syn_pos) - seg_start,
+        )
         syn_pos += rate / target_hz
-    for i in range(seg_len):
-        if norm[i] > 1e-3:
-            out[i] /= norm[i]
-        else:
-            out[i] = samples[seg_start + i]
-    return out
+    return [
+        out[i] / norm[i] if norm[i] > 1e-3 else samples[seg_start + i]
+        for i in range(seg_len)
+    ]
 
 
 def _add_diffuse_reverb(samples: list[float], rate: int, wet: float) -> list[float]:
@@ -714,30 +709,22 @@ def _add_diffuse_reverb(samples: list[float], rate: int, wet: float) -> list[flo
     if native is not None:
         return native
     n = len(samples)
-    # Prime-spaced comb delays (~29, 37, 43, 53 ms) for smooth modal density
-    comb_delays = (
-        max(16, round(rate * 0.0297)),
-        max(16, round(rate * 0.0371)),
-        max(16, round(rate * 0.0433)),
-        max(16, round(rate * 0.0531)),
+    comb_delays = tuple(
+        max(16, round(rate * s)) for s in (0.0297, 0.0371, 0.0433, 0.0531)
     )
     comb_gains = (0.58, 0.54, 0.50, 0.46)
     damp = 0.25
     acc = [0.0] * n
     for d, g in zip(comb_delays, comb_gains, strict=True):
         buf = [0.0] * d
-        lp_state = 0.0
-        pos = 0
+        lp_state, pos = 0.0, 0
         for i, x in enumerate(samples):
             y = buf[pos]
             lp_state = (1.0 - damp) * y + damp * lp_state
             buf[pos] = x + lp_state * g
             acc[i] += y * 0.25
-            pos += 1
-            if pos == d:
-                pos = 0
+            pos = (pos + 1) % d
 
-    # Two short series allpass diffusers (~5.1 ms, ~1.7 ms) for lush vocal tail
     for ap_sec, ap_g in ((0.0051, 0.55), (0.0017, 0.45)):
         d = max(8, round(rate * ap_sec))
         buf = [0.0] * d
@@ -747,12 +734,111 @@ def _add_diffuse_reverb(samples: list[float], rate: int, wet: float) -> list[flo
             delayed = buf[pos]
             buf[pos] = x + delayed * ap_g
             acc[i] = delayed - ap_g * x
-            pos += 1
-            if pos == d:
-                pos = 0
+            pos = (pos + 1) % d
 
     dry = 1.0 - 0.35 * wet
     return [samples[i] * dry + acc[i] * wet for i in range(n)]
+
+
+def _apply_psola_native(
+    native_samples: array[float],
+    f0s: Sequence[float],
+    targets: Sequence[float],
+    hop: int,
+    rate: int,
+    segments: Sequence[tuple[int, int]],
+    *,
+    reverb: float = 0.0,
+) -> bytes:
+    result_arr = array("f", native_samples)
+    fade = max(1, round(rate * CROSSFADE_MS / 1000.0))
+    for seg_start, seg_end in segments:
+        marks_arr = fast.place_pitch_marks_arrays(
+            native_samples, f0s, hop, rate, seg_start, seg_end
+        )
+        if marks_arr is None or len(marks_arr[0]) < 2:
+            continue
+        shifted_arr = fast.td_psola_segment_arr(
+            native_samples,
+            marks_arr[0],
+            marks_arr[1],
+            targets,
+            hop,
+            rate,
+            seg_start,
+            seg_end,
+        )
+        if shifted_arr is not None:
+            fast.crossfade_segment_inplace(
+                result_arr, native_samples, shifted_arr, seg_start, fade
+            )
+    if reverb > 0.0:
+        rev = fast.schroeder_reverb_arr(result_arr, rate, reverb)
+        if rev is not None:
+            result_arr = rev
+    return _floats_to_wav(result_arr, rate)
+
+
+def _apply_psola_python(
+    samples: list[float],
+    f0s: Sequence[float],
+    targets: Sequence[float],
+    hop: int,
+    rate: int,
+    segments: Sequence[tuple[int, int]],
+    *,
+    reverb: float = 0.0,
+) -> bytes:
+    result = list(samples)
+    fade = max(1, round(rate * CROSSFADE_MS / 1000.0))
+    for seg_start, seg_end in segments:
+        shifted = _td_psola_segment(
+            samples, f0s, targets, hop, rate, seg_start, seg_end
+        )
+        seg_len = len(shifted)
+        cf = min(fade, seg_len // 4)
+        for i in range(seg_len):
+            if i < cf:
+                mix = 0.5 * (1.0 - math.cos(math.pi * i / cf))
+            elif i >= seg_len - cf:
+                mix = 0.5 * (1.0 - math.cos(math.pi * (seg_len - 1 - i) / cf))
+            else:
+                mix = 1.0
+            orig = samples[seg_start + i]
+            result[seg_start + i] = orig * (1.0 - mix) + shifted[i] * mix
+    if reverb > 0.0:
+        result = _add_diffuse_reverb(result, rate, reverb)
+    return _floats_to_wav(result, rate)
+
+
+def _render_psola_wav(
+    wav: bytes,
+    make_targets: Callable[[Sequence[float], int, int], list[float]],
+    *,
+    reverb: float = 0.0,
+) -> bytes:
+    rate, raw = pcm(wav)
+    if not raw:
+        return wav
+    native_samples = fast.pcm16_to_f32_dc_block(raw, rate)
+    if native_samples is not None:
+        f0s, hop = estimate_f0_track(native_samples, rate)
+        segments = _voiced_segments(f0s, hop, len(native_samples))
+        if not segments:
+            return wav
+        targets = make_targets(f0s, hop, rate)
+        return _apply_psola_native(
+            native_samples, f0s, targets, hop, rate, segments, reverb=reverb
+        )
+    samples = _dc_block(_pcm16_to_floats(raw), rate)
+    f0s, hop = estimate_f0_track(samples, rate)
+    segments = _voiced_segments(f0s, hop, len(samples))
+    if not segments:
+        return wav
+    targets = make_targets(f0s, hop, rate)
+    return _apply_psola_python(
+        samples, f0s, targets, hop, rate, segments, reverb=reverb
+    )
 
 
 def autotune_wav(
@@ -762,139 +848,24 @@ def autotune_wav(
     *,
     note_weights: Sequence[float] | None = None,
 ) -> bytes:
-    rate, raw = pcm(wav)
-    if not raw:
-        return wav
-    native_samples = fast.pcm16_to_f32_dc_block(raw, rate)
-    if native_samples is not None:
-        f0s, hop = estimate_f0_track(native_samples, rate)
-        targets = build_target_contour(
+    return _render_psola_wav(
+        wav,
+        lambda f0s, hop, rate: build_target_contour(
             f0s, hop, rate, style, explicit_midi, note_weights=note_weights
-        )
-        segments = _voiced_segments(f0s, hop, len(native_samples))
-        if not segments:
-            return wav
-        result_arr = array("f", native_samples)
-        fade = max(1, round(rate * CROSSFADE_MS / 1000.0))
-        for seg_start, seg_end in segments:
-            marks_arr = fast.place_pitch_marks_arrays(
-                native_samples, f0s, hop, rate, seg_start, seg_end
-            )
-            if marks_arr is None or len(marks_arr[0]) < 2:
-                continue
-            shifted_arr = fast.td_psola_segment_arr(
-                native_samples,
-                marks_arr[0],
-                marks_arr[1],
-                targets,
-                hop,
-                rate,
-                seg_start,
-                seg_end,
-            )
-            if shifted_arr is not None:
-                fast.crossfade_segment_inplace(
-                    result_arr, native_samples, shifted_arr, seg_start, fade
-                )
-        if style.reverb > 0.0:
-            rev = fast.schroeder_reverb_arr(result_arr, rate, style.reverb)
-            if rev is not None:
-                result_arr = rev
-        return _floats_to_wav(result_arr, rate)
-
-    samples = _dc_block(_pcm16_to_floats(raw), rate)
-    f0s, hop = estimate_f0_track(samples, rate)
-    targets = build_target_contour(
-        f0s, hop, rate, style, explicit_midi, note_weights=note_weights
+        ),
+        reverb=style.reverb,
     )
-    segments = _voiced_segments(f0s, hop, len(samples))
-    if not segments:
-        return wav
-    result = list(samples)
-    fade = max(1, round(rate * CROSSFADE_MS / 1000.0))
-    for seg_start, seg_end in segments:
-        shifted = _td_psola_segment(
-            samples, f0s, targets, hop, rate, seg_start, seg_end
-        )
-        seg_len = len(shifted)
-        cf = min(fade, seg_len // 4)
-        for i in range(seg_len):
-            if i < cf:
-                mix = 0.5 * (1.0 - math.cos(math.pi * i / cf))
-            elif i >= seg_len - cf:
-                mix = 0.5 * (1.0 - math.cos(math.pi * (seg_len - 1 - i) / cf))
-            else:
-                mix = 1.0
-            orig = samples[seg_start + i]
-            result[seg_start + i] = orig * (1.0 - mix) + shifted[i] * mix
-    result = _add_diffuse_reverb(result, rate, style.reverb)
-    return _floats_to_wav(result, rate)
 
 
 def pitch_shift_wav_psola(wav: bytes, semitones: float) -> bytes:
     """Formant-preserving TD-PSOLA constant pitch shift (exact original duration)."""
     if not semitones:
         return wav
-    rate, raw = pcm(wav)
-    if not raw:
-        return wav
-    native_samples = fast.pcm16_to_f32_dc_block(raw, rate)
-    if native_samples is not None:
-        f0s, hop = estimate_f0_track(native_samples, rate)
-        factor = 2.0 ** (semitones / 12.0)
-        targets = [f * factor if f > 0.0 else 0.0 for f in f0s]
-        segments = _voiced_segments(f0s, hop, len(native_samples))
-        if not segments:
-            return wav
-        result_arr = array("f", native_samples)
-        fade = max(1, round(rate * CROSSFADE_MS / 1000.0))
-        for seg_start, seg_end in segments:
-            marks_arr = fast.place_pitch_marks_arrays(
-                native_samples, f0s, hop, rate, seg_start, seg_end
-            )
-            if marks_arr is None or len(marks_arr[0]) < 2:
-                continue
-            shifted_arr = fast.td_psola_segment_arr(
-                native_samples,
-                marks_arr[0],
-                marks_arr[1],
-                targets,
-                hop,
-                rate,
-                seg_start,
-                seg_end,
-            )
-            if shifted_arr is not None:
-                fast.crossfade_segment_inplace(
-                    result_arr, native_samples, shifted_arr, seg_start, fade
-                )
-        return _floats_to_wav(result_arr, rate)
-
-    samples = _dc_block(_pcm16_to_floats(raw), rate)
-    f0s, hop = estimate_f0_track(samples, rate)
     factor = 2.0 ** (semitones / 12.0)
-    targets = [f * factor if f > 0.0 else 0.0 for f in f0s]
-    segments = _voiced_segments(f0s, hop, len(samples))
-    if not segments:
-        return wav
-    result = list(samples)
-    fade = max(1, round(rate * CROSSFADE_MS / 1000.0))
-    for seg_start, seg_end in segments:
-        shifted = _td_psola_segment(
-            samples, f0s, targets, hop, rate, seg_start, seg_end
-        )
-        seg_len = len(shifted)
-        cf = min(fade, seg_len // 4)
-        for i in range(seg_len):
-            if i < cf:
-                mix = 0.5 * (1.0 - math.cos(math.pi * i / cf))
-            elif i >= seg_len - cf:
-                mix = 0.5 * (1.0 - math.cos(math.pi * (seg_len - 1 - i) / cf))
-            else:
-                mix = 1.0
-            orig = samples[seg_start + i]
-            result[seg_start + i] = orig * (1.0 - mix) + shifted[i] * mix
-    return _floats_to_wav(result, rate)
+    return _render_psola_wav(
+        wav,
+        lambda f0s, _hop, _rate: [f * factor if f > 0.0 else 0.0 for f in f0s],
+    )
 
 
 def transpose_contour_to_voice(
@@ -927,43 +898,9 @@ def transpose_contour_to_voice(
     return out, best_shift
 
 
-def segment_spoken_words(
-    samples: Sequence[float],
-    rate: int,
-    words: Sequence[str],
-    *,
-    f0s: Sequence[float] | None = None,
-    hop: int | None = None,
-) -> list[tuple[int, int]]:
-    """Segment a spoken utterance into per-word ``(start, end)`` sample spans."""
-    n = len(samples)
-    if not words or n == 0 or rate <= 0:
-        return []
-    if f0s is None or hop is None:
-        f0s, hop = estimate_f0_track(samples, rate)
-    hop = max(1, hop)
-    win = max(64, round(rate * 0.024))
-    n_frames = max(1, (n - 1) // hop + 1)
-
-    rms = fast.frame_rms(samples, hop, win, n_frames)
-    if rms is None:
-        rms = []
-        for i in range(n_frames):
-            s0 = i * hop
-            s1 = min(n, s0 + win)
-            seg = samples[s0:s1]
-            rms.append(math.sqrt(sum(v * v for v in seg) / max(1, len(seg))))
-
-    peak_rms = max(rms) if rms else 0.0
-    if peak_rms < 1e-4:
-        step = n / len(words)
-        return [(round(i * step), round((i + 1) * step)) for i in range(len(words))]
-
-    gate = max(ENERGY_GATE * 0.6, peak_rms * 0.08)
-    active = [r >= gate or (i < len(f0s) and f0s[i] > 0.0) for i, r in enumerate(rms)]
-
-    # Collect active islands separated by >= 36 ms silence
-    min_gap_frames = max(1, round(0.036 * rate / hop))
+def _collect_active_islands(
+    active: Sequence[bool], min_gap_frames: int
+) -> list[list[int]]:
     raw_islands: list[tuple[int, int]] = []
     st: int | None = None
     for i, flag in enumerate(active):
@@ -973,31 +910,31 @@ def segment_spoken_words(
             raw_islands.append((st, i))
             st = None
     if st is not None:
-        raw_islands.append((st, n_frames))
-
+        raw_islands.append((st, len(active)))
     if not raw_islands:
-        step = n / len(words)
-        return [(round(i * step), round((i + 1) * step)) for i in range(len(words))]
-
+        return []
     merged: list[list[int]] = [[raw_islands[0][0], raw_islands[0][1]]]
     for s, e in raw_islands[1:]:
         if s - merged[-1][1] <= min_gap_frames:
             merged[-1][1] = e
         else:
             merged.append([s, e])
+    return merged
 
-    if len(merged) == len(words):
-        return [
-            (max(0, s * hop), min(n, max((s + 1) * hop, e * hop))) for s, e in merged
-        ]
 
-    # Syllable-weighted cuts across [first_active, last_active] snapped to RMS valleys
-    first_f = merged[0][0]
-    last_f = merged[-1][1]
+def _split_islands_by_syllables(
+    words: Sequence[str],
+    rms: Sequence[float],
+    peak_rms: float,
+    active: Sequence[bool],
+    first_f: int,
+    last_f: int,
+    hop: int,
+    total_samples: int,
+) -> list[tuple[int, int]]:
     span_f = max(len(words), last_f - first_f)
     weights = [float(estimate_syllables(w)) for w in words]
     total_w = sum(weights) or float(len(words))
-
     cuts: list[int] = [first_f]
     cum = 0.0
     for idx in range(len(words) - 1):
@@ -1020,17 +957,64 @@ def segment_spoken_words(
 
     spans: list[tuple[int, int]] = []
     for idx in range(len(words)):
-        f0_i = cuts[idx]
-        f1_i = cuts[idx + 1]
-        # Trim silence inside each word slice
+        f0_i, f1_i = cuts[idx], cuts[idx + 1]
         while f0_i < f1_i - 1 and not active[f0_i]:
             f0_i += 1
         while f1_i > f0_i + 1 and not active[f1_i - 1]:
             f1_i -= 1
         s_samp = max(0, f0_i * hop)
-        e_samp = min(n, max(s_samp + hop, f1_i * hop))
+        e_samp = min(total_samples, max(s_samp + hop, f1_i * hop))
         spans.append((s_samp, e_samp))
     return spans
+
+
+def segment_spoken_words(
+    samples: Sequence[float],
+    rate: int,
+    words: Sequence[str],
+    *,
+    f0s: Sequence[float] | None = None,
+    hop: int | None = None,
+) -> list[tuple[int, int]]:
+    """Segment a spoken utterance into per-word ``(start, end)`` sample spans."""
+    n = len(samples)
+    if not words or n == 0 or rate <= 0:
+        return []
+    if f0s is None or hop is None:
+        f0s, hop = estimate_f0_track(samples, rate)
+    hop = max(1, hop)
+    win = max(64, round(rate * 0.024))
+    n_frames = max(1, (n - 1) // hop + 1)
+
+    rms = fast.frame_rms(samples, hop, win, n_frames)
+    if rms is None:
+        rms = [
+            math.sqrt(
+                sum(v * v for v in samples[i * hop : min(n, i * hop + win)])
+                / max(1, min(n, i * hop + win) - i * hop)
+            )
+            for i in range(n_frames)
+        ]
+
+    peak_rms = max(rms) if rms else 0.0
+    if peak_rms < 1e-4:
+        step = n / len(words)
+        return [(round(i * step), round((i + 1) * step)) for i in range(len(words))]
+
+    gate = max(ENERGY_GATE * 0.6, peak_rms * 0.08)
+    active = [r >= gate or (i < len(f0s) and f0s[i] > 0.0) for i, r in enumerate(rms)]
+    min_gap_frames = max(1, round(0.036 * rate / hop))
+    merged = _collect_active_islands(active, min_gap_frames)
+    if not merged:
+        step = n / len(words)
+        return [(round(i * step), round((i + 1) * step)) for i in range(len(words))]
+    if len(merged) == len(words):
+        return [
+            (max(0, s * hop), min(n, max((s + 1) * hop, e * hop))) for s, e in merged
+        ]
+    return _split_islands_by_syllables(
+        words, rms, peak_rms, active, merged[0][0], merged[-1][1], hop, n
+    )
 
 
 def _wsola_stretch_segment(
@@ -1072,6 +1056,20 @@ def _wsola_stretch_segment(
     return out
 
 
+def _nearest_mark_index(marks: Sequence[tuple[int, int]], mapped_src: float) -> int:
+    lo = 0
+    hi = len(marks) - 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if marks[mid][0] < mapped_src:
+            lo = mid + 1
+        else:
+            hi = mid
+    if lo > 0 and abs(marks[lo - 1][0] - mapped_src) < abs(marks[lo][0] - mapped_src):
+        return lo - 1
+    return lo
+
+
 def _td_psola_warp_segment(
     samples: Sequence[float],
     f0s: Sequence[float],
@@ -1108,77 +1106,226 @@ def _td_psola_warp_segment(
     out = [0.0] * out_len
     norm = [0.0] * out_len
     hann_cache: dict[int, list[float]] = {}
-    n = len(samples)
     first_mark = float(marks[0][0])
-    last_mark = float(marks[-1][0])
-    mark_span = max(1.0, last_mark - first_mark)
+    mark_span = max(1.0, float(marks[-1][0]) - first_mark)
 
     syn_pos = 0.0
     while syn_pos < out_len:
         out_idx = min(out_len - 1, max(0, int(syn_pos)))
-        target_hz = target_hz_at_out[out_idx]
-        if target_hz <= 0.0:
-            target_hz = fallback_hz
-        target_hz = max(MIN_F0, min(MAX_F0, target_hz))
-
+        target_hz = max(MIN_F0, min(MAX_F0, target_hz_at_out[out_idx] or fallback_hz))
         u = syn_pos / max(1.0, float(out_len - 1))
-        mapped_src = first_mark + u * mark_span
-        # Binary-like nearest search over monotonic marks
-        lo = 0
-        hi = len(marks) - 1
-        while lo < hi:
-            mid = (lo + hi) // 2
-            if marks[mid][0] < mapped_src:
-                lo = mid + 1
-            else:
-                hi = mid
-        mark_idx = lo
-        if mark_idx > 0 and abs(marks[mark_idx - 1][0] - mapped_src) < abs(
-            marks[mark_idx][0] - mapped_src
-        ):
-            mark_idx -= 1
-
-        mark_pos, src_period = marks[mark_idx]
+        mark_pos, src_period = marks[
+            _nearest_mark_index(marks, first_mark + u * mark_span)
+        ]
         src_hz = rate / max(1.0, float(src_period))
-        # Keep pitch shift ratio smooth and artifact-free
         clamped_hz = max(src_hz * MIN_RATIO, min(src_hz * MAX_RATIO, target_hz))
-
-        win_len = 2 * src_period
-        hann = hann_cache.get(win_len)
-        if hann is None:
-            hann = [
-                0.5 * (1.0 - math.cos(2.0 * math.pi * k / win_len))
-                for k in range(win_len)
-            ]
-            hann_cache[win_len] = hann
-
-        syn_center = round(syn_pos)
-        for k in range(win_len):
-            src_i = mark_pos - src_period + k
-            dst_i = syn_center - src_period + k
-            if 0 <= src_i < n and 0 <= dst_i < out_len:
-                w = hann[k]
-                out[dst_i] += samples[src_i] * w
-                norm[dst_i] += w
+        _add_psola_grain(
+            samples, out, norm, hann_cache, mark_pos, src_period, round(syn_pos)
+        )
         syn_pos += rate / clamped_hz
 
-    for i in range(out_len):
-        if norm[i] > 1e-3:
-            out[i] /= norm[i]
-    return out
+    return [out[i] / norm[i] if norm[i] > 1e-3 else out[i] for i in range(out_len)]
 
 
 def _apply_edge_fades(buf: list[float], fade_samples: int) -> None:
     n = len(buf)
-    if n == 0 or fade_samples <= 0:
-        return
     f = min(fade_samples, n // 3)
-    if f <= 0:
-        return
     for i in range(f):
         gain = 0.5 * (1.0 - math.cos(math.pi * i / f))
         buf[i] *= gain
         buf[n - 1 - i] *= gain
+
+
+def _sample_ref_hz(
+    smooth_ref: Sequence[float], target_f0_hop_sec: float, t_sec: float
+) -> float:
+    if not smooth_ref or target_f0_hop_sec <= 0.0:
+        return 0.0
+    pos = t_sec / target_f0_hop_sec
+    if not (0.0 <= pos < len(smooth_ref)):
+        return 0.0
+    lo = int(pos)
+    a, b = smooth_ref[lo], smooth_ref[min(len(smooth_ref) - 1, lo + 1)]
+    if a <= 0.0 or b <= 0.0:
+        return b if a <= 0.0 else a
+    return a + (pos - lo) * (b - a)
+
+
+def _blend_slice_into(
+    word_out: list[float],
+    src_slice: Sequence[float],
+    dst_base: int,
+    fade_samples: int,
+    *,
+    crossfade: bool,
+) -> None:
+    tgt_len = len(word_out)
+    for i, val in enumerate(src_slice):
+        dst_i = dst_base + i
+        if dst_i >= tgt_len:
+            break
+        if crossfade and i < fade_samples:
+            mix = 0.5 * (1.0 - math.cos(math.pi * i / fade_samples))
+            word_out[dst_i] = word_out[dst_i] * (1.0 - mix) + val * mix
+        else:
+            word_out[dst_i] = val
+
+
+@dataclass(frozen=True, slots=True)
+class _WarpTrack:
+    f0s: list[float]
+    hop: int
+    rate: int
+    voice_med_hz: float
+    smooth_ref: list[float]
+    target_f0_hop_sec: float
+    src_spans: list[tuple[int, int]]
+    fade_samples: int
+
+
+def _prepare_warp_track(
+    samples: Sequence[float],
+    rate: int,
+    words: Sequence[str],
+    target_f0_hz: Sequence[float],
+    target_f0_hop_sec: float,
+    glide_ms: float,
+) -> _WarpTrack:
+    f0s, hop = estimate_f0_track(samples, rate)
+    voiced_src = sorted(v for v in f0s if v > 0.0)
+    voice_med_hz = voiced_src[len(voiced_src) // 2] if voiced_src else 185.0
+    smooth_ref, _ = transpose_contour_to_voice(target_f0_hz, voice_med_hz)
+    if glide_ms > 0.5 and target_f0_hop_sec > 0.0 and smooth_ref:
+        alpha = 1.0 - math.exp(-(target_f0_hop_sec * 1000.0) / glide_ms)
+        prev = 0.0
+        for i, hz in enumerate(smooth_ref):
+            prev = (
+                0.0
+                if hz <= 0.0
+                else (hz if prev <= 0.0 else prev + alpha * (hz - prev))
+            )
+            smooth_ref[i] = prev
+    return _WarpTrack(
+        f0s=f0s,
+        hop=hop,
+        rate=rate,
+        voice_med_hz=voice_med_hz,
+        smooth_ref=smooth_ref,
+        target_f0_hop_sec=target_f0_hop_sec,
+        src_spans=segment_spoken_words(samples, rate, words, f0s=f0s, hop=hop),
+        fade_samples=max(16, round(rate * CROSSFADE_MS / 1000.0)),
+    )
+
+
+def _iter_word_targets(
+    src_spans: Sequence[tuple[int, int]],
+    target_word_spans_sec: Sequence[tuple[float, float]],
+    rate: int,
+    total_samples: int,
+) -> list[tuple[int, int, int, int]]:
+    pairs: list[tuple[int, int, int, int]] = []
+    for (src_s, src_e), (tgt_s_sec, tgt_e_sec) in zip(
+        src_spans, target_word_spans_sec, strict=True
+    ):
+        tgt_s = max(0, min(total_samples - 1, round(tgt_s_sec * rate)))
+        tgt_len = max(tgt_s + 1, min(total_samples, round(tgt_e_sec * rate))) - tgt_s
+        if tgt_len > 0 and src_e > src_s:
+            pairs.append((src_s, src_e, tgt_s, tgt_len))
+    return pairs
+
+
+def _warp_single_word_python(
+    samples: Sequence[float],
+    track: _WarpTrack,
+    src_s: int,
+    src_e: int,
+    tgt_s: int,
+    tgt_len: int,
+) -> list[float]:
+    hop, rate, fade = track.hop, track.rate, track.fade_samples
+    f_lo, f_hi = max(0, src_s // hop), min(len(track.f0s), (src_e + hop - 1) // hop)
+    voiced_frames = [i for i in range(f_lo, f_hi) if track.f0s[i] > 0.0]
+    tgt_f0_line = [
+        _sample_ref_hz(track.smooth_ref, track.target_f0_hop_sec, (tgt_s + k) / rate)
+        for k in range(tgt_len)
+    ]
+    voiced_tgt = sorted(v for v in tgt_f0_line if v > 0.0)
+    fallback_hz = voiced_tgt[len(voiced_tgt) // 2] if voiced_tgt else track.voice_med_hz
+
+    if not voiced_frames:
+        word_out = _wsola_stretch_segment(samples, src_s, src_e, tgt_len, rate)
+    else:
+        v_src_s = max(src_s, voiced_frames[0] * hop)
+        v_src_e = min(src_e, (voiced_frames[-1] + 1) * hop)
+        lead_out = min(max(0, v_src_s - src_s), round(tgt_len * 0.28))
+        coda_out = min(max(0, src_e - v_src_e), round(tgt_len * 0.25))
+        vowel_out_len = max(1, tgt_len - lead_out - coda_out)
+        vowel_audio = _td_psola_warp_segment(
+            samples,
+            track.f0s,
+            hop,
+            rate,
+            v_src_s,
+            v_src_e,
+            vowel_out_len,
+            tgt_f0_line[lead_out : lead_out + vowel_out_len],
+            fallback_hz,
+        )
+        word_out = [0.0] * tgt_len
+        if lead_out > 0:
+            _blend_slice_into(
+                word_out, samples[src_s : src_s + lead_out], 0, fade, crossfade=False
+            )
+        _blend_slice_into(word_out, vowel_audio, lead_out, fade, crossfade=lead_out > 0)
+        if coda_out > 0:
+            coda_start = max(v_src_e, src_e - coda_out)
+            _blend_slice_into(
+                word_out,
+                samples[coda_start : coda_start + coda_out],
+                lead_out + vowel_out_len,
+                fade,
+                crossfade=True,
+            )
+    _apply_edge_fades(word_out, fade)
+    return word_out
+
+
+def _warp_words_native(
+    native_samples: array[float],
+    track: _WarpTrack,
+    target_word_spans_sec: Sequence[tuple[float, float]],
+    total_samples: int,
+    reverb: float,
+) -> bytes:
+    out_arr = array("f", [0.0]) * total_samples
+    f0s_arr, ref_arr = array("f", track.f0s), array("f", track.smooth_ref)
+    for src_s, src_e, tgt_s, tgt_len in _iter_word_targets(
+        track.src_spans, target_word_spans_sec, track.rate, total_samples
+    ):
+        fast.warp_word_into_mix(
+            native_samples,
+            f0s_arr,
+            track.hop,
+            track.rate,
+            ref_arr,
+            track.target_f0_hop_sec,
+            track.voice_med_hz,
+            src_s,
+            src_e,
+            tgt_s,
+            tgt_len,
+            track.fade_samples,
+            min_f0=MIN_F0,
+            max_f0=MAX_F0,
+            min_ratio=MIN_RATIO,
+            max_ratio=MAX_RATIO,
+            out_mix=out_arr,
+        )
+    if reverb > 0.0:
+        rev = fast.schroeder_reverb_arr(out_arr, track.rate, reverb)
+        if rev is not None:
+            out_arr = rev
+    return _floats_to_wav(out_arr, track.rate)
 
 
 def warp_and_pitch_wav(
@@ -1192,12 +1339,7 @@ def warp_and_pitch_wav(
     reverb: float = 0.12,
     glide_ms: float = 18.0,
 ) -> bytes:
-    """Render a spoken WAV time-warped to exact word spans and tracked to target F0.
-
-    Each word's voiced nucleus is resynthesized with time-warped GCI TD-PSOLA
-    directly onto the transposed reference melody contour, while unvoiced onset
-    and coda consonants preserve natural duration to keep lyrics crisp.
-    """
+    """Render a spoken WAV time-warped to exact word spans and tracked to target F0."""
     rate, raw = pcm(wav)
     total_samples = max(1, round(total_duration_sec * rate))
     if not raw or not words or len(words) != len(target_word_spans_sec):
@@ -1205,173 +1347,25 @@ def warp_and_pitch_wav(
 
     native_samples = fast.pcm16_to_f32_dc_block(raw, rate)
     if native_samples is not None:
-        f0s, hop = estimate_f0_track(native_samples, rate)
-        voiced_src = sorted(v for v in f0s if v > 0.0)
-        voice_med_hz = voiced_src[len(voiced_src) // 2] if voiced_src else 185.0
-        transposed_ref, _ = transpose_contour_to_voice(target_f0_hz, voice_med_hz)
-        smooth_ref = list(transposed_ref)
-        if glide_ms > 0.5 and target_f0_hop_sec > 0.0 and smooth_ref:
-            alpha = 1.0 - math.exp(-(target_f0_hop_sec * 1000.0) / glide_ms)
-            prev = 0.0
-            for i, hz in enumerate(smooth_ref):
-                if hz <= 0.0:
-                    prev = 0.0
-                    continue
-                prev = hz if prev <= 0.0 else prev + alpha * (hz - prev)
-                smooth_ref[i] = prev
-        src_spans = segment_spoken_words(native_samples, rate, words, f0s=f0s, hop=hop)
-        out_arr = array("f", [0.0]) * total_samples
-        fade_samples = max(16, round(rate * CROSSFADE_MS / 1000.0))
-        f0s_arr = array("f", f0s)
-        ref_arr = array("f", smooth_ref)
-        for (src_s, src_e), (tgt_s_sec, tgt_e_sec) in zip(
-            src_spans, target_word_spans_sec, strict=True
-        ):
-            tgt_s = max(0, min(total_samples - 1, round(tgt_s_sec * rate)))
-            tgt_e = max(tgt_s + 1, min(total_samples, round(tgt_e_sec * rate)))
-            tgt_len = tgt_e - tgt_s
-            if tgt_len <= 0 or src_e <= src_s:
-                continue
-            fast.warp_word_into_mix(
-                native_samples,
-                f0s_arr,
-                hop,
-                rate,
-                ref_arr,
-                target_f0_hop_sec,
-                voice_med_hz,
-                src_s,
-                src_e,
-                tgt_s,
-                tgt_len,
-                fade_samples,
-                min_f0=MIN_F0,
-                max_f0=MAX_F0,
-                min_ratio=MIN_RATIO,
-                max_ratio=MAX_RATIO,
-                out_mix=out_arr,
-            )
-        if reverb > 0.0:
-            rev = fast.schroeder_reverb_arr(out_arr, rate, reverb)
-            if rev is not None:
-                out_arr = rev
-        return _floats_to_wav(out_arr, rate)
+        track = _prepare_warp_track(
+            native_samples, rate, words, target_f0_hz, target_f0_hop_sec, glide_ms
+        )
+        return _warp_words_native(
+            native_samples, track, target_word_spans_sec, total_samples, reverb
+        )
 
     samples = _dc_block(_pcm16_to_floats(raw), rate)
-    f0s, hop = estimate_f0_track(samples, rate)
-    voiced_src = sorted(v for v in f0s if v > 0.0)
-    voice_med_hz = voiced_src[len(voiced_src) // 2] if voiced_src else 185.0
-
-    # Transpose reference F0 contour by integer octaves to fit this voice naturally
-    transposed_ref, _ = transpose_contour_to_voice(target_f0_hz, voice_med_hz)
-
-    # Smooth target F0 contour inside voiced runs to eliminate jitter
-    smooth_ref = list(transposed_ref)
-    if glide_ms > 0.5 and target_f0_hop_sec > 0.0 and smooth_ref:
-        alpha = 1.0 - math.exp(-(target_f0_hop_sec * 1000.0) / glide_ms)
-        prev = 0.0
-        for i, hz in enumerate(smooth_ref):
-            if hz <= 0.0:
-                prev = 0.0
-                continue
-            prev = hz if prev <= 0.0 else prev + alpha * (hz - prev)
-            smooth_ref[i] = prev
-
-    def _ref_hz_at(t_sec: float) -> float:
-        if not smooth_ref or target_f0_hop_sec <= 0.0:
-            return 0.0
-        pos = t_sec / target_f0_hop_sec
-        if pos < 0.0 or pos >= len(smooth_ref):
-            return 0.0
-        lo = int(pos)
-        hi = min(len(smooth_ref) - 1, lo + 1)
-        a = smooth_ref[lo]
-        b = smooth_ref[hi]
-        if a <= 0.0:
-            return b
-        if b <= 0.0:
-            return a
-        return a + (pos - lo) * (b - a)
-
-    src_spans = segment_spoken_words(samples, rate, words, f0s=f0s, hop=hop)
+    track = _prepare_warp_track(
+        samples, rate, words, target_f0_hz, target_f0_hop_sec, glide_ms
+    )
     out = [0.0] * total_samples
-    fade_samples = max(16, round(rate * CROSSFADE_MS / 1000.0))
-
-    for (src_s, src_e), (tgt_s_sec, tgt_e_sec) in zip(
-        src_spans, target_word_spans_sec, strict=True
+    for src_s, src_e, tgt_s, tgt_len in _iter_word_targets(
+        track.src_spans, target_word_spans_sec, rate, total_samples
     ):
-        tgt_s = max(0, min(total_samples - 1, round(tgt_s_sec * rate)))
-        tgt_e = max(tgt_s + 1, min(total_samples, round(tgt_e_sec * rate)))
-        tgt_len = tgt_e - tgt_s
-        if tgt_len <= 0 or src_e <= src_s:
-            continue
-
-        # Find voiced bounds inside this source word
-        f_lo = max(0, src_s // hop)
-        f_hi = min(len(f0s), (src_e + hop - 1) // hop)
-        voiced_frames = [i for i in range(f_lo, f_hi) if f0s[i] > 0.0]
-
-        # Build per-sample target F0 array across [tgt_s, tgt_e]
-        tgt_f0_line = [_ref_hz_at((tgt_s + k) / rate) for k in range(tgt_len)]
-        voiced_tgt = sorted(v for v in tgt_f0_line if v > 0.0)
-        fallback_hz = voiced_tgt[len(voiced_tgt) // 2] if voiced_tgt else voice_med_hz
-
-        if not voiced_frames:
-            word_out = _wsola_stretch_segment(samples, src_s, src_e, tgt_len, rate)
-        else:
-            v_src_s = max(src_s, voiced_frames[0] * hop)
-            v_src_e = min(src_e, (voiced_frames[-1] + 1) * hop)
-            # Keep natural onset/coda consonant durations (vowel keeps >= 45%)
-            lead_src = max(0, v_src_s - src_s)
-            coda_src = max(0, src_e - v_src_e)
-            lead_out = min(lead_src, round(tgt_len * 0.28))
-            coda_out = min(coda_src, round(tgt_len * 0.25))
-            vowel_out_len = max(1, tgt_len - lead_out - coda_out)
-
-            vowel_target_hz = tgt_f0_line[lead_out : lead_out + vowel_out_len]
-            vowel_audio = _td_psola_warp_segment(
-                samples,
-                f0s,
-                hop,
-                rate,
-                v_src_s,
-                v_src_e,
-                vowel_out_len,
-                vowel_target_hz,
-                fallback_hz,
-            )
-
-            word_out = [0.0] * tgt_len
-            if lead_out > 0:
-                lead_slice = samples[src_s : src_s + lead_out]
-                for i, val in enumerate(lead_slice):
-                    word_out[i] = val
-            for i, val in enumerate(vowel_audio):
-                dst_i = lead_out + i
-                if dst_i < tgt_len:
-                    # Smooth crossfade at onset join
-                    if lead_out > 0 and i < fade_samples:
-                        mix = 0.5 * (1.0 - math.cos(math.pi * i / fade_samples))
-                        word_out[dst_i] = word_out[dst_i] * (1.0 - mix) + val * mix
-                    else:
-                        word_out[dst_i] = val
-            if coda_out > 0:
-                coda_start_src = max(v_src_e, src_e - coda_out)
-                coda_slice = samples[coda_start_src : coda_start_src + coda_out]
-                coda_dst_base = lead_out + vowel_out_len
-                for i, val in enumerate(coda_slice):
-                    dst_i = coda_dst_base + i
-                    if dst_i < tgt_len:
-                        if i < fade_samples:
-                            mix = 0.5 * (1.0 - math.cos(math.pi * i / fade_samples))
-                            word_out[dst_i] = word_out[dst_i] * (1.0 - mix) + val * mix
-                        else:
-                            word_out[dst_i] = val
-
-        _apply_edge_fades(word_out, fade_samples)
-        for i, val in enumerate(word_out):
+        for i, val in enumerate(
+            _warp_single_word_python(samples, track, src_s, src_e, tgt_s, tgt_len)
+        ):
             out[tgt_s + i] += val
-
     if reverb > 0.0:
         out = _add_diffuse_reverb(out, rate, reverb)
     return _floats_to_wav(out, rate)

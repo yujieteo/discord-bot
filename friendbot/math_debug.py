@@ -38,8 +38,6 @@ FaultStage = Literal[
 MAX_LOG_BYTES = 256_000
 DEFAULT_TRACE_MAX_ITEMS = 256
 DEFAULT_TRACE_TTL_S = 1800.0
-
-# Discord Components v2 hard text limit per TextDisplay is 4000 chars.
 DISCORD_TEXT_DISPLAY_LIMIT = 3900
 DISCORD_MESSAGE_LIMIT = 1950
 
@@ -125,8 +123,8 @@ class RenderTrace:
 
     render_id: str
     created_at: float
-    mode: str  # "latex" | "typst"
-    engine: str  # "Typst" | "Typst · MiTeX" | "XeLaTeX" | "Validation"
+    mode: str
+    engine: str
     status: Literal["ok", "error"]
     fault_stage: FaultStage = "none"
     user_id: int | None = None
@@ -189,10 +187,9 @@ class RenderTraceStore:
 
     def _prune(self, now: float | None = None) -> None:
         ts = time.monotonic() if now is None else now
-        expired = [
-            rid for rid, tr in self._by_id.items() if (ts - tr.created_at) > self.ttl_s
-        ]
-        for rid in expired:
+        for rid in [
+            r for r, tr in self._by_id.items() if (ts - tr.created_at) > self.ttl_s
+        ]:
             self._evict(rid)
         while len(self._by_id) > self.max_items:
             oldest_rid, _ = self._by_id.popitem(last=False)
@@ -216,16 +213,13 @@ class RenderTraceStore:
         reply_message_id: int | None = None,
     ) -> RenderTrace:
         self._prune()
-        if trigger_message_id:
-            trace.trigger_message_id = trigger_message_id
-        if reply_message_id:
-            trace.reply_message_id = reply_message_id
         self._by_id[trace.render_id] = trace
         self._by_id.move_to_end(trace.render_id)
-        if trace.trigger_message_id:
-            self._by_message[trace.trigger_message_id] = trace.render_id
-        if trace.reply_message_id:
-            self._by_message[trace.reply_message_id] = trace.render_id
+        self.bind_messages(
+            trace,
+            trigger_message_id=trigger_message_id or trace.trigger_message_id,
+            reply_message_id=reply_message_id or trace.reply_message_id,
+        )
         if trace.user_id:
             self._last_by_user[trace.user_id] = trace.render_id
         self._prune()
@@ -247,8 +241,7 @@ class RenderTraceStore:
 
     def get_by_id(self, render_id: str) -> RenderTrace | None:
         self._prune()
-        tr = self._by_id.get(render_id.strip())
-        if tr is not None:
+        if (tr := self._by_id.get(render_id.strip())) is not None:
             self._by_id.move_to_end(tr.render_id)
         return tr
 
@@ -263,8 +256,6 @@ class RenderTraceStore:
         return self.get_by_id(rid) if rid else None
 
 
-# ── Strict Path & Secret Redaction ────────────────────────────────────────
-
 _NIX_STORE_RE = re.compile(r"/nix/store/[0-9a-z]{32}-([A-Za-z0-9._+-]+)")
 _TMP_CAPY_RE = re.compile(
     r"(?:/private)?(?:/var/folders/[^\s\"'():;]+|/tmp)/capy-(?:tex|typ)-[A-Za-z0-9_-]+"
@@ -274,6 +265,32 @@ _ENV_SECRET_RE = re.compile(
     r"(?i)\b(DISCORD_TOKEN|BOT_TOKEN|API_KEY|SECRET_KEY|PASSWORD|FONTCONFIG_FILE)\s*=\s*\S+"
 )
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_SANDBOX_DOC_NAMES = ("doc.tex", "doc.typ", "doc.pdf", "doc.log")
+
+
+def _replace_path_variants(
+    text: str, raw_path: str | None, token: str, *, min_len: int = 1
+) -> str:
+    if not raw_path:
+        return text
+    real_p = os.path.realpath(raw_path)
+    for cand in sorted({raw_path, real_p}, key=len, reverse=True):
+        if len(cand) >= min_len:
+            text = text.replace(cand, token)
+    return text
+
+
+def _replace_sandbox_paths(text: str, sandbox_dir: str | None) -> str:
+    if not sandbox_dir:
+        return text
+    real_sb = os.path.realpath(sandbox_dir)
+    for cand in sorted({sandbox_dir, real_sb}, key=len, reverse=True):
+        if not cand:
+            continue
+        for fname in _SANDBOX_DOC_NAMES:
+            text = text.replace(f"{cand}/{fname}", fname)
+        text = text.replace(cand, "<sandbox>")
+    return text
 
 
 def redact_debug_text(
@@ -287,41 +304,22 @@ def redact_debug_text(
     if not text:
         return ""
     s = _ANSI_RE.sub("", text)
-    if sandbox_dir:
-        real_sb = os.path.realpath(sandbox_dir)
-        for cand in sorted({sandbox_dir, real_sb}, key=len, reverse=True):
-            if cand:
-                s = s.replace(cand + "/doc.tex", "doc.tex")
-                s = s.replace(cand + "/doc.typ", "doc.typ")
-                s = s.replace(cand + "/doc.pdf", "doc.pdf")
-                s = s.replace(cand + "/doc.log", "doc.log")
-                s = s.replace(cand, "<sandbox>")
-    if font_dir:
-        real_fd = os.path.realpath(font_dir)
-        for cand in sorted({font_dir, real_fd}, key=len, reverse=True):
-            if cand:
-                s = s.replace(cand, "<fonts>")
-    home = str(Path.home())
+    s = _replace_sandbox_paths(s, sandbox_dir)
+    s = _replace_path_variants(s, font_dir, "<fonts>")
     repo_root = str(Path(__file__).resolve().parent.parent)
-    for raw_p, token in (
+    replacements = (
         (repo_root, "<repo>"),
-        (home, "<home>"),
+        (str(Path.home()), "<home>"),
         *((p, "<path>") for p in extra_paths if p),
-    ):
-        if raw_p:
-            real_p = os.path.realpath(raw_p)
-            for cand in sorted({raw_p, real_p}, key=len, reverse=True):
-                if cand and len(cand) > 1:
-                    s = s.replace(cand, token)
+    )
+    for raw_p, token in replacements:
+        s = _replace_path_variants(s, raw_p, token, min_len=2)
     s = _TMP_CAPY_RE.sub("<sandbox>", s)
     s = _NIX_STORE_RE.sub(r"<nix>/\1", s)
     s = _GENERIC_HOME_RE.sub("<home>", s)
     s = _ENV_SECRET_RE.sub(r"\1=<redacted>", s)
-    # Collapse `<sandbox>/doc.tex` left over from regex replacement
-    s = s.replace("<sandbox>/doc.tex", "doc.tex")
-    s = s.replace("<sandbox>/doc.typ", "doc.typ")
-    s = s.replace("<sandbox>/doc.pdf", "doc.pdf")
-    s = s.replace("<sandbox>/doc.log", "doc.log")
+    for fname in _SANDBOX_DOC_NAMES:
+        s = s.replace(f"<sandbox>/{fname}", fname)
     if len(s) > MAX_LOG_BYTES:
         head = s[: MAX_LOG_BYTES // 2]
         tail = s[-(MAX_LOG_BYTES // 2) :]
@@ -335,15 +333,19 @@ def redact_argv(
     sandbox_dir: str | None = None,
     font_dir: str | None = None,
 ) -> tuple[str, ...]:
-    out: list[str] = []
-    for idx, arg in enumerate(argv):
-        if idx == 0 and "/" in arg:
-            out.append(Path(arg).name)
-        else:
-            out.append(
-                redact_debug_text(arg, sandbox_dir=sandbox_dir, font_dir=font_dir)
-            )
-    return tuple(out)
+    return tuple(
+        Path(arg).name
+        if idx == 0 and "/" in arg
+        else redact_debug_text(arg, sandbox_dir=sandbox_dir, font_dir=font_dir)
+        for idx, arg in enumerate(argv)
+    )
+
+
+def _signal_name(sig_num: int) -> str:
+    try:
+        return signal.Signals(sig_num).name
+    except ValueError:
+        return f"SIG{sig_num}"
 
 
 def classify_exit_signal(rc: int) -> tuple[FaultStage | None, str]:
@@ -352,30 +354,17 @@ def classify_exit_signal(rc: int) -> tuple[FaultStage | None, str]:
         return None, ""
     if rc < 0:
         sig_num = -rc
-        try:
-            sig_name = signal.Signals(sig_num).name
-        except ValueError:
-            sig_name = f"SIG{sig_num}"
-        if sig_num == signal.SIGKILL:
-            return "sandbox_oom", sig_name
-        if sig_num == signal.SIGXCPU:
-            return "sandbox_timeout", sig_name
-        return "compile", sig_name
-    if rc == 137:
-        return "sandbox_oom", "SIGKILL"
-    if rc == 152:
-        return "sandbox_timeout", "SIGXCPU"
-    if rc > 128:
+    elif rc > 128:
         sig_num = rc - 128
-        try:
-            sig_name = signal.Signals(sig_num).name
-        except ValueError:
-            sig_name = f"SIG{sig_num}"
-        return "compile", sig_name
-    return None, ""
+    else:
+        return None, ""
+    sig_name = _signal_name(sig_num)
+    if sig_num == signal.SIGKILL:
+        return "sandbox_oom", sig_name
+    if sig_num == signal.SIGXCPU:
+        return "sandbox_timeout", sig_name
+    return "compile", sig_name
 
-
-# ── Discord Input & Unicode Anomaly Detection ─────────────────────────────
 
 _INVISIBLE_CHARS: dict[str, str] = {
     "\u200b": "ZERO WIDTH SPACE (U+200B)",
@@ -407,181 +396,213 @@ def _excerpt_with_caret(text: str, line_1b: int, col_1b: int | None = None) -> s
     return f"{src}\n{' ' * caret_pos}^"
 
 
-def detect_input_anomalies(
-    raw_discord: str, extracted: str, *, mode: str
-) -> tuple[EngineDiagnostic, ...]:
-    """Detect Discord markdown mangling, invisible Unicode, and delimiter bugs."""
+def _input_diag(
+    code: str,
+    message: str,
+    *,
+    severity: Severity = "warning",
+    user_line: int | None = None,
+    user_col: int | None = None,
+    source_excerpt: str = "",
+    hints: tuple[str, ...] = (),
+) -> EngineDiagnostic:
+    return EngineDiagnostic(
+        severity=severity,
+        origin="input",
+        code=code,
+        message=message,
+        user_line=user_line,
+        user_col=user_col,
+        source_excerpt=source_excerpt,
+        hints=hints,
+    )
+
+
+def _detect_invisible_chars(
+    lines: Sequence[str], extracted: str
+) -> list[EngineDiagnostic]:
     diags: list[EngineDiagnostic] = []
-    lines = extracted.splitlines() or ([extracted] if extracted else [])
-
-    # 1. Invisible / zero-width / NBSP characters pasted into Discord
-    seen_inv = 0
+    hint = (
+        "Remove invisible copy-paste characters; TeX/Typst can "
+        "reject them or render missing glyphs.",
+    )
     for lno, line in enumerate(lines, start=1):
         for col, ch in enumerate(line, start=1):
-            if ch in _INVISIBLE_CHARS and seen_inv < 4:
-                seen_inv += 1
-                diags.append(
-                    EngineDiagnostic(
-                        severity="warning",
-                        origin="input",
-                        code="invisible-char",
-                        message=f"Invisible character {_INVISIBLE_CHARS[ch]} in input.",
-                        user_line=lno,
-                        user_col=col,
-                        source_excerpt=_excerpt_with_caret(extracted, lno, col),
-                        hints=(
-                            "Remove invisible copy-paste characters; TeX/Typst can "
-                            "reject them or render missing glyphs.",
-                        ),
-                    )
+            if ch not in _INVISIBLE_CHARS:
+                continue
+            diags.append(
+                _input_diag(
+                    "invisible-char",
+                    f"Invisible character {_INVISIBLE_CHARS[ch]} in input.",
+                    user_line=lno,
+                    user_col=col,
+                    source_excerpt=_excerpt_with_caret(extracted, lno, col),
+                    hints=hint,
                 )
+            )
+            if len(diags) >= 4:
+                return diags
+    return diags
 
-    # 2. Smart quotes inside Typst code or LaTeX math/arguments
-    seen_q = 0
+
+def _detect_smart_quotes(
+    lines: Sequence[str], extracted: str, *, mode: str
+) -> list[EngineDiagnostic]:
+    diags: list[EngineDiagnostic] = []
+    hint = (
+        "Mobile keyboards/Discord replace straight quotes "
+        "with curly quotes, breaking Typst strings or TikZ.",
+    )
     for lno, line in enumerate(lines, start=1):
+        if mode != "typst" and "$" not in line and "\\" not in line:
+            continue
         for col, ch in enumerate(line, start=1):
-            if (
-                ch in _SMART_QUOTES
-                and seen_q < 2
-                and (mode == "typst" or "$" in line or "\\" in line)
-            ):
-                seen_q += 1
-                diags.append(
-                    EngineDiagnostic(
-                        severity="warning",
-                        origin="input",
-                        code="smart-quote",
-                        message=f"Smart quote {_SMART_QUOTES[ch]} detected.",
-                        user_line=lno,
-                        user_col=col,
-                        source_excerpt=_excerpt_with_caret(extracted, lno, col),
-                        hints=(
-                            "Mobile keyboards/Discord replace straight quotes "
-                            "with curly quotes, breaking Typst strings or TikZ.",
-                        ),
-                    )
+            if ch not in _SMART_QUOTES:
+                continue
+            diags.append(
+                _input_diag(
+                    "smart-quote",
+                    f"Smart quote {_SMART_QUOTES[ch]} detected.",
+                    user_line=lno,
+                    user_col=col,
+                    source_excerpt=_excerpt_with_caret(extracted, lno, col),
+                    hints=hint,
                 )
+            )
+            if len(diags) >= 2:
+                return diags
+    return diags
 
-    # 3. Discord markdown backslash-escaping artifacts (`\_`, `\*` inside math or Typst)
-    if raw_discord and (r"\_" in extracted or r"\*" in extracted):
-        for lno, line in enumerate(lines, start=1):
-            m = re.search(r"\\([_*])", line)
-            if m and (mode == "typst" or "$" in line):
+
+def _detect_discord_escapes(
+    lines: Sequence[str], raw_discord: str, extracted: str, *, mode: str
+) -> list[EngineDiagnostic]:
+    if not raw_discord or (r"\_" not in extracted and r"\*" not in extracted):
+        return []
+    for lno, line in enumerate(lines, start=1):
+        m = re.search(r"\\([_*])", line)
+        if m and (mode == "typst" or "$" in line):
+            return [
+                _input_diag(
+                    "discord-escape",
+                    f"Found literal `\\{m.group(1)}` — check whether Discord "
+                    "markdown escaping was intended.",
+                    severity="info",
+                    user_line=lno,
+                    user_col=m.start() + 1,
+                    source_excerpt=_excerpt_with_caret(extracted, lno, m.start() + 1),
+                    hints=(
+                        "Wrap code in a Discord code block (```tex ... ```) to "
+                        "stop Discord from eating `*`, `_`, or `\\`.",
+                    ),
+                )
+            ]
+    return []
+
+
+def _detect_latex_env_anomalies(
+    lines: Sequence[str], extracted: str
+) -> list[EngineDiagnostic]:
+    diags: list[EngineDiagnostic] = []
+    stack: list[tuple[str, int]] = []
+    for lno, line in enumerate(lines, start=1):
+        clean_ln = re.sub(r"(?<!\\)%.*$", "", line)
+        for m in _LATEX_ENV_RE.finditer(clean_ln):
+            kind, env_name = m.group(1), m.group(2)
+            if kind == "begin":
+                stack.append((env_name, lno))
+            elif stack and stack[-1][0] == env_name:
+                stack.pop()
+            else:
+                expected = stack[-1][0] if stack else "none"
                 diags.append(
-                    EngineDiagnostic(
-                        severity="info",
-                        origin="input",
-                        code="discord-escape",
-                        message=(
-                            f"Found literal `\\{m.group(1)}` — check whether Discord "
-                            "markdown escaping was intended."
-                        ),
+                    _input_diag(
+                        "env-mismatch",
+                        f"`\\end{{{env_name}}}` does not match open "
+                        f"environment `{expected}`.",
                         user_line=lno,
                         user_col=m.start() + 1,
                         source_excerpt=_excerpt_with_caret(
                             extracted, lno, m.start() + 1
                         ),
-                        hints=(
-                            "Wrap code in a Discord code block (```tex ... ```) to "
-                            "stop Discord from eating `*`, `_`, or `\\`.",
-                        ),
                     )
                 )
                 break
+    if stack:
+        env_name, open_lno = stack[-1]
+        diags.append(
+            _input_diag(
+                "env-unclosed",
+                f"Unclosed LaTeX environment `\\begin{{{env_name}}}`.",
+                user_line=open_lno,
+                source_excerpt=_excerpt_with_caret(extracted, open_lno),
+                hints=(f"Add a matching `\\end{{{env_name}}}`.",),
+            )
+        )
+    return diags
 
-    # 4. Unbalanced math `$` delimiters
+
+def _detect_latex_delimiter_anomalies(
+    lines: Sequence[str], extracted: str
+) -> list[EngineDiagnostic]:
+    diags: list[EngineDiagnostic] = []
+    no_comments = re.sub(r"(?m)(?<!\\)%[^\n]*", "", extracted)
+    dd_count = len(re.findall(r"(?<!\\)\$\$", no_comments))
+    single_d_count = len(
+        re.findall(r"(?<!\\)\$", re.sub(r"(?<!\\)\$\$", "", no_comments))
+    )
+    if dd_count % 2 != 0:
+        diags.append(
+            _input_diag(
+                "unbalanced-dollar",
+                "Odd number of `$$` display-math delimiters detected.",
+                hints=("Close every `$$` display block (or use `\\[ ... \\]`).",),
+            )
+        )
+    elif single_d_count % 2 != 0:
+        diags.append(
+            _input_diag(
+                "unbalanced-dollar",
+                "Odd number of unescaped `$` math delimiters detected.",
+                hints=(
+                    "Escape literal currency `$` as `\\$`, or close the open "
+                    "inline math span.",
+                ),
+            )
+        )
+    diags.extend(_detect_latex_env_anomalies(lines, extracted))
+    return diags
+
+
+def _detect_typst_delimiter_anomalies(extracted: str) -> list[EngineDiagnostic]:
+    no_raw = re.sub(r"`[^`]*`", "", re.sub(r"//[^\n]*", "", extracted))
+    if len(re.findall(r"(?<!\\)\$", no_raw)) % 2 != 0:
+        return [
+            _input_diag(
+                "unbalanced-dollar",
+                "Odd number of unescaped `$` math delimiters in Typst.",
+                hints=("Escape literal `$` as `\\$`, or close the math block.",),
+            )
+        ]
+    return []
+
+
+def detect_input_anomalies(
+    raw_discord: str, extracted: str, *, mode: str
+) -> tuple[EngineDiagnostic, ...]:
+    """Detect Discord markdown mangling, invisible Unicode, and delimiter bugs."""
+    lines = extracted.splitlines() or ([extracted] if extracted else [])
+    diags: list[EngineDiagnostic] = [
+        *_detect_invisible_chars(lines, extracted),
+        *_detect_smart_quotes(lines, extracted, mode=mode),
+        *_detect_discord_escapes(lines, raw_discord, extracted, mode=mode),
+    ]
     if mode == "latex":
-        no_comments = re.sub(r"(?m)(?<!\\)%[^\n]*", "", extracted)
-        # Count unescaped `$$` and single `$`
-        dd_count = len(re.findall(r"(?<!\\)\$\$", no_comments))
-        stripped_dd = re.sub(r"(?<!\\)\$\$", "", no_comments)
-        single_d_count = len(re.findall(r"(?<!\\)\$", stripped_dd))
-        if dd_count % 2 != 0:
-            diags.append(
-                EngineDiagnostic(
-                    severity="warning",
-                    origin="input",
-                    code="unbalanced-dollar",
-                    message="Odd number of `$$` display-math delimiters detected.",
-                    hints=("Close every `$$` display block (or use `\\[ ... \\]`).",),
-                )
-            )
-        elif single_d_count % 2 != 0:
-            diags.append(
-                EngineDiagnostic(
-                    severity="warning",
-                    origin="input",
-                    code="unbalanced-dollar",
-                    message="Odd number of unescaped `$` math delimiters detected.",
-                    hints=(
-                        "Escape literal currency `$` as `\\$`, or close the open "
-                        "inline math span.",
-                    ),
-                )
-            )
-
-        # Unbalanced \begin{env} / \end{env}
-        stack: list[tuple[str, int]] = []
-        for lno, line in enumerate(lines, start=1):
-            clean_ln = re.sub(r"(?<!\\)%.*$", "", line)
-            for m in _LATEX_ENV_RE.finditer(clean_ln):
-                kind, env_name = m.group(1), m.group(2)
-                if kind == "begin":
-                    stack.append((env_name, lno))
-                elif stack and stack[-1][0] == env_name:
-                    stack.pop()
-                else:
-                    expected = stack[-1][0] if stack else "none"
-                    diags.append(
-                        EngineDiagnostic(
-                            severity="warning",
-                            origin="input",
-                            code="env-mismatch",
-                            message=(
-                                f"`\\end{{{env_name}}}` does not match open "
-                                f"environment `{expected}`."
-                            ),
-                            user_line=lno,
-                            user_col=m.start() + 1,
-                            source_excerpt=_excerpt_with_caret(
-                                extracted, lno, m.start() + 1
-                            ),
-                        )
-                    )
-                    break
-        if stack:
-            env_name, open_lno = stack[-1]
-            diags.append(
-                EngineDiagnostic(
-                    severity="warning",
-                    origin="input",
-                    code="env-unclosed",
-                    message=f"Unclosed LaTeX environment `\\begin{{{env_name}}}`.",
-                    user_line=open_lno,
-                    source_excerpt=_excerpt_with_caret(extracted, open_lno),
-                    hints=(f"Add a matching `\\end{{{env_name}}}`.",),
-                )
-            )
+        diags.extend(_detect_latex_delimiter_anomalies(lines, extracted))
     else:
-        # Typst: check unbalanced unescaped `$` outside comments/raw backticks
-        no_line_comments = re.sub(r"//[^\n]*", "", extracted)
-        no_raw = re.sub(r"`[^`]*`", "", no_line_comments)
-        dollar_count = len(re.findall(r"(?<!\\)\$", no_raw))
-        if dollar_count % 2 != 0:
-            diags.append(
-                EngineDiagnostic(
-                    severity="warning",
-                    origin="input",
-                    code="unbalanced-dollar",
-                    message="Odd number of unescaped `$` math delimiters in Typst.",
-                    hints=("Escape literal `$` as `\\$`, or close the math block.",),
-                )
-            )
-
+        diags.extend(_detect_typst_delimiter_anomalies(extracted))
     return tuple(diags)
 
-
-# ── Engine-Native Stateful LaTeX .log Parser ──────────────────────────────
 
 _FLE_ERROR_RE = re.compile(r"^(?:(?:\./)?([^\s:()]+)):(\d+):\s*(.+)$")
 _BANG_ERROR_RE = re.compile(r"^!\s*(.+)$")
@@ -599,6 +620,11 @@ _LATEX_WARN_RE = re.compile(
 )
 _INPUT_LINE_NUM_RE = re.compile(r"on input line (\d+)")
 _DRIVER_FATAL_RE = re.compile(r"^(xdvipdfmx:\s*fatal:.*)$", re.I)
+_TEX_WARN_NOISE = (
+    "Rerun to get",
+    "Label(s) may have changed",
+    "Size substitutions with differences",
+)
 
 
 def _source_for_origin(
@@ -609,18 +635,251 @@ def _source_for_origin(
     doc_preamble: str,
     wrapped_source: str,
 ) -> str:
-    if origin == "user":
-        return user_text
-    if origin == "user_preamble":
-        return user_preamble
-    if origin == "doc_preamble":
-        return doc_preamble
-    return wrapped_source
+    return {
+        "user": user_text,
+        "user_preamble": user_preamble,
+        "doc_preamble": doc_preamble,
+    }.get(origin, wrapped_source)
 
 
 def _is_main_tex_file(path_tok: str) -> bool:
     norm = path_tok.strip().replace("\\", "/")
     return norm == "doc.tex" or norm.endswith("/doc.tex")
+
+
+@dataclass(frozen=True, slots=True)
+class _LatexLogContext:
+    line_map: SourceLineMap
+    user_text: str
+    user_preamble: str
+    doc_preamble: str
+    wrapped_source: str
+
+
+def _env_end_hint(
+    excerpt: str, mapped_ln: int, user_text: str, ctx_lines: Sequence[str]
+) -> str | None:
+    if not excerpt.strip().startswith("\\end{") or not ctx_lines or not user_text:
+        return None
+    m_tok = re.search(r"(\\[A-Za-z@]+)\s*$", " ".join(ctx_lines))
+    if not m_tok:
+        return None
+    bad_tok = m_tok.group(1)
+    u_lines = user_text.splitlines()
+    for cand_ln in range(mapped_ln - 1, 0, -1):
+        if cand_ln <= len(u_lines) and bad_tok in u_lines[cand_ln - 1]:
+            return (
+                f"TeX evaluates this environment at `{excerpt.strip()}`; "
+                f"`{bad_tok}` appears on line {cand_ln}."
+            )
+    return None
+
+
+def _make_latex_diag(
+    ctx: _LatexLogContext,
+    severity: Severity,
+    code: str,
+    message: str,
+    raw_line: int | None,
+    *,
+    ctx_lines: Sequence[str] = (),
+    hints: Sequence[str] = (),
+    in_main_file: bool = True,
+) -> EngineDiagnostic:
+    if raw_line is not None and in_main_file:
+        origin, mapped_ln = ctx.line_map.classify_line(raw_line)
+    elif raw_line is not None:
+        origin, mapped_ln = "wrapper", None
+    else:
+        origin, mapped_ln = "user", None
+
+    src_blob = _source_for_origin(
+        origin,
+        user_text=ctx.user_text,
+        user_preamble=ctx.user_preamble,
+        doc_preamble=ctx.doc_preamble,
+        wrapped_source=ctx.wrapped_source,
+    )
+    if mapped_ln is not None:
+        excerpt = _excerpt_with_caret(src_blob, mapped_ln)
+    elif raw_line is not None and ctx.wrapped_source:
+        excerpt = _excerpt_with_caret(ctx.wrapped_source, raw_line)
+    else:
+        excerpt = ctx_lines[0][:120] if ctx_lines else ""
+
+    extra_hints = [h for h in hints if h]
+    if (
+        origin == "user"
+        and mapped_ln is not None
+        and (env_hint := _env_end_hint(excerpt, mapped_ln, ctx.user_text, ctx_lines))
+    ):
+        extra_hints.append(env_hint)
+
+    return EngineDiagnostic(
+        severity,
+        origin,
+        message.strip(),
+        code,
+        mapped_ln,
+        None,
+        raw_line,
+        excerpt,
+        tuple(extra_hints),
+        tuple(c.strip() for c in ctx_lines if c.strip())[:4],
+    )
+
+
+def _append_tex_continuation(msg: str, nxt: str) -> str | None:
+    if not (msg.endswith(":") or "Error" in msg):
+        return None
+    m_cont = re.match(r"^\([^)]+\)\s+(.+)$", nxt)
+    if not m_cont:
+        return None
+    detail = m_cont.group(1).strip().split("; ", 1)[0]
+    return msg if detail in msg else f"{msg} {detail}"
+
+
+def _consume_tex_error_block(
+    lines: Sequence[str],
+    start_idx: int,
+    msg: str,
+    raw_line: int | None,
+    *,
+    max_lookahead: int,
+    skip_blank: bool,
+    max_ctx: int | None,
+) -> tuple[str, int | None, list[str], int]:
+    ctx_lines: list[str] = []
+    n = len(lines)
+    j = start_idx + 1
+    limit = min(n, start_idx + max_lookahead)
+    while j < limit:
+        nxt = lines[j]
+        if not nxt.strip():
+            if not skip_blank:
+                break
+            j += 1
+            continue
+        cont_msg = _append_tex_continuation(msg, nxt)
+        if cont_msg is not None:
+            msg = cont_msg
+            j += 1
+            continue
+        if m_l := _L_LINE_RE.match(nxt):
+            raw_line = int(m_l.group(1))
+            if m_l.group(2).strip():
+                ctx_lines.append(m_l.group(2).strip())
+            if j + 1 < n and lines[j + 1].strip():
+                ctx_lines.append(lines[j + 1].strip())
+            j += 1
+            break
+        if nxt.startswith(("!", "Type ", "See the ", "Here is how much")):
+            break
+        if max_ctx is None or len(ctx_lines) < max_ctx:
+            ctx_lines.append(nxt.strip())
+        j += 1
+    return msg, raw_line, ctx_lines, max(start_idx + 1, j)
+
+
+def _try_parse_tex_error_line(
+    lines: Sequence[str], idx: int, ctx: _LatexLogContext
+) -> tuple[EngineDiagnostic | None, int] | None:
+    ln = lines[idx]
+    m_fle = _FLE_ERROR_RE.match(ln)
+    if m_fle and (
+        _is_main_tex_file(m_fle.group(1))
+        or m_fle.group(1).endswith((".tex", ".sty", ".cls"))
+    ):
+        msg, raw_line, ctx_lines, nxt = _consume_tex_error_block(
+            lines,
+            idx,
+            m_fle.group(3).strip(),
+            int(m_fle.group(2)),
+            max_lookahead=10,
+            skip_blank=False,
+            max_ctx=None,
+        )
+        diag = _make_latex_diag(
+            ctx,
+            "error",
+            "tex-error",
+            msg,
+            raw_line,
+            ctx_lines=ctx_lines,
+            in_main_file=_is_main_tex_file(m_fle.group(1)),
+        )
+        return diag, nxt
+
+    m_bang = _BANG_ERROR_RE.match(ln)
+    if not m_bang:
+        return None
+    head = m_bang.group(1).strip()
+    if head.startswith("==> Fatal error occurred"):
+        return None, idx + 1
+    msg, raw_line, ctx_lines, nxt = _consume_tex_error_block(
+        lines, idx, head, None, max_lookahead=12, skip_blank=True, max_ctx=3
+    )
+    return _make_latex_diag(
+        ctx, "error", "tex-error", msg, raw_line, ctx_lines=ctx_lines
+    ), nxt
+
+
+def _try_parse_box_warning(ln: str, ctx: _LatexLogContext) -> EngineDiagnostic | None:
+    if m_box := _BOX_WARN_RE.match(ln):
+        if m_box.group(1) != "Overfull":
+            return None
+        msg = (
+            f"{m_box.group(1)} {m_box.group(2)} ({m_box.group(3)}) "
+            f"at wrapper lines {m_box.group(4)}–{m_box.group(5)}"
+        )
+        hint = (
+            "Content is wider than the page/column width. Open "
+            "Visual Overlay to see the red overfull bar.",
+        )
+        return _make_latex_diag(
+            ctx, "warning", "overfull-hbox", msg, int(m_box.group(4)), hints=hint
+        )
+    if (m_box1 := _BOX_WARN_SINGLE_RE.match(ln)) and m_box1.group(1) == "Overfull":
+        msg = f"Overfull {m_box1.group(2)} ({m_box1.group(3)})"
+        raw_l = int(m_box1.group(4)) if m_box1.group(4) else None
+        hint = (
+            "Line exceeds the text width; try breaking the equation "
+            "or using `aligned`/`split`.",
+        )
+        return _make_latex_diag(ctx, "warning", "overfull-hbox", msg, raw_l, hints=hint)
+    return None
+
+
+def _try_parse_tex_warning_line(
+    ln: str, ctx: _LatexLogContext
+) -> EngineDiagnostic | None:
+    if m_mc := _MISSING_CHAR_RE.match(ln):
+        hint = (
+            "The selected OpenType font lacks this glyph. Switch fonts "
+            "with `-f` / `-m` or replace the Unicode character.",
+        )
+        return _make_latex_diag(
+            ctx,
+            "warning",
+            "missing-char",
+            f"Missing character: {m_mc.group(1).strip()}",
+            None,
+            hints=hint,
+        )
+    if box_diag := _try_parse_box_warning(ln, ctx):
+        return box_diag
+    m_warn = _LATEX_WARN_RE.match(ln)
+    if not m_warn:
+        return None
+    body = m_warn.group(2).strip()
+    if any(skip in body for skip in _TEX_WARN_NOISE):
+        return None
+    pkg = m_warn.group(1)
+    m_in = _INPUT_LINE_NUM_RE.search(body)
+    label = f"Package {pkg} Warning: {body}" if pkg else f"LaTeX Warning: {body}"
+    return _make_latex_diag(
+        ctx, "warning", "latex-warning", label, int(m_in.group(1)) if m_in else None
+    )
 
 
 def parse_latex_log(
@@ -635,299 +894,44 @@ def parse_latex_log(
     line_map: SourceLineMap | None = None,
 ) -> tuple[EngineDiagnostic, ...]:
     """Stateful parser over full XeLaTeX `.log` + stdout/stderr with line remapping."""
-    lmap = line_map or SourceLineMap(1, max(1, len(user_text.splitlines())))
-    source_log = log_text.strip() or stdout
-    lines = source_log.splitlines()
+    ctx = _LatexLogContext(
+        line_map=line_map or SourceLineMap(1, max(1, len(user_text.splitlines()))),
+        user_text=user_text,
+        user_preamble=user_preamble,
+        doc_preamble=doc_preamble,
+        wrapped_source=wrapped_source,
+    )
+    lines = (log_text.strip() or stdout).splitlines()
     diags: list[EngineDiagnostic] = []
     seen_keys: set[tuple[str, str, int | None]] = set()
 
-    def _add(diag: EngineDiagnostic) -> None:
+    def _add(diag: EngineDiagnostic | None) -> None:
+        if diag is None:
+            return
         key = (diag.severity, diag.message[:100], diag.user_line or diag.raw_line)
         if key not in seen_keys:
             seen_keys.add(key)
             diags.append(diag)
 
-    def _make_diag(
-        *,
-        severity: Severity,
-        message: str,
-        code: str,
-        raw_line: int | None,
-        ctx_lines: Sequence[str] = (),
-        hints: Sequence[str] = (),
-        in_main_file: bool = True,
-    ) -> EngineDiagnostic:
-        if raw_line is not None and in_main_file:
-            origin, mapped_ln = lmap.classify_line(raw_line)
-        elif raw_line is not None:
-            origin, mapped_ln = "wrapper", None
-        else:
-            origin, mapped_ln = "user", None
-
-        src_blob = _source_for_origin(
-            origin,
-            user_text=user_text,
-            user_preamble=user_preamble,
-            doc_preamble=doc_preamble,
-            wrapped_source=wrapped_source,
-        )
-        excerpt = ""
-        if mapped_ln is not None:
-            excerpt = _excerpt_with_caret(src_blob, mapped_ln)
-        elif raw_line is not None and wrapped_source:
-            excerpt = _excerpt_with_caret(wrapped_source, raw_line)
-        elif ctx_lines:
-            excerpt = ctx_lines[0][:120]
-
-        extra_hints = list(h for h in hints if h)
-        if (
-            origin == "user"
-            and mapped_ln is not None
-            and excerpt.strip().startswith("\\end{")
-            and ctx_lines
-        ):
-            m_tok = re.search(
-                r"(\\[A-Za-z@]+)\s*$",
-                " ".join(ctx_lines),
-            )
-            if m_tok and user_text:
-                bad_tok = m_tok.group(1)
-                for cand_ln in range(mapped_ln - 1, 0, -1):
-                    u_lines = user_text.splitlines()
-                    if cand_ln <= len(u_lines) and bad_tok in u_lines[cand_ln - 1]:
-                        extra_hints.append(
-                            f"TeX evaluates this environment at `{excerpt.strip()}`; "
-                            f"`{bad_tok}` appears on line {cand_ln}."
-                        )
-                        break
-
-        return EngineDiagnostic(
-            severity=severity,
-            origin=origin,
-            code=code,
-            message=message.strip(),
-            user_line=mapped_ln,
-            raw_line=raw_line,
-            source_excerpt=excerpt,
-            hints=tuple(extra_hints),
-            trace=tuple(c.strip() for c in ctx_lines if c.strip())[:4],
-        )
-
     i = 0
-    n = len(lines)
-    while i < n:
-        ln = lines[i]
-
-        # 1. `-file-line-error` style: `doc.tex:42: Undefined control sequence.`
-        m_fle = _FLE_ERROR_RE.match(ln)
-        if m_fle and (
-            _is_main_tex_file(m_fle.group(1))
-            or m_fle.group(1).endswith((".tex", ".sty", ".cls"))
-        ):
-            fpath = m_fle.group(1)
-            raw_line = int(m_fle.group(2))
-            msg = m_fle.group(3).strip()
-            in_main = _is_main_tex_file(fpath)
-            ctx_lines: list[str] = []
-            j = i + 1
-            while j < min(n, i + 10):
-                nxt = lines[j]
-                if not nxt.strip():
-                    break
-                m_cont = re.match(r"^\([^)]+\)\s+(.+)$", nxt)
-                if m_cont and (msg.endswith(":") or "Error" in msg):
-                    detail = m_cont.group(1).strip().split("; ", 1)[0]
-                    if detail not in msg:
-                        msg = f"{msg} {detail}"
-                    j += 1
-                    continue
-                m_l = _L_LINE_RE.match(nxt)
-                if m_l:
-                    raw_line = int(m_l.group(1))
-                    if m_l.group(2).strip():
-                        ctx_lines.append(m_l.group(2).strip())
-                    if j + 1 < n and lines[j + 1].strip():
-                        ctx_lines.append(lines[j + 1].strip())
-                    j += 1
-                    break
-                if nxt.startswith(("!", "Type ", "See the ", "Here is how much")):
-                    break
-                ctx_lines.append(nxt.strip())
-                j += 1
-            _add(
-                _make_diag(
-                    severity="error",
-                    message=msg,
-                    code="tex-error",
-                    raw_line=raw_line,
-                    ctx_lines=ctx_lines,
-                    in_main_file=in_main,
-                )
-            )
-            i = max(i + 1, j)
+    while i < len(lines):
+        parsed_err = _try_parse_tex_error_line(lines, i, ctx)
+        if parsed_err is not None:
+            diag, i = parsed_err
+            _add(diag)
             continue
-
-        # 2. Classic `! Error` style (e.g. without -file-line-error or fatal stops)
-        m_bang = _BANG_ERROR_RE.match(ln)
-        if m_bang:
-            msg = m_bang.group(1).strip()
-            if msg.startswith("==> Fatal error occurred"):
-                i += 1
-                continue
-            raw_line: int | None = None
-            ctx_lines = []
-            j = i + 1
-            while j < min(n, i + 12):
-                nxt = lines[j]
-                if not nxt.strip():
-                    j += 1
-                    continue
-                m_cont = re.match(r"^\([^)]+\)\s+(.+)$", nxt)
-                if m_cont and (msg.endswith(":") or "Error" in msg):
-                    detail = m_cont.group(1).strip().split("; ", 1)[0]
-                    if detail not in msg:
-                        msg = f"{msg} {detail}"
-                    j += 1
-                    continue
-                m_l = _L_LINE_RE.match(nxt)
-                if m_l:
-                    raw_line = int(m_l.group(1))
-                    if m_l.group(2).strip():
-                        ctx_lines.append(m_l.group(2).strip())
-                    if j + 1 < n and lines[j + 1].strip():
-                        ctx_lines.append(lines[j + 1].strip())
-                    j += 1
-                    break
-                if nxt.startswith(("!", "Type ", "See the ", "Here is how much")):
-                    break
-                if len(ctx_lines) < 3:
-                    ctx_lines.append(nxt.strip())
-                j += 1
-            _add(
-                _make_diag(
-                    severity="error",
-                    message=msg,
-                    code="tex-error",
-                    raw_line=raw_line,
-                    ctx_lines=ctx_lines,
-                    in_main_file=True,
-                )
-            )
-            i = max(i + 1, j)
-            continue
-
-        # 3. Missing character warning (silent failure!)
-        m_mc = _MISSING_CHAR_RE.match(ln)
-        if m_mc:
-            _add(
-                _make_diag(
-                    severity="warning",
-                    message=f"Missing character: {m_mc.group(1).strip()}",
-                    code="missing-char",
-                    raw_line=None,
-                    hints=(
-                        "The selected OpenType font lacks this glyph. Switch fonts "
-                        "with `-f` / `-m` or replace the Unicode character.",
-                    ),
-                )
-            )
-            i += 1
-            continue
-
-        # 4. Overfull / Underfull \hbox warnings
-        m_box = _BOX_WARN_RE.match(ln)
-        if m_box:
-            kind, box_type, amount = m_box.group(1), m_box.group(2), m_box.group(3)
-            raw_l1, raw_l2 = int(m_box.group(4)), int(m_box.group(5))
-            # Only report significant Overfull boxes (>= 1pt) or bad Underfull
-            if kind == "Overfull":
-                _add(
-                    _make_diag(
-                        severity="warning",
-                        message=(
-                            f"{kind} {box_type} ({amount}) at wrapper lines "
-                            f"{raw_l1}–{raw_l2}"
-                        ),
-                        code="overfull-hbox",
-                        raw_line=raw_l1,
-                        hints=(
-                            "Content is wider than the page/column width. Open "
-                            "Visual Overlay to see the red overfull bar.",
-                        ),
-                    )
-                )
-            i += 1
-            continue
-
-        m_box1 = _BOX_WARN_SINGLE_RE.match(ln)
-        if m_box1 and m_box1.group(1) == "Overfull":
-            raw_l = int(m_box1.group(4)) if m_box1.group(4) else None
-            _add(
-                _make_diag(
-                    severity="warning",
-                    message=f"Overfull {m_box1.group(2)} ({m_box1.group(3)})",
-                    code="overfull-hbox",
-                    raw_line=raw_l,
-                    hints=(
-                        "Line exceeds the text width; try breaking the equation "
-                        "or using `aligned`/`split`.",
-                    ),
-                )
-            )
-            i += 1
-            continue
-
-        # 5. LaTeX / Package / Font warnings
-        m_warn = _LATEX_WARN_RE.match(ln)
-        if m_warn:
-            pkg = m_warn.group(1)
-            body = m_warn.group(2).strip()
-            # Filter noisy harmless standalone/hyperref/fontspec chatter
-            if any(
-                skip in body
-                for skip in (
-                    "Rerun to get",
-                    "Label(s) may have changed",
-                    "Size substitutions with differences",
-                )
-            ):
-                i += 1
-                continue
-            m_in = _INPUT_LINE_NUM_RE.search(body)
-            raw_l = int(m_in.group(1)) if m_in else None
-            label = (
-                f"Package {pkg} Warning: {body}" if pkg else f"LaTeX Warning: {body}"
-            )
-            _add(
-                _make_diag(
-                    severity="warning",
-                    message=label,
-                    code="latex-warning",
-                    raw_line=raw_l,
-                )
-            )
-            i += 1
-            continue
-
+        _add(_try_parse_tex_warning_line(lines[i], ctx))
         i += 1
 
-    # 6. Check stderr for xdvipdfmx / driver fatals not already captured
     for err_ln in stderr.splitlines():
-        m_drv = _DRIVER_FATAL_RE.match(err_ln.strip())
-        if m_drv:
+        if m_drv := _DRIVER_FATAL_RE.match(err_ln.strip()):
             _add(
                 EngineDiagnostic(
-                    severity="error",
-                    origin="wrapper",
-                    code="tex-driver-fatal",
-                    message=m_drv.group(1).strip(),
+                    "error", "wrapper", m_drv.group(1).strip(), "tex-driver-fatal"
                 )
             )
-
     return tuple(diags)
 
-
-# ── Engine-Native Structured Typst Diagnostic Parser ─────────────────────
 
 _TYPST_HEAD_RE = re.compile(r"^(error|warning):\s*(.+)$")
 _TYPST_LOC_RE = re.compile(r"^\s*[┌╭├]─\s*(.+?):(\d+):(\d+)\s*$")
@@ -936,6 +940,108 @@ _TYPST_TRACE_CALL_RE = re.compile(
     r"^\s*(while calling .+?|in .+?)\s+at\s+(.+?):(\d+):(\d+)\s*$"
 )
 _TYPST_SHORT_RE = re.compile(r"^(.+?):(\d+):(\d+):\s*(error|warning):\s*(.+)$")
+_TYPST_NOTE_RE = re.compile(r"^\s*│\s+\^+\s+(.+)$")
+
+
+def _format_typst_loc(
+    fpath: str, loc_line: int, loc_col: int, lmap: SourceLineMap
+) -> str:
+    if not fpath.endswith("doc.typ"):
+        return f"{Path(fpath).name}:{loc_line}:{loc_col}"
+    o2, m2 = lmap.classify_line(loc_line)
+    return (
+        f"{o2} line {m2}:{loc_col}"
+        if m2 is not None
+        else f"wrapper line {loc_line}:{loc_col}"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _TypstLogContext:
+    line_map: SourceLineMap
+    user_text: str
+    user_preamble: str
+    wrapped_source: str
+
+
+def _build_typst_diag(
+    ctx: _TypstLogContext,
+    severity: Severity,
+    message: str,
+    raw_line: int | None,
+    col: int | None,
+    *,
+    hints: Sequence[str] = (),
+    traces: Sequence[str] = (),
+    in_main: bool = True,
+) -> EngineDiagnostic:
+    if raw_line is not None and in_main:
+        origin, mapped_ln = ctx.line_map.classify_line(raw_line)
+    else:
+        origin, mapped_ln = ("wrapper" if raw_line is not None else "user"), None
+    src_blob = _source_for_origin(
+        origin,
+        user_text=ctx.user_text,
+        user_preamble=ctx.user_preamble,
+        doc_preamble="",
+        wrapped_source=ctx.wrapped_source,
+    )
+    if mapped_ln is not None:
+        excerpt = _excerpt_with_caret(src_blob, mapped_ln, col)
+    elif raw_line is not None and ctx.wrapped_source:
+        excerpt = _excerpt_with_caret(ctx.wrapped_source, raw_line, col)
+    else:
+        excerpt = ""
+    return EngineDiagnostic(
+        severity,
+        origin,
+        message.strip(),
+        f"typst-{severity}",
+        mapped_ln,
+        col if mapped_ln is not None else None,
+        raw_line,
+        excerpt,
+        tuple(hints),
+        tuple(traces[:6]),
+    )
+
+
+def _consume_typst_human_block(
+    lines: Sequence[str], start_idx: int, lmap: SourceLineMap
+) -> tuple[int | None, int | None, bool, list[str], list[str], int]:
+    raw_l: int | None = None
+    col: int | None = None
+    in_main = True
+    hints: list[str] = []
+    traces: list[str] = []
+    j = start_idx + 1
+    while j < len(lines):
+        nxt = lines[j]
+        if _TYPST_HEAD_RE.match(nxt) or _TYPST_SHORT_RE.match(nxt.strip()):
+            break
+        if m_loc := _TYPST_LOC_RE.match(nxt):
+            fpath = m_loc.group(1).strip()
+            loc_line, loc_col = int(m_loc.group(2)), max(1, int(m_loc.group(3)))
+            if raw_l is None:
+                raw_l, col, in_main = loc_line, loc_col, fpath.endswith("doc.typ")
+            else:
+                traces.append(
+                    f"called from {_format_typst_loc(fpath, loc_line, loc_col, lmap)}"
+                )
+        elif m_hint := _TYPST_HINT_RE.match(nxt):
+            hints.append(m_hint.group(1).strip())
+        elif m_call := _TYPST_TRACE_CALL_RE.match(nxt):
+            loc_s = _format_typst_loc(
+                m_call.group(2).strip(),
+                int(m_call.group(3)),
+                int(m_call.group(4)),
+                lmap,
+            )
+            traces.append(f"{m_call.group(1).strip()} at {loc_s}")
+        elif (m_note := _TYPST_NOTE_RE.match(nxt)) and traces:
+            traces[-1] = f"{traces[-1]} — {m_note.group(1).strip()}"
+        j += 1
+    return raw_l, col, in_main, hints, traces, j
 
 
 def parse_typst_diagnostics(
@@ -948,153 +1054,51 @@ def parse_typst_diagnostics(
 ) -> tuple[EngineDiagnostic, ...]:
     """Parse Typst `human` (and `short`) stderr into span-remapped diagnostics."""
     lmap = line_map or SourceLineMap(1, max(1, len(user_text.splitlines())))
-    clean = _ANSI_RE.sub("", stderr)
-    lines = clean.splitlines()
+    ctx = _TypstLogContext(lmap, user_text, user_preamble, wrapped_source)
+    lines = _ANSI_RE.sub("", stderr).splitlines()
     diags: list[EngineDiagnostic] = []
-
-    def _build(
-        severity: Severity,
-        message: str,
-        raw_line: int | None,
-        col: int | None,
-        hints: list[str],
-        traces: list[str],
-        in_main: bool,
-    ) -> EngineDiagnostic:
-        if raw_line is not None and in_main:
-            origin, mapped_ln = lmap.classify_line(raw_line)
-        elif raw_line is not None:
-            origin, mapped_ln = "wrapper", None
-        else:
-            origin, mapped_ln = "user", None
-
-        src_blob = _source_for_origin(
-            origin,
-            user_text=user_text,
-            user_preamble=user_preamble,
-            doc_preamble="",
-            wrapped_source=wrapped_source,
-        )
-        excerpt = ""
-        if mapped_ln is not None:
-            excerpt = _excerpt_with_caret(src_blob, mapped_ln, col)
-        elif raw_line is not None and wrapped_source:
-            excerpt = _excerpt_with_caret(wrapped_source, raw_line, col)
-
-        return EngineDiagnostic(
-            severity=severity,
-            origin=origin,
-            code=f"typst-{severity}",
-            message=message.strip(),
-            user_line=mapped_ln,
-            user_col=col if mapped_ln is not None else None,
-            raw_line=raw_line,
-            source_excerpt=excerpt,
-            hints=tuple(hints),
-            trace=tuple(traces[:6]),
-        )
-
     i = 0
-    n = len(lines)
-    while i < n:
+    while i < len(lines):
         ln = lines[i]
-
-        # Short format: `doc.typ:12:5: error: unknown variable: foo`
-        m_short = _TYPST_SHORT_RE.match(ln.strip())
-        if m_short:
-            fpath = m_short.group(1).strip()
-            raw_l = int(m_short.group(2))
-            col = max(1, int(m_short.group(3)))
+        if m_short := _TYPST_SHORT_RE.match(ln.strip()):
             sev: Severity = "error" if m_short.group(4) == "error" else "warning"
-            msg = m_short.group(5).strip()
-            in_main = fpath.endswith("doc.typ")
-            diags.append(_build(sev, msg, raw_l, col, [], [], in_main))
+            in_main = m_short.group(1).strip().endswith("doc.typ")
+            d = _build_typst_diag(
+                ctx,
+                sev,
+                m_short.group(5).strip(),
+                int(m_short.group(2)),
+                max(1, int(m_short.group(3))),
+                in_main=in_main,
+            )
+            diags.append(d)
             i += 1
             continue
-
-        # Human format block starting with `error: ...` or `warning: ...`
-        m_head = _TYPST_HEAD_RE.match(ln)
-        if m_head:
+        if m_head := _TYPST_HEAD_RE.match(ln):
             sev = "error" if m_head.group(1) == "error" else "warning"
-            msg = m_head.group(2).strip()
-            raw_l: int | None = None
-            col: int | None = None
-            in_main = True
-            hints: list[str] = []
-            traces: list[str] = []
-            j = i + 1
-            while j < n:
-                nxt = lines[j]
-                if _TYPST_HEAD_RE.match(nxt) or _TYPST_SHORT_RE.match(nxt.strip()):
-                    break
-                m_loc = _TYPST_LOC_RE.match(nxt)
-                if m_loc:
-                    fpath = m_loc.group(1).strip()
-                    loc_line = int(m_loc.group(2))
-                    loc_col = max(1, int(m_loc.group(3)))
-                    is_doc = fpath.endswith("doc.typ")
-                    if raw_l is None:
-                        raw_l = loc_line
-                        col = loc_col
-                        in_main = is_doc
-                    else:
-                        if is_doc:
-                            o2, m2 = lmap.classify_line(loc_line)
-                            loc_str = (
-                                f"{o2} line {m2}:{loc_col}"
-                                if m2 is not None
-                                else f"wrapper line {loc_line}:{loc_col}"
-                            )
-                        else:
-                            loc_str = f"{Path(fpath).name}:{loc_line}:{loc_col}"
-                        traces.append(f"called from {loc_str}")
-                    j += 1
-                    continue
-                m_hint = _TYPST_HINT_RE.match(nxt)
-                if m_hint:
-                    hints.append(m_hint.group(1).strip())
-                    j += 1
-                    continue
-                m_call = _TYPST_TRACE_CALL_RE.match(nxt)
-                if m_call:
-                    prefix = m_call.group(1).strip()
-                    fpath = m_call.group(2).strip()
-                    loc_line = int(m_call.group(3))
-                    loc_col = max(1, int(m_call.group(4)))
-                    if fpath.endswith("doc.typ"):
-                        o2, m2 = lmap.classify_line(loc_line)
-                        loc_str = (
-                            f"{o2} line {m2}:{loc_col}"
-                            if m2 is not None
-                            else f"wrapper line {loc_line}:{loc_col}"
-                        )
-                    else:
-                        loc_str = f"{Path(fpath).name}:{loc_line}:{loc_col}"
-                    traces.append(f"{prefix} at {loc_str}")
-                    j += 1
-                    continue
-                # Capture stack-trace notes like `│   ^ Error occurred in this call`
-                m_note = re.match(r"^\s*│\s+\^+\s+(.+)$", nxt)
-                if m_note and traces:
-                    traces[-1] = f"{traces[-1]} — {m_note.group(1).strip()}"
-                j += 1
-            diags.append(_build(sev, msg, raw_l, col, hints, traces, in_main))
-            i = j
+            raw_l, col, in_main, hints, traces, i = _consume_typst_human_block(
+                lines, i, lmap
+            )
+            d = _build_typst_diag(
+                ctx,
+                sev,
+                m_head.group(2).strip(),
+                raw_l,
+                col,
+                hints=hints,
+                traces=traces,
+                in_main=in_main,
+            )
+            diags.append(d)
             continue
-
         i += 1
-
     return tuple(diags)
-
-
-# ── Discord Payload-Budgeted Formatting Helpers ───────────────────────────
 
 
 def safe_code_block(text: str, *, lang: str = "", max_chars: int = 1500) -> str:
     """Wrap text in a Discord code fence guaranteed not to break out or overflow."""
-    # Neutralize embedded triple backticks with a zero-width space
     sanitized = text.replace("```", "`\u200b``")
-    overhead = len(lang) + 8  # ```lang\n...\n```
+    overhead = len(lang) + 8
     budget = max(32, max_chars - overhead)
     if len(sanitized) > budget:
         suffix = "\n… [truncated — click Download Log for full output]"
@@ -1110,24 +1114,26 @@ def clamp_discord_text(text: str, *, limit: int = DISCORD_TEXT_DISPLAY_LIMIT) ->
     suffix = "\n… *(truncated — use Download Log)*"
     cut = max(64, limit - len(suffix))
     clipped = text[:cut].rstrip()
-    # Ensure we don't leave an unclosed code fence if truncation cut mid-block
     if clipped.count("```") % 2 != 0:
         clipped = clipped.rstrip("`") + "\n```"
     return clipped + suffix
 
 
 def format_primary_diagnostic(
-    trace: RenderTrace,
-    *,
-    include_debug_hint: bool = True,
+    trace: RenderTrace, *, include_debug_hint: bool = True
 ) -> str:
     """Concise, accurate user-facing error message with remapped line/col & hint."""
+    hint = (
+        f"-# Inspect trace `{trace.render_id}`: right-click → Apps → "
+        "**Debug Render** (or `/debug`)."
+    )
     errs = trace.errors
     if errs:
         primary = errs[0]
         prefix = "Typst" if trace.mode == "typst" else "LaTeX"
-        loc = primary.location_label()
-        parts = [f"{prefix} error ({loc}): {primary.message[:260]}"]
+        parts = [
+            f"{prefix} error ({primary.location_label()}): {primary.message[:260]}"
+        ]
         if primary.source_excerpt:
             parts.append(safe_code_block(primary.source_excerpt, max_chars=420))
         if primary.hints:
@@ -1137,18 +1143,12 @@ def format_primary_diagnostic(
                 f"-# +{len(errs) - 1} more error(s) in trace `{trace.render_id}`."
             )
         if include_debug_hint:
-            parts.append(
-                f"-# Inspect trace `{trace.render_id}`: right-click → Apps → "
-                "**Debug Render** (or `/debug`)."
-            )
+            parts.append(hint)
         return clamp_discord_text("\n".join(parts), limit=DISCORD_MESSAGE_LIMIT)
 
     base = trace.error_summary or f"{trace.engine} failed ({trace.fault_stage})."
     if include_debug_hint:
-        base = (
-            f"{base}\n-# Inspect trace `{trace.render_id}`: right-click → Apps → "
-            "**Debug Render** (or `/debug`)."
-        )
+        base = f"{base}\n{hint}"
     return clamp_discord_text(base, limit=DISCORD_MESSAGE_LIMIT)
 
 
@@ -1158,15 +1158,13 @@ def format_wrapped_source_annotated(trace: RenderTrace) -> str:
         return "(No wrapped compilation unit was generated — failed before compile.)"
     lmap = trace.line_map
     out: list[str] = []
+    tags = {"user": "U", "user_preamble": "P", "doc_preamble": "D"}
     for lno, ln in enumerate(trace.wrapped_source.splitlines(), start=1):
         origin, mapped = lmap.classify_line(lno)
-        if origin == "user":
-            tag = f"U{mapped:<3d}"
-        elif origin == "user_preamble":
-            tag = f"P{mapped:<3d}"
-        elif origin == "doc_preamble":
-            tag = f"D{mapped:<3d}"
-        else:
-            tag = "W   "
+        tag = (
+            f"{tags[origin]}{mapped:<3d}"
+            if origin in tags and mapped is not None
+            else "W   "
+        )
         out.append(f"{lno:3d} {tag}| {ln}")
     return "\n".join(out)

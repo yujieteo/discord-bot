@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from friendbot.math_debug import RenderTrace
 
 STYLE_VERSION = "v3"
 MAX_RENDER_INPUT_LEN = 65_536
@@ -14,7 +17,7 @@ MAX_RENDER_INPUT_LEN = 65_536
 class MathTheme:
     key: str
     name: str
-    group: str  # "Programming" | "Editorial"
+    group: str
     is_dark: bool
     bg: str
     border: str
@@ -44,8 +47,6 @@ class MathStyle:
     math_font: FontChoice
     text_font: FontChoice
 
-
-# ── Verified Offline OpenType Font Catalog (bundled via Nix flake) ───────
 
 MATH_FONTS: dict[str, FontChoice] = {
     "stix": FontChoice(
@@ -141,10 +142,6 @@ TEXT_FONTS: dict[str, FontChoice] = {
     ),
 }
 
-# ── 18 Curated Programming (Codex) & Editorial Colour Schemes ────────────
-# Every palette is calibrated to APCA |Lc(ink, bg)| >= 75 and |Lc(muted, bg)| >= 55.
-
-# key | name | group(E/P) | dark | bg border ink muted accent | math_font text_font
 _THEME_ROWS: tuple[tuple[str, str, str, bool, str, str, str], ...] = (
     (
         "slate",
@@ -404,9 +401,6 @@ def resolve_math_style(
     return MathStyle(theme=th, math_font=mf, text_font=tf)
 
 
-# ── APCA (WCAG 3 Perceptual Contrast) Calculator ─────────────────────────
-
-
 def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
     h = hex_color.lstrip("#")
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
@@ -430,15 +424,12 @@ def apca_contrast(fg_hex: str, bg_hex: str) -> float:
     y_bg = _apca_y(bg_hex)
     if abs(y_bg - y_txt) < 0.0005:
         return 0.0
-    if y_bg > y_txt:  # dark text on light bg
+    if y_bg > y_txt:
         sapc = (y_bg**0.56 - y_txt**0.57) * 1.14
         return 0.0 if sapc < 0.1 else (sapc - 0.027) * 100.0
-    # light text on dark bg
     sapc = (y_bg**0.65 - y_txt**0.62) * 1.14
     return 0.0 if sapc > -0.1 else (sapc + 0.027) * 100.0
 
-
-# ── Strict Offline Typst Input Sandbox Validator ─────────────────────────
 
 _FORBIDDEN_TYPST_RE = re.compile(
     r"(?:^|[^A-Za-z0-9_])#?\s*(?:import|include|read|image|csv|json|toml|yaml|"
@@ -453,9 +444,9 @@ _FORBIDDEN_TYPST_RE = re.compile(
 class MathRenderError(Exception):
     """Raised when user LaTeX/Typst input violates sandbox bounds or fails compile."""
 
-    def __init__(self, message: str, *, trace: Any = None) -> None:
+    def __init__(self, message: str, *, trace: RenderTrace | None = None) -> None:
         super().__init__(message)
-        self.trace: Any = trace
+        self.trace: RenderTrace | None = trace
 
 
 def validate_render_input(raw: str) -> str:
@@ -473,42 +464,52 @@ def validate_render_input(raw: str) -> str:
     return cleaned
 
 
+_STYLE_FLAG_SPECS: tuple[tuple[str, frozenset[str], tuple[str, ...]], ...] = (
+    (
+        "theme",
+        frozenset({"-t", "--theme", "--color", "--colour"}),
+        ("--theme=", "-t="),
+    ),
+    (
+        "math_font",
+        frozenset({"-m", "--math", "--math-font"}),
+        ("--math=", "--math-font=", "-m="),
+    ),
+    (
+        "text_font",
+        frozenset({"-f", "--font", "--text", "--text-font"}),
+        ("--font=", "--text-font=", "-f="),
+    ),
+)
+
+
+def _match_style_flag(tokens: list[str], idx: int) -> tuple[str, str, int] | None:
+    tok = tokens[idx]
+    low = tok.casefold()
+    for field_name, flags, prefixes in _STYLE_FLAG_SPECS:
+        if low in flags and idx + 1 < len(tokens):
+            return field_name, tokens[idx + 1], 2
+        if low.startswith(prefixes):
+            return field_name, tok.split("=", 1)[1], 1
+    return None
+
+
 def parse_style_flags(raw: str) -> tuple[str | None, str | None, str | None, str]:
     """Parse optional leading flags `-t/--theme`, `-m/--math`, `-f/--font` from args."""
     tokens = raw.strip().split()
-    theme: str | None = None
-    math_font: str | None = None
-    text_font: str | None = None
+    parsed: dict[str, str | None] = {
+        "theme": None,
+        "math_font": None,
+        "text_font": None,
+    }
     idx = 0
     while idx < len(tokens):
-        tok = tokens[idx]
-        low = tok.casefold()
-        if low in {"-t", "--theme", "--color", "--colour"} and idx + 1 < len(tokens):
-            theme = tokens[idx + 1]
-            idx += 2
-            continue
-        if low.startswith(("--theme=", "-t=")):
-            theme = tok.split("=", 1)[1]
-            idx += 1
-            continue
-        if low in {"-m", "--math", "--math-font"} and idx + 1 < len(tokens):
-            math_font = tokens[idx + 1]
-            idx += 2
-            continue
-        if low.startswith(("--math=", "--math-font=", "-m=")):
-            math_font = tok.split("=", 1)[1]
-            idx += 1
-            continue
-        if low in {"-f", "--font", "--text", "--text-font"} and idx + 1 < len(tokens):
-            text_font = tokens[idx + 1]
-            idx += 2
-            continue
-        if low.startswith(("--font=", "--text-font=", "-f=")):
-            text_font = tok.split("=", 1)[1]
-            idx += 1
-            continue
-        break
-    # Reconstruct remaining payload preserving internal spacing/newlines from `raw`
+        matched = _match_style_flag(tokens, idx)
+        if matched is None:
+            break
+        field_name, value, step = matched
+        parsed[field_name] = value
+        idx += step
     if idx == 0:
         return None, None, None, raw.strip()
     rem = raw.strip()
@@ -516,4 +517,4 @@ def parse_style_flags(raw: str) -> tuple[str | None, str | None, str | None, str
         pos = rem.find(consumed)
         if pos != -1:
             rem = rem[pos + len(consumed) :].lstrip()
-    return theme, math_font, text_font, rem
+    return parsed["theme"], parsed["math_font"], parsed["text_font"], rem

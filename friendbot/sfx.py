@@ -193,10 +193,10 @@ def _fallback_bitcrushed_waiting(seconds: float) -> bytes:
         493.88,
     )
     bass = (130.81, 196.0, 146.83, 196.0)
-    hold = 4  # ~6 kHz sample-and-hold crush
+    sample_hold_divisor = 4
     held = 0
     for i in range(n):
-        if i % hold == 0:
+        if i % sample_hold_divisor == 0:
             t = i / SFX_RATE
             step = int(t / step_sec)
             pos = (t % step_sec) / step_sec
@@ -208,8 +208,8 @@ def _fallback_bitcrushed_waiting(seconds: float) -> bytes:
                 val += (4.0 * abs((t * note) % 1.0 - 0.5) - 1.0) * 5200.0 * env
             b_env = math.exp(-((t % (step_sec * 2)) / (step_sec * 2)) * 3.5)
             val += math.sin(2.0 * math.pi * bnote * t) * 2600.0 * b_env
-            # 5-bit staircase quantization
-            quant = round(val / 650.0) * 650
+            quant_step = 650.0
+            quant = round(val / quant_step) * quant_step
             fade = min(1.0, (n - i) / max(1, int(SFX_RATE * 0.25)))
             held = max(-32768, min(32767, round(quant * fade)))
         out[i] = held

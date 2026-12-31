@@ -28,9 +28,6 @@ PRIORITIES_NEEDED: Mapping[str, int] = {
     "E": 1,
     "S": 1,
 }
-# Real tabletop deck uses 200 cards in exact PRIORITIES letter proportions.
-# A 30-card shoe (3x PRIORITIES) keeps exact proportions per shoe while still
-# creating lively draw variance and preventing infinite single-letter droughts.
 SHOE_COPIES = 3
 
 Winner = Literal["players", "capy"]
@@ -142,7 +139,7 @@ class LetterBoard:
 
 @dataclass(frozen=True, slots=True)
 class CardReveal:
-    rank: int  # 1 (most loved) .. 5 (most hated)
+    rank: int
     ranker_card_idx: int
     team_card_idx: int
     matched: bool
@@ -212,9 +209,7 @@ class PublicRoundView:
     winner: Winner | None
 
 
-# Curated, cross-domain Priorities card bank (apples-and-oranges tension).
 CARD_BANK: tuple[CardTemplate, ...] = (
-    # Food & drink
     CardTemplate("Hawaiian pizza", "food"),
     CardTemplate("Coriander / cilantro", "food"),
     CardTemplate("Black licorice", "food"),
@@ -235,7 +230,6 @@ CARD_BANK: tuple[CardTemplate, ...] = (
     CardTemplate("All-you-can-eat buffets", "food"),
     CardTemplate("Matcha lattes", "food"),
     CardTemplate("Pickles on a burger", "food"),
-    # Life & relationships
     CardTemplate("Being in a relationship", "life"),
     CardTemplate("Living alone", "life"),
     CardTemplate("Small talk with strangers", "life"),
@@ -256,7 +250,6 @@ CARD_BANK: tuple[CardTemplate, ...] = (
     CardTemplate("Houseplants", "life"),
     CardTemplate("Roommates", "life"),
     CardTemplate("Owning a dog", "life"),
-    # Culture, beliefs & big ideas
     CardTemplate("The Bible", "culture"),
     CardTemplate("Hippies", "culture"),
     CardTemplate("Astrology", "culture"),
@@ -277,7 +270,6 @@ CARD_BANK: tuple[CardTemplate, ...] = (
     CardTemplate("Stand-up comedy", "culture"),
     CardTemplate("Halloween", "culture"),
     CardTemplate("New Year's Eve", "culture"),
-    # Mundane pleasures & comforts
     CardTemplate("Afternoon naps", "pleasure"),
     CardTemplate("Hot showers", "pleasure"),
     CardTemplate("Freshly washed bedsheets", "pleasure"),
@@ -298,7 +290,6 @@ CARD_BANK: tuple[CardTemplate, ...] = (
     CardTemplate("Sleeping with a fan on", "pleasure"),
     CardTemplate("Free samples at Costco", "pleasure"),
     CardTemplate("Sneezing", "pleasure"),
-    # Everyday annoyances & petty enemies
     CardTemplate("Mosquitoes", "annoyance"),
     CardTemplate("Stepping on a Lego", "annoyance"),
     CardTemplate("Wet socks", "annoyance"),
@@ -319,7 +310,6 @@ CARD_BANK: tuple[CardTemplate, ...] = (
     CardTemplate("Paying taxes", "annoyance"),
     CardTemplate("Waiting at the dentist", "annoyance"),
     CardTemplate("Group projects", "annoyance"),
-    # Weird, absurd & wildcard
     CardTemplate("Capybaras", "absurd"),
     CardTemplate("Pigeons", "absurd"),
     CardTemplate("Crocs", "absurd"),
@@ -340,7 +330,6 @@ CARD_BANK: tuple[CardTemplate, ...] = (
     CardTemplate("Puns", "absurd"),
     CardTemplate("Mimes", "absurd"),
     CardTemplate("Elevators with mirrors", "absurd"),
-    # Activities & places
     CardTemplate("Camping", "activity"),
     CardTemplate("Roller coasters", "activity"),
     CardTemplate("The gym at 6am", "activity"),
@@ -422,7 +411,6 @@ def deal_hand(
 
     fresh = [t for t in all_templates if t.text.casefold() not in used_norm]
     if len(fresh) < HAND_SIZE:
-        # Exhausted deck: reset rolling history except the most recent hand.
         recent_keep = set(c.casefold() for c in used_list[-HAND_SIZE:])
         used_list = [c for c in used_list[-HAND_SIZE:]]
         fresh = [t for t in all_templates if t.text.casefold() not in recent_keep]
@@ -437,7 +425,6 @@ def deal_hand(
     rng.shuffle(categories)
 
     picked: list[CardTemplate] = []
-    # Pick 1 card from up to HAND_SIZE distinct categories for maximum contrast.
     for cat in categories:
         if len(picked) >= HAND_SIZE:
             break
@@ -504,7 +491,6 @@ def _pick_ranker_and_captain(
     humans = [u for u in players if u in human_ids]
     bots = [u for u in players if u not in human_ids]
 
-    # Solo human + bots: bots take turns as Ranker so the human always guesses!
     if len(humans) == 1 and bots:
         ranker = bots[ranker_cursor % len(bots)]
         captain = humans[0]
@@ -517,7 +503,6 @@ def _pick_ranker_and_captain(
     if not eligible_captains:
         eligible_captains = [u for u in players if u != ranker]
     if not eligible_captains:
-        # Degenerate 1-player fallback
         return ranker, ranker, next_ranker_cursor, captain_cursor
 
     captain = eligible_captains[captain_cursor % len(eligible_captains)]
@@ -649,49 +634,28 @@ def update_team_draft(
     return replace(state, team_draft=draft_tuple)
 
 
-def lock_team_guess(
-    state: PrioritiesState, user_id: int, guess: Sequence[int]
-) -> tuple[PrioritiesState, RoundOutcome]:
-    """Commit the team's 1..5 guess, split cards into Players vs Capy piles,
-    flip hidden letters, and determine if either side spelled ``PRIORITIES``."""
-    if state.phase != PrioritiesPhase.DISCUSSING:
-        raise ValueError(f"Cannot lock team guess in phase {state.phase}")
-    if user_id == state.ranker_id and len(state.players) > 1:
-        raise PermissionError("The Ranker cannot submit the team's guess")
-    if user_id != state.captain_id:
-        raise PermissionError("Only the Captain can lock in the team's guess")
-    if (
-        state.ranker_order is None
-        or state.ranker_id is None
-        or state.captain_id is None
-    ):
-        raise ValueError("Round state is missing ranker order")
-    if not is_valid_permutation(guess, HAND_SIZE):
-        raise ValueError(f"Team guess must be a permutation of 0..{HAND_SIZE - 1}")
-
-    team_order = tuple(guess)
+def _build_round_outcome(
+    state: PrioritiesState, team_order: tuple[int, ...]
+) -> RoundOutcome:
+    assert (
+        state.ranker_order is not None
+        and state.ranker_id is not None
+        and state.captain_id is not None
+    )
     ranker_order = state.ranker_order
-    players_board = state.players_board
-    capy_board = state.capy_board
+    players_board, capy_board = state.players_board, state.capy_board
     reveals: list[CardReveal] = []
     players_gained: list[str] = []
     capy_gained: list[str] = []
-    matches = 0
-    misses = 0
-
     for pos in range(HAND_SIZE):
-        r_idx = ranker_order[pos]
-        t_idx = team_order[pos]
-        r_card = state.cards[r_idx]
-        t_card = state.cards[t_idx]
+        r_idx, t_idx = ranker_order[pos], team_order[pos]
+        r_card, t_card = state.cards[r_idx], state.cards[t_idx]
         matched = r_idx == t_idx
         if matched:
-            matches += 1
             players_board, filled = players_board.add(r_card.letter)
             players_gained.append(r_card.letter)
             awarded: Winner = "players"
         else:
-            misses += 1
             capy_board, filled = capy_board.add(r_card.letter)
             capy_gained.append(r_card.letter)
             awarded = "capy"
@@ -708,8 +672,6 @@ def lock_team_guess(
                 filled_new_slot=filled,
             )
         )
-
-    # Identify the single most shocking discrepancy for host commentary / summary.
     ranker_pos = {card_idx: pos for pos, card_idx in enumerate(ranker_order)}
     team_pos = {card_idx: pos for pos, card_idx in enumerate(team_order)}
     biggest_card: str | None = None
@@ -717,18 +679,14 @@ def lock_team_guess(
     for idx, card in enumerate(state.cards):
         gap = abs(ranker_pos[idx] - team_pos[idx])
         if gap > biggest_gap:
-            biggest_gap = gap
-            biggest_card = card.text
-
-    # Tabletop tie-breaker convention: if both piles finish PRIORITIES on the
-    # same round, the cooperative Players team wins!
-    winner: Winner | None = None
-    if players_board.complete:
-        winner = "players"
-    elif capy_board.complete:
-        winner = "capy"
-
-    outcome = RoundOutcome(
+            biggest_gap, biggest_card = gap, card.text
+    matches = sum(1 for r in reveals if r.matched)
+    winner: Winner | None = (
+        "players"
+        if players_board.complete
+        else ("capy" if capy_board.complete else None)
+    )
+    return RoundOutcome(
         round_num=state.round_num,
         ranker_id=state.ranker_id,
         captain_id=state.captain_id,
@@ -737,7 +695,7 @@ def lock_team_guess(
         team_order=team_order,
         reveals=tuple(reveals),
         matches=matches,
-        misses=misses,
+        misses=HAND_SIZE - matches,
         players_letters_gained=tuple(players_gained),
         capy_letters_gained=tuple(capy_gained),
         players_board=players_board,
@@ -746,17 +704,41 @@ def lock_team_guess(
         biggest_miss_card=biggest_card,
         biggest_miss_gap=biggest_gap,
     )
+
+
+def lock_team_guess(
+    state: PrioritiesState, user_id: int, guess: Sequence[int]
+) -> tuple[PrioritiesState, RoundOutcome]:
+    """Commit the team's 1..5 guess, split cards, flip letters, and check winner."""
+    if state.phase != PrioritiesPhase.DISCUSSING:
+        raise ValueError(f"Cannot lock team guess in phase {state.phase}")
+    if user_id == state.ranker_id and len(state.players) > 1:
+        raise PermissionError("The Ranker cannot submit the team's guess")
+    if user_id != state.captain_id:
+        raise PermissionError("Only the Captain can lock in the team's guess")
+    if (
+        state.ranker_order is None
+        or state.ranker_id is None
+        or state.captain_id is None
+    ):
+        raise ValueError("Round state is missing ranker order")
+    if not is_valid_permutation(guess, HAND_SIZE):
+        raise ValueError(f"Team guess must be a permutation of 0..{HAND_SIZE - 1}")
+    team_order = tuple(guess)
+    outcome = _build_round_outcome(state, team_order)
     next_phase = (
-        PrioritiesPhase.ENDED if winner is not None else PrioritiesPhase.REVEALING
+        PrioritiesPhase.ENDED
+        if outcome.winner is not None
+        else PrioritiesPhase.REVEALING
     )
     next_state = replace(
         state,
         phase=next_phase,
         team_draft=team_order,
-        players_board=players_board,
-        capy_board=capy_board,
+        players_board=outcome.players_board,
+        capy_board=outcome.capy_board,
         last_outcome=outcome,
-        winner=winner,
+        winner=outcome.winner,
         rounds_completed=state.rounds_completed + 1,
     )
     return next_state, outcome

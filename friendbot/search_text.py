@@ -148,62 +148,55 @@ class ParsedQuery:
     normalized_id: str | None = None
 
 
+_CAS_ALLOWED_LONG_WORDS: frozenset[str] = frozenset(
+    {"mod", "exp", "sin", "cos", "tan", "log", "sqrt", "diff"}
+)
+_HYPHENATED_TERM_RE = re.compile(r"[A-Za-z]+(?:-[A-Za-z0-9]+)+")
+
+
 def _looks_like_cas(text: str) -> bool:
     s = text.strip()
     if not s or len(s) > 256:
         return False
     if _CAS_CMD_RE.match(s) or _CAS_MOD_RE.match(s) or _CAS_FUNC_RE.search(s):
         return True
-    if not _CAS_EXPR_RE.fullmatch(s) or not _CAS_HAS_OP_RE.search(s):
-        return False
-    # Exclude hyphenated English/math terms like "claw-free" or "pi-base"
-    if re.fullmatch(r"[A-Za-z]+(?:-[A-Za-z0-9]+)+", s):
-        return False
-    # Exclude boolean trait queries like "compact + ~metrizable"
-    if "~" in s or "¬" in s:
-        return False
-    # Exclude natural-language words with "+" unless digits or short vars dominate
-    words = re.findall(r"[A-Za-z]+", s)
-    if any(
-        len(w) > 3
-        and w.lower() not in {"mod", "exp", "sin", "cos", "tan", "log", "sqrt", "diff"}
-        for w in words
+    if (
+        not _CAS_EXPR_RE.fullmatch(s)
+        or not _CAS_HAS_OP_RE.search(s)
+        or _HYPHENATED_TERM_RE.fullmatch(s)
+        or "~" in s
+        or "¬" in s
     ):
+        return False
+    words = re.findall(r"[A-Za-z]+", s)
+    if any(len(w) > 3 and w.lower() not in _CAS_ALLOWED_LONG_WORDS for w in words):
         return False
     return bool(re.search(r"\d", s) or any(op in s for op in ("^", "*", "/", "=")))
 
 
-def classify_query(raw: str) -> ParsedQuery:
-    """Deterministically route a raw query to its primary modality or explicit bang."""
-    cleaned = raw.strip()
-    if not cleaned:
-        return ParsedQuery(raw=raw, query="", modality="empty")
-
-    # 1. Explicit !bang override
+def _classify_bang(raw: str, cleaned: str) -> ParsedQuery | None:
     bm = _BANG_RE.match(cleaned)
-    if bm is not None:
-        bang_key = bm.group(1).casefold()
-        rest = (bm.group(2) or "").strip()
-        target = BANG_ALIASES.get(bang_key)
-        if target is not None:
-            return ParsedQuery(
-                raw=raw,
-                query=rest,
-                modality=target,
-                explicit_source=target,
-            )
+    if bm is None:
+        return None
+    target = BANG_ALIASES.get(bm.group(1).casefold())
+    if target is None:
+        return None
+    return ParsedQuery(
+        raw=raw,
+        query=(bm.group(2) or "").strip(),
+        modality=target,
+        explicit_source=target,
+    )
 
-    # 2. OEIS A-number or integer sequence (4+ comma-separated or 5+ space-separated)
+
+def _classify_oeis_or_tag(raw: str, cleaned: str) -> ParsedQuery | None:
     m_oeis = _OEIS_ID_RE.fullmatch(cleaned)
     if m_oeis is not None:
         aid = f"A{m_oeis.group(1)}"
         return ParsedQuery(raw=raw, query=aid, modality="oeis", normalized_id=aid)
     if _INT_SEQ_RE.fullmatch(cleaned):
-        nums = re.findall(r"-?\d+", cleaned)
-        seq = ",".join(nums)
+        seq = ",".join(re.findall(r"-?\d+", cleaned))
         return ParsedQuery(raw=raw, query=seq, modality="oeis", normalized_id=seq)
-
-    # 3. Kerodon & Stacks Project tags
     m_ker = _KERODON_TAG_PREFIX_RE.fullmatch(cleaned)
     if m_ker is not None:
         tag = m_ker.group(1).upper()
@@ -216,8 +209,10 @@ def classify_query(raw: str) -> ParsedQuery:
         return ParsedQuery(
             raw=raw, query=cleaned, modality="stacks", normalized_id=cleaned
         )
+    return None
 
-    # 3b. Encyclopedia of Triangle Centers X(n) & KnotInfo labels (3_1, 4_1, 8_19)
+
+def _classify_ref_id(raw: str, cleaned: str) -> ParsedQuery | None:
     m_etc = _ETC_CENTER_ID_RE.fullmatch(cleaned)
     if m_etc is not None:
         code = f"X({m_etc.group(1)})"
@@ -231,14 +226,10 @@ def classify_query(raw: str) -> ParsedQuery:
     m_kname = _KNOT_NAME_RE.fullmatch(cleaned)
     if m_kname is not None:
         return ParsedQuery(raw=raw, query=m_kname.group(1).strip(), modality="knotinfo")
-
-    # 4. arXiv ID (e.g. 2301.00001 or arXiv:2301.00001v2)
     m_arxiv = _ARXIV_ID_RE.fullmatch(cleaned)
     if m_arxiv is not None:
         aid = m_arxiv.group(1)
         return ParsedQuery(raw=raw, query=aid, modality="arxiv", normalized_id=aid)
-
-    # 5. LMFDB canonical label (elliptic curve, number field, modular form)
     if (
         _LMFDB_EC_RE.fullmatch(cleaned)
         or _LMFDB_NF_RE.fullmatch(cleaned)
@@ -247,45 +238,54 @@ def classify_query(raw: str) -> ParsedQuery:
         return ParsedQuery(
             raw=raw, query=cleaned, modality="lmfdb", normalized_id=cleaned
         )
+    return None
 
-    # 6. Explicit dictionary "define <word>"
+
+def _classify_modality_hint(raw: str, cleaned: str) -> ParsedQuery | None:
     m_def = _DEFINE_RE.fullmatch(cleaned)
     if m_def is not None:
         return ParsedQuery(raw=raw, query=m_def.group(1).strip(), modality="wiktionary")
-
-    # 7. Lean 4 / Mathlib4 signature or declaration name
     if _LEAN_HINT_RE.search(cleaned):
         return ParsedQuery(raw=raw, query=cleaned, modality="loogle")
-
-    # 8. π-Base / Adjectives boolean property predicate (compact + ~metrizable)
     if (
         ("~" in cleaned or "¬" in cleaned or "+" in cleaned)
         and _PIBASE_TRAIT_RE.fullmatch(cleaned)
         and not _looks_like_cas(cleaned)
     ):
         return ParsedQuery(raw=raw, query=cleaned, modality="pibase")
-
-    # 9. Symbolic / numeric CAS expression (SymPy replacement for Wolfram|Alpha)
     if _looks_like_cas(cleaned):
         return ParsedQuery(raw=raw, query=cleaned, modality="cas")
-
-    # 10. Finite group label (S3, A5, D8, Q8) — still federated with groupnames boost
     if _GROUP_NAME_RE.fullmatch(cleaned):
         return ParsedQuery(
             raw=raw, query=cleaned, modality="groupnames", normalized_id=cleaned
         )
+    return _classify_dlmf(raw, cleaned)
 
-    # 11. Explicit DLMF section reference (e.g. "dlmf 5.2.1")
-    if cleaned.lower().startswith("dlmf "):
-        m_dlmf = _DLMF_SEC_RE.fullmatch(cleaned)
-        if m_dlmf is not None:
-            return ParsedQuery(
-                raw=raw,
-                query=m_dlmf.group(1),
-                modality="dlmf",
-                normalized_id=m_dlmf.group(1),
-            )
 
+def _classify_dlmf(raw: str, cleaned: str) -> ParsedQuery | None:
+    if not cleaned.lower().startswith("dlmf "):
+        return None
+    m_dlmf = _DLMF_SEC_RE.fullmatch(cleaned)
+    if m_dlmf is None:
+        return None
+    sec = m_dlmf.group(1)
+    return ParsedQuery(raw=raw, query=sec, modality="dlmf", normalized_id=sec)
+
+
+def classify_query(raw: str) -> ParsedQuery:
+    """Deterministically route a raw query to its primary modality or explicit bang."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return ParsedQuery(raw=raw, query="", modality="empty")
+    for matcher in (
+        _classify_bang,
+        _classify_oeis_or_tag,
+        _classify_ref_id,
+        _classify_modality_hint,
+    ):
+        matched = matcher(raw, cleaned)
+        if matched is not None:
+            return matched
     return ParsedQuery(raw=raw, query=cleaned, modality="federated")
 
 

@@ -6,9 +6,7 @@ import discord
 from discord.ext import commands
 
 from friendbot import ui
-from friendbot.ask import (
-    Ask,
-)
+from friendbot.ask_client import AskClient
 from friendbot.capgames import Step
 from friendbot.capy_types import GiftJudgement, GiftResult, Snapshot
 from friendbot.continuity import ProjectEvent
@@ -25,7 +23,7 @@ class CapyContext(Protocol):
     bot: commands.Bot
     store: Store
     rng: random.Random
-    ask: Ask
+    ask: AskClient
     sleep: Sleep
     voice: Voice
     players: set[tuple[int, int]]

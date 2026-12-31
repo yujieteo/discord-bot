@@ -27,8 +27,6 @@ from friendbot.speculate import (
     default_governor,
 )
 
-# ── Canonical Unicode TR#25 / unicode-math Symbol Tables ─────────────────
-
 
 def _words(block: str) -> tuple[str, ...]:
     return tuple(block.split())
@@ -93,7 +91,6 @@ TEX_SYMBOLS: dict[str, str] = {
     "liminf": "lim inf",
 }
 
-# Structural / layout macros whose arguments should be discarded silently
 _STRIP_1ARG_CMDS: frozenset[str] = frozenset(
     _words(
         """
@@ -102,9 +99,7 @@ _STRIP_1ARG_CMDS: frozenset[str] = frozenset(
         """
     )
 )
-# Cross-ref commands where dropping the raw key (e.g. \cref{sec:sip}) avoids leak
 _REF_CMDS: frozenset[str] = frozenset({"ref", "eqref", "cref", "Cref", "autoref"})
-# Sizing / delimiter modifiers that emit nothing on their own
 _IGNORE_NOARG_CMDS: frozenset[str] = frozenset(
     _words(
         """
@@ -116,21 +111,15 @@ _IGNORE_NOARG_CMDS: frozenset[str] = frozenset(
     )
 )
 _SPACE_CMDS: dict[str, str] = {
-    "quad": " ",
+    **dict.fromkeys(
+        ("quad", "enspace", "thinspace", "medspace", "thickspace", ",", ";", ":", " "),
+        " ",
+    ),
     "qquad": "  ",
-    "enspace": " ",
-    "thinspace": " ",
-    "medspace": " ",
-    "thickspace": " ",
     "negthinspace": "",
-    ",": " ",
-    ";": " ",
-    ":": " ",
     "!": "",
-    " ": " ",
 }
 
-# Unicode Mathematical Alphanumeric / Letterlike transforms (Discord-safe)
 _BB_MAP: dict[str, str] = dict(
     zip(
         "ABCDEFGHIJKLMNOPQRSTUVWXYZk012",
@@ -158,8 +147,6 @@ _BF_MAP: dict[str, str] = {
     **{chr(ord("0") + i): chr(0x1D7CE + i) for i in range(10)},
 }
 
-# Strict verified Discord-font-safe superscript and subscript alphabets
-# (All-or-nothing: only convert if 100% of script chars are in the map)
 SUP_CHARS: dict[str, str] = dict(
     zip(
         "0123456789+-=()ni*′°∘T",
@@ -175,54 +162,19 @@ SUB_CHARS: dict[str, str] = dict(
     )
 )
 
-_ACCENT_COMBINING: dict[str, str] = {
-    "bar": "\u0304",
-    "overline": "\u0304",
-    "ol": "\u0304",
-    "hat": "\u0302",
-    "widehat": "\u0302",
-    "wh": "\u0302",
-    "tilde": "\u0303",
-    "widetilde": "\u0303",
-    "wt": "\u0303",
-    "vec": "\u20d7",
-    "dot": "\u0307",
-    "ddot": "\u0308",
-    "check": "\u030c",
-    "breve": "\u0306",
-    "acute": "\u0301",
-    "grave": "\u0300",
-    "underline": "\u0332",
-}
-
-_STYLE_CMDS: frozenset[str] = frozenset(
-    {
-        "mathbb",
-        "mathcal",
-        "mathscr",
-        "mathfrak",
-        "mathbf",
-        "boldsymbol",
-        "bm",
-        "mathrm",
-        "mathsf",
-        "mathtt",
-        "mathit",
-        "text",
-        "textrm",
-        "textit",
-        "textbf",
-        "texttt",
-        "operatorname",
-        "emph",
-        "vocab",
-        "Obj",
-        "mbox",
-        "hbox",
-    }
+_ACCENT_COMBINING: dict[str, str] = _pairs(
+    "bar:\u0304 overline:\u0304 ol:\u0304 hat:\u0302 widehat:\u0302 wh:\u0302 "
+    "tilde:\u0303 widetilde:\u0303 wt:\u0303 vec:\u20d7 dot:\u0307 ddot:\u0308 "
+    "check:\u030c breve:\u0306 acute:\u0301 grave:\u0300 underline:\u0332"
 )
 
-# ── AST Nodes ────────────────────────────────────────────────────────────
+_STYLE_CMDS: frozenset[str] = frozenset(
+    _words(
+        "mathbb mathcal mathscr mathfrak mathbf boldsymbol bm mathrm mathsf "
+        "mathtt mathit text textrm textit textbf texttt operatorname emph "
+        "vocab Obj mbox hbox"
+    )
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,8 +251,6 @@ MathNode = (
     | EnvNode
 )
 
-# ── Pre-strip HTML Math Lowering ─────────────────────────────────────────
-
 _SCRIPT_STYLE_RE = re.compile(
     r"<(?:script|style|noscript)[^>]*>.*?</(?:script|style|noscript)>",
     re.I | re.S,
@@ -320,7 +270,6 @@ def lower_html_math(html_text: str) -> str:
         return ""
     s = _SCRIPT_STYLE_RE.sub("", html_text)
     s = _MATHML_ANN_RE.sub(lambda m: f"${html.unescape(m.group(1)).strip()}$", s)
-    # Lower nested or simple <sup> / <sub> into TeX script groups (innermost first)
     for _ in range(3):
         prev = s
         s = _HTML_SUP_RE.sub(
@@ -333,8 +282,6 @@ def lower_html_math(html_text: str) -> str:
             break
     return s
 
-
-# ── Recursive-Descent TeX Tokenizer & Parser ─────────────────────────────
 
 _TOK_RE = re.compile(
     r"\\(?P<cmd>[A-Za-z]+\*?)[ \t]*"
@@ -350,7 +297,7 @@ _TOK_RE = re.compile(
 
 @dataclass(frozen=True, slots=True)
 class _Tok:
-    kind: str  # cmd, esc, brace, script, amp, bracket, text
+    kind: str
     val: str
 
 
@@ -399,6 +346,31 @@ class _TexParser:
             else:
                 break
 
+    def _attach_script(self, out: list[MathNode], marker: str) -> None:
+        script_arg = self._parse_single_arg()
+        sup = script_arg if marker == "^" else None
+        sub = script_arg if marker == "_" else None
+        if not out:
+            out.append(ScriptNode(TextNode(""), sup, sub))
+            return
+        prev = out.pop()
+        if isinstance(prev, ScriptNode):
+            if marker == "^" and prev.sup is None:
+                out.append(ScriptNode(prev.base, script_arg, prev.sub))
+                return
+            if marker == "_" and prev.sub is None:
+                out.append(ScriptNode(prev.base, prev.sup, script_arg))
+                return
+        out.append(ScriptNode(prev, sup, sub))
+
+    def _is_matching_end_env(self, stop_env: str) -> bool:
+        saved = self.pos
+        self.pos += 1
+        if self._parse_arg_text() == stop_env:
+            return True
+        self.pos = saved
+        return False
+
     def parse_seq(
         self,
         *,
@@ -416,51 +388,17 @@ class _TexParser:
                 break
             if stop_cell and (t.kind == "amp" or (t.kind == "esc" and t.val == "\\")):
                 break
-            if stop_env is not None and t.kind == "cmd" and t.val == "end":
-                saved = self.pos
-                self.pos += 1
-                env_arg = self._parse_arg_text()
-                if env_arg == stop_env:
-                    break
-                self.pos = saved
-
-            # Attach ^ / _ scripts to preceding atom
+            if (
+                stop_env is not None
+                and t.kind == "cmd"
+                and t.val == "end"
+                and self._is_matching_end_env(stop_env)
+            ):
+                break
             if t.kind == "script":
                 self.pos += 1
-                script_arg = self._parse_single_arg()
-                if out:
-                    prev = out.pop()
-                    if isinstance(prev, ScriptNode):
-                        if t.val == "^" and prev.sup is None:
-                            out.append(ScriptNode(prev.base, script_arg, prev.sub))
-                        elif t.val == "_" and prev.sub is None:
-                            out.append(ScriptNode(prev.base, prev.sup, script_arg))
-                        else:
-                            out.append(
-                                ScriptNode(
-                                    prev,
-                                    script_arg if t.val == "^" else None,
-                                    script_arg if t.val == "_" else None,
-                                )
-                            )
-                    else:
-                        out.append(
-                            ScriptNode(
-                                prev,
-                                script_arg if t.val == "^" else None,
-                                script_arg if t.val == "_" else None,
-                            )
-                        )
-                else:
-                    out.append(
-                        ScriptNode(
-                            TextNode(""),
-                            script_arg if t.val == "^" else None,
-                            script_arg if t.val == "_" else None,
-                        )
-                    )
+                self._attach_script(out, t.val)
                 continue
-
             node = self._parse_atom()
             if node is not None:
                 out.append(node)
@@ -507,9 +445,7 @@ class _TexParser:
             self.pos += 1
             s = t.val.lstrip()
             if len(s) > 1:
-                # TeX single-token script/arg takes ONLY the first character
-                rest = s[1:]
-                self.toks.insert(self.pos, _Tok("text", rest))
+                self.toks.insert(self.pos, _Tok("text", s[1:]))
                 return TextNode(s[0])
             return TextNode(s)
         atom = self._parse_atom()
@@ -519,137 +455,143 @@ class _TexParser:
         node = self._parse_single_arg()
         return _flatten_plain(node).strip()
 
+    @staticmethod
+    def _parse_esc_token(val: str) -> MathNode:
+        if val == "\\":
+            return TextNode("\n")
+        if val in _SPACE_CMDS:
+            return TextNode(_SPACE_CMDS[val])
+        if val == "|":
+            return TextNode("‖")
+        return TextNode(val)
+
+    def _parse_text_token(self, val: str) -> MathNode:
+        nxt = self._peek()
+        if (
+            nxt is not None
+            and nxt.kind == "script"
+            and len(val) > 1
+            and not val[-1].isspace()
+        ):
+            self.toks.insert(self.pos, _Tok("text", val[-1]))
+            return TextNode(val[:-1])
+        return TextNode(val)
+
     def _parse_atom(self) -> MathNode | None:
         t = self._next()
         if t is None:
             return None
         if t.kind == "brace":
-            if t.val == "{":
-                return GroupNode(tuple(self.parse_seq(stop_brace=True)))
-            return None  # stray closing brace
-        if t.kind == "bracket":
-            return TextNode(t.val)
-        if t.kind == "amp":
-            return TextNode(" ")
+            return (
+                GroupNode(tuple(self.parse_seq(stop_brace=True)))
+                if t.val == "{"
+                else None
+            )
+        if t.kind in {"bracket", "amp"}:
+            return TextNode(" " if t.kind == "amp" else t.val)
         if t.kind == "text":
-            # Split trailing character before a ^ or _ script so `x^2` attaches to `x`
-            nxt = self._peek()
-            if (
-                nxt is not None
-                and nxt.kind == "script"
-                and len(t.val) > 1
-                and not t.val[-1].isspace()
-            ):
-                self.toks.insert(self.pos, _Tok("text", t.val[-1]))
-                return TextNode(t.val[:-1])
-            return TextNode(t.val)
+            return self._parse_text_token(t.val)
         if t.kind == "esc":
-            if t.val == "\\":
-                return TextNode("\n")
-            if t.val in _SPACE_CMDS:
-                return TextNode(_SPACE_CMDS[t.val])
-            if t.val in {"{", "}", "%", "$", "&", "#", "_", "|"}:
-                return TextNode("‖" if t.val == "|" else t.val)
-            return TextNode(t.val)
-        if t.kind == "cmd":
-            return self._parse_cmd(t.val)
-        return None
+            return self._parse_esc_token(t.val)
+        return self._parse_cmd(t.val) if t.kind == "cmd" else None
 
-    def _parse_cmd(self, raw_cmd: str) -> MathNode | None:
-        cmd = raw_cmd.rstrip("*")
-        if cmd in _IGNORE_NOARG_CMDS:
-            # Consume optional delimiter immediately after \left / \right if it's `.`
-            if cmd in {"left", "right"}:
-                self._skip_ws()
-                nxt = self._peek()
-                if nxt is not None and nxt.kind == "text" and nxt.val.startswith("."):
-                    if len(nxt.val) == 1:
-                        self.pos += 1
-                    else:
-                        self.toks[self.pos] = _Tok("text", nxt.val[1:])
-            return None
-        if cmd in _SPACE_CMDS:
-            return TextNode(_SPACE_CMDS[cmd])
-        if cmd in _STRIP_1ARG_CMDS:
-            self._parse_optional_bracket()
-            self._parse_single_arg()
-            return None
-        if cmd in _REF_CMDS:
-            self._parse_single_arg()
-            return None
+    def _consume_leading_char(self, ch: str) -> bool:
+        nxt = self._peek()
+        if nxt is None or nxt.kind != "text" or not nxt.val.startswith(ch):
+            return False
+        if len(nxt.val) == 1:
+            self.pos += 1
+        else:
+            self.toks[self.pos] = _Tok("text", nxt.val[1:])
+        return True
+
+    def _parse_not_cmd(self) -> MathNode:
+        neg_map = {
+            "in": "notin",
+            "subseteq": "nsubseteq",
+            "exists": "nexists",
+            "vdash": "nvdash",
+            "models": "nvDash",
+            "mid": "nmid",
+            "equiv": "neq",
+            "=": "neq",
+        }
+        nxt = self._peek()
+        if nxt is not None and nxt.kind == "cmd" and nxt.val in neg_map:
+            self.pos += 1
+            return SymNode(neg_map[nxt.val])
+        if self._consume_leading_char("="):
+            return SymNode("neq")
+        return SymNode("neg")
+
+    def _parse_structured_cmd(self, cmd: str) -> MathNode | None:
         if cmd == "begin":
-            env_name = self._parse_arg_text()
-            return self._parse_env(env_name)
+            return self._parse_env(self._parse_arg_text())
         if cmd in {"frac", "dfrac", "tfrac", "cfrac", "binom", "dbinom", "tbinom"}:
-            num = self._parse_single_arg()
-            den = self._parse_single_arg()
-            return FracNode(num, den, is_binom=cmd.endswith("binom"))
+            return FracNode(
+                self._parse_single_arg(),
+                self._parse_single_arg(),
+                is_binom=cmd.endswith("binom"),
+            )
         if cmd == "sqrt":
             idx = self._parse_optional_bracket()
-            rad = self._parse_single_arg()
-            return SqrtNode(rad, idx)
+            return SqrtNode(self._parse_single_arg(), idx)
         if cmd in _STYLE_CMDS:
             return StyleNode(cmd, self._parse_single_arg())
         if cmd in _ACCENT_COMBINING:
             return AccentNode(cmd, self._parse_single_arg())
+        return self._parse_stack_or_logic_cmd(cmd)
+
+    def _parse_stack_or_logic_cmd(self, cmd: str) -> MathNode | None:
         if cmd in {"xrightarrow", "xleftarrow", "xRightarrow", "xLeftarrow"}:
             under = self._parse_optional_bracket()
             over = self._parse_single_arg()
             return StackNode(cmd, SymNode(cmd[1:]), over=over, under=under)
         if cmd in {"overset", "stackrel"}:
             over = self._parse_single_arg()
-            main = self._parse_single_arg()
-            return StackNode(cmd, main, over=over)
+            return StackNode(cmd, self._parse_single_arg(), over=over)
         if cmd == "underset":
             under = self._parse_single_arg()
-            main = self._parse_single_arg()
-            return StackNode(cmd, main, under=under)
+            return StackNode(cmd, self._parse_single_arg(), under=under)
         if cmd in {"lforall", "lexists"}:
-            # Open Logic: \lforall[x][body] or \lforall x
             var = self._parse_optional_bracket()
-            if var is not None:
-                body = self._parse_optional_bracket()
-                items: list[MathNode] = [SymNode(cmd), var]
-                if body is not None:
-                    items.extend([TextNode(" "), body])
-                return GroupNode(tuple(items))
-            return SymNode(cmd)
-        if cmd in {"not"}:
-            nxt = self._peek()
-            if nxt is not None and nxt.kind == "cmd":
-                neg_map = {
-                    "in": "notin",
-                    "subseteq": "nsubseteq",
-                    "exists": "nexists",
-                    "vdash": "nvdash",
-                    "models": "nvDash",
-                    "mid": "nmid",
-                    "equiv": "neq",
-                }
-                if nxt.val in neg_map:
-                    self.pos += 1
-                    return SymNode(neg_map[nxt.val])
-                if nxt.val == "=":
-                    self.pos += 1
-                    return SymNode("neq")
-            elif nxt is not None and nxt.kind == "text" and nxt.val.startswith("="):
-                if len(nxt.val) == 1:
-                    self.pos += 1
-                else:
-                    self.toks[self.pos] = _Tok("text", nxt.val[1:])
-                return SymNode("neq")
-            return SymNode("neg")
-        if cmd in TEX_SYMBOLS:
-            return SymNode(cmd)
-        # Unknown command: if followed immediately by `{...}`, unwrap its content
-        # instead of leaking the macro name!
-        nxt = self._peek()
-        if nxt is not None and nxt.kind == "brace" and nxt.val == "{":
-            return self._parse_single_arg()
+            if var is None:
+                return SymNode(cmd)
+            body = self._parse_optional_bracket()
+            items: list[MathNode] = [SymNode(cmd), var]
+            if body is not None:
+                items.extend([TextNode(" "), body])
+            return GroupNode(tuple(items))
         return None
 
+    def _parse_cmd(self, raw_cmd: str) -> MathNode | None:
+        cmd = raw_cmd.rstrip("*")
+        if cmd in _IGNORE_NOARG_CMDS or cmd in _STRIP_1ARG_CMDS or cmd in _REF_CMDS:
+            if cmd in {"left", "right"}:
+                self._skip_ws()
+                self._consume_leading_char(".")
+            elif cmd in _STRIP_1ARG_CMDS or cmd in _REF_CMDS:
+                if cmd in _STRIP_1ARG_CMDS:
+                    self._parse_optional_bracket()
+                self._parse_single_arg()
+            return None
+        if cmd in _SPACE_CMDS:
+            return TextNode(_SPACE_CMDS[cmd])
+        structured = self._parse_structured_cmd(cmd)
+        if structured is not None:
+            return structured
+        if cmd == "not":
+            return self._parse_not_cmd()
+        if cmd in TEX_SYMBOLS:
+            return SymNode(cmd)
+        nxt = self._peek()
+        return (
+            self._parse_single_arg()
+            if nxt is not None and nxt.kind == "brace" and nxt.val == "{"
+            else None
+        )
+
     def _parse_env(self, env_name: str) -> MathNode:
-        # Consume optional column spec for array / tabular: \begin{array}{ll}
         if env_name in {"array", "tabular", "tabular*"}:
             self._parse_optional_bracket()
             self._parse_single_arg()
@@ -666,14 +608,13 @@ class _TexParser:
                 continue
             if t.kind == "esc" and t.val == "\\":
                 self.pos += 1
-                self._parse_optional_bracket()  # optional \\[4pt]
+                self._parse_optional_bracket()
                 rows.append(tuple(cur_row))
                 cur_row = []
                 continue
             if t.kind == "cmd" and t.val == "end":
                 self.pos += 1
                 self._parse_arg_text()
-                break
             break
         if any(cell for cell in cur_row):
             rows.append(tuple(cur_row))
@@ -695,9 +636,6 @@ def _flatten_plain(node: MathNode) -> str:
 def parse_tex_math(src: str) -> list[MathNode]:
     """Parse a LaTeX math (or mixed TeX) string into a typed AST."""
     return _TexParser(_tokenize_tex(src)).parse_seq()
-
-
-# ── Tier 1 Backend: Discord-Safe Unicode TR#25 Renderer ──────────────────
 
 
 def _convert_script(text: str, table: dict[str, str], prefix: str) -> str:
@@ -746,21 +684,51 @@ def _needs_parens_in_frac(node: MathNode, rendered: str) -> bool:
     return any(op in s for op in ("+", "-", " ", "/", "·", "×"))
 
 
-def render_node_unicode(node: MathNode) -> str:
-    if isinstance(node, TextNode):
-        return node.text.replace("~", " ")
-    if isinstance(node, SymNode):
-        sym = TEX_SYMBOLS.get(node.cmd, "")
-        # Add thin spacing around binary/relation operators when adjacent to letters
-        return sym
-    if isinstance(node, GroupNode):
-        return "".join(render_node_unicode(c) for c in node.children)
-    if isinstance(node, StyleNode):
-        inner = render_node_unicode(node.content)
-        return _apply_style(node.style, inner)
-    if isinstance(node, AccentNode):
-        inner = render_node_unicode(node.content)
-        return _apply_accent(node.accent, inner)
+def _render_stack_unicode(node: StackNode) -> str:
+    main = render_node_unicode(node.main).strip()
+    over = render_node_unicode(node.over).strip() if node.over else ""
+    under = render_node_unicode(node.under).strip() if node.under else ""
+    if node.cmd in {"xrightarrow", "xleftarrow", "xRightarrow", "xLeftarrow"}:
+        lbl = over or under
+        return f" —[{lbl}]→ " if lbl and "right" in node.cmd.lower() else f" {main} "
+    if over and under:
+        return f"{main}({over}/{under})"
+    if over:
+        return f"{main}({over})"
+    return f"{main}_{under}" if under else main
+
+
+def _render_env_unicode(node: EnvNode) -> str:
+    sep = "  " if node.name == "cases" else " , "
+    row_strs = [
+        sep.join(
+            c
+            for cell in row
+            if (c := "".join(render_node_unicode(n) for n in cell).strip())
+        )
+        for row in node.rows
+    ]
+    non_empty = [r for r in row_strs if r]
+    if node.name == "cases":
+        return "{ " + " ; ".join(non_empty) + " }"
+    if node.name in {"pmatrix", "bmatrix", "vmatrix", "matrix"}:
+        return "[" + " ; ".join(non_empty) + "]"
+    return "\n".join(non_empty)
+
+
+def _render_frac_unicode(node: FracNode) -> str:
+    num = render_node_unicode(node.num).strip()
+    den = render_node_unicode(node.den).strip()
+    if node.is_binom:
+        return f"C({num}, {den})"
+    if _needs_parens_in_frac(node.num, num):
+        num = f"({num})"
+    if _needs_parens_in_frac(node.den, den):
+        den = f"({den})"
+    return f"{num}/{den}"
+
+
+def _render_compound_unicode(node: MathNode) -> str:
     if isinstance(node, ScriptNode):
         base = render_node_unicode(node.base)
         sub_s = (
@@ -775,54 +743,33 @@ def render_node_unicode(node: MathNode) -> str:
         )
         return f"{base}{sub_s}{sup_s}"
     if isinstance(node, FracNode):
-        num = render_node_unicode(node.num).strip()
-        den = render_node_unicode(node.den).strip()
-        if node.is_binom:
-            return f"C({num}, {den})"
-        if _needs_parens_in_frac(node.num, num):
-            num = f"({num})"
-        if _needs_parens_in_frac(node.den, den):
-            den = f"({den})"
-        return f"{num}/{den}"
+        return _render_frac_unicode(node)
     if isinstance(node, SqrtNode):
         rad = render_node_unicode(node.radicand).strip()
         rad_fmt = rad if len(rad) == 1 else f"({rad})"
-        if node.index is not None:
-            idx = _convert_script(render_node_unicode(node.index), SUP_CHARS, "^")
-            return f"{idx}√{rad_fmt}"
-        return f"√{rad_fmt}"
+        idx = (
+            _convert_script(render_node_unicode(node.index), SUP_CHARS, "^")
+            if node.index is not None
+            else ""
+        )
+        return f"{idx}√{rad_fmt}"
     if isinstance(node, StackNode):
-        main = render_node_unicode(node.main).strip()
-        over = render_node_unicode(node.over).strip() if node.over else ""
-        under = render_node_unicode(node.under).strip() if node.under else ""
-        if node.cmd in {"xrightarrow", "xleftarrow", "xRightarrow", "xLeftarrow"}:
-            lbl = over or under
-            return (
-                f" —[{lbl}]→ " if lbl and "right" in node.cmd.lower() else f" {main} "
-            )
-        if over and under:
-            return f"{main}({over}/{under})"
-        if over:
-            return f"{main}({over})"
-        if under:
-            return f"{main}_{under}"
-        return main
-    if isinstance(node, EnvNode):
-        row_strs: list[str] = []
-        for row in node.rows:
-            cells = [
-                "".join(render_node_unicode(c) for c in cell).strip() for cell in row
-            ]
-            if node.name == "cases":
-                row_strs.append("  ".join(c for c in cells if c))
-            else:
-                row_strs.append(" , ".join(c for c in cells if c))
-        if node.name == "cases":
-            return "{ " + " ; ".join(r for r in row_strs if r) + " }"
-        if node.name in {"pmatrix", "bmatrix", "vmatrix", "matrix"}:
-            return "[" + " ; ".join(r for r in row_strs if r) + "]"
-        return "\n".join(r for r in row_strs if r)
-    return ""
+        return _render_stack_unicode(node)
+    return _render_env_unicode(node) if isinstance(node, EnvNode) else ""
+
+
+def render_node_unicode(node: MathNode) -> str:
+    if isinstance(node, TextNode):
+        return node.text.replace("~", " ")
+    if isinstance(node, SymNode):
+        return TEX_SYMBOLS.get(node.cmd, "")
+    if isinstance(node, GroupNode):
+        return "".join(render_node_unicode(c) for c in node.children)
+    if isinstance(node, StyleNode):
+        return _apply_style(node.style, render_node_unicode(node.content))
+    if isinstance(node, AccentNode):
+        return _apply_accent(node.accent, render_node_unicode(node.content))
+    return _render_compound_unicode(node)
 
 
 _BIN_REL_SYMS: frozenset[str] = frozenset(
@@ -896,7 +843,6 @@ def escape_discord_math_md(text: str) -> str:
         return text
 
     def _fix_segment(seg: str) -> str:
-        # Escape `_` inside math tokens (`X_y`, `F_•`) on lines with 2+ underscores
         lines_out: list[str] = []
         for ln in seg.splitlines():
             if ln.count("_") >= 2:
@@ -939,13 +885,9 @@ def render_tex_unicode(text: str) -> str:
     """Convert raw TeX/LaTeX (inline spans or bare TeX) into crisp Discord Unicode."""
     if not text:
         return ""
-    # Unescape doubled JSON delimiters like zbMATH `\\(L\\)`
     s = _ESCAPED_MATH_DELIM_RE.sub(r"\\\1", text)
-    # Strip TeX comments `% ...` at line end (but not `\%`)
     s = re.sub(r"(?m)(?<!\\)%[^\n]*", "", s)
 
-    # Render delimited math spans once (never re-parsing their emitted `{...}`),
-    # and parse only non-span prose gaps that still contain bare TeX commands/scripts.
     out: list[str] = []
     last = 0
     for m in _MATH_SPAN_RE.finditer(s):
@@ -956,13 +898,10 @@ def render_tex_unicode(text: str) -> str:
     out.append(_render_bare_tex_chunk(s[last:]))
     s = "".join(out)
 
-    # Clean leftover whitespace
     s = re.sub(r"[ \t]{2,}", " ", s)
     s = re.sub(r"\n{3,}", "\n\n", s)
     return escape_discord_math_md(s.strip())
 
-
-# ── 2D Complexity Detection & Math Extraction ────────────────────────────
 
 _COMPLEX_2D_RE = re.compile(
     r"\\begin\{(?:p?b?v?matrix|cases|array|align\*?|gather\*?|split|tikzcd|prooftree)\}"
@@ -999,8 +938,6 @@ def needs_typst_render(raw_text: str) -> bool:
         return False
     return bool(_COMPLEX_2D_RE.search(raw_text))
 
-
-# ── Tier 2 Backend: AST -> Typst Math & Sandboxed Local PNG Compiler ─────
 
 _TYPST_SYMS: dict[str, str] = {
     **_pairs(
@@ -1057,55 +994,63 @@ def _typst_fix_text(s: str) -> str:
     return re.sub(r"[A-Za-z]{2,}", _repl_word, s)
 
 
-def _render_node_typst(node: MathNode) -> str:
-    if isinstance(node, TextNode):
-        return _typst_fix_text(node.text)
-    if isinstance(node, SymNode):
-        if node.cmd in _TYPST_SYMS:
-            return f" {_TYPST_SYMS[node.cmd]} "
-        if node.cmd in TEX_SYMBOLS:
-            val = TEX_SYMBOLS[node.cmd]
-            if val.isalpha() and len(val) > 1:
-                return f' op("{_typst_escape_str(val)}") '
-            return f' "{_typst_escape_str(val)}" '
-        return f' op("{_typst_escape_str(node.cmd)}") '
-    if isinstance(node, GroupNode):
-        return "".join(_render_node_typst(c) for c in node.children)
-    if isinstance(node, StyleNode):
-        inner = _render_node_typst(node.content).strip()
-        plain = _flatten_plain(node.content).strip()
-        if node.style == "mathbb":
-            return f"bb({plain})"
-        if node.style in {"mathcal", "mathscr"}:
-            return f"cal({plain})"
-        if node.style == "mathfrak":
-            return f"frak({plain})"
-        if node.style in {"mathbf", "boldsymbol", "bm"}:
-            return f"bold({inner})"
-        if node.style == "operatorname":
-            return f'op("{_typst_escape_str(plain)}")'
-        if node.style in {"text", "textrm", "textit", "textbf", "mbox", "hbox"}:
-            return f'"{_typst_escape_str(plain)}"'
-        return inner
-    if isinstance(node, AccentNode):
-        inner = _render_node_typst(node.content).strip()
-        acc_map = {
-            "bar": "macron",
-            "overline": "overline",
-            "ol": "overline",
-            "hat": "hat",
-            "widehat": "hat",
-            "wh": "hat",
-            "tilde": "tilde",
-            "widetilde": "tilde",
-            "wt": "tilde",
-            "vec": "arrow",
-            "dot": "dot",
-            "ddot": "dot.double",
-            "underline": "underline",
-        }
-        fn = acc_map.get(node.accent)
-        return f"{fn}({inner})" if fn else inner
+_TYPST_ACCENT_MAP: dict[str, str] = _pairs(
+    "bar:macron overline:overline ol:overline hat:hat widehat:hat wh:hat "
+    "tilde:tilde widetilde:tilde wt:tilde vec:arrow dot:dot ddot:dot.double "
+    "underline:underline"
+)
+
+
+def _render_sym_typst(cmd: str) -> str:
+    if cmd in _TYPST_SYMS:
+        return f" {_TYPST_SYMS[cmd]} "
+    if cmd in TEX_SYMBOLS:
+        val = TEX_SYMBOLS[cmd]
+        if val.isalpha() and len(val) > 1:
+            return f' op("{_typst_escape_str(val)}") '
+        return f' "{_typst_escape_str(val)}" '
+    return f' op("{_typst_escape_str(cmd)}") '
+
+
+_TYPST_PLAIN_STYLE: dict[str, str] = {
+    "mathbb": "bb",
+    "mathcal": "cal",
+    "mathscr": "cal",
+    "mathfrak": "frak",
+}
+
+
+def _render_style_typst(node: StyleNode) -> str:
+    plain = _flatten_plain(node.content).strip()
+    if node.style in _TYPST_PLAIN_STYLE:
+        return f"{_TYPST_PLAIN_STYLE[node.style]}({plain})"
+    if node.style in {"mathbf", "boldsymbol", "bm"}:
+        return f"bold({_render_node_typst(node.content).strip()})"
+    if node.style == "operatorname":
+        return f'op("{_typst_escape_str(plain)}")'
+    if node.style in {"text", "textrm", "textit", "textbf", "mbox", "hbox"}:
+        return f'"{_typst_escape_str(plain)}"'
+    return _render_node_typst(node.content).strip()
+
+
+def _render_env_typst(node: EnvNode) -> str:
+    row_strs = [
+        ", ".join("".join(_render_node_typst(c) for c in cell).strip() for cell in row)
+        for row in node.rows
+    ]
+    non_empty = [r for r in row_strs if r]
+    body = "; ".join(non_empty)
+    delims = {"pmatrix": "(", "bmatrix": "[", "vmatrix": "|"}
+    if node.name == "cases":
+        return f"cases({body})"
+    if node.name in delims:
+        return f'mat(delim: "{delims[node.name]}", {body})'
+    if node.name in {"matrix", "array"}:
+        return f"mat({body})"
+    return " \\\n ".join(r.replace(", ", " & ") for r in non_empty)
+
+
+def _render_compound_typst(node: MathNode) -> str:
     if isinstance(node, ScriptNode):
         base = _render_node_typst(node.base).strip()
         sub = f"_({_render_node_typst(node.sub).strip()})" if node.sub else ""
@@ -1114,44 +1059,40 @@ def _render_node_typst(node: MathNode) -> str:
     if isinstance(node, FracNode):
         num = _render_node_typst(node.num).strip()
         den = _render_node_typst(node.den).strip()
-        if node.is_binom:
-            return f"binom({num}, {den})"
-        return f"({num})/({den})"
+        return f"binom({num}, {den})" if node.is_binom else f"({num})/({den})"
     if isinstance(node, SqrtNode):
         rad = _render_node_typst(node.radicand).strip()
-        if node.index is not None:
-            idx = _render_node_typst(node.index).strip()
-            return f"root({idx}, {rad})"
-        return f"sqrt({rad})"
+        return (
+            f"root({_render_node_typst(node.index).strip()}, {rad})"
+            if node.index is not None
+            else f"sqrt({rad})"
+        )
     if isinstance(node, StackNode):
         main = _render_node_typst(node.main).strip()
         over = _render_node_typst(node.over).strip() if node.over else ""
         under = _render_node_typst(node.under).strip() if node.under else ""
-        if over:
-            return f"limits({main})^({over})"
-        if under:
-            return f"limits({main})_({under})"
-        return main
-    if isinstance(node, EnvNode):
-        row_strs = []
-        for row in node.rows:
-            cells = [
-                "".join(_render_node_typst(c) for c in cell).strip() for cell in row
-            ]
-            row_strs.append(", ".join(cells))
-        body = "; ".join(r for r in row_strs if r)
-        if node.name == "cases":
-            return f"cases({body})"
-        if node.name == "pmatrix":
-            return f'mat(delim: "(", {body})'
-        if node.name == "bmatrix":
-            return f'mat(delim: "[", {body})'
-        if node.name == "vmatrix":
-            return f'mat(delim: "|", {body})'
-        if node.name in {"matrix", "array"}:
-            return f"mat({body})"
-        return " \\\n ".join(r.replace(", ", " & ") for r in row_strs if r)
-    return ""
+        return (
+            f"limits({main})^({over})"
+            if over
+            else (f"limits({main})_({under})" if under else main)
+        )
+    return _render_env_typst(node) if isinstance(node, EnvNode) else ""
+
+
+def _render_node_typst(node: MathNode) -> str:
+    if isinstance(node, TextNode):
+        return _typst_fix_text(node.text)
+    if isinstance(node, SymNode):
+        return _render_sym_typst(node.cmd)
+    if isinstance(node, GroupNode):
+        return "".join(_render_node_typst(c) for c in node.children)
+    if isinstance(node, StyleNode):
+        return _render_style_typst(node)
+    if isinstance(node, AccentNode):
+        inner = _render_node_typst(node.content).strip()
+        fn = _TYPST_ACCENT_MAP.get(node.accent)
+        return f"{fn}({inner})" if fn else inner
+    return _render_compound_typst(node)
 
 
 def tex_to_typst_math(tex: str) -> str:
@@ -1264,7 +1205,6 @@ def _latex_body_to_typst(raw_latex: str) -> str:
     for m in _MATH_SPAN_RE.finditer(s):
         prose = s[last : m.start()]
         if prose:
-            # Escape Typst markup chars in prose while keeping newlines
             esc = (
                 prose.replace("\\", "\\\\")
                 .replace("#", "\\#")
@@ -1383,6 +1323,91 @@ def build_user_math_document(
     )
 
 
+def _read_cached_png(cache_path: Path | None) -> bytes | None:
+    if cache_path is None or not cache_path.is_file():
+        return None
+    try:
+        data = cache_path.read_bytes()
+    except OSError:
+        return None
+    return data if data.startswith(b"\x89PNG\r\n\x1a\n") else None
+
+
+def _write_cached_png(
+    cache_dir: Path | None, cache_path: Path | None, png_bytes: bytes
+) -> None:
+    if cache_dir is None or cache_path is None:
+        return
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_path.write_bytes(png_bytes)
+    except OSError:
+        pass
+
+
+async def _exec_typst_once(
+    typst_bin: str,
+    font_dir: str | None,
+    tmp: str,
+    src_path: Path,
+    out_path: Path,
+    timeout_s: float,
+) -> tuple[asyncio.subprocess.Process, bytes]:
+    cmd = [typst_bin, "compile", "--format", "png", "--ppi", "288"]
+    if font_dir:
+        cmd.extend(["--ignore-system-fonts", "--font-path", font_dir])
+    cmd.extend(["--root", tmp, str(src_path), str(out_path)])
+    gov = default_governor()
+    async with gov.gate_current("math_compiler", feature="search.typst"):
+        with gov.spans.span("search.typst", "compute", priority=current_priority()):
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+            _, stderr = await communicate_cancel_safe(proc, timeout_s=timeout_s)
+    return proc, stderr
+
+
+async def _run_typst_compile(
+    typst_bin: str,
+    font_dir: str | None,
+    tmp: str,
+    src_path: Path,
+    out_path: Path,
+    *,
+    timeout_s: float,
+    raise_on_error: bool,
+) -> tuple[asyncio.subprocess.Process | None, bytes]:
+    for attempt in range(2):
+        try:
+            return await _exec_typst_once(
+                typst_bin, font_dir, tmp, src_path, out_path, timeout_s
+            )
+        except TimeoutError as exc:
+            if raise_on_error:
+                raise MathRenderError(
+                    f"Typst render timed out (>{timeout_s:.1f}s limit)."
+                ) from exc
+            return None, b""
+        except FileNotFoundError as exc:
+            invalidate_typst_env_cache()
+            if attempt == 0:
+                resolved_bin, font_dir = await _resolve_typst_env(force=True)
+                if resolved_bin:
+                    typst_bin = resolved_bin
+                    continue
+            if raise_on_error:
+                raise MathRenderError(f"Typst failed to launch: {exc}") from exc
+            return None, b""
+        except OSError as exc:
+            if raise_on_error:
+                raise MathRenderError(f"Typst failed to launch: {exc}") from exc
+            return None, b""
+    return None, b""
+
+
 async def _compile_typst_doc(
     doc: str,
     *,
@@ -1398,65 +1423,27 @@ async def _compile_typst_doc(
             raise MathRenderError("Typst compiler is unavailable on this host.")
         return None
 
-    cache_key = f"{STYLE_VERSION}:{font_dir or ''}:{doc}"
-    digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()
-    cache_path: Path | None = None
-    if cache_dir is not None:
-        cache_path = cache_dir / f"{digest}.png"
-        if cache_path.is_file():
-            try:
-                cached_bytes = cache_path.read_bytes()
-                if cached_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-                    return cached_bytes
-            except OSError:
-                pass
+    digest = hashlib.sha256(
+        f"{STYLE_VERSION}:{font_dir or ''}:{doc}".encode()
+    ).hexdigest()
+    cache_path = (cache_dir / f"{digest}.png") if cache_dir is not None else None
+    cached = _read_cached_png(cache_path)
+    if cached is not None:
+        return cached
 
     with tempfile.TemporaryDirectory(prefix="capy-typst-") as tmp:
         src_path = Path(tmp) / "math.typ"
         out_path = Path(tmp) / "math.png"
         src_path.write_text(doc, encoding="utf-8")
-        gov = default_governor()
-        proc: asyncio.subprocess.Process | None = None
-        stderr = b""
-        for attempt in range(2):
-            cmd = [typst_bin, "compile", "--format", "png", "--ppi", "288"]
-            if font_dir:
-                cmd.extend(["--ignore-system-fonts", "--font-path", font_dir])
-            cmd.extend(["--root", tmp, str(src_path), str(out_path)])
-            try:
-                async with gov.gate_current("math_compiler", feature="search.typst"):
-                    with gov.spans.span(
-                        "search.typst", "compute", priority=current_priority()
-                    ):
-                        proc = await asyncio.create_subprocess_exec(
-                            *cmd,
-                            stdout=asyncio.subprocess.PIPE,
-                            stderr=asyncio.subprocess.PIPE,
-                            start_new_session=True,
-                        )
-                        _, stderr = await communicate_cancel_safe(
-                            proc, timeout_s=timeout_s
-                        )
-                break
-            except TimeoutError as exc:
-                if raise_on_error:
-                    raise MathRenderError(
-                        f"Typst render timed out (>{timeout_s:.1f}s limit)."
-                    ) from exc
-                return None
-            except FileNotFoundError as exc:
-                invalidate_typst_env_cache()
-                if attempt == 0:
-                    typst_bin, font_dir = await _resolve_typst_env(force=True)
-                    if typst_bin:
-                        continue
-                if raise_on_error:
-                    raise MathRenderError(f"Typst failed to launch: {exc}") from exc
-                return None
-            except OSError as exc:
-                if raise_on_error:
-                    raise MathRenderError(f"Typst failed to launch: {exc}") from exc
-                return None
+        proc, stderr = await _run_typst_compile(
+            typst_bin,
+            font_dir,
+            tmp,
+            src_path,
+            out_path,
+            timeout_s=timeout_s,
+            raise_on_error=raise_on_error,
+        )
         if proc is None or proc.returncode != 0 or not out_path.is_file():
             if raise_on_error:
                 err_lines = [
@@ -1470,12 +1457,7 @@ async def _compile_typst_doc(
         png_bytes = out_path.read_bytes()
         if not png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
             return None
-        if cache_path is not None and cache_dir is not None:
-            try:
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                cache_path.write_bytes(png_bytes)
-            except OSError:
-                pass
+        _write_cached_png(cache_dir, cache_path, png_bytes)
         return png_bytes
 
 

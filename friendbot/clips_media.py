@@ -45,12 +45,12 @@ GIF_EMBED_HOSTS: frozenset[str] = frozenset(
 )
 ALL_ALLOWED_MEDIA_HOSTS: frozenset[str] = DISCORD_MEDIA_HOSTS | GIF_EMBED_HOSTS
 
-MAX_IMAGE_PIXELS = 40_000_000  # 40 MP decompression-bomb guard
+MAX_IMAGE_PIXELS = 40_000_000
 MAX_IMAGE_DIM = 16_384
 STREAM_CHUNK_BYTES = 64 * 1024
 SNIFF_HEADER_BYTES = 64 * 1024
-HOT_CACHE_MAX_ITEM_BYTES = 5 * 1024 * 1024  # 5 MiB
-HOT_CACHE_MAX_TOTAL_BYTES = 64 * 1024 * 1024  # 64 MiB in-memory LRU for S3
+HOT_CACHE_MAX_ITEM_BYTES = 5 * 1024 * 1024
+HOT_CACHE_MAX_TOTAL_BYTES = 64 * 1024 * 1024
 DEFAULT_DOWNLOAD_CONCURRENCY = 4
 
 _CGNAT_NET = ipaddress.IPv4Network("100.64.0.0/10")
@@ -218,12 +218,9 @@ def _webp_dimensions(data: bytes) -> tuple[int, int] | None:
     return None
 
 
-def sniff_media_header(data: bytes) -> SniffedMedia:
-    """Validate media bytes by magic header and image bounds (never trusts filename)."""
+def _reject_unsafe_header(data: bytes) -> None:
     if len(data) < 12:
         raise UnsupportedMediaError("File is too small to be valid media.")
-
-    # Reject text/markup/script/executable/archive signatures explicitly
     leading = data[:256].lstrip()
     low_lead = leading[:64].lower()
     if low_lead.startswith((b"<svg", b"<!doctype", b"<html", b"<?xml", b"<script")):
@@ -233,75 +230,74 @@ def sniff_media_header(data: bytes) -> SniffedMedia:
     if data[:2] in (b"MZ", b"#!"):
         raise UnsupportedMediaError("Executable or script files are blocked.")
 
-    # PNG / APNG
+
+def _checked_image(mime_type: str, dims: tuple[int, int] | None) -> SniffedMedia:
+    if dims is None:
+        return SniffedMedia(mime_type=mime_type)
+    _check_image_dims(dims[0], dims[1])
+    return SniffedMedia(mime_type=mime_type, width=dims[0], height=dims[1])
+
+
+def _sniff_image_header(data: bytes) -> SniffedMedia | None:
     if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24 and data[12:16] == b"IHDR":
         w, h = struct.unpack(">II", data[16:24])
-        _check_image_dims(w, h)
-        return SniffedMedia(mime_type="image/png", width=w, height=h)
-
-    # GIF87a / GIF89a
+        return _checked_image("image/png", (w, h))
     if data[:6] in (b"GIF87a", b"GIF89a") and len(data) >= 10:
         w, h = struct.unpack("<HH", data[6:10])
-        _check_image_dims(w, h)
-        return SniffedMedia(mime_type="image/gif", width=w, height=h)
-
-    # JPEG
+        return _checked_image("image/gif", (w, h))
     if data[:3] == b"\xff\xd8\xff":
-        dims = _jpeg_dimensions(data)
-        if dims is not None:
-            _check_image_dims(dims[0], dims[1])
-            return SniffedMedia(mime_type="image/jpeg", width=dims[0], height=dims[1])
-        return SniffedMedia(mime_type="image/jpeg")
-
-    # WebP
+        return _checked_image("image/jpeg", _jpeg_dimensions(data))
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        dims = _webp_dimensions(data)
-        if dims is not None:
-            _check_image_dims(dims[0], dims[1])
-            return SniffedMedia(mime_type="image/webp", width=dims[0], height=dims[1])
-        return SniffedMedia(mime_type="image/webp")
+        return _checked_image("image/webp", _webp_dimensions(data))
+    return None
 
-    # WAV
+
+def _iso_brand_mime(brand: bytes) -> str | None:
+    if brand == b"qt  ":
+        return "video/quicktime"
+    if brand in _MP4_AUDIO_BRANDS:
+        return "audio/mp4"
+    if brand in _MP4_VIDEO_BRANDS:
+        return "video/mp4"
+    return None
+
+
+def _sniff_iso_container(data: bytes) -> SniffedMedia:
+    major_mime = _iso_brand_mime(data[8:12])
+    if major_mime is not None:
+        return SniffedMedia(mime_type=major_mime)
+    box_size = min(len(data), struct.unpack(">I", data[0:4])[0])
+    compat = data[16:box_size]
+    for off in range(0, len(compat) - 3, 4):
+        compat_mime = _iso_brand_mime(compat[off : off + 4])
+        if compat_mime is not None:
+            return SniffedMedia(mime_type=compat_mime)
+    raise UnsupportedMediaError("Unsupported ISO media container brand.")
+
+
+def _sniff_audio_video_header(data: bytes) -> SniffedMedia | None:
+    if data[4:8] == b"ftyp":
+        return _sniff_iso_container(data)
+    mime: str | None = None
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
-        return SniffedMedia(mime_type="audio/wav")
+        mime = "audio/wav"
+    elif data[:4] == b"\x1a\x45\xdf\xa3" and b"webm" in data[:128].lower():
+        mime = "video/webm"
+    elif data[:4] == b"OggS":
+        mime = "audio/ogg"
+    elif data[:4] == b"fLaC":
+        mime = "audio/flac"
+    elif data[:3] == b"ID3" or (data[0] == 0xFF and (data[1] & 0xE0) == 0xE0):
+        mime = "audio/mpeg"
+    return None if mime is None else SniffedMedia(mime_type=mime)
 
-    if len(data) >= 12 and data[4:8] == b"ftyp":
-        major = data[8:12]
-        if major == b"qt  ":
-            return SniffedMedia(mime_type="video/quicktime")
-        if major in _MP4_AUDIO_BRANDS:
-            return SniffedMedia(mime_type="audio/mp4")
-        if major in _MP4_VIDEO_BRANDS:
-            return SniffedMedia(mime_type="video/mp4")
-        # Check compatible brands list within ftyp box
-        box_size = min(len(data), struct.unpack(">I", data[0:4])[0])
-        compat = data[16:box_size]
-        for off in range(0, len(compat) - 3, 4):
-            brand = compat[off : off + 4]
-            if brand in _MP4_VIDEO_BRANDS:
-                return SniffedMedia(mime_type="video/mp4")
-            if brand == b"qt  ":
-                return SniffedMedia(mime_type="video/quicktime")
-            if brand in _MP4_AUDIO_BRANDS:
-                return SniffedMedia(mime_type="audio/mp4")
-        raise UnsupportedMediaError("Unsupported ISO media container brand.")
 
-    # WebM / Matroska EBML
-    if data[:4] == b"\x1a\x45\xdf\xa3" and b"webm" in data[:128].lower():
-        return SniffedMedia(mime_type="video/webm")
-
-    # OGG / Opus
-    if data[:4] == b"OggS":
-        return SniffedMedia(mime_type="audio/ogg")
-
-    # FLAC
-    if data[:4] == b"fLaC":
-        return SniffedMedia(mime_type="audio/flac")
-
-    # MP3 (ID3 tag or MPEG frame sync)
-    if data[:3] == b"ID3" or (data[0] == 0xFF and (data[1] & 0xE0) == 0xE0):
-        return SniffedMedia(mime_type="audio/mpeg")
-
+def sniff_media_header(data: bytes) -> SniffedMedia:
+    """Validate media bytes by magic header and image bounds (never trusts filename)."""
+    _reject_unsafe_header(data)
+    sniffed = _sniff_image_header(data) or _sniff_audio_video_header(data)
+    if sniffed is not None:
+        return sniffed
     raise UnsupportedMediaError(
         "Unsupported file type. Only PNG, JPG, GIF, WebP, MP4, MOV, WebM, "
         "MP3, OGG, WAV, M4A, and FLAC media are allowed."

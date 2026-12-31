@@ -246,20 +246,23 @@ class PickMenu(discord.ui.Select["Card"]):
         super().__init__(placeholder=placeholder[:OPTION], options=options)
         self.choices = bounded
 
-    @override
-    async def callback(self, interaction: discord.Interaction) -> None:
-        action = self.choices[int(self.values[0])]
-        await start(interaction, action)
-        # Reset the select menu's displayed value so users can pick the same
-        # item again without first picking a different option.
+    async def _reset_displayed_selection(
+        self, interaction: discord.Interaction
+    ) -> None:
         if (
-            not action.fields
-            and self.view is not None
+            self.view is not None
             and self.view.message is not None
             and can_post(interaction.channel)
         ):
             with contextlib.suppress(discord.HTTPException):
                 await self.view.message.edit(view=self.view, allowed_mentions=NONE)
+
+    @override
+    async def callback(self, interaction: discord.Interaction) -> None:
+        action = self.choices[int(self.values[0])]
+        await start(interaction, action)
+        if not action.fields:
+            await self._reset_displayed_selection(interaction)
 
 
 class TopicMenu(discord.ui.Select["Card"]):

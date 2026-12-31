@@ -10,9 +10,9 @@ Capyslop deliberately maintains two separate registers so readability improvemen
    - Canonical **British English** (`colour`, `centre`, `defence`, `favourite`, `flavour`, `honour`, `humour`, `neighbour`, `anaesthesia`, `cancelled`, `grey`).
    - Exact **inflectional morphology** (`friendbot.message_text.plural`) across all count templates (`0`, `1`, `2`, `N`), including consonant+`y` (`try -> tries`), sibilants (`match -> matches`, `guess -> guesses`), irregulars (`goose -> geese`), and domain plurals (`capy -> capys`).
    - **Discord typography hygiene**: every `?command` and `/command` reference wrapped in backticks, Unicode ellipses (`…`), balanced markdown spans, consistent `-` list bullets, and terminal punctuation on all `/slash` descriptions.
-   - **Pragmatic & cognitive clarity**: imperative verb-first help summaries (`<= 95` chars), two-tier mobile-scannable help details (summary line + syntax line), human-readable `usage=` signatures (zero leaked Python parameter names like `<spec>`, `[extra]`, `[rest]`, `<identifier>`), concrete error recovery hints, and controlled terminology (`Servers`, `Command Centre`, `Four in a Row`, `Would You Rather`, `Capyslop`).
+   - **Pragmatic & cognitive clarity**: imperative verb-first help summaries (`<= 95` chars), two-tier mobile-scannable help details (summary line + syntax line), human-readable `usage=` signatures (zero leaked Python parameter names like `<spec>`, `[extra]`, `[rest]`, `<identifier>`), concrete error recovery hints, and controlled terminology (`Servers`, `Command Centre`, `Capyslop`).
    - **Discord API hard-limit safety**: strict automated verification against modal/label (`<= 45`), button (`<= 80`), select option/slash description (`<= 100`), and Component V2 page (`<= 3500`) caps.
-2. **In-Character Capybara Persona Register** (`*_LINES`, `DREAM_LINES`, `ORACLE`, `ADVICE`, `LAST_WORDS`, `DRAW_BLOCKED`, `EXECUTIONS`):
+2. **In-Character Capybara Persona Register** (`*_LINES`, `DREAM_LINES`, `LAST_WORDS`, `DRAW_BLOCKED`):
    - Protected by automated **Persona Register Preservation Guards** verifying `>= 95%` lowercase deadpan cadence, `>= 80%` signature capybara lexicon density (`hot spring`, `orange`, `duck`, `goose`, `melon`, `nap`, `soup`, `pond`, `capy`), and short paratactic rhythm (`<= 7.5` words/sentence).
 
 ## Before / After Quantitative Benchmarks

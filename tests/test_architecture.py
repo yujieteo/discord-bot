@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +10,35 @@ from friendbot.storage import Store
 from scripts import check_architecture as arch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+RETIRED_MODULE_FILENAMES = (
+    "court.py",
+    "party.py",
+    "hanabi.py",
+    "adventure.py",
+    "samsara.py",
+    "mathgames.py",
+    "arcade.py",
+    "tabletop.py",
+    "art.py",
+    "fortune.py",
+    "quips.py",
+)
+DOC_PATH_FILES = (
+    "docs/architecture.md",
+    "docs/oracle-deploy.md",
+    "README.md",
+)
+LIVE_DOCS_NO_RETIRED = (
+    "docs/architecture.md",
+    "docs/state-machines.md",
+    "docs/speculative-execution.md",
+    "README.md",
+)
+MARKDOWN_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)#\s]+)")
+BACKTICK_SPAN_RE = re.compile(r"`([^`\n]+)`")
+REPO_PATH_RE = re.compile(
+    r"(?:^|[\s(])(?:\./)?((?:friendbot|scripts|deploy|docs)/[A-Za-z0-9_.*?/-]+)"
+)
 
 
 def _write_module(root: Path, rel: str, body: str) -> Path:
@@ -52,9 +83,17 @@ class LiveRepositoryArchitectureTests(unittest.TestCase):
         self.assertEqual(snap.unreachable, [])
         self.assertEqual(snap.cycles, [])
         self.assertEqual(snap.unmapped, [])
+        self.assertEqual(snap.dag_violations, [])
+        self.assertEqual(sum(m.comments for m in snap.files.values()), 0)
+        self.assertEqual(sum(m.type_ignores for m in snap.files.values()), 0)
+        self.assertEqual(sum(m.long_functions for m in snap.files.values()), 0)
         base_files, base_dag = arch.load_baseline(baseline)
         errors = arch.evaluate_regressions(snap, base_files, base_dag)
         self.assertEqual(errors, [])
+
+    def test_check_cli_exits_zero_with_zero_tolerance_invariants(self) -> None:
+        rc = arch.main(["--check"])
+        self.assertEqual(rc, 0)
 
     def test_config_is_in_layer_zero(self) -> None:
         self.assertEqual(arch.layer_of("config"), 0)
@@ -141,9 +180,14 @@ class ArchitectureGuardrailEnforcementTests(unittest.TestCase):
             self.assertIn("config->storage", snap.dag_violations)
             base_files, base_dag = arch.load_baseline(baseline)
             errors = arch.evaluate_regressions(snap, base_files, base_dag)
-            self.assertTrue(any("New DAG violation: ask->about" in e for e in errors))
             self.assertTrue(
-                any("New DAG violation: config->storage" in e for e in errors)
+                any("DAG violation (zero-tolerance): ask->about" in e for e in errors)
+            )
+            self.assertTrue(
+                any(
+                    "DAG violation (zero-tolerance): config->storage" in e
+                    for e in errors
+                )
             )
 
     def test_rejects_new_file_with_comment_long_file_or_long_func(self) -> None:
@@ -205,7 +249,7 @@ class ArchitectureGuardrailEnforcementTests(unittest.TestCase):
             _write_module(
                 root,
                 "friendbot/config.py",
-                "# one comment\n# two comments\nVALUE = 1\n",
+                "from typing import Any\nVALUE: Any = 1\n",
             )
             rc_fail = arch.main(
                 ["--root", str(root), "--baseline", str(baseline), "--update-baseline"]
@@ -230,7 +274,99 @@ class ArchitectureGuardrailEnforcementTests(unittest.TestCase):
             )
             self.assertEqual(rc_down, 0)
             files, _ = arch.load_baseline(baseline)
-            self.assertEqual(files["friendbot/config.py"].comments, 0)
+            self.assertEqual(files["friendbot/config.py"].any_refs, 0)
+
+    def test_zero_tolerance_invariants_cannot_be_forced_into_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline = _make_clean_repo(root)
+            _write_module(
+                root,
+                "friendbot/config.py",
+                "# forbidden comment\nVALUE = 1  # type: ignore[assignment]\n",
+            )
+            rc_force = arch.main(
+                [
+                    "--root",
+                    str(root),
+                    "--baseline",
+                    str(baseline),
+                    "--update-baseline",
+                    "--force",
+                ]
+            )
+            self.assertEqual(rc_force, 1)
+
+            raw = json.loads(baseline.read_text(encoding="utf-8"))
+            raw["files"]["friendbot/config.py"]["comments"] = 5
+            raw["files"]["friendbot/config.py"]["type_ignores"] = 5
+            raw["files"]["friendbot/config.py"]["long_functions"] = 5
+            raw["dag_violations"] = ["config->storage"]
+            baseline.write_text(json.dumps(raw), encoding="utf-8")
+
+            long_body = "\n".join(f"    total += {i}" for i in range(85))
+            _write_module(
+                root,
+                "friendbot/config.py",
+                "from friendbot.storage import STORE_VALUE\n"
+                "# forbidden comment\n"
+                "VALUE = STORE_VALUE  # type: ignore[assignment]\n"
+                "def big() -> int:\n"
+                "    total = 0\n"
+                f"{long_body}\n"
+                "    return total\n",
+            )
+            snap = arch.scan_repository(root)
+            base_files, base_dag = arch.load_baseline(baseline)
+            errors = arch.evaluate_regressions(snap, base_files, base_dag)
+            joined = "\n".join(errors)
+            self.assertIn("DAG violation (zero-tolerance): config->storage", joined)
+            self.assertIn("non-directive comment(s) (zero-tolerance)", joined)
+            self.assertIn("# type: ignore(s) (zero-tolerance)", joined)
+            self.assertIn("function(s) > 80 LOC (zero-tolerance)", joined)
+
+
+def _extract_repo_paths(markdown: str) -> set[str]:
+    found: set[str] = set()
+    for match in MARKDOWN_LINK_RE.finditer(markdown):
+        target = match.group(1).lstrip("./")
+        if target.startswith(("friendbot/", "scripts/", "deploy/", "docs/")):
+            found.add(target.rstrip("/.,:;"))
+    for span in BACKTICK_SPAN_RE.finditer(markdown):
+        chunk = span.group(1)
+        for match in REPO_PATH_RE.finditer(chunk):
+            candidate = match.group(1).rstrip("/.,:;)'\"")
+            if "*" in candidate or "?" in candidate:
+                continue
+            found.add(candidate)
+    return found
+
+
+class DocsIntegrityTests(unittest.TestCase):
+    def test_doc_repo_paths_exist(self) -> None:
+        missing: list[str] = []
+        for doc_rel in DOC_PATH_FILES:
+            doc_path = REPO_ROOT / doc_rel
+            self.assertTrue(doc_path.is_file(), f"Missing doc: {doc_rel}")
+            text = doc_path.read_text(encoding="utf-8")
+            paths = _extract_repo_paths(text)
+            self.assertTrue(paths, f"Expected repo paths in {doc_rel}")
+            for rel in sorted(paths):
+                if not (REPO_ROOT / rel).exists():
+                    missing.append(f"{doc_rel} -> {rel}")
+        self.assertEqual(missing, [])
+
+    def test_live_docs_exclude_retired_modules(self) -> None:
+        hits: list[str] = []
+        for doc_rel in LIVE_DOCS_NO_RETIRED:
+            doc_path = REPO_ROOT / doc_rel
+            self.assertTrue(doc_path.is_file(), f"Missing doc: {doc_rel}")
+            text = doc_path.read_text(encoding="utf-8")
+            for filename in RETIRED_MODULE_FILENAMES:
+                pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(filename)}\b")
+                if pattern.search(text):
+                    hits.append(f"{doc_rel}: {filename}")
+        self.assertEqual(hits, [])
 
 
 if __name__ == "__main__":

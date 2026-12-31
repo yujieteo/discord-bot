@@ -11,7 +11,7 @@ import tempfile
 import wave
 from array import array
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from friendbot import autotune, config, fast
@@ -190,51 +190,155 @@ def _alignment_word_tokens(text: str) -> list[str]:
 def _distribute_words_linearly(
     text: str, start_sec: float, end_sec: float, *, confidence: float = 0.5
 ) -> tuple[WordTiming, ...]:
-    if has_non_latin_script(text):
-        phrase = analyze_phrase(text)
-        if phrase.tokens:
-            span = max(0.08, end_sec - start_sec)
-            weights = [float(max(1, tok.mora_count)) for tok in phrase.tokens]
-            total_w = sum(weights) or float(len(phrase.tokens))
-            out_cjk: list[WordTiming] = []
-            cursor = start_sec
-            for idx, (tok, w) in enumerate(zip(phrase.tokens, weights, strict=True)):
-                dur = span * (w / total_w)
-                nxt = end_sec if idx == len(phrase.tokens) - 1 else cursor + dur
-                out_cjk.append(
-                    WordTiming(
-                        text=tok.surface,
-                        start_sec=cursor,
-                        end_sec=max(cursor + 0.03, nxt),
-                        confidence=confidence,
-                        romaji=tok.romaji if tok.language in ("ja", "ko") else "",
-                        reading=tok.reading if tok.language in ("ja", "ko") else "",
-                    )
-                )
-                cursor = nxt
-            return tuple(out_cjk)
-
-    tokens = [tok for tok in text.split() if tok.strip()]
-    if not tokens:
+    items: list[tuple[str, float, str, str]] = []
+    if has_non_latin_script(text) and (phrase := analyze_phrase(text)).tokens:
+        items = [
+            (
+                tok.surface,
+                float(max(1, tok.mora_count)),
+                tok.romaji if tok.language in ("ja", "ko") else "",
+                tok.reading if tok.language in ("ja", "ko") else "",
+            )
+            for tok in phrase.tokens
+        ]
+    else:
+        items = [
+            (tok, float(autotune.estimate_syllables(tok)), "", "")
+            for tok in text.split()
+            if tok.strip()
+        ]
+    if not items:
         return ()
     span = max(0.08, end_sec - start_sec)
-    weights = [float(autotune.estimate_syllables(tok)) for tok in tokens]
-    total_w = sum(weights) or float(len(tokens))
+    total_w = sum(w for _, w, _, _ in items) or float(len(items))
     out: list[WordTiming] = []
     cursor = start_sec
-    for idx, (tok, w) in enumerate(zip(tokens, weights, strict=True)):
-        dur = span * (w / total_w)
-        nxt = end_sec if idx == len(tokens) - 1 else cursor + dur
+    last_idx = len(items) - 1
+    for idx, (surf, w, rom, rd) in enumerate(items):
+        nxt = end_sec if idx == last_idx else cursor + span * (w / total_w)
         out.append(
             WordTiming(
-                text=tok,
+                text=surf,
                 start_sec=cursor,
                 end_sec=max(cursor + 0.03, nxt),
                 confidence=confidence,
+                romaji=rom,
+                reading=rd,
             )
         )
         cursor = nxt
     return tuple(out)
+
+
+def _parse_enhanced_lrc_words(
+    remainder: str, enhanced_tags: Sequence[re.Match[str]]
+) -> tuple[str, tuple[WordTiming, ...]]:
+    words: list[WordTiming] = []
+    for i, em in enumerate(enhanced_tags):
+        w_start = _parse_ts(em.group(1), em.group(2), em.group(3))
+        seg_end = (
+            enhanced_tags[i + 1].start()
+            if i + 1 < len(enhanced_tags)
+            else len(remainder)
+        )
+        w_text = remainder[em.end() : seg_end].strip()
+        if not w_text:
+            continue
+        w_end = (
+            _parse_ts(
+                enhanced_tags[i + 1].group(1),
+                enhanced_tags[i + 1].group(2),
+                enhanced_tags[i + 1].group(3),
+            )
+            if i + 1 < len(enhanced_tags)
+            else w_start + 0.35
+        )
+        words.append(
+            WordTiming(
+                text=w_text,
+                start_sec=w_start,
+                end_sec=max(w_start + 0.04, w_end),
+                confidence=0.85,
+            )
+        )
+    return " ".join(w.text for w in words), tuple(words)
+
+
+def _build_timed_lyric_lines(
+    timed_entries: list[tuple[float, str, tuple[WordTiming, ...] | None]],
+    default_duration_sec: float,
+) -> tuple[LyricLine, ...]:
+    timed_entries.sort(key=lambda item: item[0])
+    lines: list[LyricLine] = []
+    for idx, (start_sec, text, explicit_words) in enumerate(timed_entries):
+        if explicit_words:
+            end_sec = max(w.end_sec for w in explicit_words)
+            words_t = explicit_words
+        else:
+            est_dur = max(1.4, 0.36 * _line_syllable_weight(text))
+            if idx + 1 < len(timed_entries):
+                next_start = timed_entries[idx + 1][0]
+                est_dur = min(
+                    max(0.6, next_start - start_sec - 0.05),
+                    max(1.2, 0.36 * _line_syllable_weight(text)),
+                )
+                end_sec = start_sec + est_dur
+            elif default_duration_sec > start_sec + 0.5:
+                end_sec = min(default_duration_sec, start_sec + est_dur)
+            else:
+                end_sec = start_sec + est_dur
+            words_t = _distribute_words_linearly(
+                text, start_sec, end_sec, confidence=0.5
+            )
+        lines.append(
+            LyricLine(
+                text=text,
+                start_sec=start_sec,
+                end_sec=max(start_sec + 0.12, end_sec),
+                words=words_t,
+            )
+        )
+    return tuple(lines)
+
+
+def _build_plain_lyric_lines(
+    plain_lines: Sequence[str], default_duration_sec: float
+) -> tuple[LyricLine, ...]:
+    total_dur = (
+        default_duration_sec if default_duration_sec > 0.0 else len(plain_lines) * 3.0
+    )
+    weights = [_line_syllable_weight(ln) for ln in plain_lines]
+    total_w = sum(weights) or float(len(plain_lines))
+    cursor = 0.0
+    out_lines: list[LyricLine] = []
+    for ln, w in zip(plain_lines, weights, strict=True):
+        end = cursor + max(0.4, total_dur * (w / total_w))
+        out_lines.append(
+            LyricLine(
+                text=ln,
+                start_sec=cursor,
+                end_sec=end,
+                words=_distribute_words_linearly(ln, cursor, end, confidence=0.2),
+            )
+        )
+        cursor = end
+    return tuple(out_lines)
+
+
+def _append_lrc_timed_entries(
+    tags: Sequence[re.Match[str]],
+    remainder: str,
+    timed_entries: list[tuple[float, str, tuple[WordTiming, ...] | None]],
+) -> None:
+    enhanced_tags = list(_ENHANCED_WORD_RE.finditer(remainder))
+    for tag in tags:
+        t_sec = _parse_ts(tag.group(1), tag.group(2), tag.group(3))
+        if enhanced_tags:
+            clean_text, words = _parse_enhanced_lrc_words(remainder, enhanced_tags)
+            if clean_text:
+                timed_entries.append((t_sec, clean_text, words))
+        else:
+            timed_entries.append((t_sec, remainder, None))
 
 
 def parse_lyrics_input(raw: str, *, default_duration_sec: float = 0.0) -> ParsedLyrics:
@@ -248,110 +352,22 @@ def parse_lyrics_input(raw: str, *, default_duration_sec: float = 0.0) -> Parsed
             continue
         tags = list(_LRC_TIME_RE.finditer(line))
         if tags:
-            remainder = _LRC_TIME_RE.sub("", line).strip()
-            if not remainder:
-                continue
-            enhanced_tags = list(_ENHANCED_WORD_RE.finditer(remainder))
-            for tag in tags:
-                t_sec = _parse_ts(tag.group(1), tag.group(2), tag.group(3))
-                if enhanced_tags:
-                    words: list[WordTiming] = []
-                    for i, em in enumerate(enhanced_tags):
-                        w_start = _parse_ts(em.group(1), em.group(2), em.group(3))
-                        seg_start = em.end()
-                        seg_end = (
-                            enhanced_tags[i + 1].start()
-                            if i + 1 < len(enhanced_tags)
-                            else len(remainder)
-                        )
-                        w_text = remainder[seg_start:seg_end].strip()
-                        if not w_text:
-                            continue
-                        w_end = (
-                            _parse_ts(
-                                enhanced_tags[i + 1].group(1),
-                                enhanced_tags[i + 1].group(2),
-                                enhanced_tags[i + 1].group(3),
-                            )
-                            if i + 1 < len(enhanced_tags)
-                            else w_start + 0.35
-                        )
-                        words.append(
-                            WordTiming(
-                                text=w_text,
-                                start_sec=w_start,
-                                end_sec=max(w_start + 0.04, w_end),
-                                confidence=0.85,
-                            )
-                        )
-                    clean_text = " ".join(w.text for w in words)
-                    if clean_text:
-                        timed_entries.append((t_sec, clean_text, tuple(words)))
-                else:
-                    timed_entries.append((t_sec, remainder, None))
-        elif _LRC_META_RE.match(line):
-            continue
-        else:
+            if remainder := _LRC_TIME_RE.sub("", line).strip():
+                _append_lrc_timed_entries(tags, remainder, timed_entries)
+        elif not _LRC_META_RE.match(line):
             plain_lines.append(line)
 
     if timed_entries:
-        timed_entries.sort(key=lambda item: item[0])
-        lines: list[LyricLine] = []
-        for idx, (start_sec, text, explicit_words) in enumerate(timed_entries):
-            if explicit_words:
-                end_sec = max(w.end_sec for w in explicit_words)
-                words_t = explicit_words
-            else:
-                if idx + 1 < len(timed_entries):
-                    next_start = timed_entries[idx + 1][0]
-                    est_dur = min(
-                        max(0.6, next_start - start_sec - 0.05),
-                        max(1.2, 0.36 * _line_syllable_weight(text)),
-                    )
-                    end_sec = start_sec + est_dur
-                else:
-                    est_dur = max(1.4, 0.36 * _line_syllable_weight(text))
-                    end_sec = (
-                        min(default_duration_sec, start_sec + est_dur)
-                        if default_duration_sec > start_sec + 0.5
-                        else start_sec + est_dur
-                    )
-                words_t = _distribute_words_linearly(
-                    text, start_sec, end_sec, confidence=0.5
-                )
-            lines.append(
-                LyricLine(
-                    text=text,
-                    start_sec=start_sec,
-                    end_sec=max(start_sec + 0.12, end_sec),
-                    words=words_t,
-                )
-            )
-        return ParsedLyrics(lines=tuple(lines), has_timestamps=True)
-
-    # Plain unaligned lyrics
+        return ParsedLyrics(
+            lines=_build_timed_lyric_lines(timed_entries, default_duration_sec),
+            has_timestamps=True,
+        )
     if not plain_lines:
         return ParsedLyrics(lines=(), has_timestamps=False)
-    total_dur = (
-        default_duration_sec if default_duration_sec > 0.0 else len(plain_lines) * 3.0
+    return ParsedLyrics(
+        lines=_build_plain_lyric_lines(plain_lines, default_duration_sec),
+        has_timestamps=False,
     )
-    weights = [_line_syllable_weight(ln) for ln in plain_lines]
-    total_w = sum(weights) or float(len(plain_lines))
-    cursor = 0.0
-    out_lines: list[LyricLine] = []
-    for ln, w in zip(plain_lines, weights, strict=True):
-        dur = max(0.4, total_dur * (w / total_w))
-        end = cursor + dur
-        out_lines.append(
-            LyricLine(
-                text=ln,
-                start_sec=cursor,
-                end_sec=end,
-                words=_distribute_words_linearly(ln, cursor, end, confidence=0.2),
-            )
-        )
-        cursor = end
-    return ParsedLyrics(lines=tuple(out_lines), has_timestamps=False)
 
 
 def _wav_bytes_from_pcm16(raw: bytes, rate: int, channels: int) -> bytes:
@@ -536,7 +552,6 @@ def extract_line_pitch_segments(
     if i1 <= i0:
         return []
     song_lo, song_hi = _song_midi_bounds(f0)
-    # Expand lane range slightly so ±pitch shifts stay visibly inside the lane
     lane_lo = song_lo - 4.0
     lane_hi = song_hi + 4.0
     lane_span = max(12.0, lane_hi - lane_lo)
@@ -558,7 +573,6 @@ def extract_line_pitch_segments(
             med = sorted(vals)[len(vals) // 2]
             raw_heights.append(max(0.05, min(0.95, (med - lane_lo) / lane_span)))
 
-    # Merge adjacent buckets at similar pitch height into smooth KTV phrase bars
     segments: list[tuple[float, float, float]] = []
     idx = 0
     while idx < n_b:
@@ -614,7 +628,6 @@ def line_pitch_guide(
         else f"♪ {lo_name}-{hi_name}"
     )
 
-    # Sample compact contour bar across the line's span
     span_len = max(1, i1 - i0)
     bar_chars: list[str] = []
     span_range = max(4.0, hi_m - lo_m)
@@ -650,34 +663,46 @@ def shift_lyric_lines(
         ns = max(0.0, min(hi_cap, ln.start_sec + offset_sec))
         ne = max(ns + 0.08, min(hi_cap, ln.end_sec + offset_sec))
         words_out = tuple(
-            WordTiming(
-                text=w.text,
-                start_sec=max(0.0, min(hi_cap, w.start_sec + offset_sec)),
-                end_sec=max(
-                    max(0.0, min(hi_cap, w.start_sec + offset_sec)) + 0.03,
-                    min(hi_cap, w.end_sec + offset_sec),
-                ),
-                confidence=w.confidence,
-                romaji=w.romaji,
-                reading=w.reading,
-                span_id=w.span_id,
-                override_pinned=w.override_pinned,
+            replace(
+                w,
+                start_sec=(ws := max(0.0, min(hi_cap, w.start_sec + offset_sec))),
+                end_sec=max(ws + 0.03, min(hi_cap, w.end_sec + offset_sec)),
             )
             for w in ln.words
         )
-        shifted.append(
-            LyricLine(
-                text=ln.text,
-                start_sec=ns,
-                end_sec=ne,
-                words=words_out,
-                romaji=ln.romaji,
-                language=ln.language,
-                phrase_id=ln.phrase_id,
-                fold_group=ln.fold_group,
-            )
-        )
+        shifted.append(replace(ln, start_sec=ns, end_sec=ne, words=words_out))
     return tuple(shifted)
+
+
+def _ffmpeg_filter_pcm16(
+    input_arg: str,
+    af: str,
+    channels: int,
+    rate: int,
+    *,
+    input_format: str | None = None,
+    input_bytes: bytes | None = None,
+    ffmpeg: str | None = None,
+) -> bytes:
+    args = ["-hide_banner", "-loglevel", "error"]
+    if input_format is not None:
+        args.extend(["-f", input_format])
+    args.extend(
+        [
+            "-i",
+            input_arg,
+            "-af",
+            af,
+            "-ac",
+            str(channels),
+            "-ar",
+            str(rate),
+            "-f",
+            "s16le",
+            "pipe:1",
+        ]
+    )
+    return _run_ffmpeg_sync(args, input_bytes=input_bytes, ffmpeg=ffmpeg)
 
 
 def pitch_shift_wav_ffmpeg(
@@ -691,18 +716,18 @@ def pitch_shift_wav_ffmpeg(
     if semi == 0 or not wav_bytes:
         return wav_bytes
     with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
-        rate = wf.getframerate()
-        channels = wf.getnchannels()
-        width = wf.getsampwidth()
-        n_frames = wf.getnframes()
+        rate, channels, width, n_frames = (
+            wf.getframerate(),
+            wf.getnchannels(),
+            wf.getsampwidth(),
+            wf.getnframes(),
+        )
     if rate <= 0 or n_frames == 0:
         return wav_bytes
     expected_bytes = n_frames * channels * width
     ratio = 2.0 ** (semi / 12.0)
-    tempo = 1.0 / ratio
-    # Cascade atempo filters if ever outside [0.5, 2.0]
     atempo_parts: list[str] = []
-    rem = tempo
+    rem = 1.0 / ratio
     while rem < 0.5:
         atempo_parts.append("atempo=0.5")
         rem /= 0.5
@@ -711,34 +736,18 @@ def pitch_shift_wav_ffmpeg(
         rem /= 2.0
     atempo_parts.append(f"atempo={rem:.8f}")
     af = (
-        f"asetrate={rate * ratio:.6f},"
-        f"aresample={rate},"
-        f"{','.join(atempo_parts)},"
+        f"asetrate={rate * ratio:.6f},aresample={rate},{','.join(atempo_parts)},"
         "alimiter=limit=0.88:attack=5:release=50:level=false:latency=true"
     )
-    shifted_pcm = _run_ffmpeg_sync(
-        [
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "wav",
-            "-i",
-            "pipe:0",
-            "-af",
-            af,
-            "-ac",
-            str(channels),
-            "-ar",
-            str(rate),
-            "-f",
-            "s16le",
-            "pipe:1",
-        ],
+    shifted_pcm = _ffmpeg_filter_pcm16(
+        "pipe:0",
+        af,
+        channels,
+        rate,
+        input_format="wav",
         input_bytes=wav_bytes,
         ffmpeg=ffmpeg,
     )
-    # Lock exact byte length so lyrics timing has 0.0 ms drift across any key shift
     if len(shifted_pcm) > expected_bytes:
         shifted_pcm = shifted_pcm[:expected_bytes]
     elif len(shifted_pcm) < expected_bytes:
@@ -761,58 +770,19 @@ def separate_stems_ffmpeg(
     """
     src = str(source_path)
     lufs, peak_dbfs = _measure_lufs_and_peak(src, ffmpeg=ffmpeg)
-    # Constant linear gain targeting -16.5 LUFS while preserving >= 1.5 dB headroom
-    target_gain_db = -16.5 - lufs
-    max_safe_gain_db = -1.5 - peak_dbfs
-    gain_db = max(-24.0, min(12.0, min(target_gain_db, max_safe_gain_db)))
+    gain_db = max(-24.0, min(12.0, min(-16.5 - lufs, -1.5 - peak_dbfs)))
     inst_filter = (
-        f"aresample={BACKING_RATE},"
-        f"volume={gain_db:.2f}dB,"
+        f"aresample={BACKING_RATE},volume={gain_db:.2f}dB,"
         "equalizer=f=2000:t=q:w=1.2:g=-3.0,"
         "alimiter=limit=0.85:attack=5:release=50:level=false:latency=true"
     )
-    inst_raw = _run_ffmpeg_sync(
-        [
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            src,
-            "-af",
-            inst_filter,
-            "-ac",
-            "2",
-            "-ar",
-            str(BACKING_RATE),
-            "-f",
-            "s16le",
-            "pipe:1",
-        ],
-        ffmpeg=ffmpeg,
+    vocal_filter = (
+        f"aresample={VOCAL_ANALYSIS_RATE},pan=mono|c0=0.5*c0+0.5*c1,"
+        "highpass=f=140:poles=2,lowpass=f=3800:poles=2"
     )
-    vocal_raw = _run_ffmpeg_sync(
-        [
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            src,
-            "-af",
-            (
-                f"aresample={VOCAL_ANALYSIS_RATE},"
-                "pan=mono|c0=0.5*c0+0.5*c1,"
-                "highpass=f=140:poles=2,"
-                "lowpass=f=3800:poles=2"
-            ),
-            "-ac",
-            "1",
-            "-ar",
-            str(VOCAL_ANALYSIS_RATE),
-            "-f",
-            "s16le",
-            "pipe:1",
-        ],
-        ffmpeg=ffmpeg,
+    inst_raw = _ffmpeg_filter_pcm16(src, inst_filter, 2, BACKING_RATE, ffmpeg=ffmpeg)
+    vocal_raw = _ffmpeg_filter_pcm16(
+        src, vocal_filter, 1, VOCAL_ANALYSIS_RATE, ffmpeg=ffmpeg
     )
     inst_wav = _wav_bytes_from_pcm16(inst_raw, BACKING_RATE, 2)
     vocal_wav = _wav_bytes_from_pcm16(vocal_raw, VOCAL_ANALYSIS_RATE, 1)
@@ -905,6 +875,76 @@ def _biquad_highpass(
     return out
 
 
+def _extract_rms_and_f0_fallback(
+    vocal_wav: bytes, raw_pcm: bytes, rate: int
+) -> tuple[list[float], list[float], float, int]:
+    fused = fast.extract_vocal_features_pcm16(raw_pcm, rate)
+    if fused is not None:
+        rms_vals, raw_f0s, hop_samples = fused
+        smooth_f0s = _smooth_reference_f0(raw_f0s)
+        n_frames = len(rms_vals)
+        if len(smooth_f0s) < n_frames:
+            smooth_f0s.extend([0.0] * (n_frames - len(smooth_f0s)))
+        return rms_vals, smooth_f0s, hop_samples / float(rate), rate
+
+    samples, rate = _decode_mono_floats(vocal_wav)
+    cleaned = autotune._dc_block(samples, rate)
+    formant_band = _biquad_highpass(_biquad_highpass(cleaned, rate, 260.0), rate, 260.0)
+    raw_f0s, hop_samples = autotune.estimate_f0_track(cleaned, rate)
+    smooth_f0s = _smooth_reference_f0(raw_f0s)
+    win = max(64, round(rate * 0.025))
+    n_frames = max(
+        len(smooth_f0s), max(1, (len(cleaned) - win) // max(1, hop_samples) + 1)
+    )
+    if len(smooth_f0s) < n_frames:
+        smooth_f0s.extend([0.0] * (n_frames - len(smooth_f0s)))
+
+    native_rms = fast.frame_rms(formant_band, hop_samples, win, n_frames)
+    if native_rms is not None:
+        rms_vals = native_rms
+    else:
+        rms_vals = [
+            math.sqrt(sum(v * v for v in seg) / len(seg))
+            if (seg := formant_band[i * hop_samples : i * hop_samples + win])
+            else 0.0
+            for i in range(n_frames)
+        ]
+    return rms_vals, smooth_f0s, hop_samples / float(rate), rate
+
+
+def _compute_onset_and_activity(
+    rms_vals: Sequence[float], smooth_f0s: Sequence[float]
+) -> tuple[list[float], list[float], list[float]]:
+    n_frames = len(rms_vals)
+    sorted_rms = sorted(rms_vals)
+    floor_rms = sorted_rms[int(0.25 * (len(sorted_rms) - 1))] if sorted_rms else 0.0
+    p95_rms = sorted_rms[int(0.95 * (len(sorted_rms) - 1))] if sorted_rms else 1.0
+    span_rms = max(1e-4, p95_rms - floor_rms)
+
+    onset_vals = [0.0] * n_frames
+    eps = 1e-5
+    for i in range(1, n_frames):
+        delta = math.log(rms_vals[i] + eps) - math.log(rms_vals[i - 1] + eps)
+        onset_vals[i] = max(0.0, delta)
+    max_onset = max(onset_vals) if onset_vals else 1.0
+    if max_onset > 1e-6:
+        onset_vals = [v / max_onset for v in onset_vals]
+
+    activity: list[float] = []
+    gated_f0s: list[float] = []
+    min_active_rms = max(0.005, floor_rms * 1.45)
+    for i in range(n_frames):
+        e_norm = max(0.0, min(1.0, (rms_vals[i] - floor_rms) / span_rms))
+        if rms_vals[i] < min_active_rms or e_norm < 0.08:
+            activity.append(0.0)
+            gated_f0s.append(0.0)
+            continue
+        voiced = 1.0 if smooth_f0s[i] > 0.0 else 0.0
+        activity.append(min(1.0, e_norm * (0.65 + 0.35 * voiced)))
+        gated_f0s.append(smooth_f0s[i])
+    return onset_vals, activity, gated_f0s
+
+
 def extract_vocal_features(vocal_wav: bytes) -> VocalFeatures:
     """Extract frame-level formant RMS, onset flux, vocal activity, and Viterbi F0."""
     rate, raw_pcm = pcm(vocal_wav)
@@ -918,8 +958,7 @@ def extract_vocal_features(vocal_wav: bytes) -> VocalFeatures:
             activity=(),
             f0=F0Contour(hop_sec=0.012, hz=(), rate=rate or VOCAL_ANALYSIS_RATE),
         )
-    n_samples = len(raw_pcm) // PCM_BYTES
-    duration_sec = n_samples / float(rate)
+    duration_sec = (len(raw_pcm) // PCM_BYTES) / float(rate)
 
     fused_full = fast.extract_vocal_features_pcm16_full(raw_pcm, rate)
     if fused_full is not None:
@@ -935,74 +974,10 @@ def extract_vocal_features(vocal_wav: bytes) -> VocalFeatures:
             f0=F0Contour(hop_sec=hop_sec, hz=tuple(gated_f0s), rate=rate),
         )
 
-    fused = fast.extract_vocal_features_pcm16(raw_pcm, rate)
-    if fused is not None:
-        rms_vals, raw_f0s, hop_samples = fused
-        smooth_f0s = _smooth_reference_f0(raw_f0s)
-        hop_sec = hop_samples / float(rate)
-        n_frames = len(rms_vals)
-        if len(smooth_f0s) < n_frames:
-            smooth_f0s.extend([0.0] * (n_frames - len(smooth_f0s)))
-    else:
-        samples, rate = _decode_mono_floats(vocal_wav)
-        cleaned = autotune._dc_block(samples, rate)
-        # Vocal formant band (>= 260 Hz) rejects center-panned bass/kick from VAD
-        formant_band = _biquad_highpass(
-            _biquad_highpass(cleaned, rate, 260.0), rate, 260.0
-        )
-        raw_f0s, hop_samples = autotune.estimate_f0_track(cleaned, rate)
-        smooth_f0s = _smooth_reference_f0(raw_f0s)
-        hop_sec = hop_samples / float(rate)
-        win = max(64, round(rate * 0.025))
-
-        n_frames = max(
-            len(smooth_f0s), max(1, (len(cleaned) - win) // max(1, hop_samples) + 1)
-        )
-        if len(smooth_f0s) < n_frames:
-            smooth_f0s.extend([0.0] * (n_frames - len(smooth_f0s)))
-
-        native_rms = fast.frame_rms(formant_band, hop_samples, win, n_frames)
-        if native_rms is not None:
-            rms_vals = native_rms
-        else:
-            rms_vals = []
-            for i in range(n_frames):
-                s0 = i * hop_samples
-                s1 = min(len(formant_band), s0 + win)
-                if s1 <= s0:
-                    rms_vals.append(0.0)
-                    continue
-                seg = formant_band[s0:s1]
-                rms_vals.append(math.sqrt(sum(v * v for v in seg) / len(seg)))
-
-    # Adaptive noise floor & peak normalization on vocal formant energy
-    sorted_rms = sorted(rms_vals)
-    floor_rms = sorted_rms[int(0.25 * (len(sorted_rms) - 1))] if sorted_rms else 0.0
-    p95_rms = sorted_rms[int(0.95 * (len(sorted_rms) - 1))] if sorted_rms else 1.0
-    span_rms = max(1e-4, p95_rms - floor_rms)
-
-    onset_vals: list[float] = [0.0] * n_frames
-    eps = 1e-5
-    for i in range(1, n_frames):
-        delta = math.log(rms_vals[i] + eps) - math.log(rms_vals[i - 1] + eps)
-        onset_vals[i] = max(0.0, delta)
-    max_onset = max(onset_vals) if onset_vals else 1.0
-    if max_onset > 1e-6:
-        onset_vals = [v / max_onset for v in onset_vals]
-
-    activity: list[float] = []
-    gated_f0s: list[float] = []
-    for i in range(n_frames):
-        e_norm = max(0.0, min(1.0, (rms_vals[i] - floor_rms) / span_rms))
-        if rms_vals[i] < max(0.005, floor_rms * 1.45) or e_norm < 0.08:
-            activity.append(0.0)
-            gated_f0s.append(0.0)
-            continue
-        voiced = 1.0 if smooth_f0s[i] > 0.0 else 0.0
-        act = min(1.0, e_norm * (0.65 + 0.35 * voiced))
-        activity.append(act)
-        gated_f0s.append(smooth_f0s[i])
-
+    rms_vals, smooth_f0s, hop_sec, rate = _extract_rms_and_f0_fallback(
+        vocal_wav, raw_pcm, rate
+    )
+    onset_vals, activity, gated_f0s = _compute_onset_and_activity(rms_vals, smooth_f0s)
     return VocalFeatures(
         rate=rate,
         duration_sec=duration_sec,
@@ -1104,6 +1079,50 @@ def _score_alignment(
     return score / math.sqrt(active_bins), act_sum / active_bins
 
 
+def _find_valley_cutpoints(
+    words: Sequence[str],
+    line_start: float,
+    line_end: float,
+    features: VocalFeatures,
+) -> list[float]:
+    hop = features.hop_sec
+    act = features.activity
+    n_words = len(words)
+    span = max(0.08, line_end - line_start)
+    weights = [_line_syllable_weight(w) for w in words]
+    total_w = sum(weights) or float(n_words)
+
+    i_start = max(0, round(line_start / hop))
+    i_end = min(len(act), round(line_end / hop))
+    cuts_sec: list[float] = [line_start]
+    cum = 0.0
+    for idx in range(n_words - 1):
+        cum += weights[idx]
+        ideal_sec = line_start + span * (cum / total_w)
+        radius_sec = min(0.22, 0.35 * span / n_words)
+        lo_i = max(i_start + 1, round((ideal_sec - radius_sec) / hop))
+        hi_i = min(i_end - 1, round((ideal_sec + radius_sec) / hop))
+        chosen_sec = ideal_sec
+        if hi_i > lo_i:
+            best_i = min(
+                range(lo_i, hi_i + 1),
+                key=lambda k: (
+                    act[k]
+                    - 0.35
+                    * (features.onset[k + 1] if k + 1 < len(features.onset) else 0.0)
+                    + 0.12 * abs(k * hop - ideal_sec) / max(radius_sec, 0.02)
+                ),
+            )
+            if act[best_i] < 0.72:
+                chosen_sec = best_i * hop
+        chosen_sec = max(
+            cuts_sec[-1] + 0.04, min(line_end - 0.04 * (n_words - 1 - idx), chosen_sec)
+        )
+        cuts_sec.append(chosen_sec)
+    cuts_sec.append(line_end)
+    return cuts_sec
+
+
 def _align_words_in_span(
     words: Sequence[str],
     line_start: float,
@@ -1125,9 +1144,6 @@ def _align_words_in_span(
 
     hop = features.hop_sec
     act = features.activity
-    n_words = len(words)
-
-    # First try exact acoustic island detection inside [line_start, line_end]
     islands = _find_active_islands(
         act,
         hop,
@@ -1137,58 +1153,16 @@ def _align_words_in_span(
         min_gap_sec=0.036,
         min_dur_sec=0.04,
     )
-    if len(islands) == n_words:
+    if len(islands) == len(words):
         return tuple(
-            WordTiming(
-                text=w,
-                start_sec=s,
-                end_sec=max(s + 0.04, e),
-                confidence=0.95,
-            )
+            WordTiming(text=w, start_sec=s, end_sec=max(s + 0.04, e), confidence=0.95)
             for w, (s, e) in zip(words, islands, strict=True)
         )
 
-    # Syllable-weighted cutpoints snapped to acoustic energy valleys
-    span = max(0.08, line_end - line_start)
-    weights = [_line_syllable_weight(w) for w in words]
-    total_w = sum(weights) or float(n_words)
-
-    i_start = max(0, round(line_start / hop))
-    i_end = min(len(act), round(line_end / hop))
-    cuts_sec: list[float] = [line_start]
-    cum = 0.0
-    for idx in range(n_words - 1):
-        cum += weights[idx]
-        ideal_sec = line_start + span * (cum / total_w)
-        # Search +/- 35% of an average word slot for the deepest acoustic valley
-        radius_sec = min(0.22, 0.35 * span / n_words)
-        lo_i = max(i_start + 1, round((ideal_sec - radius_sec) / hop))
-        hi_i = min(i_end - 1, round((ideal_sec + radius_sec) / hop))
-        chosen_sec = ideal_sec
-        if hi_i > lo_i:
-            # Prefer deep activity dip just before an onset rise
-            best_i = min(
-                range(lo_i, hi_i + 1),
-                key=lambda k: (
-                    act[k]
-                    - 0.35
-                    * (features.onset[k + 1] if k + 1 < len(features.onset) else 0.0)
-                    + 0.12 * abs(k * hop - ideal_sec) / max(radius_sec, 0.02)
-                ),
-            )
-            if act[best_i] < 0.72:
-                chosen_sec = best_i * hop
-        chosen_sec = max(
-            cuts_sec[-1] + 0.04, min(line_end - 0.04 * (n_words - 1 - idx), chosen_sec)
-        )
-        cuts_sec.append(chosen_sec)
-    cuts_sec.append(line_end)
-
-    # Trim leading/trailing silence inside each word's slice when islands exist
+    cuts_sec = _find_valley_cutpoints(words, line_start, line_end, features)
     result: list[WordTiming] = []
     for idx, w in enumerate(words):
-        ws = cuts_sec[idx]
-        we = cuts_sec[idx + 1]
+        ws, we = cuts_sec[idx], cuts_sec[idx + 1]
         sub_islands = _find_active_islands(
             act,
             hop,
@@ -1199,8 +1173,7 @@ def _align_words_in_span(
             min_dur_sec=0.03,
         )
         if sub_islands:
-            ws = sub_islands[0][0]
-            we = sub_islands[-1][1]
+            ws, we = sub_islands[0][0], sub_islands[-1][1]
         result.append(
             WordTiming(
                 text=w,
@@ -1222,18 +1195,14 @@ def _refine_line_bounds(
     """Snap rough line start/end onto the nearest acoustic vocal onset and offset."""
     hop = features.hop_sec
     act = features.activity
-    n = len(act)
-    if n == 0 or hop <= 0.0:
+    if not act or hop <= 0.0:
         return rough_start, rough_end
 
-    # Look inside [rough_start - 0.30, rough_end + 0.30] bounded by neighbors
-    lo_sec = max(min_bound, rough_start - 0.30)
-    hi_sec = min(max_bound, rough_end + 0.30)
     islands = _find_active_islands(
         act,
         hop,
-        lo_sec=lo_sec,
-        hi_sec=hi_sec,
+        lo_sec=max(min_bound, rough_start - 0.30),
+        hi_sec=min(max_bound, rough_end + 0.30),
         threshold=0.24,
         min_gap_sec=0.14,
         min_dur_sec=0.05,
@@ -1243,7 +1212,6 @@ def _refine_line_bounds(
             max_bound, max(rough_start + 0.1, rough_end)
         )
 
-    # Pick islands that overlap the core [rough_start - 0.12, rough_end + 0.12]
     core_lo = rough_start - 0.15
     core_hi = rough_end + 0.15
     overlapping = [isl for isl in islands if isl[1] >= core_lo and isl[0] <= core_hi]
@@ -1251,6 +1219,132 @@ def _refine_line_bounds(
     refined_start = max(min_bound, picked[0][0])
     refined_end = min(max_bound, max(refined_start + 0.08, picked[-1][1]))
     return refined_start, refined_end
+
+
+def _align_plain_lyrics(
+    parsed_lines: Sequence[LyricLine], features: VocalFeatures
+) -> tuple[LyricLine, ...]:
+    dur = features.duration_sec
+    phrases = _find_active_islands(
+        features.activity,
+        features.hop_sec,
+        lo_sec=0.0,
+        hi_sec=dur,
+        threshold=0.25,
+        min_gap_sec=0.35,
+        min_dur_sec=0.15,
+    )
+    n_lines = len(parsed_lines)
+    if len(phrases) == n_lines:
+        spans = phrases
+    elif phrases:
+        line_weights = [
+            float(max(1, sum(autotune.estimate_syllables(w) for w in ln.text.split())))
+            for ln in parsed_lines
+        ]
+        total_w = sum(line_weights) or float(n_lines)
+        first_s, last_e = phrases[0][0], phrases[-1][1]
+        total_span = max(0.2, last_e - first_s)
+        spans = []
+        cur = first_s
+        for idx, w in enumerate(line_weights):
+            nxt = last_e if idx == n_lines - 1 else cur + total_span * (w / total_w)
+            spans.append((cur, max(cur + 0.1, nxt)))
+            cur = nxt
+    else:
+        spans = [(ln.start_sec, ln.end_sec) for ln in parsed_lines]
+
+    aligned_plain: list[LyricLine] = []
+    for idx, (ln, (s, e)) in enumerate(zip(parsed_lines, spans, strict=True)):
+        min_b = aligned_plain[-1].end_sec if aligned_plain else 0.0
+        max_b = spans[idx + 1][0] if idx + 1 < len(spans) else dur
+        rs, re_ = _refine_line_bounds(s, e, min_b, max_b, features)
+        words_t = _align_words_in_span(
+            _alignment_word_tokens(ln.text), rs, re_, features
+        )
+        aligned_plain.append(
+            LyricLine(text=ln.text, start_sec=rs, end_sec=re_, words=words_t)
+        )
+    return tuple(aligned_plain)
+
+
+def _search_alignment_grid(
+    parsed_lines: Sequence[LyricLine],
+    features: VocalFeatures,
+    max_offset_sec: float,
+) -> tuple[float, float, float]:
+    dur = features.duration_sec
+    search_bound = min(max_offset_sec, max(6.0, dur * 0.6))
+    step_coarse = 0.04
+    native_align = fast.karaoke_align_grid(
+        features.activity,
+        features.onset,
+        features.hop_sec,
+        [ln.start_sec for ln in parsed_lines],
+        [ln.end_sec for ln in parsed_lines],
+        search_bound,
+        step_coarse,
+    )
+    if native_align is not None:
+        (
+            best_offset,
+            best_stretch,
+            best_score,
+            best_act,
+            zero_score,
+            zero_act,
+        ) = native_align
+    else:
+        zero_score, zero_act = _score_alignment(parsed_lines, features, 0.0, 1.0)
+        best_offset, best_stretch = 0.0, 1.0
+        best_score, best_act = zero_score, zero_act
+        n_steps = round((2.0 * search_bound) / step_coarse)
+        for k in range(n_steps + 1):
+            off = -search_bound + k * step_coarse
+            sc, mean_a = _score_alignment(parsed_lines, features, off, 1.0)
+            if sc > best_score:
+                best_score, best_offset, best_act = sc, off, mean_a
+        base_off = best_offset
+        for stretch_idx in range(-8, 9):
+            stretch = 1.0 + stretch_idx * 0.005
+            for delta_idx in range(-8, 9):
+                off = base_off + delta_idx * features.hop_sec
+                sc, mean_a = _score_alignment(parsed_lines, features, off, stretch)
+                sc -= 0.08 * abs(stretch - 1.0)
+                if sc > best_score:
+                    best_score, best_offset, best_stretch, best_act = (
+                        sc,
+                        off,
+                        stretch,
+                        mean_a,
+                    )
+
+    if abs(best_offset) > 0.35:
+        decisive_gain = (best_score > zero_score + 1.8) and (
+            best_act > max(0.25, zero_act * 1.45)
+        )
+        if not decisive_gain:
+            return 0.0, 1.0, zero_act
+    return best_offset, best_stretch, zero_act
+
+
+def _align_dense_mix_line(
+    ln: LyricLine, rs: float, re_: float, offset: float, stretch: float
+) -> LyricLine:
+    has_enhanced_words = bool(ln.words) and all(w.confidence >= 0.80 for w in ln.words)
+    if has_enhanced_words:
+        words_t = tuple(
+            WordTiming(
+                text=w.text,
+                start_sec=(ws := max(rs, min(re_, w.start_sec * stretch + offset))),
+                end_sec=max(ws + 0.03, min(re_, w.end_sec * stretch + offset)),
+                confidence=w.confidence,
+            )
+            for w in ln.words
+        )
+    else:
+        words_t = _distribute_words_linearly(ln.text, rs, re_, confidence=0.8)
+    return LyricLine(text=ln.text, start_sec=rs, end_sec=re_, words=words_t)
 
 
 def align_lyrics_to_vocal_stem(
@@ -1268,116 +1362,13 @@ def align_lyrics_to_vocal_stem(
     """
     if not parsed.lines or features.duration_sec <= 0.0 or not features.activity:
         return parsed.lines, 0.0, 1.0
+    if not parsed.has_timestamps:
+        return _align_plain_lyrics(parsed.lines, features), 0.0, 1.0
 
     dur = features.duration_sec
-    if not parsed.has_timestamps:
-        # Plain unaligned lyrics: match directly to detected vocal phrase islands
-        phrases = _find_active_islands(
-            features.activity,
-            features.hop_sec,
-            lo_sec=0.0,
-            hi_sec=dur,
-            threshold=0.25,
-            min_gap_sec=0.35,
-            min_dur_sec=0.15,
-        )
-        n_lines = len(parsed.lines)
-        aligned_plain: list[LyricLine] = []
-        if len(phrases) == n_lines:
-            spans = phrases
-        elif phrases:
-            # Map total active phrase span proportionally by line syllable weight
-            line_weights = [
-                float(
-                    max(1, sum(autotune.estimate_syllables(w) for w in ln.text.split()))
-                )
-                for ln in parsed.lines
-            ]
-            total_w = sum(line_weights) or float(n_lines)
-            first_s = phrases[0][0]
-            last_e = phrases[-1][1]
-            total_span = max(0.2, last_e - first_s)
-            spans = []
-            cur = first_s
-            for idx, w in enumerate(line_weights):
-                nxt = last_e if idx == n_lines - 1 else cur + total_span * (w / total_w)
-                spans.append((cur, max(cur + 0.1, nxt)))
-                cur = nxt
-        else:
-            spans = [(ln.start_sec, ln.end_sec) for ln in parsed.lines]
-
-        for idx, (ln, (s, e)) in enumerate(zip(parsed.lines, spans, strict=True)):
-            min_b = aligned_plain[-1].end_sec if aligned_plain else 0.0
-            max_b = spans[idx + 1][0] if idx + 1 < len(spans) else dur
-            rs, re_ = _refine_line_bounds(s, e, min_b, max_b, features)
-            words_t = _align_words_in_span(
-                _alignment_word_tokens(ln.text), rs, re_, features
-            )
-            aligned_plain.append(
-                LyricLine(text=ln.text, start_sec=rs, end_sec=re_, words=words_t)
-            )
-        return tuple(aligned_plain), 0.0, 1.0
-
-    # LRC prior: zero-offset baseline + coarse/fine 2D grid (O(N+G*L) C11 fast path)
-    search_bound = min(max_offset_sec, max(6.0, dur * 0.6))
-    step_coarse = 0.04
-    native_align = fast.karaoke_align_grid(
-        features.activity,
-        features.onset,
-        features.hop_sec,
-        [ln.start_sec for ln in parsed.lines],
-        [ln.end_sec for ln in parsed.lines],
-        search_bound,
-        step_coarse,
+    best_offset, best_stretch, zero_act = _search_alignment_grid(
+        parsed.lines, features, max_offset_sec
     )
-    if native_align is not None:
-        (
-            best_offset,
-            best_stretch,
-            best_score,
-            best_act,
-            zero_score,
-            zero_act,
-        ) = native_align
-    else:
-        zero_score, zero_act = _score_alignment(parsed.lines, features, 0.0, 1.0)
-        best_offset, best_stretch = 0.0, 1.0
-        best_score, best_act = zero_score, zero_act
-
-        n_steps = round((2.0 * search_bound) / step_coarse)
-        for k in range(n_steps + 1):
-            off = -search_bound + k * step_coarse
-            sc, mean_a = _score_alignment(parsed.lines, features, off, 1.0)
-            if sc > best_score:
-                best_score, best_offset, best_act = sc, off, mean_a
-
-        base_off = best_offset
-        for stretch_idx in range(-8, 9):
-            stretch = 1.0 + stretch_idx * 0.005
-            for delta_idx in range(-8, 9):
-                off = base_off + delta_idx * features.hop_sec
-                sc, mean_a = _score_alignment(parsed.lines, features, off, stretch)
-                sc -= 0.08 * abs(stretch - 1.0)
-                if sc > best_score:
-                    best_score, best_offset, best_stretch, best_act = (
-                        sc,
-                        off,
-                        stretch,
-                        mean_a,
-                    )
-
-    # Keep synced LRC anchored at 0 unless a shifted offset shows decisive evidence
-    # of real misalignment (e.g., a quiet/silent video intro where offset=0 misses).
-    if abs(best_offset) > 0.35:
-        decisive_gain = (best_score > zero_score + 1.8) and (
-            best_act > max(0.25, zero_act * 1.45)
-        )
-        if not decisive_gain:
-            best_offset = 0.0
-            best_stretch = 1.0
-
-    # Refine each in-range line & word against the vocal stem waveform
-    aligned: list[LyricLine] = []
     in_range = [
         ln
         for ln in parsed.lines
@@ -1385,53 +1376,35 @@ def align_lyrics_to_vocal_stem(
     ]
     n_lines = len(in_range)
     dense_mix = zero_act > 0.35 and abs(best_offset) <= 0.35
+    aligned: list[LyricLine] = []
     for idx, ln in enumerate(in_range):
         rough_s = max(0.0, ln.start_sec * best_stretch + best_offset)
         rough_e = min(dur, ln.end_sec * best_stretch + best_offset)
         if rough_e <= rough_s + 0.05:
             rough_e = min(dur, rough_s + 0.25)
         min_b = aligned[-1].end_sec if aligned else 0.0
-        if idx + 1 < n_lines:
-            next_rough_s = max(
-                rough_e,
-                in_range[idx + 1].start_sec * best_stretch + best_offset,
+        max_b = (
+            min(
+                dur,
+                max(rough_e, in_range[idx + 1].start_sec * best_stretch + best_offset),
             )
-            max_b = min(dur, next_rough_s)
-        else:
-            max_b = dur
+            if idx + 1 < n_lines
+            else dur
+        )
         if dense_mix:
-            # On dense mastered tracks without Demucs, keep synced LRC bounds faithful
             rs = max(min_b, rough_s)
             re_ = min(max_b, max(rs + 0.10, rough_e))
-            has_enhanced_words = bool(ln.words) and all(
-                w.confidence >= 0.80 for w in ln.words
+            aligned.append(
+                _align_dense_mix_line(ln, rs, re_, best_offset, best_stretch)
             )
-            if has_enhanced_words:
-                words_t = tuple(
-                    WordTiming(
-                        text=w.text,
-                        start_sec=max(
-                            rs, min(re_, w.start_sec * best_stretch + best_offset)
-                        ),
-                        end_sec=max(
-                            max(rs, min(re_, w.start_sec * best_stretch + best_offset))
-                            + 0.03,
-                            min(re_, w.end_sec * best_stretch + best_offset),
-                        ),
-                        confidence=w.confidence,
-                    )
-                    for w in ln.words
-                )
-            else:
-                words_t = _distribute_words_linearly(ln.text, rs, re_, confidence=0.8)
         else:
             rs, re_ = _refine_line_bounds(rough_s, rough_e, min_b, max_b, features)
             words_t = _align_words_in_span(
                 _alignment_word_tokens(ln.text), rs, re_, features
             )
-        aligned.append(
-            LyricLine(text=ln.text, start_sec=rs, end_sec=re_, words=words_t)
-        )
+            aligned.append(
+                LyricLine(text=ln.text, start_sec=rs, end_sec=re_, words=words_t)
+            )
 
     return tuple(aligned), best_offset, best_stretch
 

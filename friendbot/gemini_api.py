@@ -418,6 +418,67 @@ class GeminiApi:
             raise GeminiLiveError(msg)
         return data
 
+    async def _generate_text_for_model(
+        self,
+        model: str,
+        chat: Sequence[dict[str, str]],
+        *,
+        max_tokens: int,
+        temperature: float | None,
+        images: Sequence[ImageInput],
+        try_search: bool,
+        started: float,
+    ) -> str:
+        payload = build_generate_payload(
+            chat,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            images=images,
+            search=try_search,
+            minimal_thinking=True,
+        )
+        try:
+            data = await self._post(model, payload, search=try_search)
+        except GeminiQuotaError:
+            if not try_search:
+                raise
+            log.info("Gemini search quota hit on %s; retrying without search", model)
+            plain_payload = build_generate_payload(
+                chat,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                images=images,
+                search=False,
+                minimal_thinking=True,
+            )
+            data = await self._post(model, plain_payload, search=False)
+        except GeminiLiveError as exc:
+            if "thinking" not in str(exc).casefold():
+                raise
+            retry_payload = build_generate_payload(
+                chat,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                images=images,
+                search=False,
+                minimal_thinking=False,
+            )
+            data = await self._post(model, retry_payload, search=False)
+
+        reply = extract_reply_text(data)
+        if not reply:
+            return ""
+        usage = data.get("usageMetadata") or {}
+        log.info(
+            "Gemini text model=%s images=%d search=%s ms=%.1f tokens=%s",
+            model,
+            len(images),
+            try_search,
+            (time.perf_counter() - started) * 1000,
+            usage.get("totalTokenCount", "?") if isinstance(usage, dict) else "?",
+        )
+        return reply
+
     async def generate_text(
         self,
         chat: Sequence[dict[str, str]],
@@ -439,68 +500,20 @@ class GeminiApi:
                 )
                 continue
             try_search = use_search and not self.is_cooling_down(model, search=True)
-            payload = build_generate_payload(
-                chat,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                images=images,
-                search=try_search,
-                minimal_thinking=True,
-            )
             try:
-                data = await self._post(model, payload, search=try_search)
-            except GeminiQuotaError as exc:
-                if try_search:
-                    log.info(
-                        "Gemini search quota hit on %s; retrying without search", model
-                    )
-                    plain_payload = build_generate_payload(
-                        chat,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                        images=images,
-                        search=False,
-                        minimal_thinking=True,
-                    )
-                    try:
-                        data = await self._post(model, plain_payload, search=False)
-                    except (GeminiQuotaError, GeminiLiveError) as inner:
-                        last_error = inner
-                        continue
-                else:
-                    last_error = exc
-                    continue
-            except GeminiLiveError as exc:
-                if "thinking" in str(exc).casefold():
-                    retry_payload = build_generate_payload(
-                        chat,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                        images=images,
-                        search=False,
-                        minimal_thinking=False,
-                    )
-                    try:
-                        data = await self._post(model, retry_payload, search=False)
-                    except (GeminiQuotaError, GeminiLiveError) as inner:
-                        last_error = inner
-                        continue
-                else:
-                    last_error = exc
-                    continue
-            reply = extract_reply_text(data)
-            if reply:
-                usage = data.get("usageMetadata") or {}
-                log.info(
-                    "Gemini text model=%s images=%d search=%s ms=%.1f tokens=%s",
+                reply = await self._generate_text_for_model(
                     model,
-                    len(images),
-                    try_search,
-                    (time.perf_counter() - started) * 1000,
-                    usage.get("totalTokenCount", "?")
-                    if isinstance(usage, dict)
-                    else "?",
+                    chat,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    images=images,
+                    try_search=try_search,
+                    started=started,
                 )
+            except (GeminiQuotaError, GeminiLiveError) as exc:
+                last_error = exc
+                continue
+            if reply:
                 return reply
             last_error = GeminiLiveError(f"Gemini {model} returned empty text")
         if last_error is not None:

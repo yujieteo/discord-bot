@@ -46,11 +46,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 DEFAULT_DB = "~/.local/share/discord-bot/bot.db"
 
-# Commands retired from the live surface; recorded silently as tombstones if
-# invoked so false-positive cuts are visible in telemetry without chat clutter.
 RETIRED_COMMANDS: frozenset[str] = frozenset(
     {
-        # Procedural Art
         "art",
         "capysona",
         "capyme",
@@ -62,7 +59,6 @@ RETIRED_COMMANDS: frozenset[str] = frozenset(
         "seal",
         "sigil",
         "sky",
-        # Fortunes
         "fortune",
         "tarot",
         "oracle",
@@ -70,7 +66,6 @@ RETIRED_COMMANDS: frozenset[str] = frozenset(
         "horoscope",
         "weather",
         "bond",
-        # Quick Arcade, Tabletop, Party & Quips
         "spin",
         "scratch",
         "pop",
@@ -84,7 +79,6 @@ RETIRED_COMMANDS: frozenset[str] = frozenset(
         "roll",
         "flip",
         "choose",
-        # Social / Court / Awards / Aura / Review / Execute
         "court",
         "defend",
         "jury",
@@ -95,7 +89,6 @@ RETIRED_COMMANDS: frozenset[str] = frozenset(
         "profile",
         "review",
         "execute",
-        # Standalone games retired
         "hanabi",
         "samsara",
         "mathgame",
@@ -104,6 +97,10 @@ RETIRED_COMMANDS: frozenset[str] = frozenset(
         "quest",
     }
 )
+
+
+def _bind_attr(target: object, name: str, value: object) -> None:
+    setattr(target, name, value)
 
 
 def db_path() -> Path:
@@ -121,24 +118,27 @@ def error_reply(
     error: commands.CommandError,
     command: commands.Command[Any, ..., Any] | None = None,
 ) -> str | None:
+    reply: str | None = messages.COMMAND_FAILED
     if isinstance(error, commands.CommandNotFound):
-        return None
-    if isinstance(error, commands.NotOwner):
-        return messages.NOT_OWNER
-    if isinstance(error, commands.NoPrivateMessage):
-        return messages.GUILD_ONLY
-    if isinstance(error, commands.CommandOnCooldown):
+        reply = None
+    elif isinstance(error, commands.NotOwner):
+        reply = messages.NOT_OWNER
+    elif isinstance(error, commands.NoPrivateMessage):
+        reply = messages.GUILD_ONLY
+    elif isinstance(error, commands.CommandOnCooldown):
         wait = max(1, round(error.retry_after))
-        return f"Slow down — try again in {wait}s."
-    if isinstance(error, commands.MissingRequiredArgument):
-        if command is not None:
-            return f"Missing `{error.param.name}`.{_usage_hint(command)}"
-        return messages.BAD_ARGUMENT
-    if isinstance(error, commands.MemberNotFound | commands.BadArgument):
-        return f"{messages.BAD_ARGUMENT}{_usage_hint(command)}"
-    if isinstance(error, commands.UserInputError):
-        return f"{messages.UNREADABLE}{_usage_hint(command)}"
-    return messages.COMMAND_FAILED
+        reply = f"Slow down — try again in {wait}s."
+    elif isinstance(error, commands.MissingRequiredArgument):
+        reply = (
+            f"Missing `{error.param.name}`.{_usage_hint(command)}"
+            if command is not None
+            else messages.BAD_ARGUMENT
+        )
+    elif isinstance(error, commands.MemberNotFound | commands.BadArgument):
+        reply = f"{messages.BAD_ARGUMENT}{_usage_hint(command)}"
+    elif isinstance(error, commands.UserInputError):
+        reply = f"{messages.UNREADABLE}{_usage_hint(command)}"
+    return reply
 
 
 class FriendBot(commands.Bot):
@@ -164,22 +164,14 @@ class FriendBot(commands.Bot):
         self.clips: Clips | None = None
         self.search: Search | None = None
 
-    @override
-    async def setup_hook(self) -> None:
-        rng = secrets.SystemRandom()
-        kokoro = Kokoro()
-        gemini_api = GeminiApi()
-        gemini_live = GeminiLive()
-        hub = GuildAudioHub()
-        self.audio_hub = hub
-        ask = Ask(
-            speech=Speech(kokoro),
-            store=self.store,
-            rng=rng,
-            gemini=gemini_api,
-            gemini_live=gemini_live,
-        )
-        await self.add_cog(ask)
+    async def _setup_voice_cogs(
+        self,
+        rng: secrets.SystemRandom,
+        kokoro: Kokoro,
+        gemini_live: GeminiLive,
+        ask: Ask,
+        hub: GuildAudioHub,
+    ) -> tuple[TTS, Music, Karaoke, GameShow]:
         tts = TTS(
             kokoro,
             gemini=gemini_live,
@@ -211,14 +203,11 @@ class FriendBot(commands.Bot):
         music.gameshow_stop = gameshow.stop_guild
         gameshow.music_stop = music.stop_guild
         gameshow.karaoke_stop = karaoke.stop_guild
-        draw = Draw(rng=rng, gemini=gemini_api)
-        draw.super_default = ask.use_super_default
-        await self.add_cog(draw)
-        ask.drawing = draw.skill
-        ask.super_drawing = draw.super_skill
-        draw.turn = ask.plan
-        draw.record = ask.remember
-        await self.add_cog(Priorities(self.store, rng, ask))
+        return tts, music, karaoke, gameshow
+
+    async def _setup_word_game_cogs(
+        self, rng: secrets.SystemRandom
+    ) -> tuple[Wordle, CapyWordle, WordleAnalyse, Cryptic]:
         wordle = Wordle()
         capywordle = CapyWordle(wordle.bank, rng=rng)
         wordle_analyse = WordleAnalyse(wordle.bank, capywordle=capywordle)
@@ -230,6 +219,38 @@ class FriendBot(commands.Bot):
         await self.add_cog(wordle_analyse)
         cryptic = Cryptic(self.store, rng=rng)
         await self.add_cog(cryptic)
+        return wordle, capywordle, wordle_analyse, cryptic
+
+    @override
+    async def setup_hook(self) -> None:
+        rng = secrets.SystemRandom()
+        kokoro = Kokoro()
+        gemini_api = GeminiApi()
+        gemini_live = GeminiLive()
+        hub = GuildAudioHub()
+        self.audio_hub = hub
+        ask = Ask(
+            speech=Speech(kokoro),
+            store=self.store,
+            rng=rng,
+            gemini=gemini_api,
+            gemini_live=gemini_live,
+        )
+        await self.add_cog(ask)
+        tts, music, karaoke, gameshow = await self._setup_voice_cogs(
+            rng, kokoro, gemini_live, ask, hub
+        )
+        draw = Draw(rng=rng, gemini=gemini_api)
+        draw.super_default = ask.use_super_default
+        await self.add_cog(draw)
+        ask.drawing = draw.skill
+        ask.super_drawing = draw.super_skill
+        draw.turn = ask.plan
+        draw.record = ask.remember
+        await self.add_cog(Priorities(self.store, rng, ask))
+        wordle, capywordle, wordle_analyse, cryptic = await self._setup_word_game_cogs(
+            rng
+        )
         capy = Capy(self, self.store, rng, ask)
         ask.status = capy.status_for
         ask.dream = capy.reply_ask_dream
@@ -348,7 +369,7 @@ class FriendBot(commands.Bot):
     ) -> None:
         if not self.governor.is_channel_managed(ctx.channel):
             return
-        ctx._capy_slot_key = slot_key  # type: ignore[attr-defined]
+        _bind_attr(ctx, "_capy_slot_key", slot_key)
         orig_send = ctx.send
         orig_reply = ctx.reply
         gov = self.governor
@@ -376,8 +397,8 @@ class FriendBot(commands.Bot):
             _track(msg, kwargs)
             return msg
 
-        ctx.send = tracked_send  # type: ignore[method-assign]
-        ctx.reply = tracked_reply  # type: ignore[method-assign]
+        _bind_attr(ctx, "send", tracked_send)
+        _bind_attr(ctx, "reply", tracked_reply)
 
     def _record_usage(self, name: str, surface: str, *, ok: bool = True) -> None:
         try:

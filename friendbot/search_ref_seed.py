@@ -17,7 +17,6 @@ GR_ARXIV = "https://arxiv.org/abs/math/0409584"
 LEINSTER_ARXIV = "https://arxiv.org/abs/1612.09375"
 
 STARTER_REF_UNITS: tuple[RefUnit, ...] = (
-    # ── Kerodon (Jacob Lurie — ∞-categories & homotopy theory) ───────
     RefUnit(
         "kerodon:000E",
         "kerodon",
@@ -88,7 +87,6 @@ STARTER_REF_UNITS: tuple[RefUnit, ...] = (
         "https://kerodon.net/tag/02Z0",
         license="Kerodon · Jacob Lurie",
     ),
-    # ── Stefan Friedl — Algebraic Topology (Uni Regensburg) ──────────
     RefUnit(
         "friedl:svk",
         "friedl",
@@ -149,7 +147,6 @@ STARTER_REF_UNITS: tuple[RefUnit, ...] = (
         page_num=790,
         license="Stefan Friedl (public PDF)",
     ),
-    # ── Gabber-Ramero — Foundations for Almost Ring Theory (arXiv) ───
     RefUnit(
         "gabber_ramero:almost-setup",
         "gabber_ramero",
@@ -195,7 +192,6 @@ STARTER_REF_UNITS: tuple[RefUnit, ...] = (
         GR_ARXIV,
         license="arXiv:math/0409584 · Gabber–Ramero",
     ),
-    # ── Alan U. Kennington — Differential Geometry Reconstructed ─────
     RefUnit(
         "kennington:manifold",
         "kennington",
@@ -240,7 +236,6 @@ STARTER_REF_UNITS: tuple[RefUnit, ...] = (
         KENNINGTON_URL,
         license="Alan U. Kennington (link-only, respects noarchive)",
     ),
-    # ── Allen Hatcher — Algebraic Topology ───────────────────────────
     RefUnit(
         "hatcher:covering",
         "hatcher",
@@ -286,7 +281,6 @@ STARTER_REF_UNITS: tuple[RefUnit, ...] = (
         "https://pi.math.cornell.edu/~hatcher/SSAT/SSch1.pdf",
         license="Allen Hatcher (public PDF)",
     ),
-    # ── Ravi Vakil — The Rising Sea (FOAG) ───────────────────────────
     RefUnit(
         "vakil:valuative",
         "vakil",
@@ -318,7 +312,6 @@ STARTER_REF_UNITS: tuple[RefUnit, ...] = (
         page_num=480,
         license="Ravi Vakil (public PDF)",
     ),
-    # ── Emily Riehl — Category Theory in Context ─────────────────────
     RefUnit(
         "riehl:yoneda",
         "riehl",
@@ -350,7 +343,6 @@ STARTER_REF_UNITS: tuple[RefUnit, ...] = (
         page_num=191,
         license="Emily Riehl (public PDF)",
     ),
-    # ── Tom Leinster — Basic Category Theory (arXiv) ─────────────────
     RefUnit(
         "leinster:adjoint-functor",
         "leinster",
@@ -366,7 +358,6 @@ STARTER_REF_UNITS: tuple[RefUnit, ...] = (
         LEINSTER_ARXIV,
         license="arXiv:1612.09375 · Tom Leinster",
     ),
-    # ── J. S. Milne — Course Notes ───────────────────────────────────
     RefUnit(
         "milne:galois",
         "milne",
@@ -488,7 +479,6 @@ STARTER_REF_UNITS: tuple[RefUnit, ...] = (
         "https://www.jmilne.org/math/xnotes/MOT.pdf",
         license="J. S. Milne (public notes)",
     ),
-    # ── HoTT Book & 1Lab ─────────────────────────────────────────────
     RefUnit(
         "hott:univalence",
         "hott",
@@ -518,7 +508,6 @@ STARTER_REF_UNITS: tuple[RefUnit, ...] = (
         "https://1lab.dev/",
         license="MIT · 1Lab",
     ),
-    # ── Evan Chen — Napkin & Open Logic Project ──────────────────────
     RefUnit(
         "napkin:artin-wedderburn",
         "napkin",
@@ -548,7 +537,6 @@ STARTER_REF_UNITS: tuple[RefUnit, ...] = (
         "https://openlogicproject.org/",
         license="CC-BY-4.0 · Open Logic Project",
     ),
-    # ── KnotInfo (Low-Dimensional Topology) ──────────────────────────
     RefUnit(
         "knotinfo:3_1",
         "knotinfo",
@@ -607,7 +595,6 @@ STARTER_REF_UNITS: tuple[RefUnit, ...] = (
         "https://knotinfo.math.indiana.edu/descriptions/8_19.html",
         license="KnotInfo / Livingston–Moore",
     ),
-    # ── Encyclopedia of Triangle Centers (Clark Kimberling) ──────────
     RefUnit(
         "etc:X(1)",
         "etc",

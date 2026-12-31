@@ -38,6 +38,55 @@ class Tidy(commands.Cog):
         self.bot = bot
         self.governor = governor
 
+    async def _apply_tidy_command(
+        self, ch_id: int, guild_id: int, tokens: list[str]
+    ) -> str:
+        action = tokens[0].casefold()
+        pol = self.governor.policy_for(ch_id, guild_id)
+
+        if action in {"on", "enable", "off", "disable"}:
+            enabled = action in {"on", "enable"}
+            self.governor.set_policy(replace(pol, enabled=enabled, guild_id=guild_id))
+            state = "enabled" if enabled else "disabled"
+            return f"🧹 Channel governor & auto-delete **{state}** here."
+
+        if action == "ttl" and len(tokens) >= 2 and tokens[1].isdigit():
+            bot_s = max(0, min(86400, int(tokens[1])))
+            user_s = (
+                max(0, min(3600, int(tokens[2])))
+                if len(tokens) >= 3 and tokens[2].isdigit()
+                else pol.delete_user_after_s
+            )
+            self.governor.set_policy(
+                replace(
+                    pol,
+                    guild_id=guild_id,
+                    delete_bot_after_s=bot_s,
+                    delete_user_after_s=user_s,
+                )
+            )
+            return (
+                f"🧹 Updated auto-delete TTLs: bot `{bot_s}s`, user calls `{user_s}s`."
+            )
+
+        if action == "window" and len(tokens) >= 2 and tokens[1].isdigit():
+            win = max(0, min(50, int(tokens[1])))
+            self.governor.set_policy(
+                replace(pol, guild_id=guild_id, max_live_messages=win)
+            )
+            return f"🧹 Updated max live unleased bot messages per channel to `{win}`."
+
+        if action == "flush":
+            deleted = await self.governor.sweep_once(force=True)
+            return (
+                f"🧹 Flushed delete buffer (**{plural(deleted, 'message')}** removed)."
+            )
+
+        return (
+            "Usage: `?tidy`, `?tidy on|off`, `?tidy ttl <bot_s> [user_s]`, "
+            "`?tidy window <0-50>`, `?tidy flush`."
+        )
+
     @commands.command(
         usage="[on | off | ttl | window | flush]",
         brief="Configure channel rate limits and auto-delete for bot replies.",
@@ -74,92 +123,5 @@ class Tidy(commands.Cog):
             )
             return
 
-        action = tokens[0].casefold()
-        pol = self.governor.policy_for(ch_id, guild.id)
-
-        if action in {"on", "enable"}:
-            self.governor.set_policy(replace(pol, enabled=True, guild_id=guild.id))
-            await ui.show(
-                ctx,
-                ui.card(
-                    "🧹 Channel governor & auto-delete **enabled** here.", ui.OTHER
-                ),
-                reply=False,
-            )
-            return
-
-        if action in {"off", "disable"}:
-            self.governor.set_policy(replace(pol, enabled=False, guild_id=guild.id))
-            await ui.show(
-                ctx,
-                ui.card(
-                    "🧹 Channel governor & auto-delete **disabled** here.", ui.OTHER
-                ),
-                reply=False,
-            )
-            return
-
-        if action == "ttl" and len(tokens) >= 2 and tokens[1].isdigit():
-            bot_s = max(0, min(86400, int(tokens[1])))
-            user_s = (
-                max(0, min(3600, int(tokens[2])))
-                if len(tokens) >= 3 and tokens[2].isdigit()
-                else pol.delete_user_after_s
-            )
-            self.governor.set_policy(
-                replace(
-                    pol,
-                    guild_id=guild.id,
-                    delete_bot_after_s=bot_s,
-                    delete_user_after_s=user_s,
-                )
-            )
-            await ui.show(
-                ctx,
-                ui.card(
-                    f"🧹 Updated auto-delete TTLs: bot `{bot_s}s`, "
-                    f"user calls `{user_s}s`.",
-                    ui.OTHER,
-                ),
-                reply=False,
-            )
-            return
-
-        if action == "window" and len(tokens) >= 2 and tokens[1].isdigit():
-            win = max(0, min(50, int(tokens[1])))
-            self.governor.set_policy(
-                replace(pol, guild_id=guild.id, max_live_messages=win)
-            )
-            await ui.show(
-                ctx,
-                ui.card(
-                    f"🧹 Updated max live unleased bot messages per channel "
-                    f"to `{win}`.",
-                    ui.OTHER,
-                ),
-                reply=False,
-            )
-            return
-
-        if action == "flush":
-            deleted = await self.governor.sweep_once(force=True)
-            await ui.show(
-                ctx,
-                ui.card(
-                    f"🧹 Flushed delete buffer (**{plural(deleted, 'message')}** "
-                    "removed).",
-                    ui.OTHER,
-                ),
-                reply=False,
-            )
-            return
-
-        await ui.show(
-            ctx,
-            ui.card(
-                "Usage: `?tidy`, `?tidy on|off`, `?tidy ttl <bot_s> [user_s]`, "
-                "`?tidy window <0-50>`, `?tidy flush`.",
-                ui.OTHER,
-            ),
-            reply=False,
-        )
+        body = await self._apply_tidy_command(ch_id, guild.id, tokens)
+        await ui.show(ctx, ui.card(body, ui.OTHER), reply=False)

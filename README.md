@@ -1,6 +1,6 @@
 # discord-bot
 
-A Discord bot, with design notes in [docs](docs).
+A Discord bot, with architecture and operational notes in [docs/architecture.md](docs/architecture.md) and [docs](docs).
 
 ## Run
 
@@ -13,7 +13,9 @@ chmod 600 ~/.config/discord-bot/token
 ./run.sh
 ```
 
-The bot also needs a local model server with the OpenAI chat API, such as llama.cpp.
+For non-Nix Ubuntu/Debian deployments on Oracle Cloud (ARM64 Ampere A1 or x86_64 E2.1.Micro), see [docs/oracle-deploy.md](docs/oracle-deploy.md). Run `scripts/doctor.py` to verify tokens, SQLite, Opus/FFmpeg, and optional workers before starting the bot.
+
+The bot also needs a local model server with the OpenAI chat API, such as llama.cpp (or Gemini fallback via `GEMINI_API_KEY`).
 It calls `http://127.0.0.1:8080` by default. Set `LLM_URL` to change that.
 Voice replies and pictures need one more setup step each: see [docs/kokoro-worker.md](docs/kokoro-worker.md) and [docs/image-worker.md](docs/image-worker.md).
 
@@ -25,10 +27,16 @@ Run all tests:
 nix develop --command python -m unittest discover -s tests -t .
 ```
 
-Run one test file, class or test by its dotted name, such as `tests.test_phases.SplashPhaseTests`:
+Run one test file, class or test by its dotted name, such as `tests.test_architecture`:
 
 ```sh
-nix develop --command python -m unittest tests.test_phases.SplashPhaseTests
+nix develop --command python -m unittest tests.test_architecture
+```
+
+Run the full architecture & zero-slop check:
+
+```sh
+nix develop --command python scripts/check_architecture.py --check --report
 ```
 
 `build_bot()` opens the live database at `~/.local/share/discord-bot/bot.db` unless `DISCORD_BOT_DB` names another file.

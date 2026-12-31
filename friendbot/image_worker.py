@@ -167,6 +167,61 @@ class ImageWorker:
         except (aiohttp.ClientError, TimeoutError):
             return False
 
+    async def _spawn_worker(self) -> None:
+        missing = _missing_model_arg(self.command)
+        if missing is not None:
+            msg = (
+                f"Image model missing: {missing} "
+                "(run ./scripts/fetch-image-model.sh or set "
+                "IMAGE_BACKEND=gemini)"
+            )
+            raise ImageError(msg)
+        self._stderr_tail.clear()
+        try:
+            self.process = await asyncio.create_subprocess_exec(
+                *self.command,
+                cwd=ROOT,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+        except FileNotFoundError as exc:
+            msg = (
+                f"Image worker binary not found: {self.command[0]} "
+                "(install sd-server or set IMAGE_BACKEND=gemini)"
+            )
+            raise ImageError(msg) from exc
+        if self.process.stderr is not None:
+            self._stderr_task = asyncio.create_task(
+                self._drain_stderr(self.process.stderr)
+            )
+
+    async def _wait_until_ready(self) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + START_TIMEOUT
+        try:
+            while not await self.ready():
+                proc = self.process
+                if (
+                    proc is None
+                    or proc.returncode is not None
+                    or loop.time() > deadline
+                ):
+                    code = None if proc is None else proc.returncode
+                    await self.stop()
+                    tail = self._stderr_summary()
+                    if tail:
+                        log.warning("sd-server stderr tail: %s", tail)
+                        msg = f"Image worker did not start (exit={code}): {tail}"
+                    else:
+                        msg = "Image worker did not start"
+                    raise ImageError(msg)
+                await asyncio.sleep(POLL_SECONDS)
+        except BaseException:
+            await self.stop()
+            raise
+
     async def start(self) -> None:
         async with self.lock:
             if config.image_url():
@@ -177,52 +232,8 @@ class ImageWorker:
             if self.process is not None and self.process.returncode is not None:
                 await self.stop()
             if self.process is None:
-                missing = _missing_model_arg(self.command)
-                if missing is not None:
-                    msg = (
-                        f"Image model missing: {missing} "
-                        "(run ./scripts/fetch-image-model.sh or set "
-                        "IMAGE_BACKEND=gemini)"
-                    )
-                    raise ImageError(msg)
-                self._stderr_tail.clear()
-                try:
-                    self.process = await asyncio.create_subprocess_exec(
-                        *self.command,
-                        cwd=ROOT,
-                        stdin=asyncio.subprocess.DEVNULL,
-                        stdout=asyncio.subprocess.DEVNULL,
-                        stderr=asyncio.subprocess.PIPE,
-                        start_new_session=True,
-                    )
-                except FileNotFoundError as exc:
-                    msg = (
-                        f"Image worker binary not found: {self.command[0]} "
-                        "(install sd-server or set IMAGE_BACKEND=gemini)"
-                    )
-                    raise ImageError(msg) from exc
-                if self.process.stderr is not None:
-                    self._stderr_task = asyncio.create_task(
-                        self._drain_stderr(self.process.stderr)
-                    )
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + START_TIMEOUT
-            try:
-                while not await self.ready():
-                    if self.process.returncode is not None or loop.time() > deadline:
-                        code = self.process.returncode
-                        await self.stop()
-                        tail = self._stderr_summary()
-                        if tail:
-                            log.warning("sd-server stderr tail: %s", tail)
-                            msg = f"Image worker did not start (exit={code}): {tail}"
-                        else:
-                            msg = "Image worker did not start"
-                        raise ImageError(msg)
-                    await asyncio.sleep(POLL_SECONDS)
-            except BaseException:
-                await self.stop()
-                raise
+                await self._spawn_worker()
+            await self._wait_until_ready()
 
     async def paint(self, prompt: str) -> bytes:
         return await self._paint_with(

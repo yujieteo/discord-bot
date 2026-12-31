@@ -188,9 +188,7 @@ class PiBaseMatch:
     url: str
 
 
-# Compact built-in starter seed so Tier A works out-of-the-box before first `?s sync`
 _STARTER_DOCS: tuple[IndexedDoc, ...] = (
-    # OEIS iconic sequences
     IndexedDoc(
         "oeis:A000108",
         "oeis",
@@ -223,7 +221,6 @@ _STARTER_DOCS: tuple[IndexedDoc, ...] = (
         "A000045 fibonacci 0,1,1,2,3,5,8,13,21,34",
         "OEIS End-User License",
     ),
-    # Stacks Project iconic tags
     IndexedDoc(
         "stacks:001A",
         "stacks",
@@ -254,7 +251,6 @@ _STARTER_DOCS: tuple[IndexedDoc, ...] = (
         "000B ring noetherian algebra",
         "GFDL · Stacks Project",
     ),
-    # Adjectives Project (algebraic geometry)
     IndexedDoc(
         "adjectives:separated",
         "adjectives",
@@ -291,7 +287,6 @@ _STARTER_DOCS: tuple[IndexedDoc, ...] = (
         "etale étale smooth flat unramified",
         "MIT · Adjectives Project",
     ),
-    # Computability / Reverse Mathematics Zoo (ericastor/rmzoo)
     IndexedDoc(
         "rmzoo:RT22",
         "rmzoo",
@@ -327,7 +322,6 @@ _STARTER_DOCS: tuple[IndexedDoc, ...] = (
         "ADS ascending descending sequence computability zoo",
         "MIT · RM Zoo",
     ),
-    # Complexity Zoo (Timeroot/ZooClasses)
     IndexedDoc(
         "czoo:BQP",
         "czoo",
@@ -364,7 +358,6 @@ _STARTER_DOCS: tuple[IndexedDoc, ...] = (
         "QMA quantum merlin arthur complexity class",
         "Complexity Zoo",
     ),
-    # ISGCI Graph Classes
     IndexedDoc(
         "isgci:chordal",
         "isgci",
@@ -390,7 +383,6 @@ _STARTER_DOCS: tuple[IndexedDoc, ...] = (
         "cograph P4-free graph class",
         "ISGCI",
     ),
-    # nLab iconic entries
     IndexedDoc(
         "nlab:topos",
         "nlab",
@@ -675,6 +667,98 @@ class SearchStore:
             ).close()
         return len(units)
 
+    @staticmethod
+    def _row_to_ref_unit(r: tuple[object, ...]) -> RefUnit:
+        page_raw = r[10]
+        page_num = (
+            page_raw
+            if isinstance(page_raw, int)
+            else (int(str(page_raw)) if page_raw is not None else None)
+        )
+        return RefUnit(
+            unit_id=str(r[0]),
+            book_id=str(r[1]),
+            book_title=str(r[2]),
+            unit_kind=str(r[3]),
+            unit_number=str(r[4]),
+            title=str(r[5]),
+            defined_terms=str(r[6]),
+            statement=str(r[7]),
+            citation=str(r[8]),
+            url=str(r[9]),
+            page_num=page_num,
+            license=str(r[11]),
+        )
+
+    def _search_ref_exact(
+        self, low: str, b_clause: str, b_params: list[object], limit: int
+    ) -> list[tuple[RefUnit, int, float]]:
+        sql = (
+            "SELECT u.unit_id, u.book_id, u.book_title, u.unit_kind, u.unit_number,"
+            " u.title, u.defined_terms, u.statement, u.citation, u.url,"
+            " u.page_num, u.license FROM ref_units u "
+            f"WHERE (lower(u.unit_number) = ? OR u.norm_title = ? "
+            f"OR lower(u.defined_terms) LIKE ?) {b_clause} "
+            "ORDER BY CASE WHEN lower(u.unit_number) = ? THEN 0 "
+            "WHEN u.norm_title = ? THEN 1 ELSE 2 END, length(u.title) ASC LIMIT ?"
+        )
+        rows = self.db.execute(
+            sql, [low, low, f"%{low}%", *b_params, low, low, limit]
+        ).fetchall()
+        out: list[tuple[RefUnit, int, float]] = []
+        for r in rows:
+            u = self._row_to_ref_unit(r)
+            is_exact_id = u.unit_number.casefold() == low
+            tier = 0 if is_exact_id else (1 if u.title.casefold() == low else 2)
+            out.append((u, tier, 1.0 if is_exact_id else 0.90))
+        return out
+
+    def _search_ref_fts(
+        self,
+        tokens: list[str],
+        b_clause: str,
+        b_params: list[object],
+        *,
+        strict_federated: bool,
+        limit: int,
+    ) -> list[tuple[RefUnit, int, float]]:
+        col_expr = (
+            " AND ".join(f'{{defined_terms title}} : "{t}"*' for t in tokens[:5])
+            if strict_federated
+            else " AND ".join(f'"{t}"*' for t in tokens[:6])
+        )
+        sql = (
+            "SELECT u.unit_id, u.book_id, u.book_title, u.unit_kind, u.unit_number,"
+            " u.title, u.defined_terms, u.statement, u.citation, u.url,"
+            " u.page_num, u.license, bm25(ref_units_fts, 10.0, 5.0, 1.0) AS rank "
+            "FROM ref_units_fts f JOIN ref_units u ON u.unit_id = f.unit_id "
+            f"WHERE ref_units_fts MATCH ? {b_clause} ORDER BY rank LIMIT ?"
+        )
+        rows = self.db.execute(sql, [col_expr, *b_params, limit]).fetchall()
+        tier = 2 if strict_federated else 3
+        return [
+            (self._row_to_ref_unit(r[:12]), tier, max(0.35, 0.84 - idx * 0.08))
+            for idx, r in enumerate(rows)
+        ]
+
+    def _search_ref_trgm(
+        self, low: str, b_clause: str, b_params: list[object], limit: int
+    ) -> list[tuple[RefUnit, int, float]]:
+        esc = low.replace('"', '""')
+        sql = (
+            "SELECT u.unit_id, u.book_id, u.book_title, u.unit_kind, u.unit_number,"
+            " u.title, u.defined_terms, u.statement, u.citation, u.url,"
+            " u.page_num, u.license "
+            "FROM ref_units_trgm f JOIN ref_units u ON u.unit_id = f.unit_id "
+            f"WHERE ref_units_trgm MATCH ? {b_clause} "
+            "ORDER BY bm25(ref_units_trgm) LIMIT ?"
+        )
+        rows = self.db.execute(sql, [f'"{esc}"', *b_params, limit]).fetchall()
+        return [
+            (self._row_to_ref_unit(r), 3, max(0.25, 0.65 - idx * 0.08))
+            for idx, r in enumerate(rows)
+        ]
+
     def search_ref_units(
         self,
         query: str,
@@ -690,105 +774,66 @@ class SearchStore:
         low = cleaned.casefold()
         b_clause = "AND u.book_id = ?" if book_id else ""
         b_params: list[object] = [book_id] if book_id else []
-
         results: list[tuple[RefUnit, int, float]] = []
         seen: set[str] = set()
 
-        def _row_to_unit(r: tuple[object, ...]) -> RefUnit:
-            return RefUnit(
-                unit_id=str(r[0]),
-                book_id=str(r[1]),
-                book_title=str(r[2]),
-                unit_kind=str(r[3]),
-                unit_number=str(r[4]),
-                title=str(r[5]),
-                defined_terms=str(r[6]),
-                statement=str(r[7]),
-                citation=str(r[8]),
-                url=str(r[9]),
-                page_num=None if r[10] is None else int(r[10]),  # type: ignore[arg-type]
-                license=str(r[11]),
-            )
+        def _append_unique(items: list[tuple[RefUnit, int, float]]) -> None:
+            for item in items:
+                if item[0].unit_id not in seen:
+                    seen.add(item[0].unit_id)
+                    results.append(item)
 
-        exact_rows = self.db.execute(
-            f"""
-            SELECT u.unit_id, u.book_id, u.book_title, u.unit_kind, u.unit_number,
-                   u.title, u.defined_terms, u.statement, u.citation, u.url,
-                   u.page_num, u.license
-            FROM ref_units u
-            WHERE (lower(u.unit_number) = ? OR u.norm_title = ?
-                   OR lower(u.defined_terms) LIKE ?) {b_clause}
-            ORDER BY CASE
-                WHEN lower(u.unit_number) = ? THEN 0
-                WHEN u.norm_title = ? THEN 1
-                ELSE 2
-            END, length(u.title) ASC
-            LIMIT ?
-            """,
-            [low, low, f"%{low}%", *b_params, low, low, limit],
-        ).fetchall()
-        for r in exact_rows:
-            u = _row_to_unit(r)
-            if u.unit_id in seen:
-                continue
-            seen.add(u.unit_id)
-            is_exact_id = u.unit_number.casefold() == low
-            tier = 0 if is_exact_id else (1 if u.title.casefold() == low else 2)
-            results.append((u, tier, 1.0 if is_exact_id else 0.90))
-
+        _append_unique(self._search_ref_exact(low, b_clause, b_params, limit))
         tokens = _FTS_TOKEN_RE.findall(cleaned)
         if tokens and len(results) < limit:
-            if strict_federated:
-                col_expr = " AND ".join(
-                    f'{{defined_terms title}} : "{t}"*' for t in tokens[:5]
+            _append_unique(
+                self._search_ref_fts(
+                    tokens,
+                    b_clause,
+                    b_params,
+                    strict_federated=strict_federated,
+                    limit=limit,
                 )
-            else:
-                col_expr = " AND ".join(f'"{t}"*' for t in tokens[:6])
-            fts_rows = self.db.execute(
-                f"""
-                SELECT u.unit_id, u.book_id, u.book_title, u.unit_kind, u.unit_number,
-                       u.title, u.defined_terms, u.statement, u.citation, u.url,
-                       u.page_num, u.license,
-                       bm25(ref_units_fts, 10.0, 5.0, 1.0) AS rank
-                FROM ref_units_fts f
-                JOIN ref_units u ON u.unit_id = f.unit_id
-                WHERE ref_units_fts MATCH ? {b_clause}
-                ORDER BY rank
-                LIMIT ?
-                """,
-                [col_expr, *b_params, limit],
-            ).fetchall()
-            for idx, r in enumerate(fts_rows):
-                u = _row_to_unit(r[:12])
-                if u.unit_id in seen:
-                    continue
-                seen.add(u.unit_id)
-                tier = 2 if strict_federated else 3
-                results.append((u, tier, max(0.35, 0.84 - idx * 0.08)))
-
+            )
         if not strict_federated and len(low) >= 3 and len(results) < limit:
-            esc = low.replace('"', '""')
-            trgm_rows = self.db.execute(
-                f"""
-                SELECT u.unit_id, u.book_id, u.book_title, u.unit_kind, u.unit_number,
-                       u.title, u.defined_terms, u.statement, u.citation, u.url,
-                       u.page_num, u.license
-                FROM ref_units_trgm f
-                JOIN ref_units u ON u.unit_id = f.unit_id
-                WHERE ref_units_trgm MATCH ? {b_clause}
-                ORDER BY bm25(ref_units_trgm)
-                LIMIT ?
-                """,
-                [f'"{esc}"', *b_params, limit],
-            ).fetchall()
-            for idx, r in enumerate(trgm_rows):
-                u = _row_to_unit(r)
-                if u.unit_id in seen:
-                    continue
-                seen.add(u.unit_id)
-                results.append((u, 3, max(0.25, 0.65 - idx * 0.08)))
-
+            _append_unique(self._search_ref_trgm(low, b_clause, b_params, limit))
         return results[:limit]
+
+    def _merge_preserved_summaries(
+        self, source_id: str, docs: list[IndexedDoc]
+    ) -> list[IndexedDoc]:
+        if source_id not in {"nlab", "stacks"}:
+            return docs
+        stub_prefixes = ("nLab page:", "Stacks Project Tag ")
+        cur = self.db.execute(
+            "SELECT external_id, title, summary FROM search_docs WHERE source_id = ?",
+            (source_id,),
+        )
+        preserved = {
+            str(ext_id): (str(old_title), str(old_sum))
+            for ext_id, old_title, old_sum in cur.fetchall()
+            if str(old_sum or "") and not str(old_sum).startswith(stub_prefixes)
+        }
+        cur.close()
+        if not preserved:
+            return docs
+        return [
+            IndexedDoc(
+                doc_id=d.doc_id,
+                source_id=d.source_id,
+                external_id=d.external_id,
+                title=preserved[d.external_id][0]
+                if d.external_id in preserved and d.summary.startswith(stub_prefixes)
+                else d.title,
+                summary=preserved[d.external_id][1]
+                if d.external_id in preserved and d.summary.startswith(stub_prefixes)
+                else d.summary,
+                url=d.url,
+                tags_text=d.tags_text,
+                license=d.license,
+            )
+            for d in docs
+        ]
 
     def replace_source_docs(
         self,
@@ -799,50 +844,12 @@ class SearchStore:
         now: int | None = None,
     ) -> int:
         ts = int(time.time()) if now is None else now
-        preserved: dict[str, tuple[str, str]] = {}
-        if source_id in {"nlab", "stacks"}:
-            cur = self.db.execute(
-                "SELECT external_id, title, summary FROM search_docs "
-                "WHERE source_id = ?",
-                (source_id,),
-            )
-            for ext_id, old_title, old_sum in cur.fetchall():
-                s_sum = str(old_sum or "")
-                if s_sum and not s_sum.startswith(
-                    ("nLab page:", "Stacks Project Tag ")
-                ):
-                    preserved[str(ext_id)] = (str(old_title), s_sum)
-            cur.close()
-        if preserved:
-            docs = [
-                IndexedDoc(
-                    doc_id=d.doc_id,
-                    source_id=d.source_id,
-                    external_id=d.external_id,
-                    title=preserved[d.external_id][0]
-                    if d.external_id in preserved
-                    and d.summary.startswith(("nLab page:", "Stacks Project Tag "))
-                    else d.title,
-                    summary=preserved[d.external_id][1]
-                    if d.external_id in preserved
-                    and d.summary.startswith(("nLab page:", "Stacks Project Tag "))
-                    else d.summary,
-                    url=d.url,
-                    tags_text=d.tags_text,
-                    license=d.license,
-                )
-                for d in docs
-            ]
+        docs = self._merge_preserved_summaries(source_id, docs)
         with self.db:
-            self.db.execute(
-                "DELETE FROM search_docs WHERE source_id = ?", (source_id,)
-            ).close()
-            self.db.execute(
-                "DELETE FROM search_docs_fts WHERE source_id = ?", (source_id,)
-            ).close()
-            self.db.execute(
-                "DELETE FROM search_docs_trgm WHERE source_id = ?", (source_id,)
-            ).close()
+            for tbl in ("search_docs", "search_docs_fts", "search_docs_trgm"):
+                self.db.execute(
+                    f"DELETE FROM {tbl} WHERE source_id = ?", (source_id,)
+                ).close()
             self.db.executemany(
                 """
                 INSERT OR REPLACE INTO search_docs (
@@ -867,29 +874,20 @@ class SearchStore:
                 ],
             ).close()
             self.db.executemany(
-                """
-                INSERT INTO search_docs_fts (
-                    doc_id, source_id, title, summary, tags_text
-                ) VALUES (?, ?, ?, ?, ?)
-                """,
+                "INSERT INTO search_docs_fts "
+                "(doc_id, source_id, title, summary, tags_text) VALUES (?, ?, ?, ?, ?)",
                 [(d.doc_id, source_id, d.title, d.summary, d.tags_text) for d in docs],
             ).close()
             self.db.executemany(
-                """
-                INSERT INTO search_docs_trgm (doc_id, source_id, title, tags_text)
-                VALUES (?, ?, ?, ?)
-                """,
+                "INSERT INTO search_docs_trgm (doc_id, source_id, title, tags_text) "
+                "VALUES (?, ?, ?, ?)",
                 [(d.doc_id, source_id, d.title, d.tags_text) for d in docs],
             ).close()
             self.db.execute(
-                """
-                INSERT INTO sync_meta (source_id, doc_count, synced_at, detail)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(source_id) DO UPDATE SET
-                    doc_count = excluded.doc_count,
-                    synced_at = excluded.synced_at,
-                    detail = excluded.detail
-                """,
+                "INSERT INTO sync_meta (source_id, doc_count, synced_at, detail) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(source_id) DO UPDATE SET "
+                "doc_count = excluded.doc_count, synced_at = excluded.synced_at, "
+                "detail = excluded.detail",
                 (source_id, len(docs), ts, detail),
             ).close()
         return len(docs)
@@ -1027,52 +1025,31 @@ class SearchStore:
         self, source_id: str, external_id: str
     ) -> IndexedDoc | None:
         row = self.db.execute(
-            """
-            SELECT id, source_id, external_id, title, summary, url, tags_text, license
-            FROM search_docs
-            WHERE source_id = ? AND lower(external_id) = lower(?)
-            LIMIT 1
-            """,
+            "SELECT id, source_id, external_id, title, summary, url, tags_text,"
+            " license FROM search_docs WHERE source_id = ? "
+            "AND lower(external_id) = lower(?) LIMIT 1",
             (source_id, external_id.strip()),
         ).fetchone()
-        if row is None:
-            return None
-        return IndexedDoc(
-            doc_id=str(row[0]),
-            source_id=str(row[1]),
-            external_id=str(row[2]),
-            title=str(row[3]),
-            summary=str(row[4]),
-            url=str(row[5]),
-            tags_text=str(row[6]),
-            license=str(row[7]),
-        )
+        return None if row is None else self._row_to_indexed_doc(row)
 
     def lookup_oeis_sequence(
         self, seq_csv: str, *, limit: int = 5
     ) -> list[tuple[str, str, str]]:
         needle = f",{seq_csv.strip(',')},"
         rows = self.db.execute(
-            """
-            SELECT a_number, name, stripped
-            FROM oeis_sequences
-            WHERE stripped LIKE ?
-            ORDER BY CASE WHEN stripped LIKE ? THEN 0 ELSE 1 END, a_number ASC
-            LIMIT ?
-            """,
+            "SELECT a_number, name, stripped FROM oeis_sequences "
+            "WHERE stripped LIKE ? ORDER BY CASE WHEN stripped LIKE ? "
+            "THEN 0 ELSE 1 END, a_number ASC LIMIT ?",
             (f"%{needle}%", f"{needle}%", limit),
         ).fetchall()
         return [(str(r[0]), str(r[1]), str(r[2])) for r in rows]
 
-    def evaluate_pibase_formula(
-        self, formula: str, *, limit: int = 5
-    ) -> list[PiBaseMatch]:
-        """Evaluate boolean trait formulas like `compact + ~metrizable` in SQL."""
-        # Build alias -> prop_id map
+    def _load_pibase_prop_map(self) -> dict[str, str]:
         prop_map: dict[str, str] = {}
-        for pid, pname, aliases_json in self.db.execute(
+        rows = self.db.execute(
             "SELECT prop_id, name, aliases_json FROM pibase_properties"
-        ).fetchall():
+        ).fetchall()
+        for pid, pname, aliases_json in rows:
             pid_s = str(pid)
             prop_map[pid_s.casefold()] = pid_s
             prop_map[str(pname).casefold()] = pid_s
@@ -1081,51 +1058,52 @@ class SearchStore:
                     prop_map[str(alias).casefold()] = pid_s
             except ValueError:
                 pass
+        return prop_map
 
+    @staticmethod
+    def _parse_pibase_constraints(
+        formula: str, prop_map: dict[str, str]
+    ) -> list[tuple[str, int]]:
         clauses = re.split(r"\s*(?:\+|&|\band\b)\s*", formula.strip(), flags=re.I)
         constraints: list[tuple[str, int]] = []
         for raw_clause in clauses:
             c = raw_clause.strip()
             if not c:
                 continue
-            negated = False
+            negated = c.startswith(("~", "¬", "!")) or c.lower().startswith("not ")
             if c.startswith(("~", "¬", "!")):
-                negated = True
                 c = c[1:].strip()
             elif c.lower().startswith("not "):
-                negated = True
                 c = c[4:].strip()
-            pid = prop_map.get(c.casefold())
-            if pid is None:
-                # Try substring match on property name
-                for key, val in prop_map.items():
-                    if c.casefold() in key:
-                        pid = val
-                        break
+            low = c.casefold()
+            pid = prop_map.get(low) or next(
+                (val for key, val in prop_map.items() if low in key), None
+            )
             if pid is None:
                 return []
             constraints.append((pid, 0 if negated else 1))
+        return constraints
 
+    def evaluate_pibase_formula(
+        self, formula: str, *, limit: int = 5
+    ) -> list[PiBaseMatch]:
+        """Evaluate boolean trait formulas like `compact + ~metrizable` in SQL."""
+        constraints = self._parse_pibase_constraints(
+            formula, self._load_pibase_prop_map()
+        )
         if not constraints:
             return []
-
-        where_parts: list[str] = []
-        params: list[object] = []
-        for pid, holds in constraints:
-            where_parts.append(
-                "EXISTS (SELECT 1 FROM pibase_traits t "
-                "WHERE t.space_id = s.space_id AND t.prop_id = ? AND t.holds = ?)"
-            )
-            params.extend([pid, holds])
-        params.append(limit)
+        where_parts = [
+            "EXISTS (SELECT 1 FROM pibase_traits t "
+            "WHERE t.space_id = s.space_id AND t.prop_id = ? AND t.holds = ?)"
+            for _ in constraints
+        ]
+        params: list[str | int] = [item for pair in constraints for item in pair] + [
+            limit
+        ]
         rows = self.db.execute(
-            f"""
-            SELECT s.space_id, s.name, s.description
-            FROM pibase_spaces s
-            WHERE {" AND ".join(where_parts)}
-            ORDER BY s.space_id ASC
-            LIMIT ?
-            """,
+            "SELECT s.space_id, s.name, s.description FROM pibase_spaces s "
+            f"WHERE {' AND '.join(where_parts)} ORDER BY s.space_id ASC LIMIT ?",
             params,
         ).fetchall()
         return [
@@ -1136,6 +1114,83 @@ class SearchStore:
                 url=f"https://topology.pi-base.org/spaces/{r[0]}",
             )
             for r in rows
+        ]
+
+    @staticmethod
+    def _row_to_indexed_doc(r: tuple[object, ...]) -> IndexedDoc:
+        return IndexedDoc(
+            doc_id=str(r[0]),
+            source_id=str(r[1]),
+            external_id=str(r[2]),
+            title=str(r[3]),
+            summary=str(r[4]),
+            url=str(r[5]),
+            tags_text=str(r[6]),
+            license=str(r[7]),
+        )
+
+    def _search_local_exact(
+        self, low: str, src_clause: str, src_params: list[object], limit: int
+    ) -> list[tuple[IndexedDoc, int, float]]:
+        sql = (
+            "SELECT d.id, d.source_id, d.external_id, d.title, d.summary,"
+            " d.url, d.tags_text, d.license FROM search_docs d "
+            f"WHERE (lower(d.external_id) = ? OR d.norm_title = ? "
+            f"OR d.norm_title LIKE ?) {src_clause} "
+            "ORDER BY CASE WHEN lower(d.external_id) = ? THEN 0 "
+            "WHEN d.norm_title = ? THEN 1 ELSE 2 END, length(d.title) ASC LIMIT ?"
+        )
+        rows = self.db.execute(
+            sql, [low, low, f"{low} (%", *src_params, low, low, limit]
+        ).fetchall()
+        out: list[tuple[IndexedDoc, int, float]] = []
+        for r in rows:
+            doc = self._row_to_indexed_doc(r)
+            tier = 0 if doc.external_id.casefold() == low else 1
+            out.append((doc, tier, 1.0 if tier == 0 else 0.95))
+        return out
+
+    def _search_local_fts(
+        self,
+        tokens: list[str],
+        low: str,
+        src_clause: str,
+        src_params: list[object],
+        limit: int,
+    ) -> list[tuple[IndexedDoc, int, float]]:
+        fts_expr = " AND ".join(f'"{t}"*' for t in tokens[:6])
+        sql = (
+            "SELECT d.id, d.source_id, d.external_id, d.title, d.summary,"
+            " d.url, d.tags_text, d.license, bm25(search_docs_fts) "
+            "FROM search_docs_fts f JOIN search_docs d ON d.id = f.doc_id "
+            f"WHERE search_docs_fts MATCH ? {src_clause} "
+            "ORDER BY bm25(search_docs_fts) LIMIT ?"
+        )
+        rows = self.db.execute(sql, [fts_expr, *src_params, limit]).fetchall()
+        return [
+            (
+                self._row_to_indexed_doc(r[:8]),
+                1 if low in str(r[3]).casefold().split() else 3,
+                max(0.3, 0.85 - idx * 0.08),
+            )
+            for idx, r in enumerate(rows)
+        ]
+
+    def _search_local_trgm(
+        self, low: str, src_clause: str, src_params: list[object], limit: int
+    ) -> list[tuple[IndexedDoc, int, float]]:
+        escaped = low.replace('"', '""')
+        sql = (
+            "SELECT d.id, d.source_id, d.external_id, d.title, d.summary,"
+            " d.url, d.tags_text, d.license "
+            "FROM search_docs_trgm f JOIN search_docs d ON d.id = f.doc_id "
+            f"WHERE search_docs_trgm MATCH ? {src_clause} "
+            "ORDER BY bm25(search_docs_trgm) LIMIT ?"
+        )
+        rows = self.db.execute(sql, [f'"{escaped}"', *src_params, limit]).fetchall()
+        return [
+            (self._row_to_indexed_doc(r), 3, max(0.2, 0.65 - idx * 0.08))
+            for idx, r in enumerate(rows)
         ]
 
     def search_local(
@@ -1152,95 +1207,23 @@ class SearchStore:
         low = cleaned.casefold()
         src_clause = "AND d.source_id = ?" if source_id else ""
         src_params: list[object] = [source_id] if source_id else []
-
         results: list[tuple[IndexedDoc, int, float]] = []
         seen: set[str] = set()
 
-        def _row_to_doc(r: tuple[object, ...]) -> IndexedDoc:
-            return IndexedDoc(
-                doc_id=str(r[0]),
-                source_id=str(r[1]),
-                external_id=str(r[2]),
-                title=str(r[3]),
-                summary=str(r[4]),
-                url=str(r[5]),
-                tags_text=str(r[6]),
-                license=str(r[7]),
-            )
+        def _append_unique(items: list[tuple[IndexedDoc, int, float]]) -> None:
+            for item in items:
+                if item[0].doc_id not in seen:
+                    seen.add(item[0].doc_id)
+                    results.append(item)
 
-        # 1. Exact external_id or exact title prefix match
-        exact_rows = self.db.execute(
-            f"""
-            SELECT d.id, d.source_id, d.external_id, d.title, d.summary,
-                   d.url, d.tags_text, d.license
-            FROM search_docs d
-            WHERE (lower(d.external_id) = ? OR d.norm_title = ?
-                   OR d.norm_title LIKE ?) {src_clause}
-            ORDER BY CASE
-                WHEN lower(d.external_id) = ? THEN 0
-                WHEN d.norm_title = ? THEN 1
-                ELSE 2
-            END, length(d.title) ASC
-            LIMIT ?
-            """,
-            [low, low, f"{low} (%", *src_params, low, low, limit],
-        ).fetchall()
-        for r in exact_rows:
-            doc = _row_to_doc(r)
-            if doc.doc_id in seen:
-                continue
-            seen.add(doc.doc_id)
-            tier = 0 if doc.external_id.casefold() == low else 1
-            results.append((doc, tier, 1.0 if tier == 0 else 0.95))
-
-        # 2. FTS5 unicode61 token search
+        _append_unique(self._search_local_exact(low, src_clause, src_params, limit))
         tokens = _FTS_TOKEN_RE.findall(cleaned)
         if tokens and len(results) < limit:
-            fts_expr = " AND ".join(f'"{t}"*' for t in tokens[:6])
-            fts_rows = self.db.execute(
-                f"""
-                SELECT d.id, d.source_id, d.external_id, d.title, d.summary,
-                       d.url, d.tags_text, d.license, bm25(search_docs_fts)
-                FROM search_docs_fts f
-                JOIN search_docs d ON d.id = f.doc_id
-                WHERE search_docs_fts MATCH ? {src_clause}
-                ORDER BY bm25(search_docs_fts)
-                LIMIT ?
-                """,
-                [fts_expr, *src_params, limit],
-            ).fetchall()
-            for idx, r in enumerate(fts_rows):
-                doc = _row_to_doc(r[:8])
-                if doc.doc_id in seen:
-                    continue
-                seen.add(doc.doc_id)
-                exact_word = low in doc.title.casefold().split()
-                tier = 1 if exact_word else 3
-                score = max(0.3, 0.85 - idx * 0.08)
-                results.append((doc, tier, score))
-
-        # 3. FTS5 trigram fallback for typos / substrings (>= 3 chars)
+            _append_unique(
+                self._search_local_fts(tokens, low, src_clause, src_params, limit)
+            )
         if len(low) >= 3 and len(results) < limit:
-            escaped = low.replace('"', '""')
-            trgm_rows = self.db.execute(
-                f"""
-                SELECT d.id, d.source_id, d.external_id, d.title, d.summary,
-                       d.url, d.tags_text, d.license
-                FROM search_docs_trgm f
-                JOIN search_docs d ON d.id = f.doc_id
-                WHERE search_docs_trgm MATCH ? {src_clause}
-                ORDER BY bm25(search_docs_trgm)
-                LIMIT ?
-                """,
-                [f'"{escaped}"', *src_params, limit],
-            ).fetchall()
-            for idx, r in enumerate(trgm_rows):
-                doc = _row_to_doc(r)
-                if doc.doc_id in seen:
-                    continue
-                seen.add(doc.doc_id)
-                results.append((doc, 3, max(0.2, 0.65 - idx * 0.08)))
-
+            _append_unique(self._search_local_trgm(low, src_clause, src_params, limit))
         return results[:limit]
 
     def autocomplete_titles(self, prefix: str, *, limit: int = 20) -> list[str]:

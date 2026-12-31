@@ -26,10 +26,6 @@ from dataclasses import dataclass
 
 from friendbot import fast
 
-# ---------------------------------------------------------------------------
-# Data structures
-# ---------------------------------------------------------------------------
-
 
 @dataclass(frozen=True, slots=True)
 class ReadingCandidate:
@@ -86,11 +82,6 @@ class FoldedQuery:
     phonetic_tokens: tuple[str, ...]
 
 
-# ---------------------------------------------------------------------------
-# Script detection
-# ---------------------------------------------------------------------------
-
-
 def is_hangul_syllable(ch: str) -> bool:
     code = ord(ch)
     return 0xAC00 <= code <= 0xD7A3
@@ -119,11 +110,7 @@ def is_kana(ch: str) -> bool:
 
 def is_cjk_ideograph(ch: str) -> bool:
     code = ord(ch)
-    return (
-        0x4E00 <= code <= 0x9FFF
-        or 0x3400 <= code <= 0x4DBF
-        or code == 0x3005  # 々 iteration mark
-    )
+    return 0x4E00 <= code <= 0x9FFF or 0x3400 <= code <= 0x4DBF or code == 0x3005
 
 
 def detect_phrase_language(text: str) -> str:
@@ -157,11 +144,6 @@ def has_non_latin_script(text: str) -> bool:
     if text.isascii():
         return False
     return any(is_hangul(c) or is_kana(c) or is_cjk_ideograph(c) for c in text)
-
-
-# ---------------------------------------------------------------------------
-# Korean Singing Phonology FST (표준발음법 from raw NFD Hangul Jamo)
-# ---------------------------------------------------------------------------
 
 
 def _pairs(block: str) -> dict[str, str]:
@@ -201,7 +183,6 @@ _KO_COMPLEX_SPLIT: dict[str, tuple[str, str]] = {
     "ㅄ": ("ㅂ", "ㅅ"),
 }
 
-# Standard coda simplification before consonant or phrase-final (§10-11)
 _KO_COMPLEX_SIMPLIFY: dict[str, str] = {
     "ㄳ": "ㄱ",
     "ㄵ": "ㄴ",
@@ -321,6 +302,157 @@ def compose_hangul_syllable(lead: str, vowel: str, tail: str) -> str:
     return chr(0xAC00 + (l_idx * 21 + v_idx) * 28 + t_idx)
 
 
+_KO_OBSTRUENT_BEFORE_H: dict[str, tuple[str, str]] = {
+    "ㄱ": ("", "ㅋ"),
+    "ㅋ": ("", "ㅋ"),
+    "ㄲ": ("", "ㅋ"),
+    "ㄷ": ("", "ㅌ"),
+    "ㅅ": ("", "ㅌ"),
+    "ㅆ": ("", "ㅌ"),
+    "ㅌ": ("", "ㅌ"),
+    "ㅈ": ("", "ㅊ"),
+    "ㅊ": ("", "ㅊ"),
+    "ㅂ": ("", "ㅍ"),
+    "ㅍ": ("", "ㅍ"),
+    "ㄺ": ("ㄹ", "ㅋ"),
+    "ㄼ": ("ㄹ", "ㅍ"),
+    "ㄵ": ("ㄴ", "ㅊ"),
+}
+
+
+def _ko_apply_palatalization(
+    syls: list[list[str]], i: int, t1: str, l2: str, v2: str
+) -> bool:
+    if t1 in ("ㄷ", "ㅌ") and l2 == "ㅇ" and v2 in ("ㅣ", "ㅕ"):
+        syls[i][2] = ""
+        syls[i + 1][0] = "ㅈ" if t1 == "ㄷ" else "ㅊ"
+        return True
+    if t1 == "ㄷ" and l2 == "ㅎ" and v2 == "ㅣ":
+        syls[i][2] = ""
+        syls[i + 1][0] = "ㅊ"
+        return True
+    if t1 == "ㄾ" and l2 == "ㅇ" and v2 == "ㅣ":
+        syls[i][2] = "ㄹ"
+        syls[i + 1][0] = "ㅊ"
+        return True
+    return False
+
+
+def _ko_apply_h_coda(syls: list[list[str]], i: int, t1: str, l2: str) -> bool:
+    if t1 not in ("ㅎ", "ㄶ", "ㅀ"):
+        return False
+    rem = "" if t1 == "ㅎ" else ("ㄴ" if t1 == "ㄶ" else "ㄹ")
+    if l2 in ("ㄱ", "ㄷ", "ㅈ"):
+        syls[i][2] = rem
+        syls[i + 1][0] = _KO_ASPIRATE[l2]
+        return True
+    if l2 == "ㅅ":
+        syls[i][2] = rem
+        syls[i + 1][0] = "ㅆ"
+        return True
+    if l2 == "ㅇ":
+        syls[i][2] = ""
+        if rem:
+            syls[i + 1][0] = rem
+        return True
+    if l2 == "ㄴ":
+        syls[i][2] = "ㄴ" if t1 in ("ㅎ", "ㄶ") else "ㄹ"
+        return True
+    return False
+
+
+def _ko_apply_liaison(syls: list[list[str]], i: int, t1: str, l2: str) -> bool:
+    if l2 != "ㅇ":
+        return False
+    if t1 == "ㅇ":
+        return True
+    if t1 in _KO_COMPLEX_SPLIT:
+        c1, c2 = _KO_COMPLEX_SPLIT[t1]
+        syls[i][2] = c1
+        syls[i + 1][0] = "ㅆ" if c2 == "ㅅ" else c2
+        return True
+    syls[i][2] = ""
+    syls[i + 1][0] = t1
+    return True
+
+
+def _ko_pass_palatal_h_liaison(syls: list[list[str]]) -> None:
+    for i in range(len(syls) - 1):
+        t1 = syls[i][2]
+        l2, v2, _t2 = syls[i + 1]
+        if not t1:
+            continue
+        if _ko_apply_palatalization(syls, i, t1, l2, v2):
+            continue
+        if _ko_apply_h_coda(syls, i, t1, l2):
+            continue
+        if l2 == "ㅎ" and t1 in _KO_OBSTRUENT_BEFORE_H:
+            syls[i][2], syls[i + 1][0] = _KO_OBSTRUENT_BEFORE_H[t1]
+            continue
+        _ko_apply_liaison(syls, i, t1, l2)
+
+
+def _ko_pass_simplify_neutralize(syls: list[list[str]]) -> list[bool]:
+    n = len(syls)
+    force_tensify_next = [False] * n
+    for i in range(n):
+        t1 = syls[i][2]
+        if not t1:
+            continue
+        l2 = syls[i + 1][0] if i + 1 < n else ""
+        if t1 in _KO_COMPLEX_SIMPLIFY:
+            if t1 == "ㄺ" and l2 == "ㄱ":
+                syls[i][2] = "ㄹ"
+                force_tensify_next[i] = True
+            elif t1 == "ㄼ" and syls[i][0] == "ㅂ" and syls[i][1] == "ㅏ":
+                syls[i][2] = "ㅂ"
+            elif t1 == "ㄻ" and l2 in _KO_TENSIFY:
+                syls[i][2] = "ㅁ"
+                force_tensify_next[i] = True
+            else:
+                syls[i][2] = _KO_COMPLEX_SIMPLIFY[t1]
+        syls[i][2] = _KO_NEUTRALIZE.get(syls[i][2], syls[i][2])
+    return force_tensify_next
+
+
+def _ko_pass_assimilate_tensify(
+    syls: list[list[str]], force_tensify_next: Sequence[bool]
+) -> None:
+    for i in range(len(syls) - 1):
+        t1 = syls[i][2]
+        l2 = syls[i + 1][0]
+        if not t1:
+            continue
+        if t1 in _KO_NASALIZE_OBSTRUENT and l2 == "ㄹ":
+            syls[i][2] = _KO_NASALIZE_OBSTRUENT[t1]
+            syls[i + 1][0] = "ㄴ"
+        elif t1 in ("ㅁ", "ㅇ") and l2 == "ㄹ":
+            syls[i + 1][0] = "ㄴ"
+        elif t1 in _KO_NASALIZE_OBSTRUENT and l2 in ("ㄴ", "ㅁ"):
+            syls[i][2] = _KO_NASALIZE_OBSTRUENT[t1]
+        elif (t1 == "ㄴ" and l2 == "ㄹ") or (t1 == "ㄹ" and l2 == "ㄴ"):
+            syls[i][2] = "ㄹ"
+            syls[i + 1][0] = "ㄹ"
+        elif (t1 in ("ㄱ", "ㄷ", "ㅂ") or force_tensify_next[i]) and l2 in _KO_TENSIFY:
+            syls[i + 1][0] = _KO_TENSIFY[l2]
+
+
+def _ko_project_phonology(syls: Sequence[Sequence[str]]) -> tuple[str, str, str]:
+    pronounced_chars: list[str] = []
+    rom_syls: list[str] = []
+    ipa_syls: list[str] = []
+    prev_tail = ""
+    for l_j, v_j, t_j in syls:
+        pronounced_chars.append(compose_hangul_syllable(l_j, v_j, t_j))
+        lateral_geminate = l_j == "ㄹ" and prev_tail == "ㄹ"
+        onset_rom = "l" if lateral_geminate else _KO_LEAD_ROMAJI[l_j]
+        onset_ipa = "l" if lateral_geminate else _KO_LEAD_IPA[l_j]
+        rom_syls.append(onset_rom + _KO_VOWEL_ROMAJI[v_j] + _KO_TAIL_ROMAJI[t_j])
+        ipa_syls.append(onset_ipa + _KO_VOWEL_IPA[v_j] + _KO_TAIL_IPA[t_j])
+        prev_tail = t_j
+    return "".join(pronounced_chars), "-".join(rom_syls), ".".join(ipa_syls)
+
+
 def apply_korean_phonology(hangul_word: str) -> tuple[str, str, str]:
     """Run 표준발음법 FST over a Hangul word.
 
@@ -334,176 +466,11 @@ def apply_korean_phonology(hangul_word: str) -> tuple[str, str, str]:
     if not syls:
         return hangul_word, hangul_word, hangul_word
 
-    n = len(syls)
-    # Track explicit post-ㄹ tensification triggers (e.g. 읽고 -> 일꼬)
-    force_tensify_next: list[bool] = [False] * n
+    _ko_pass_palatal_h_liaison(syls)
+    force_tensify_next = _ko_pass_simplify_neutralize(syls)
+    _ko_pass_assimilate_tensify(syls, force_tensify_next)
+    return _ko_project_phonology(syls)
 
-    # Pass 1: Palatalization (§17), ㅎ-coalescence/deletion (§12), Liaison (§13-14)
-    for i in range(n - 1):
-        _l1, _v1, t1 = syls[i]
-        l2, v2, _t2 = syls[i + 1]
-        if not t1:
-            continue
-
-        # 1a. Palatalization before 이/히/여
-        if t1 in ("ㄷ", "ㅌ") and l2 == "ㅇ" and v2 in ("ㅣ", "ㅕ"):
-            syls[i][2] = ""
-            syls[i + 1][0] = "ㅈ" if t1 == "ㄷ" else "ㅊ"
-            continue
-        if t1 == "ㄷ" and l2 == "ㅎ" and v2 == "ㅣ":
-            syls[i][2] = ""
-            syls[i + 1][0] = "ㅊ"
-            continue
-        if t1 == "ㄾ" and l2 == "ㅇ" and v2 == "ㅣ":
-            syls[i][2] = "ㄹ"
-            syls[i + 1][0] = "ㅊ"
-            continue
-
-        # 1b. ㅎ / ㄶ / ㅀ coda rules (§12)
-        if t1 in ("ㅎ", "ㄶ", "ㅀ"):
-            rem = "" if t1 == "ㅎ" else ("ㄴ" if t1 == "ㄶ" else "ㄹ")
-            if l2 in ("ㄱ", "ㄷ", "ㅈ"):
-                syls[i][2] = rem
-                syls[i + 1][0] = _KO_ASPIRATE[l2]
-                continue
-            if l2 == "ㅅ":
-                syls[i][2] = rem
-                syls[i + 1][0] = "ㅆ"
-                continue
-            if l2 == "ㅇ":
-                # ㅎ drops before vowel; remaining ㄴ/ㄹ liaises into next onset!
-                if rem:
-                    syls[i][2] = ""
-                    syls[i + 1][0] = rem
-                else:
-                    syls[i][2] = ""
-                continue
-            if l2 == "ㄴ":
-                syls[i][2] = "ㄴ" if t1 in ("ㅎ", "ㄶ") else "ㄹ"
-                continue
-
-        # 1c. Obstruent coda + ㅎ onset aspiration (§12.1)
-        if l2 == "ㅎ":
-            if t1 in ("ㄱ", "ㅋ", "ㄲ"):
-                syls[i][2] = ""
-                syls[i + 1][0] = "ㅋ"
-                continue
-            if t1 in ("ㄷ", "ㅅ", "ㅆ", "ㅌ"):
-                syls[i][2] = ""
-                syls[i + 1][0] = "ㅌ"
-                continue
-            if t1 in ("ㅈ", "ㅊ"):
-                syls[i][2] = ""
-                syls[i + 1][0] = "ㅊ"
-                continue
-            if t1 in ("ㅂ", "ㅍ"):
-                syls[i][2] = ""
-                syls[i + 1][0] = "ㅍ"
-                continue
-            if t1 == "ㄺ":
-                syls[i][2] = "ㄹ"
-                syls[i + 1][0] = "ㅋ"
-                continue
-            if t1 == "ㄼ":
-                syls[i][2] = "ㄹ"
-                syls[i + 1][0] = "ㅍ"
-                continue
-            if t1 == "ㄵ":
-                syls[i][2] = "ㄴ"
-                syls[i + 1][0] = "ㅊ"
-                continue
-
-        # 1d. Liaison across vowel-initial ㅇ (§13-14)
-        if l2 == "ㅇ":
-            if t1 == "ㅇ":
-                # Velar nasal coda never liaises to onset
-                continue
-            if t1 in _KO_COMPLEX_SPLIT:
-                c1, c2 = _KO_COMPLEX_SPLIT[t1]
-                syls[i][2] = c1
-                syls[i + 1][0] = "ㅆ" if c2 == "ㅅ" else c2
-                continue
-            syls[i][2] = ""
-            syls[i + 1][0] = t1
-            continue
-
-    # Pass 2: Complex coda simplification (§10-11) & coda neutralization (§9)
-    for i in range(n):
-        t1 = syls[i][2]
-        if not t1:
-            continue
-        l2 = syls[i + 1][0] if i + 1 < n else ""
-        if t1 in _KO_COMPLEX_SIMPLIFY:
-            # Special rule (§11): ㄺ before ㄱ simplifies to ㄹ + tensifies ㄱ -> ㄲ
-            if t1 == "ㄺ" and l2 == "ㄱ":
-                syls[i][2] = "ㄹ"
-                force_tensify_next[i] = True
-            elif t1 == "ㄼ" and syls[i][0] == "ㅂ" and syls[i][1] == "ㅏ":
-                # 밟다/밟고 stem exception (§10)
-                syls[i][2] = "ㅂ"
-            elif t1 == "ㄻ" and l2 in _KO_TENSIFY:
-                syls[i][2] = "ㅁ"
-                force_tensify_next[i] = True
-            else:
-                syls[i][2] = _KO_COMPLEX_SIMPLIFY[t1]
-        syls[i][2] = _KO_NEUTRALIZE.get(syls[i][2], syls[i][2])
-
-    # Pass 3: Nasalization (§18-19), Liquidization (§20), Tensification (§23)
-    for i in range(n - 1):
-        t1 = syls[i][2]
-        l2 = syls[i + 1][0]
-        if not t1:
-            continue
-
-        # Obstruent + ㄹ -> nasalized coda + ㄴ (e.g. 국립 -> 궁닙, 협력 -> 혐녁)
-        if t1 in _KO_NASALIZE_OBSTRUENT and l2 == "ㄹ":
-            syls[i][2] = _KO_NASALIZE_OBSTRUENT[t1]
-            syls[i + 1][0] = "ㄴ"
-            continue
-
-        # ㅁ/ㅇ + ㄹ -> ㅁ/ㅇ + ㄴ (e.g. 종로 -> 종노, 심리 -> 심니)
-        if t1 in ("ㅁ", "ㅇ") and l2 == "ㄹ":
-            syls[i + 1][0] = "ㄴ"
-            continue
-
-        # Obstruent + ㄴ/ㅁ -> nasalized coda (§18: 없는 -> 엄는, 국민 -> 궁민)
-        if t1 in _KO_NASALIZE_OBSTRUENT and l2 in ("ㄴ", "ㅁ"):
-            syls[i][2] = _KO_NASALIZE_OBSTRUENT[t1]
-            continue
-
-        # Liquidization (§20: 신라 -> 실라, 설날 -> 설랄)
-        if (t1 == "ㄴ" and l2 == "ㄹ") or (t1 == "ㄹ" and l2 == "ㄴ"):
-            syls[i][2] = "ㄹ"
-            syls[i + 1][0] = "ㄹ"
-            continue
-
-        # Post-obstruent tensification (§23: 학교 -> 학꾜, 있고 -> 읻꼬, 없다 -> 업따)
-        if (t1 in ("ㄱ", "ㄷ", "ㅂ") or force_tensify_next[i]) and l2 in _KO_TENSIFY:
-            syls[i + 1][0] = _KO_TENSIFY[l2]
-
-    # Project pronounced Hangul, singable Revised Romanization, and IPA phonemes
-    pronounced_chars: list[str] = []
-    rom_syls: list[str] = []
-    ipa_syls: list[str] = []
-    prev_tail = ""
-    for l_j, v_j, t_j in syls:
-        pronounced_chars.append(compose_hangul_syllable(l_j, v_j, t_j))
-        # Lateral geminate ㄹ-ㄹ renders as l-l in Revised Romanization (sil-la)
-        onset_rom = "l" if (l_j == "ㄹ" and prev_tail == "ㄹ") else _KO_LEAD_ROMAJI[l_j]
-        onset_ipa = "l" if (l_j == "ㄹ" and prev_tail == "ㄹ") else _KO_LEAD_IPA[l_j]
-        rom_syls.append(onset_rom + _KO_VOWEL_ROMAJI[v_j] + _KO_TAIL_ROMAJI[t_j])
-        ipa_syls.append(onset_ipa + _KO_VOWEL_IPA[v_j] + _KO_TAIL_IPA[t_j])
-        prev_tail = t_j
-
-    pronounced = "".join(pronounced_chars)
-    romaji = "-".join(rom_syls)
-    ipa = ".".join(ipa_syls)
-    return pronounced, romaji, ipa
-
-
-# ---------------------------------------------------------------------------
-# Japanese Singing Phonology & Viterbi Morphological Lattice
-# ---------------------------------------------------------------------------
 
 _FURIGANA_RE = re.compile(
     r"([\u4e00-\u9fff\u3400-\u4dbf\u3005]+)"
@@ -575,6 +542,46 @@ def count_kana_morae(kana: str) -> int:
     return max(1, count)
 
 
+def _peek_kana_rom_ipa(hira: str, pos: int) -> tuple[str, str]:
+    n = len(hira)
+    if pos >= n:
+        return "", ""
+    if pos + 1 < n and hira[pos : pos + 2] in _KANA_DIGRAPH_ROM:
+        return _KANA_DIGRAPH_ROM[hira[pos : pos + 2]]
+    return _KANA_MONO_ROM.get(hira[pos], ("", ""))
+
+
+def _append_special_kana(
+    ch: str,
+    hira: str,
+    pos: int,
+    rom_parts: list[str],
+    ipa_parts: list[str],
+) -> bool:
+    if ch == "っ":
+        nxt_rom, nxt_ipa = _peek_kana_rom_ipa(hira, pos + 1)
+        if nxt_rom.startswith("ch"):
+            rom_parts.append("t")
+        elif nxt_rom and nxt_rom[0].isalpha() and nxt_rom[0] not in "aeiou":
+            rom_parts.append(nxt_rom[0])
+        if nxt_ipa:
+            ipa_parts.append("Q")
+        return True
+    if ch == "ん":
+        nxt_rom, _ = _peek_kana_rom_ipa(hira, pos + 1)
+        rom_parts.append("n'" if (nxt_rom and nxt_rom[0] in "aeiouy") else "n")
+        ipa_parts.append("ɴ")
+        return True
+    if ch == "ー":
+        prev_rom = rom_parts[-1] if rom_parts else ""
+        prev_v = next((c for c in reversed(prev_rom) if c in "aeiou"), "")
+        if prev_v:
+            rom_parts.append(prev_v)
+            ipa_parts.append("ː")
+        return True
+    return False
+
+
 def kana_to_romaji_and_phonemes(kana: str) -> tuple[str, str, int]:
     """Convert hiragana/katakana to (singable_hepburn, ipa_phonemes, mora_count)."""
     hira = katakana_to_hiragana(kana)
@@ -584,70 +591,27 @@ def kana_to_romaji_and_phonemes(kana: str) -> tuple[str, str, int]:
     i = 0
     n = len(hira)
 
-    def _peek_rom_ipa(pos: int) -> tuple[str, str]:
-        if pos >= n:
-            return "", ""
-        if pos + 1 < n and hira[pos : pos + 2] in _KANA_DIGRAPH_ROM:
-            return _KANA_DIGRAPH_ROM[hira[pos : pos + 2]]
-        return _KANA_MONO_ROM.get(hira[pos], ("", ""))
-
     while i < n:
         ch = hira[i]
-        # Sokuon (geminate consonant っ)
-        if ch == "っ":
-            nxt_rom, nxt_ipa = _peek_rom_ipa(i + 1)
-            if nxt_rom.startswith("ch"):
-                rom_parts.append("t")
-            elif nxt_rom and nxt_rom[0].isalpha() and nxt_rom[0] not in "aeiou":
-                rom_parts.append(nxt_rom[0])
-            if nxt_ipa:
-                ipa_parts.append("Q")
+        if _append_special_kana(ch, hira, i, rom_parts, ipa_parts):
             morae += 1
             i += 1
-            continue
-
-        # Moraic nasal ん
-        if ch == "ん":
-            nxt_rom, _ = _peek_rom_ipa(i + 1)
-            if nxt_rom and nxt_rom[0] in "aeiouy":
-                rom_parts.append("n'")
-            else:
-                rom_parts.append("n")
-            ipa_parts.append("ɴ")
-            morae += 1
-            i += 1
-            continue
-
-        # Long vowel mark ー
-        if ch == "ー":
-            prev_rom = rom_parts[-1] if rom_parts else ""
-            prev_v = next((c for c in reversed(prev_rom) if c in "aeiou"), "")
-            if prev_v:
-                rom_parts.append(prev_v)
-                ipa_parts.append("ː")
-            morae += 1
-            i += 1
-            continue
-
-        if i + 1 < n and hira[i : i + 2] in _KANA_DIGRAPH_ROM:
+        elif i + 1 < n and hira[i : i + 2] in _KANA_DIGRAPH_ROM:
             r, p = _KANA_DIGRAPH_ROM[hira[i : i + 2]]
             rom_parts.append(r)
             ipa_parts.append(p)
             morae += 1
             i += 2
-            continue
-
-        if ch in _KANA_MONO_ROM:
+        elif ch in _KANA_MONO_ROM:
             r, p = _KANA_MONO_ROM[ch]
             rom_parts.append(r)
             ipa_parts.append(p)
             morae += 1
             i += 1
-            continue
-
-        rom_parts.append(ch)
-        ipa_parts.append(ch)
-        i += 1
+        else:
+            rom_parts.append(ch)
+            ipa_parts.append(ch)
+            i += 1
 
     return "".join(rom_parts), "".join(ipa_parts), max(1, morae)
 
@@ -656,14 +620,10 @@ def kana_to_romaji_and_phonemes(kana: str) -> tuple[str, str, int]:
 class _JaLexEntry:
     surface: str
     pos: str
-    # Ordered list of (kana_reading, weight, note)
     readings: tuple[tuple[str, float, str], ...]
     cost: float = 0.8
 
 
-# Curated Japanese morphological & karaoke singing lexicon (including heteronyms
-# and common lyric gikun readings, plus lexical kana words so particles は/へ
-# are never misread inside content words like はな, はる, へや).
 def _parse_ja_entries(
     block: str,
 ) -> tuple[tuple[str, str, tuple[tuple[str, float, str], ...], float], ...]:
@@ -827,10 +787,8 @@ for _surf, _pos, _rds, _cost in _JA_RAW_ENTRIES:
 for _bucket in _JA_LEXICON_BY_FIRST.values():
     _bucket.sort(key=lambda e: -len(e.surface))
 
-# Bigram POS transition costs for Viterbi lattice decoding.
-# Lower cost = preferred grammatical transition.
 _JA_POS_TRANSITION: dict[tuple[str, str], float] = {
-    ("BOS", "PART"): 2.8,  # A line almost never starts with a bare particle は/へ
+    ("BOS", "PART"): 2.8,
     ("PUNCT", "PART"): 2.6,
     ("NOUN", "PART"): 0.05,
     ("PRON", "PART"): 0.05,
@@ -864,147 +822,127 @@ class _LatticeEdge:
     cost: float
 
 
-def _analyze_japanese_segment(segment: str, base_offset: int) -> list[AnalyzedToken]:
-    """Viterbi morphological + singing-reading lattice over one Japanese segment."""
+def _add_hiragana_edges(segment: str, i: int, edges: list[_LatticeEdge]) -> None:
     n = len(segment)
-    if n == 0:
-        return []
+    step = 2 if (i + 1 < n and segment[i : i + 2] in _KANA_DIGRAPH_ROM) else 1
+    single = segment[i : i + step]
+    edges.append(
+        _LatticeEdge(
+            start=i,
+            end=i + step,
+            surface=single,
+            pos="KANA",
+            readings=((single, 1.0, "kana"),),
+            cost=1.15,
+        )
+    )
+    j = i + step
+    while j < n and (is_hiragana(segment[j]) or segment[j] == "ー") and j - i < 8:
+        if segment[j] == "を":
+            break
+        j += 1
+        sub = segment[i:j]
+        if sub[-1] in _SMALL_KANA:
+            continue
+        edges.append(
+            _LatticeEdge(
+                start=i,
+                end=j,
+                surface=sub,
+                pos="KANA",
+                readings=((sub, 1.0, "kana"),),
+                cost=0.85 + 0.58 * (j - i),
+            )
+        )
 
+
+def _add_ja_char_edges(segment: str, i: int, edges: list[_LatticeEdge]) -> None:
+    n = len(segment)
+    ch = segment[i]
+    for entry in _JA_LEXICON_BY_FIRST.get(ch, ()):
+        end = i + len(entry.surface)
+        if end <= n and segment[i:end] == entry.surface:
+            edges.append(
+                _LatticeEdge(
+                    start=i,
+                    end=end,
+                    surface=entry.surface,
+                    pos=entry.pos,
+                    readings=entry.readings,
+                    cost=entry.cost,
+                )
+            )
+    if is_katakana(ch) and (i == 0 or not is_katakana(segment[i - 1])):
+        j = i + 1
+        while j < n and (is_katakana(segment[j]) or segment[j] == "ー"):
+            j += 1
+        surf = segment[i:j]
+        edges.append(
+            _LatticeEdge(
+                start=i,
+                end=j,
+                surface=surf,
+                pos="NOUN",
+                readings=((katakana_to_hiragana(surf), 1.0, "katakana"),),
+                cost=0.30,
+            )
+        )
+    if is_hiragana(ch):
+        _add_hiragana_edges(segment, i, edges)
+        return
+    if not any(e.end == i + 1 for e in edges):
+        rd = katakana_to_hiragana(ch) if is_katakana(ch) else ch
+        edges.append(
+            _LatticeEdge(
+                start=i,
+                end=i + 1,
+                surface=ch,
+                pos="UNK",
+                readings=((rd, 1.0, "fallback"),),
+                cost=2.2,
+            )
+        )
+
+
+def _build_ja_lattice(segment: str) -> list[list[_LatticeEdge]]:
+    n = len(segment)
     edges_at: list[list[_LatticeEdge]] = [[] for _ in range(n)]
-
-    # 1. Explicit inline furigana spans: e.g. 運命(さだめ) or 明日《あす》
-    furigana_ranges: set[tuple[int, int]] = set()
     for m in _FURIGANA_RE.finditer(segment):
         s, e = m.start(), m.end()
-        surf = m.group(1)
-        furi = katakana_to_hiragana(m.group(2))
         edges_at[s].append(
             _LatticeEdge(
                 start=s,
                 end=e,
-                surface=surf,
+                surface=m.group(1),
                 pos="NOUN",
-                readings=((furi, 1.0, "inline-furigana"),),
+                readings=((katakana_to_hiragana(m.group(2)), 1.0, "inline-furigana"),),
                 cost=0.05,
             )
         )
-        furigana_ranges.add((s, e))
-
-    # 2. Lexicon edges, katakana words, hiragana spans, and fallbacks
     for i in range(n):
-        ch = segment[i]
-        # Lexicon matches
-        for entry in _JA_LEXICON_BY_FIRST.get(ch, ()):
-            end = i + len(entry.surface)
-            if end <= n and segment[i:end] == entry.surface:
-                edges_at[i].append(
-                    _LatticeEdge(
-                        start=i,
-                        end=end,
-                        surface=entry.surface,
-                        pos=entry.pos,
-                        readings=entry.readings,
-                        cost=entry.cost,
-                    )
-                )
+        _add_ja_char_edges(segment, i, edges_at[i])
+    return edges_at
 
-        # Katakana word run (loanwords / onomatopoeia / artist names)
-        if is_katakana(ch) and (i == 0 or not is_katakana(segment[i - 1])):
-            j = i + 1
-            while j < n and (is_katakana(segment[j]) or segment[j] == "ー"):
-                j += 1
-            surf = segment[i:j]
-            hira = katakana_to_hiragana(surf)
-            edges_at[i].append(
-                _LatticeEdge(
-                    start=i,
-                    end=j,
-                    surface=surf,
-                    pos="NOUN",
-                    readings=((hira, 1.0, "katakana"),),
-                    cost=0.30,
-                )
-            )
 
-        # Hiragana content chunks (up to 6 chars, stopping before known lexicon hits
-        # or particles so e.g. ゆめを splits cleanly into ゆめ + を)
-        if is_hiragana(ch):
-            # Single mora (or digraph) fallback
-            step = 2 if (i + 1 < n and segment[i : i + 2] in _KANA_DIGRAPH_ROM) else 1
-            single = segment[i : i + step]
-            edges_at[i].append(
-                _LatticeEdge(
-                    start=i,
-                    end=i + step,
-                    surface=single,
-                    pos="KANA",
-                    readings=((single, 1.0, "kana"),),
-                    cost=1.15,
-                )
-            )
-            # Multi-mora hiragana run (kept affordable so unknown hiragana words
-            # like きれい / はるか stay grouped as a single singable token!)
-            j = i + step
-            while (
-                j < n and (is_hiragana(segment[j]) or segment[j] == "ー") and j - i < 8
-            ):
-                if segment[j] in ("を",):
-                    break
-                j += 1
-                sub = segment[i:j]
-                if sub[-1] in _SMALL_KANA:
-                    continue
-                # Keep unanalyzed kana runs cheaper than 1-char fragmentation
-                # (1.15/char) while losing to real lexicon morphemes & particles.
-                edges_at[i].append(
-                    _LatticeEdge(
-                        start=i,
-                        end=j,
-                        surface=sub,
-                        pos="KANA",
-                        readings=((sub, 1.0, "kana"),),
-                        cost=0.85 + 0.58 * (j - i),
-                    )
-                )
-            continue
-
-        # Fallback for any uncovered char (unknown kanji or katakana mid-run)
-        if not any(e.end == i + 1 for e in edges_at[i]):
-            rd = katakana_to_hiragana(ch) if is_katakana(ch) else ch
-            edges_at[i].append(
-                _LatticeEdge(
-                    start=i,
-                    end=i + 1,
-                    surface=ch,
-                    pos="UNK",
-                    readings=((rd, 1.0, "fallback"),),
-                    cost=2.2,
-                )
-            )
-
-    # 3. Viterbi DP over (position, pos_tag)
+def _decode_ja_viterbi(
+    edges_at: Sequence[Sequence[_LatticeEdge]], n: int
+) -> list[_LatticeEdge]:
     dp: list[dict[str, tuple[float, int, str, _LatticeEdge | None]]] = [
         {} for _ in range(n + 1)
     ]
     dp[0]["BOS"] = (0.0, -1, "", None)
-
     for i in range(n):
-        if not dp[i]:
-            continue
         for prev_pos, (prev_cost, _p, _pt, _pe) in dp[i].items():
             for edge in edges_at[i]:
                 total = prev_cost + edge.cost + _pos_transition_cost(prev_pos, edge.pos)
                 existing = dp[edge.end].get(edge.pos)
                 if existing is None or total < existing[0]:
                     dp[edge.end][edge.pos] = (total, i, prev_pos, edge)
-
-    # Backtrack best path from position n
     if not dp[n]:
         return []
-    end_pos = min(dp[n], key=lambda tag: dp[n][tag][0])
+    cur_pos = min(dp[n], key=lambda tag: dp[n][tag][0])
     chosen_edges: list[_LatticeEdge] = []
     cur_idx = n
-    cur_pos = end_pos
     while cur_idx > 0:
         _c, prev_idx, prev_pos, edge = dp[cur_idx][cur_pos]
         if edge is None:
@@ -1013,37 +951,33 @@ def _analyze_japanese_segment(segment: str, base_offset: int) -> list[AnalyzedTo
         cur_idx = prev_idx
         cur_pos = prev_pos
     chosen_edges.reverse()
+    return chosen_edges
 
-    # 4. Contextual disambiguation post-pass (e.g. 何 before だ/で/と/の/に -> なん)
+
+_NAN_CONTEXT_PREFIXES = ("だ", "で", "と", "の", "に", "も", "か")
+
+
+def _edges_to_ja_tokens(
+    chosen_edges: Sequence[_LatticeEdge], base_offset: int
+) -> list[AnalyzedToken]:
     tokens: list[AnalyzedToken] = []
     for idx, edge in enumerate(chosen_edges):
         readings = list(edge.readings)
         next_surf = chosen_edges[idx + 1].surface if idx + 1 < len(chosen_edges) else ""
-        if edge.surface == "何" and next_surf[:1] in (
-            "だ",
-            "で",
-            "と",
-            "の",
-            "に",
-            "も",
-            "か",
-        ):
+        if edge.surface == "何" and next_surf[:1] in _NAN_CONTEXT_PREFIXES:
             readings.sort(key=lambda r: 0 if r[0] == "なん" else 1)
-
-        candidates: list[ReadingCandidate] = []
-        for rd, weight, note in readings:
-            rom, ipa, _m = kana_to_romaji_and_phonemes(rd)
-            candidates.append(
-                ReadingCandidate(
-                    reading=rd,
-                    romaji=rom,
-                    phonemes=ipa,
-                    weight=weight,
-                    note=note,
-                )
+        candidates = tuple(
+            ReadingCandidate(
+                reading=rd,
+                romaji=rom,
+                phonemes=ipa,
+                weight=weight,
+                note=note,
             )
+            for rd, weight, note in readings
+            for rom, ipa, _m in (kana_to_romaji_and_phonemes(rd),)
+        )
         best = candidates[0]
-        mora_n = count_kana_morae(best.reading)
         tokens.append(
             AnalyzedToken(
                 surface=edge.surface,
@@ -1052,18 +986,23 @@ def _analyze_japanese_segment(segment: str, base_offset: int) -> list[AnalyzedTo
                 reading=best.reading,
                 romaji=best.romaji,
                 phonemes=best.phonemes,
-                mora_count=mora_n,
+                mora_count=count_kana_morae(best.reading),
                 language="ja",
                 pos=edge.pos,
-                alternatives=tuple(candidates),
+                alternatives=candidates,
             )
         )
     return tokens
 
 
-# ---------------------------------------------------------------------------
-# Unified Phrase Analyzer (Japanese + Korean + Latin/Mixed)
-# ---------------------------------------------------------------------------
+def _analyze_japanese_segment(segment: str, base_offset: int) -> list[AnalyzedToken]:
+    """Viterbi morphological + singing-reading lattice over one Japanese segment."""
+    if not segment:
+        return []
+    edges_at = _build_ja_lattice(segment)
+    chosen_edges = _decode_ja_viterbi(edges_at, len(segment))
+    return _edges_to_ja_tokens(chosen_edges, base_offset)
+
 
 _ENGLISH_VOWEL_RUN_RE = re.compile(r"[aeiouy]+", re.IGNORECASE)
 _SPAN_SPLIT_RE = re.compile(
@@ -1087,86 +1026,76 @@ def estimate_latin_syllables(word: str) -> int:
     return max(1, count)
 
 
+def _analyze_hangul_token(seg: str, start: int, end: int) -> AnalyzedToken:
+    pron, rom, ipa = apply_korean_phonology(seg)
+    cand = ReadingCandidate(
+        reading=pron,
+        romaji=rom,
+        phonemes=ipa,
+        weight=1.0,
+        note="standard-pronunciation-law",
+    )
+    return AnalyzedToken(
+        surface=seg,
+        char_start=start,
+        char_end=end,
+        reading=pron,
+        romaji=rom,
+        phonemes=ipa,
+        mora_count=max(1, sum(1 for c in seg if is_hangul_syllable(c))),
+        language="ko",
+        pos="EOJEOL",
+        alternatives=(cand,),
+    )
+
+
+def _analyze_latin_token(seg: str, start: int, end: int) -> AnalyzedToken:
+    cand = ReadingCandidate(
+        reading=seg, romaji=seg, phonemes=seg.lower(), weight=1.0, note="latin"
+    )
+    return AnalyzedToken(
+        surface=seg,
+        char_start=start,
+        char_end=end,
+        reading=seg,
+        romaji=seg,
+        phonemes=seg.lower(),
+        mora_count=estimate_latin_syllables(seg),
+        language="en",
+        pos="LATIN",
+        alternatives=(cand,),
+    )
+
+
 def analyze_phrase(text: str) -> AnalyzedPhrase:
     """Analyze a lyric line into span-aligned tokens, readings, romaji, and morae."""
     raw = text.strip()
     if not raw:
         return AnalyzedPhrase(
-            surface="",
-            language="en",
-            tokens=(),
-            romaji="",
-            phonemes="",
-            mora_count=0,
+            surface="", language="en", tokens=(), romaji="", phonemes="", mora_count=0
         )
 
     lang = detect_phrase_language(raw)
     tokens: list[AnalyzedToken] = []
-
     for m in _SPAN_SPLIT_RE.finditer(raw):
-        seg = m.group(0)
-        start = m.start()
-        end = m.end()
+        seg, start, end = m.group(0), m.start(), m.end()
         first = seg[0]
         if is_hangul_syllable(first):
-            pron, rom, ipa = apply_korean_phonology(seg)
-            cand = ReadingCandidate(
-                reading=pron,
-                romaji=rom,
-                phonemes=ipa,
-                weight=1.0,
-                note="standard-pronunciation-law",
-            )
-            tokens.append(
-                AnalyzedToken(
-                    surface=seg,
-                    char_start=start,
-                    char_end=end,
-                    reading=pron,
-                    romaji=rom,
-                    phonemes=ipa,
-                    mora_count=max(1, sum(1 for c in seg if is_hangul_syllable(c))),
-                    language="ko",
-                    pos="EOJEOL",
-                    alternatives=(cand,),
-                )
-            )
+            tokens.append(_analyze_hangul_token(seg, start, end))
         elif is_kana(first) or is_cjk_ideograph(first):
             tokens.extend(_analyze_japanese_segment(seg, start))
         else:
-            syls = estimate_latin_syllables(seg)
-            cand = ReadingCandidate(
-                reading=seg,
-                romaji=seg,
-                phonemes=seg.lower(),
-                weight=1.0,
-                note="latin",
-            )
-            tokens.append(
-                AnalyzedToken(
-                    surface=seg,
-                    char_start=start,
-                    char_end=end,
-                    reading=seg,
-                    romaji=seg,
-                    phonemes=seg.lower(),
-                    mora_count=syls,
-                    language="en",
-                    pos="LATIN",
-                    alternatives=(cand,),
-                )
-            )
+            tokens.append(_analyze_latin_token(seg, start, end))
 
     romaji = " ".join(tok.romaji for tok in tokens if tok.romaji).strip()
     phonemes = " ".join(tok.phonemes for tok in tokens if tok.phonemes).strip()
-    total_morae = sum(tok.mora_count for tok in tokens)
     return AnalyzedPhrase(
         surface=raw,
         language=lang,
         tokens=tuple(tokens),
         romaji=romaji,
         phonemes=phonemes,
-        mora_count=total_morae,
+        mora_count=sum(tok.mora_count for tok in tokens),
     )
 
 
@@ -1176,19 +1105,11 @@ def estimate_singing_units(text: str) -> int:
     return max(1, analyzed.mora_count)
 
 
-# ---------------------------------------------------------------------------
-# Deterministic Phonetic Folding Pipeline (shared by search index & queries)
-# ---------------------------------------------------------------------------
-
 _COMBINING_MARK_CATS = frozenset({"Mn", "Mc"})
 _NON_WORD_FOLD_RE = re.compile(r"[^a-z0-9]+")
 
-# Confusion-class folding rules collapsing Hepburn / Kunrei / Wapuro / Korean RR
-# / sloppy karaoke spellings into a canonical phonetic skeleton.
 _PHONETIC_SUBS: tuple[tuple[re.Pattern[str], str], ...] = (
-    # Apostrophes / hyphens inside romanized syllables
     (re.compile(r"['’\-]+"), ""),
-    # Japanese & Korean digraph normalizations
     (re.compile(r"tch"), "t"),
     (re.compile(r"sh|sy|s(?=i)"), "s"),
     (re.compile(r"ch|ty|t(?=i)"), "t"),
@@ -1196,18 +1117,15 @@ _PHONETIC_SUBS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"j|zy|dy|dz|d(?=i)"), "z"),
     (re.compile(r"fu"), "hu"),
     (re.compile(r"wo"), "o"),
-    # Korean vowel & consonant confusion classes
     (re.compile(r"eo|uh"), "o"),
     (re.compile(r"eu"), "u"),
     (re.compile(r"ae|oe|we|wae"), "e"),
     (re.compile(r"ng"), "n"),
-    # Japanese long vowels & macron equivalents (ou/oo/oh -> o, uu -> u, ei/ee -> e)
     (re.compile(r"ou|oo|oh"), "o"),
     (re.compile(r"uu"), "u"),
     (re.compile(r"ei|ee"), "e"),
     (re.compile(r"aa"), "a"),
     (re.compile(r"ii"), "i"),
-    # Voicing / liquid / geminate collapse for sloppy search queries
     (re.compile(r"ph"), "f"),
     (re.compile(r"r"), "l"),
     (re.compile(r"([a-z])\1+"), r"\1"),
@@ -1260,22 +1178,15 @@ def fold_for_search(text: str) -> FoldedQuery:
             phonetic_tokens=(),
         )
 
-    # If the text contains Japanese or Korean, romanize it through our G2P engine
-    # AND retain any Latin tokens alongside alternative singing readings!
     if has_non_latin_script(raw):
         phrase = analyze_phrase(raw)
         romanized_parts: list[str] = []
         primary_parts: list[str] = []
         for tok in phrase.tokens:
             if tok.romaji:
-                # Join syllable hyphens inside a single eojeol/word so Korean
-                # words like 'han-gu-geo' index as 'hangugeo', matching spaceless
-                # romanized queries like 'hangugo' or 'sarangheyo' deterministically!
                 joined = tok.romaji.replace("-", "")
                 romanized_parts.append(joined)
                 primary_parts.append(joined)
-            # Include alternative singing readings for heteronyms in the folded
-            # representation when indexing/searching native script!
             for alt in tok.alternatives[1:]:
                 if alt.romaji and alt.romaji != tok.romaji:
                     romanized_parts.append(alt.romaji.replace("-", ""))
@@ -1299,8 +1210,6 @@ def fold_for_search(text: str) -> FoldedQuery:
         skel for tok in primary_toks if (skel := phonetic_skeleton_token(tok))
     )
     phonetic_spaced = " ".join(phon_tokens)
-    # Apply phonetic folding after joining compact tokens too so cross-token
-    # consonant clusters (e.g. 'han' + 'gu' vs 'hangugo') fold identically!
     phonetic_compact = phonetic_skeleton_token("".join(primary_phon_tokens))
     return FoldedQuery(
         raw=raw,

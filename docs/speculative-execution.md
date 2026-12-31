@@ -16,7 +16,7 @@ Because of these hard serialization bottlenecks, speculative execution is treate
 ## Core Invariants (`friendbot/speculate.py`)
 
 1. **Strict `FOREGROUND > SPECULATIVE` Priority (`PriorityResourceGate`):**
-   - Speculative work is **idle-gated**: if any foreground request is active or waiting on a resource gate (`llama_cpp`, `kokoro`, `sd_server`, `math_compiler`, `yt_dlp`, `adventure_art`, `gemini`, `search_http`), speculative admission is immediately shed (`SpeculationShed`).
+   - Speculative work is **idle-gated**: if any foreground request is active or waiting on a resource gate (`llama_cpp`, `kokoro`, `sd_server`, `math_compiler`, `yt_dlp`, `gemini`, `search_http`), speculative admission is immediately shed (`SpeculationShed`).
    - On preemptible slots (`llama_cpp`, `kokoro`, `sd_server`, `math_compiler`), arriving foreground requests immediately cancel an active speculative holder so foreground tail latency does not suffer head-of-line blocking.
    - Re-entrancy is tracked per task via `ContextVar` (`_CURRENT_PRIORITY`, `_HELD_GATES`).
 2. **No Side Effects Before Commit:**
@@ -49,7 +49,6 @@ where $C_{\text{miss}}$ includes CPU/GPU/API waste and any foreground queueing d
 | `karaoke.next_queue` | Karaoke queued next-track stream refresh (`friendbot/karaoke.py`) | 1.5–4 s (`yt-dlp` refresh) | Duration of currently singing track | `yt_dlp` (idle-gated) | High ($p_{\text{hit}} \ge 0.80$); avoids stale signed URLs after long songs; **no** CPU stem separation while VC audio plays | `scope=karaoke:queue:{guild_id}`, fenced by `_queue_gen[guild_id]`, cancelled on remove/clear/stop |
 | `gameshow.host_tts` | Live GameShow host banter/reveal/question TTS (`friendbot/gameshow.py`) | 0.8–3 s (Kokoro/Gemini TTS) | 15–45 s human answer/vote window | `kokoro` (preemptible) / `gemini` | Very high ($p_{\text{hit}} \ge 0.90$); foreground `?tts`/`?say` preempts local Kokoro immediately | `scope=gameshow:tts:{guild_id}`, cancelled when round stops |
 | `gameshow.bot_quips` | Quiplash AI contestant answers (`friendbot/gameshow.py`) | 2–8 s (1-slot `llama-cpp` / Gemini) | 45 s human typing window | `llama_cpp` (preemptible) / `gemini` | High; foreground `?ask` preempts/sheds local GPU bot quips, falling back seamlessly to `bot.fallback_quips` with 0 ms human wait | `scope=gameshow:quip:{guild_id}:{round}`, pure text generation |
-| `adventure.next_frame` | Visual CYOA next choice/combat PNG frame (`friendbot/adventure.py`) | 40–180 ms (PIL render) | 5–30 s human reading window | `adventure_art` (bounded CPU thread pool) | Deterministic seeded state (`adventure_engine.py`); 100% hit on any valid choice/move | `scope=adventure:{slot_id}`, epoch `(lease_gen << 20) \| turn`; **zero SQLite writes before commit** |
 | `search.page_math` | `SearchCard` next/current page Typst PNG (`friendbot/search.py`, `search_math.py`) | 0.5–3 s (Typst compile) | 5–60 s while user reads search hit | `math_compiler` (`cap=2, max_spec=1`, preemptible) | At most 1 upcoming page pre-rendered; disk-cached; foreground `?tex`/`?typst` preempts immediately; UI state unchanged until user clicks **Render Math** | `scope=search_card:{id}`, cancelled on card timeout |
 | `math.toolchain_prewarm` | Cold-start `resolve_render_toolchain()` (`friendbot/search.py`, `app.py`) | 2–10 s (first `nix develop` probe) | Startup idle window | None (one-shot cached) | Near-certain hit on first math command; runs once per process | `scope=math:toolchain`, cancelled on shutdown |
 
@@ -59,13 +58,13 @@ where $C_{\text{miss}}$ includes CPU/GPU/API waste and any foreground queueing d
 
 | Feature / Cog | Why Excluded |
 | --- | --- |
-| `?ask` / `?review` / `?court` / `?fortune` / `?aura` (`ask.py`, `review.py`, `court.py`, `fortune.py`, `aura.py`) | Free-form user prompts have near-zero predictability ($p_{\text{hit}} \approx 0$); local `llama-cpp` has **1 GPU slot** so any speculative prompt generation wastes GPU and risks head-of-line blocking. |
+| `?ask` (`friendbot/ask.py`) | Free-form user prompts have near-zero predictability ($p_{\text{hit}} \approx 0$); local `llama-cpp` has **1 GPU slot** so any speculative prompt generation wastes GPU and risks head-of-line blocking. |
 | `?draw` (`imagegen.py`, `image_worker.py`) | CPU SD-Turbo takes ~11 s and ~4 GiB RAM per prompt with unpredictable user prompts ($p_{\text{hit}} \approx 0$). Gated via `sd_server` foreground gate instead. |
 | Karaoke ML stem separation (`karaoke_worker.py`, `karaoke_dsp.py`) for queued tracks | Heavy CPU/DSP burn during an active VC song risks starving `VoiceMixer`'s 20 ms real-time Opus frame clock; only lightweight `yt-dlp` URL refresh is speculated. |
 | Search slash autocomplete → Tier-B remote HTTP (`search.py`, `search_sources.py`) | Local SQLite FTS5 autocomplete already completes in `< 5 ms`. Firing external HTTP requests (Wikipedia, arXiv, zbMATH, DLMF, Loogle) on half-typed keystrokes burns external rate limits with low $p_{\text{hit}}$. |
 | `MathDebugView` Visual Overlay (`math_debug_ui.py`) | Visual overlay forces `bypass_cache=True` and full XeLaTeX/Typst re-compilation (~0.5–3 s CPU), while most debug sessions inspect diagnostics/logs without clicking Visual Overlay ($p_{\text{hit}} \approx 0.2$, negative EV). |
 | `MathRenderCard` all-18-theme pre-render (`search.py`) | 18 themes × multi-page XeLaTeX/Typst compiles would thrash `math_compiler` CPU/RAM for a low per-theme click probability ($\approx 1/18$). |
-| Local deterministic games & commands (`wordle.py`, `hanabi.py`, `tabletop.py`, `arcade.py`, `party.py`, `art.py`, `capy.py`, `clips.py`, `profiles.py`, `awards.py`, `purge.py`, `about.py`) | Pure in-memory/SQLite operations already complete in `< 10 ms` (well below Discord's network RTT), or directly mutate durable SQLite state (`capy_state`, `awards`, `clips`) where pre-commit execution violates side-effect isolation. |
+| Local deterministic games & commands (`wordle.py`, `capywordle.py`, `cryptic.py`, `priorities.py`, `capy.py`, `clips.py`, `purge.py`, `tidy.py`, `about.py`) | Pure in-memory/SQLite operations already complete in `< 10 ms` (well below Discord's network RTT), or directly mutate durable SQLite state (`capy_state`, `clips`) where pre-commit execution violates side-effect isolation. |
 
 ---
 

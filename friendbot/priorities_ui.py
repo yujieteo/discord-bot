@@ -77,11 +77,9 @@ def render_reveal_progress(
         f"## 🎴 Round {outcome.round_num} Reveal — **{ranker_name}**'s Priorities",
         "",
     ]
-    # Reconstruct incremental boards so earlier flip beats don't spoil later letters.
     p_board = outcome.players_board
     c_board = outcome.capy_board
     if revealed_count < len(outcome.reveals):
-        # Step forward from the pre-round boards by undoing unrevealed flips.
         p_counts = outcome.players_board.as_dict()
         c_counts = outcome.capy_board.as_dict()
         for rev in outcome.reveals[revealed_count:]:

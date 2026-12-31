@@ -15,24 +15,18 @@ PCM_BYTES = 2
 VOICE_RATE = 48000
 VOICE_FRAME_BYTES = 3840
 
-# Broadcast loudness targets (ITU-R BS.1770-4 / EBU R128).
-# Stereo dual-mono VC playback sums L+R power (+3.0103 dB over mono), so mono
-# speech targeted to -21.01 LUFS_mono measures -18.0 LUFS in stereo ebur128.
 TARGET_LUFS_STEREO = -18.0
 TARGET_LUFS_MONO = -18.0
-DUAL_MONO_LUFS_OFFSET = 10.0 * math.log10(2.0)  # 3.0103 dB
+DUAL_MONO_LUFS_OFFSET = 10.0 * math.log10(2.0)
 ACTIVE_GATE_RMS = 184.0
-TARGET_ACTIVE_RMS = 3850.0  # legacy constant retained for compatibility
+TARGET_ACTIVE_RMS = 3850.0
 MIN_GAIN = 0.25
 MAX_GAIN = 8.0
 LIMITER_KNEE = 22938.0
-LIMITER_CEILING = 27852.0  # -1.41 dBFS -> keeps 4x true peak <= -1.0 dBTP
+LIMITER_CEILING = 27852.0
 BLOCK_MS = 20
 
-# 63-tap Kaiser-windowed (beta=7.5) half-band FIR coefficients for exact 2x
-# upsampling (24 kHz -> 48 kHz). Only odd offsets (+/-1, +/-3, ..., +/-31) are
-# non-zero. Passband flat to 10 kHz, stopband rejection > 70 dB at 14 kHz+.
-_HB_HALF_ORDER = 16  # 16 symmetric pairs => radius 31 in 2x output domain
+_HB_HALF_ORDER = 16
 
 
 def _bessel_i0(x: float) -> float:
@@ -56,12 +50,11 @@ def _build_halfband_taps(
     inv_i0 = 1.0 / _bessel_i0(beta)
     raw: list[float] = []
     for k in range(half_order):
-        n = 2 * k + 1  # 1, 3, 5, ..., 31
+        n = 2 * k + 1
         sinc = math.sin(math.pi * n * 0.5) / (math.pi * n * 0.5)
         r = n / (radius + 1.0)
         w = _bessel_i0(beta * math.sqrt(max(0.0, 1.0 - r * r))) * inv_i0
         raw.append(sinc * w)
-    # Normalize odd-branch DC gain to 1.0 (each tap appears symmetrically at +n and -n)
     scale = 0.5 / sum(raw)
     return tuple(c * scale for c in raw)
 
@@ -83,7 +76,6 @@ def _k_weight_biquads(
     """
     fs = float(rate)
 
-    # Stage 1: pre-filter high-shelf (+4 dB above ~1682 Hz)
     db = 3.999843853973347
     f0 = 1681.974450955533
     q = 0.7071752369554196
@@ -97,7 +89,6 @@ def _k_weight_biquads(
     a1_1 = 2.0 * (k * k - 1.0) / a0
     a2_1 = (1.0 - k / q + k * k) / a0
 
-    # Stage 2: RLB high-pass filter (~38.14 Hz)
     f0_hp = 38.13547087602444
     q_hp = 0.5003270373238773
     k_hp = math.tan(math.pi * f0_hp / fs)
@@ -149,7 +140,6 @@ def measure_lufs_mono(samples: array[int], rate: int) -> float:
     hop = max(1, round(rate * 0.100))
 
     if n >= block:
-        # Prefix-sum squared energy for O(N) overlapping 400 ms blocks
         prefix = [0.0] * (n + 1)
         acc = 0.0
         for i, v in enumerate(kw):
@@ -171,7 +161,6 @@ def measure_lufs_mono(samples: array[int], rate: int) -> float:
         final_e = sum(gated) / len(gated) if gated else ungated_mean
         return -0.691 + 10.0 * math.log10(final_e) if final_e > 1e-12 else -70.0
 
-    # Short clip (< 400 ms): use 20 ms active-gated K-weighted blocks
     short_block = max(1, rate * BLOCK_MS // 1000)
     short_energies: list[float] = []
     for start in range(0, n, short_block):
@@ -179,7 +168,7 @@ def measure_lufs_mono(samples: array[int], rate: int) -> float:
         if not chunk:
             continue
         e = sum(v * v for v in chunk) / len(chunk)
-        if e > 1e-7:  # ~ -70 LUFS
+        if e > 1e-7:
             short_energies.append(e)
     if not short_energies:
         mean_e = sum(v * v for v in kw) / n
@@ -191,7 +180,6 @@ def measure_lufs_mono(samples: array[int], rate: int) -> float:
 def _true_peak_4x_interp(xm1: float, x0: float, x1: float, x2: float) -> float:
     """Estimate max absolute inter-sample peak between x0 and x1 via cubic Hermite."""
     p = max(abs(x0), abs(x1))
-    # Catmull-Rom cubic coefficients on t in (0, 1)
     a = -0.5 * xm1 + 1.5 * x0 - 1.5 * x1 + 0.5 * x2
     b = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2
     c = -0.5 * xm1 + 0.5 * x1
@@ -255,7 +243,6 @@ class LookaheadLimiter:
         delayed = self._delay[0]
         self._delay.append(sample)
         out = delayed * self._gain
-        # Hard safety guard only for extreme transient spikes
         if out > self.ceiling:
             return self.ceiling
         if out < -self.ceiling:
@@ -298,8 +285,7 @@ class HalfBandUpsampler2x:
 
     def __init__(self) -> None:
         self._taps = _HB_TAPS
-        self._half = len(self._taps)  # 16
-        # History holds the last 2*half input samples so each new sample emits 2 outputs
+        self._half = len(self._taps)
         self._hist: list[float] = [0.0] * (2 * self._half)
         self._hist_f32: array[float] = array("f", [0.0]) * (2 * self._half)
 
@@ -315,9 +301,6 @@ class HalfBandUpsampler2x:
         n = len(samples)
         buf = hist + [float(v) for v in samples]
         out = array("h", (0,)) * (2 * n)
-        # For input index i (in buf at pos = half + i):
-        # - even output 2*i is exact delayed sample buf[pos]
-        # - odd output 2*i+1 is symmetric FIR sum around pos + 0.5
         for i in range(n):
             pos = half + i
             even_v = buf[pos]
@@ -341,7 +324,6 @@ class HalfBandUpsampler2x:
             return native
         taps = self._taps
         half = self._half
-        # Reflect boundaries to avoid edge transients
         floats = [float(v) for v in samples]
         pad_l = [floats[min(n - 1, half - k)] for k in range(half)]
         pad_r = [floats[max(0, n - 1 - k)] for k in range(half)]
@@ -390,7 +372,6 @@ def _resample_poly_sinc(
                 else:
                     x = math.pi * d * cutoff
                     sinc = math.sin(x) / (math.pi * d)
-                # Blackman window over [-radius, +radius]
                 u = (d + radius) / (2.0 * radius)
                 win = (
                     0.42
@@ -661,7 +642,7 @@ class StreamingPcmConverter:
         self.target_lufs = target_lufs
         self._limiter = LookaheadLimiter(rate, ceiling=LIMITER_CEILING)
         self._upsampler = HalfBandUpsampler2x()
-        self._slew_per_sec_db = 3.0  # smooth adaptive AGC max +/- 3 dB/s
+        self._slew_per_sec_db = 3.0
         self._native_2x: fast.NativeStreamConverter2x | None = None
         if 2 * rate == VOICE_RATE and fast.is_available():
             try:
