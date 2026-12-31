@@ -1446,6 +1446,11 @@ class GameShow(commands.Cog):
             except asyncio.CancelledError:
                 raise
             except Exception:
+                log.warning(
+                    "Prepared host speech failed in guild %s; regenerating",
+                    guild.id,
+                    exc_info=True,
+                )
                 pcm = None
         cue = self._host_cue(
             text, use_super=use_super, host_style=host_style, guild_id=guild.id
@@ -3710,6 +3715,12 @@ class GameShow(commands.Cog):
             except asyncio.CancelledError:
                 raise
             except Exception:
+                log.warning(
+                    "Priorities recap speech preparation failed in guild %s; "
+                    "falling back",
+                    guild.id,
+                    exc_info=True,
+                )
                 pcm = None
             return spoken, pcm
 
@@ -3901,14 +3912,16 @@ class GameShow(commands.Cog):
                     raise
                 except Exception:
                     log.exception("Live voice game show crashed in guild %s", guild.id)
-                    await ui.show(
-                        ctx,
-                        ui.card(
-                            "The game show hit a snag — capy tripped over a mic cable.",
-                            ui.FRIENDS,
-                        ),
-                        reply=False,
-                    )
+                    with contextlib.suppress(discord.HTTPException):
+                        await ui.show(
+                            ctx,
+                            ui.card(
+                                "The game show hit a snag — capy tripped over "
+                                "a mic cable.",
+                                ui.FRIENDS,
+                            ),
+                            reply=False,
+                        )
                 finally:
                     if self.active.get(guild.id) is task:
                         self.active.pop(guild.id, None)

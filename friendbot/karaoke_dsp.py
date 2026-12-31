@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import logging
 import math
 import os
 import re
@@ -22,7 +23,9 @@ from friendbot.karaoke_phonetics import (
 )
 from friendbot.kokoro_audio import PCM_BYTES, pcm
 
+log = logging.getLogger(__name__)
 FFMPEG_BIN = os.environ.get("KOKORO_FFMPEG", "ffmpeg")
+FFMPEG_SYNC_TIMEOUT = 120.0
 
 _LRC_TIME_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 _ENHANCED_WORD_RE = re.compile(r"<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>")
@@ -361,15 +364,24 @@ def _wav_bytes_from_pcm16(raw: bytes, rate: int, channels: int) -> bytes:
 
 
 def _run_ffmpeg_sync(
-    args: Sequence[str], *, input_bytes: bytes | None = None, ffmpeg: str | None = None
+    args: Sequence[str],
+    *,
+    input_bytes: bytes | None = None,
+    ffmpeg: str | None = None,
+    timeout: float = FFMPEG_SYNC_TIMEOUT,
 ) -> bytes:
     binary = ffmpeg or FFMPEG_BIN
-    proc = subprocess.run(
-        [binary, *args],
-        input=input_bytes,
-        capture_output=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [binary, *args],
+            input=input_bytes,
+            capture_output=True,
+            check=False,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        msg = f"ffmpeg timed out after {timeout:.0f}s"
+        raise RuntimeError(msg) from exc
     if proc.returncode != 0:
         detail = proc.stderr.decode("utf-8", errors="replace").strip().splitlines()
         msg = (
@@ -380,25 +392,33 @@ def _run_ffmpeg_sync(
 
 
 def _measure_lufs_and_peak(
-    source_path: str | Path, *, ffmpeg: str | None = None
+    source_path: str | Path,
+    *,
+    ffmpeg: str | None = None,
+    timeout: float = FFMPEG_SYNC_TIMEOUT,
 ) -> tuple[float, float]:
     """Measure integrated LUFS and sample peak (dBFS) via ffmpeg ebur128."""
     binary = ffmpeg or FFMPEG_BIN
-    proc = subprocess.run(
-        [
-            binary,
-            "-hide_banner",
-            "-i",
-            str(source_path),
-            "-af",
-            "ebur128=peak=true",
-            "-f",
-            "null",
-            "-",
-        ],
-        capture_output=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [
+                binary,
+                "-hide_banner",
+                "-i",
+                str(source_path),
+                "-af",
+                "ebur128=peak=true",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            check=False,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        log.warning("ffmpeg ebur128 timed out after %.0fs for %s", timeout, source_path)
+        return -14.0, -1.0
     err = proc.stderr.decode("utf-8", errors="replace")
     lufs_hits = re.findall(r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS", err)
     peak_hits = re.findall(r"Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS", err)

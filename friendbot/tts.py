@@ -6,6 +6,7 @@ import random
 import re
 import secrets
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, cast, override
@@ -1111,14 +1112,14 @@ class TTS(commands.Cog):
         self.arbiter = arbiter or GuildVoiceArbiter()
         self.stage = stage
         self._activity_checks: list[Callable[[int], bool]] = []
-        self.voices: dict[tuple[int, int], tuple[str, Voice]] = {}
-        self.user_filters: dict[tuple[int, int], str] = {}
-        self.super_defaults: dict[tuple[int, int], bool] = {}
+        self.voices: OrderedDict[tuple[int, int], tuple[str, Voice]] = OrderedDict()
+        self.user_filters: OrderedDict[tuple[int, int], str] = OrderedDict()
+        self.super_defaults: OrderedDict[tuple[int, int], bool] = OrderedDict()
         self.queues: dict[int, GuildQueue] = {}
         self.locks: dict[int, asyncio.Lock] = {}
         self._parody_tasks: dict[int, asyncio.Task[None]] = {}
         self.autotts_users: dict[tuple[int, int], bool] = {}
-        self._intro_cooldown: dict[tuple[int, int], float] = {}
+        self._intro_cooldown: OrderedDict[tuple[int, int], float] = OrderedDict()
         self._warmup: asyncio.Task[None] | None = None
         self.super_ask: (
             Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
@@ -1193,17 +1194,36 @@ class TTS(commands.Cog):
             self.queues[guild_id] = queue
         return queue
 
+    @staticmethod
+    def _set_bounded[K, V](
+        cache: OrderedDict[K, V], key: K, value: V, *, max_entries: int = 4096
+    ) -> None:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > max_entries:
+            cache.popitem(last=False)
+
+    def _record_intro_cooldown(
+        self, key: tuple[int, int], now: float, *, max_entries: int = 4096
+    ) -> None:
+        cutoff = now - INTRO_COOLDOWN_SECONDS
+        stale = [k for k, ts in self._intro_cooldown.items() if ts <= cutoff]
+        for k in stale:
+            self._intro_cooldown.pop(k, None)
+        self._set_bounded(self._intro_cooldown, key, now, max_entries=max_entries)
+
     def voice_for(self, guild_id: int, user_id: int) -> tuple[str, Voice]:
         key = (guild_id, user_id)
         chosen = self.voices.get(key)
         if chosen is not None:
+            self.voices.move_to_end(key)
             return chosen
         if self.store is not None:
             saved_key = self.store.voice_prefs(guild_id, user_id).voice_key
             if saved_key:
                 resolved = resolve_voice(saved_key)
                 if resolved is not None:
-                    self.voices[key] = resolved
+                    self._set_bounded(self.voices, key, resolved)
                     return resolved
         default = PRESETS_BY_KEY[DEFAULT_PRESET]
         return default.label, default.voice
@@ -1211,18 +1231,19 @@ class TTS(commands.Cog):
     def filter_for(self, guild_id: int, user_id: int) -> str:
         key = (guild_id, user_id)
         if key in self.user_filters:
+            self.user_filters.move_to_end(key)
             return self.user_filters[key]
         if self.store is not None:
             saved = resolve_filter_name(
                 self.store.voice_prefs(guild_id, user_id).filter_name
             )
-            self.user_filters[key] = saved
+            self._set_bounded(self.user_filters, key, saved)
             return saved
         return ""
 
     def set_filter_pref(self, guild_id: int, user_id: int, filter_name: str) -> None:
         cleaned = resolve_filter_name(filter_name) if filter_name else ""
-        self.user_filters[(guild_id, user_id)] = cleaned
+        self._set_bounded(self.user_filters, (guild_id, user_id), cleaned)
         if self.store is not None:
             self.store.set_voice_filter(guild_id, user_id, cleaned)
 
@@ -1231,16 +1252,17 @@ class TTS(commands.Cog):
             return False
         key = (guild_id, user_id)
         if key in self.super_defaults:
+            self.super_defaults.move_to_end(key)
             return self.super_defaults[key]
         if self.store is not None:
             saved = self.store.voice_prefs(guild_id, user_id).super_default
-            self.super_defaults[key] = saved
+            self._set_bounded(self.super_defaults, key, saved)
             return saved
         return False
 
     def set_super_pref(self, guild_id: int, user_id: int, *, enabled: bool) -> None:
         key = (guild_id, user_id)
-        self.super_defaults[key] = enabled
+        self._set_bounded(self.super_defaults, key, enabled)
         if key in self.autotts_users:
             self.autotts_users[key] = enabled
         if self.store is not None:
@@ -3237,7 +3259,7 @@ class TTS(commands.Cog):
             connected = await self._connect_channel(guild, after.channel)
             if connected is None:
                 return
-            self._intro_cooldown[cd_key] = now
+            self._record_intro_cooldown(cd_key, now)
             state = self._queue(guild.id)
             _, voice = self.voice_for(guild.id, member.id)
             can_gem = (
@@ -3281,6 +3303,7 @@ class TTS(commands.Cog):
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self.queues.clear()
+        self.hub.shutdown_all()
         if self.gemini is not None:
             await self.gemini.close()
 
@@ -3809,7 +3832,7 @@ class TTS(commands.Cog):
                 voice_picker_card(body, show_super=show_super, super_on=super_on),
             )
             return
-        self.voices[(guild.id, ctx.author.id)] = found
+        self._set_bounded(self.voices, (guild.id, ctx.author.id), found)
         if self.store is not None:
             self.store.set_voice_key(guild.id, ctx.author.id, saved_key)
         label, chosen_voice = found

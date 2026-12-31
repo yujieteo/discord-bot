@@ -265,5 +265,141 @@ class SpeechFramingTests(unittest.IsolatedAsyncioTestCase):
         assert not alive, f"grandchild process {child_pid} survived Kokoro.close()"
 
 
+class RuntimeReliabilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_guild_audio_hub_shutdown_all_and_vc_stage_aclose(self) -> None:
+        from friendbot.vc_stage import VCStageHub
+        from friendbot.voice_mixer import GuildAudioHub
+
+        hub = GuildAudioHub()
+        m1 = hub.mixer_for(101)
+        m2 = hub.mixer_for(202)
+        closed_mixers: list[int] = []
+        orig_close_1 = m1.close
+        orig_close_2 = m2.close
+        m1.close = lambda: (closed_mixers.append(101), orig_close_1())[1]  # type: ignore[method-assign]
+        m2.close = lambda: (closed_mixers.append(202), orig_close_2())[1]  # type: ignore[method-assign]
+        hub.shutdown_all()
+        assert set(closed_mixers) == {101, 202}
+        assert not hub._mixers
+        assert not hub._speech_locks
+        assert not hub._voice_clients
+
+        # VCStageHub.aclose() cancels and awaits pending _flush_loop tasks
+        stage = VCStageHub(discord_edit_interval=60.0)
+        msg = MagicMock()
+        msg.edit = AsyncMock()
+        stage.attach_discord_stage(101, msg)
+        stage.publish(101, activity="music", phase="playing", title="Track 1")
+        stage.publish(101, activity="music", phase="playing", title="Track 2")
+        slot = stage._discord_slots[101]
+        task = slot.task
+        assert task is not None
+        await stage.aclose()
+        assert task.done()
+        assert not stage._discord_slots
+
+    async def test_subprocess_cancel_cleanup_and_temp_blob_store_close(self) -> None:
+        from friendbot import (
+            about,
+            clips_media,
+            karaoke_search,
+            karaoke_stage,
+            math_engine,
+        )
+
+        # 1. LocalBlobStore created for :memory: DB removes temp dir on close()
+        with patch.dict(
+            os.environ,
+            {
+                "CLIPS_S3_ENDPOINT": "",
+                "CLIPS_S3_BUCKET": "",
+                "DISCORD_BOT_CLIPS_DIR": "",
+            },
+            clear=False,
+        ):
+            blob_store = clips_media.build_blob_store(None)
+            assert isinstance(blob_store, clips_media.LocalBlobStore)
+            root = blob_store.root
+            assert root.is_dir()
+            await blob_store.close()
+            assert not root.exists()
+
+        # 2. KaraokeSearchIndex context manager + idempotent close()
+        with karaoke_search.KaraokeSearchIndex(":memory:") as idx:
+            idx.close()
+            idx.close()  # must not raise
+
+        # 3. KaraokeBeamServer.stop() cancels and awaits _bg_tasks
+        srv = karaoke_stage.KaraokeBeamServer(host="127.0.0.1", port=0)
+        pending = asyncio.create_task(asyncio.sleep(60))
+        srv._bg_tasks.add(pending)
+        await srv.stop()
+        assert pending.done()
+        assert not srv._bg_tasks
+
+        # 4. Cancelled subprocess in math_engine._probe_binary_version kills child
+        spawned: list[asyncio.subprocess.Process] = []
+        orig_exec = asyncio.create_subprocess_exec
+
+        async def _spy_exec(*_args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+            assert kwargs.get("start_new_session") is True
+            proc = await orig_exec(
+                sys.executable,
+                "-c",
+                "import time; time.sleep(30)",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            spawned.append(proc)
+            return proc
+
+        with patch("asyncio.create_subprocess_exec", side_effect=_spy_exec):
+            probe_task = asyncio.create_task(
+                math_engine._probe_binary_version("fake-bin")
+            )
+            for _ in range(50):
+                if spawned:
+                    break
+                await asyncio.sleep(0.01)
+            assert spawned
+            probe_task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await probe_task
+            assert spawned[0].returncode is not None
+
+        # 5. Cancelled subprocess in about.repo_version kills git child
+        spawned_git: list[asyncio.subprocess.Process] = []
+
+        async def _spy_git(*_args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+            assert kwargs.get("start_new_session") is True
+            proc = await orig_exec(
+                sys.executable,
+                "-c",
+                "import time; time.sleep(30)",
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+            spawned_git.append(proc)
+            return proc
+
+        with (
+            patch("shutil.which", return_value="/usr/bin/git"),
+            patch("asyncio.create_subprocess_exec", side_effect=_spy_git),
+        ):
+            git_task = asyncio.create_task(about.repo_version(Path(".")))
+            for _ in range(50):
+                if spawned_git:
+                    break
+                await asyncio.sleep(0.01)
+            assert spawned_git
+            git_task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await git_task
+            assert spawned_git[0].returncode is not None
+
+
 if __name__ == "__main__":
     unittest.main()

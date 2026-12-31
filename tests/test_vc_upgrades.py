@@ -294,7 +294,9 @@ class SuperAutottsMenuAndRestartTests(unittest.IsolatedAsyncioTestCase):
         view = MusicPlayerView(music, guild)  # type: ignore[arg-type]
         labels = [getattr(item, "label", "") for item in view.children]
         assert "🎙️ Voice & Super" in labels
-        assert "✨ Toggle Super" in labels
+        assert "📚 Playlists" in labels
+        assert "🔄 Refresh" in labels
+        assert "✨ Toggle Super" not in labels
         assert "🎵 Add Song" in labels
 
         studio = QuickVoiceStudioView(tts, guild, user_id=42)  # type: ignore[arg-type]

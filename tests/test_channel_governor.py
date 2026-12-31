@@ -10,6 +10,7 @@ import unittest
 from array import array
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from friendbot import app, fast, slash, ui
@@ -650,6 +651,78 @@ class ChannelGovernorBehaviorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ch._partial_deletes, {})
         finally:
             await gov.shutdown()
+
+    async def test_non_card_view_not_leased_and_max_lease_safety_expiry(self) -> None:
+        import discord
+
+        now_s = [1_750_000_000.0]
+        ch = _fake_channel(CAPYSLOP_ONLY, TEXACKERS, manage_messages=True)
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(Path(td) / "lease_safety.db")
+            bot = app.FriendBot(store)
+            bot.governor = ChannelGovernor(
+                bot,
+                store,
+                max_lease_s=120,
+                clock_wall=lambda: now_s[0],
+                clock_mono_ns=lambda: int(now_s[0] * 1_000_000_000),
+            )
+            bot.get_channel = lambda cid: ch if cid == ch.id else None  # type: ignore[method-assign]
+            try:
+                bot.governor.set_policy(
+                    ChannelTidyPolicy(
+                        channel_id=ch.id,
+                        guild_id=TEXACKERS,
+                        enabled=True,
+                        delete_bot_after_s=30,
+                    )
+                )
+                base_ms = int(now_s[0] * 1000)
+                plain_msg = _fake_msg(_snowflake_for_ms(base_ms, 10), ch, bot=True)
+                card_msg = _fake_msg(_snowflake_for_ms(base_ms, 11), ch, bot=True)
+                msgs = [plain_msg, card_msg]
+                ctx: Any = SimpleNamespace(
+                    channel=ch,
+                    guild=ch.guild,
+                    author=SimpleNamespace(id=42),
+                    send=AsyncMock(side_effect=msgs),
+                    reply=AsyncMock(side_effect=msgs),
+                )
+                bot._attach_ctx_tracking(ctx)
+
+                # Non-ui.Card discord.ui.View must NOT acquire a governor lease
+                plain_view = discord.ui.View(timeout=60.0)
+                await ctx.send("game board", view=plain_view)
+                self.assertNotIn(plain_msg.id, bot.governor._leased_ids)
+                plain_view.stop()
+
+                # ui.Card with timeout acquires a lease
+                card = ui.card("hello", ui.CAPY, actions=[ui.Action("Refresh", "capy")])
+                await ctx.send(view=card)
+                self.assertIn(card_msg.id, bot.governor._leased_ids)
+
+                # Even if on_timeout never runs, max_lease_s expires the lease safely
+                now_s[0] += 121.0
+                await bot.governor.sweep_once(force=True)
+                self.assertNotIn(card_msg.id, bot.governor._leased_ids)
+                # After normal delete_bot_after_s elapses, the message is swept
+                now_s[0] += 35.0
+                deleted = await bot.governor.sweep_once(force=True)
+                self.assertGreaterEqual(deleted, 1)
+
+                # _can_manage_cache respects TTL expiration
+                self.assertTrue(bot.governor.channel_can_manage(ch))
+                ch.permissions_for.return_value = SimpleNamespace(
+                    manage_messages=False, read_message_history=True
+                )
+                # Still cached before TTL expires
+                self.assertTrue(bot.governor.channel_can_manage(ch))
+                # Expired after 301s -> re-checks permissions
+                now_s[0] += 301.0
+                self.assertFalse(bot.governor.channel_can_manage(ch))
+            finally:
+                await bot.governor.shutdown()
+                store.close()
 
 
 if __name__ == "__main__":

@@ -362,6 +362,12 @@ class KaraokeBeamServer:
         log.info("Karaoke beam server listening on %s", self.base_url)
 
     async def stop(self) -> None:
+        bg_tasks = [t for t in self._bg_tasks if not t.done()]
+        self._bg_tasks.clear()
+        for t in bg_tasks:
+            t.cancel()
+        if bg_tasks:
+            await asyncio.gather(*bg_tasks, return_exceptions=True)
         for clients in list(self._ws_clients.values()):
             for ws in list(clients):
                 with contextlib.suppress(Exception):

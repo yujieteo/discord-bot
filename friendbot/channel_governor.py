@@ -37,7 +37,7 @@ import logging
 import re
 import time
 from array import array
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -64,6 +64,9 @@ BULK_MAX_AGE_MS = 14 * 86400 * 1000 - 60_000  # 14d minus 60s skew guard
 MAX_BULK_BATCH = 100
 NOTICE_COALESCE_SECONDS = 15.0
 SINGLE_DELETE_PACING_S = 0.05
+DEFAULT_MAX_LEASE_S = 3600
+CAN_MANAGE_TTL_NS = 300_000_000_000
+CAN_MANAGE_MAX_ENTRIES = 2048
 
 # Execution-port cost weights (mirroring CPU issue-port latencies)
 COST_FREE = 0
@@ -652,12 +655,14 @@ class ChannelGovernor:
         default_managed_channels: frozenset[int] = DEFAULT_MANAGED_CHANNELS,
         gcra_capacity: int = 1024,
         wheel_capacity: int = 4096,
+        max_lease_s: int = DEFAULT_MAX_LEASE_S,
         clock_wall: Any = time.time,
         clock_mono_ns: Any = time.monotonic_ns,
     ) -> None:
         self.bot = bot
         self.store = store
         self.default_managed_channels = default_managed_channels
+        self._max_lease_s = max(0, int(max_lease_s))
         self._clock_wall = clock_wall
         self._clock_mono_ns = clock_mono_ns
 
@@ -684,9 +689,10 @@ class ChannelGovernor:
             int, tuple[int, int, int]
         ] = {}  # mid -> (ch_id, guild_id, kind)
         self._leased_ids: set[int] = set()
+        self._lease_deadlines: dict[int, int] = {}
 
-        # Channel manage_messages capability cache (prevents 403 invalid-request bans)
-        self._can_manage_cache: dict[int, bool] = {}
+        # Channel manage_messages capability cache (TTL + LRU bounded)
+        self._can_manage_cache: OrderedDict[int, tuple[bool, int]] = OrderedDict()
 
         # Write-combining staging buffer (coalesces over coalesce_window_s)
         self._wc_channels: array[int] = array("Q")
@@ -743,26 +749,49 @@ class ChannelGovernor:
             return False
         return self.policy_for(ch_id, getattr(guild, "id", 0)).enabled
 
+    def _get_cached_can_manage(self, channel_id: int) -> bool | None:
+        entry = self._can_manage_cache.get(channel_id)
+        if entry is None:
+            return None
+        val, ts_ns = entry
+        if (int(self._clock_mono_ns()) - ts_ns) > CAN_MANAGE_TTL_NS:
+            self._can_manage_cache.pop(channel_id, None)
+            return None
+        self._can_manage_cache.move_to_end(channel_id)
+        return val
+
     def channel_can_manage(self, channel: Any) -> bool:
         ch_id = getattr(channel, "id", None)
         if not isinstance(ch_id, int):
             return False
-        if ch_id in self._can_manage_cache:
-            return self._can_manage_cache[ch_id]
+        cached = self._get_cached_can_manage(ch_id)
+        if cached is not None:
+            return cached
         guild = getattr(channel, "guild", None)
         me = getattr(guild, "me", None) if guild is not None else None
         if me is not None and hasattr(channel, "permissions_for"):
             try:
                 perms = channel.permissions_for(me)
                 val = bool(getattr(perms, "manage_messages", False))
-                self._can_manage_cache[ch_id] = val
+                self.set_channel_can_manage(ch_id, val)
                 return val
             except Exception:
+                log.debug(
+                    "Failed to check manage_messages permission for channel %s",
+                    ch_id,
+                    exc_info=True,
+                )
                 return False
         return False
 
     def set_channel_can_manage(self, channel_id: int, can_manage: bool) -> None:
-        self._can_manage_cache[channel_id] = can_manage
+        self._can_manage_cache[channel_id] = (
+            bool(can_manage),
+            int(self._clock_mono_ns()),
+        )
+        self._can_manage_cache.move_to_end(channel_id)
+        while len(self._can_manage_cache) > CAN_MANAGE_MAX_ENTRIES:
+            self._can_manage_cache.popitem(last=False)
 
     def _is_owner(self, user_id: int) -> bool:
         owner_id = getattr(self.bot, "owner_id", None)
@@ -1000,8 +1029,11 @@ class ChannelGovernor:
 
         if leased:
             self._leased_ids.add(msg_id)
+            if self._max_lease_s > 0:
+                self._lease_deadlines[msg_id] = now_sec + self._max_lease_s
         else:
             self._leased_ids.discard(msg_id)
+            self._lease_deadlines.pop(msg_id, None)
 
         # Direct-mapped singleton slot replacement (e.g. ?menu replaces old ?menu)
         if slot_key is not None and not is_error:
@@ -1073,7 +1105,7 @@ class ChannelGovernor:
             return False
         ch_id, guild_id, kind = meta
         now_sec = int(self._clock_wall())
-        can_manage = self._can_manage_cache.get(ch_id, False)
+        can_manage = bool(self._get_cached_can_manage(ch_id))
         flags = (fast.WC_FLAG_USER_MSG if kind == GC_KIND_USER_TRIGGER else 0) | (
             fast.WC_FLAG_CAN_MANAGE if can_manage else 0
         )
@@ -1108,19 +1140,23 @@ class ChannelGovernor:
     def acquire_lease(self, msg_id: int) -> bool:
         """Pin a live interactive message off the timing wheel (hazard pointer)."""
         self._leased_ids.add(msg_id)
+        now_sec = int(self._clock_wall())
+        if self._max_lease_s > 0:
+            self._lease_deadlines[msg_id] = now_sec + self._max_lease_s
         ok = self.wheel.set_lease(msg_id, leased=True, new_expire_sec=0)
         meta = self._msg_meta.get(msg_id)
         if meta is not None:
             ch_id, guild_id, kind = meta
-            now_sec = int(self._clock_wall())
+            wal_exp = now_sec + (self._max_lease_s or DEFAULT_MAX_LEASE_S)
             self._record_wal_upsert(
-                msg_id, ch_id, guild_id, kind, now_sec + 3600, True, now_sec
+                msg_id, ch_id, guild_id, kind, wal_exp, True, now_sec
             )
         return ok
 
     def release_lease(self, msg_id: int, *, ttl_s: int | None = None) -> bool:
         """Unpin an interactive message after on_timeout(), starting its TTL."""
         self._leased_ids.discard(msg_id)
+        self._lease_deadlines.pop(msg_id, None)
         meta = self._msg_meta.get(msg_id)
         if meta is None:
             return False
@@ -1140,10 +1176,23 @@ class ChannelGovernor:
             self._enforce_channel_window(ch_id, policy.max_live_messages)
         return ok
 
+    def _expire_stale_leases(self, now_sec: int) -> int:
+        if not self._lease_deadlines:
+            return 0
+        expired = [
+            mid
+            for mid, deadline in self._lease_deadlines.items()
+            if now_sec >= deadline
+        ]
+        for mid in expired:
+            self.release_lease(mid)
+        return len(expired)
+
     def snoop_external_delete(self, msg_id: int) -> bool:
         """O(1) coherence invalidation on external Discord message deletion."""
         removed = self.wheel.cancel(msg_id)
         self._leased_ids.discard(msg_id)
+        self._lease_deadlines.pop(msg_id, None)
         meta = self._msg_meta.pop(msg_id, None)
         if removed or meta is not None:
             self._record_wal_delete(msg_id)
@@ -1242,6 +1291,7 @@ class ChannelGovernor:
     async def sweep_once(self, *, force: bool = False) -> int:
         """Advance wheel, coalesce due messages in WC buffer, and execute REST ops."""
         async with self._flush_lock:
+            self._expire_stale_leases(int(self._clock_wall()))
             self._stage_due_from_wheel()
             if not self._wc_msgs:
                 self.flush_wal(force=force)
@@ -1270,8 +1320,9 @@ class ChannelGovernor:
                     continue
                 if mid in self._leased_ids:
                     fl |= fast.WC_FLAG_LEASED
-                if ch_id in self._can_manage_cache:
-                    if self._can_manage_cache[ch_id]:
+                cached_perm = self._get_cached_can_manage(ch_id)
+                if cached_perm is not None:
+                    if cached_perm:
                         fl |= fast.WC_FLAG_CAN_MANAGE
                     else:
                         fl &= ~fast.WC_FLAG_CAN_MANAGE
@@ -1336,7 +1387,7 @@ class ChannelGovernor:
                 self.stats.msgs_deleted_bulk += len(msg_ids)
                 return len(msg_ids)
             except discord.Forbidden:
-                self._can_manage_cache[channel_id] = False
+                self.set_channel_can_manage(channel_id, False)
                 self.stats.perm_demotions += 1
                 # Fall back to deleting only our own bot messages individually
                 bot_only = [
@@ -1370,7 +1421,7 @@ class ChannelGovernor:
             except discord.Forbidden:
                 ch_id = getattr(channel, "id", None)
                 if isinstance(ch_id, int):
-                    self._can_manage_cache[ch_id] = False
+                    self.set_channel_can_manage(ch_id, False)
                     self.stats.perm_demotions += 1
                 continue
             except discord.HTTPException:
@@ -1393,8 +1444,10 @@ class ChannelGovernor:
         try:
             while not self._closed:
                 await asyncio.sleep(1.0)
-                with contextlib.suppress(Exception):
+                try:
                     await self.sweep_once(force=False)
+                except Exception:
+                    log.warning("ChannelGovernor sweep_once failed", exc_info=True)
         except asyncio.CancelledError:
             return
 

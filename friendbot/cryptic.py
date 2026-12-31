@@ -8,6 +8,7 @@ import logging
 import random
 import secrets
 import time
+from collections import OrderedDict
 from typing import TYPE_CHECKING, override
 
 import discord
@@ -294,7 +295,7 @@ class CrypticView(discord.ui.View):
         async with self.cog.lock_for(self.channel_id):
             if not await _safe_defer_update(interaction):
                 return
-            rnd = self.cog.rounds.get(self.channel_id)
+            rnd = self.cog._touch_round(self.channel_id)
             if rnd is None or rnd.over:
                 await _safe_ephemeral(
                     interaction,
@@ -379,6 +380,8 @@ class CrypticView(discord.ui.View):
 
     @override
     async def on_timeout(self) -> None:
+        if self.cog._board_views.get(self.channel_id) is self:
+            self.cog._board_views.pop(self.channel_id, None)
         await ui.expire_view(self)
 
 
@@ -456,10 +459,17 @@ class Cryptic(commands.Cog):
         for c in self.corpus:
             counts[c.node] = counts.get(c.node, 0) + 1
         self.node_counts = counts
-        self.rounds: dict[int, CrypticRound] = {}
+        self.rounds: OrderedDict[int, CrypticRound] = OrderedDict()
         self._locks: dict[int, asyncio.Lock] = {}
         self._boards: dict[int, discord.Message] = {}
+        self._board_views: dict[int, CrypticView] = {}
         self._channel_recent: dict[int, list[str]] = {}
+
+    def _touch_round(self, channel_id: int) -> CrypticRound | None:
+        rnd = self.rounds.get(channel_id)
+        if rnd is not None:
+            self.rounds.move_to_end(channel_id)
+        return rnd
 
     def lock_for(self, channel_id: int) -> asyncio.Lock:
         lock = self._locks.get(channel_id)
@@ -516,24 +526,43 @@ class Cryptic(commands.Cog):
             focus_node=focus_node,
         )
         self.rounds[channel_id] = rnd
-        if len(self.rounds) > MAX_ROUNDS:
-            oldest = next(iter(self.rounds))
-            del self.rounds[oldest]
+        self.rounds.move_to_end(channel_id)
+        while len(self.rounds) > MAX_ROUNDS:
+            oldest, _ = self.rounds.popitem(last=False)
             self._locks.pop(oldest, None)
             self._boards.pop(oldest, None)
+            old_view = self._board_views.pop(oldest, None)
+            if old_view is not None:
+                old_view.stop()
             self._channel_recent.pop(oldest, None)
         return rnd
 
     def get_board(self, channel_id: int) -> discord.Message | None:
         return self._boards.get(channel_id)
 
+    def stop_board_view(
+        self, channel_id: int, *, keep: CrypticView | None = None
+    ) -> None:
+        old_view = self._board_views.get(channel_id)
+        if old_view is not None and old_view is not keep:
+            old_view.stop()
+            if keep is None:
+                self._board_views.pop(channel_id, None)
+
     def track_board(
-        self, channel_id: int, rnd: CrypticRound, message: discord.Message
+        self,
+        channel_id: int,
+        rnd: CrypticRound,
+        message: discord.Message,
+        view: CrypticView | None = None,
     ) -> None:
         rnd.message_id = message.id
         rnd.messages_since_board = 0
         rnd.last_activity = time.monotonic()
         self._boards[channel_id] = message
+        if view is not None:
+            self.stop_board_view(channel_id, keep=view)
+            self._board_views[channel_id] = view
 
     async def publish_board(
         self,
@@ -547,6 +576,7 @@ class Cryptic(commands.Cog):
     ) -> None:
         """Edit the board in place when at bottom, or post fresh at channel bottom."""
         ch = interaction.channel
+        self.stop_board_view(rnd.channel_id, keep=view)
         if repost and isinstance(ch, discord.abc.Messageable):
             await _detach_old_board(old_board)
             try:
@@ -554,16 +584,18 @@ class Cryptic(commands.Cog):
                     content=content, view=view, allowed_mentions=ui.NONE
                 )
                 view.message = sent
-                self.track_board(rnd.channel_id, rnd, sent)
+                self.track_board(rnd.channel_id, rnd, sent, view=view)
                 return
             except discord.HTTPException:
                 pass
         await _safe_edit_board(interaction, content=content, view=view)
         if view.message is not None:
-            self.track_board(rnd.channel_id, rnd, view.message)
+            self.track_board(rnd.channel_id, rnd, view.message, view=view)
         elif interaction.message is not None:
             view.message = interaction.message
-            self.track_board(rnd.channel_id, rnd, interaction.message)
+            self.track_board(rnd.channel_id, rnd, interaction.message, view=view)
+        else:
+            self._board_views[rnd.channel_id] = view
 
     def submit_answer(
         self,
@@ -617,7 +649,7 @@ class Cryptic(commands.Cog):
             return
 
         async with self.lock_for(channel_id):
-            rnd = self.rounds.get(channel_id)
+            rnd = self._touch_round(channel_id)
             if rnd is None or rnd.over:
                 return
             who = name_of(message.author)
@@ -639,6 +671,7 @@ class Cryptic(commands.Cog):
                     and (time.monotonic() - rnd.last_activity) <= AUTO_BUMP_WINDOW_S
                     and isinstance(message.channel, discord.abc.Messageable)
                 ):
+                    self.stop_board_view(channel_id)
                     await _detach_old_board(self.get_board(channel_id))
                     content = render_round(rnd)
                     view = CrypticView(self, channel_id, rnd)
@@ -647,7 +680,7 @@ class Cryptic(commands.Cog):
                             content=content, view=view, allowed_mentions=ui.NONE
                         )
                         view.message = sent
-                        self.track_board(channel_id, rnd, sent)
+                        self.track_board(channel_id, rnd, sent, view=view)
                 return
 
             content = render_round(rnd)
@@ -655,13 +688,14 @@ class Cryptic(commands.Cog):
             old_board = self.get_board(channel_id)
             with contextlib.suppress(discord.HTTPException):
                 await message.add_reaction("✅")
+            self.stop_board_view(channel_id, keep=view)
             await _detach_old_board(old_board)
             with contextlib.suppress(discord.HTTPException):
                 sent = await message.reply(
                     content=content, view=view, allowed_mentions=ui.NONE
                 )
                 view.message = sent
-                self.track_board(channel_id, rnd, sent)
+                self.track_board(channel_id, rnd, sent, view=view)
 
     @commands.command(
         aliases=("cr",),
@@ -695,7 +729,7 @@ class Cryptic(commands.Cog):
         async with self.lock_for(channel_id):
             who = name_of(ctx.author)
             uid = ctx.author.id
-            rnd = self.rounds.get(channel_id)
+            rnd = self._touch_round(channel_id)
 
             if action == "auto":
                 rnd = self.start_round(
@@ -759,6 +793,7 @@ class Cryptic(commands.Cog):
                             await ctx.message.add_reaction("✅")
 
             assert rnd is not None
+            self.stop_board_view(channel_id)
             await _detach_old_board(self.get_board(channel_id))
             notice = ""
             if action == "focus" and value in NODE_BY_ID:
@@ -767,4 +802,4 @@ class Cryptic(commands.Cog):
             view = CrypticView(self, channel_id, rnd)
             sent = await ctx.send(content=content, view=view, allowed_mentions=ui.NONE)
             view.message = sent
-            self.track_board(channel_id, rnd, sent)
+            self.track_board(channel_id, rnd, sent, view=view)

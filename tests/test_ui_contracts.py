@@ -757,6 +757,157 @@ class UIContractsTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     await bot.close()
 
+    async def test_slash_playlist_import_cryptic_clips_math_and_ui_colours(
+        self,
+    ) -> None:
+        from friendbot import ui_parts
+        from friendbot.channel_governor import ChannelGovernor
+        from friendbot.storage_tidy import ChannelTidyPolicy
+
+        # 1. All active cogs have entries in ui_parts.COLOURS
+        expected_cogs = {
+            "Music",
+            "Karaoke",
+            "GameShow",
+            "Priorities",
+            "Wordle",
+            "CapyWordle",
+            "WordleAnalyse",
+            "Cryptic",
+            "Hub",
+            "About",
+            "Purge",
+            "Tidy",
+        }
+        assert expected_cogs.issubset(ui_parts.COLOURS), (
+            f"Missing COLOURS entries: {sorted(expected_cogs - set(ui_parts.COLOURS))}"
+        )
+
+        # 2. /playlist action Literal includes "import"
+        playlist_param = slash.Slash.slash_playlist._params["action"]
+        assert "import" in [c.value for c in playlist_param.choices]
+
+        bot = MagicMock()
+        bot.store = MagicMock()
+        bot.store.record_command_usage = MagicMock()
+        music_cog = MagicMock()
+        music_cog.playlist = SimpleNamespace(callback=AsyncMock())
+        cryptic_cog = MagicMock()
+        cryptic_cog.cryptic = SimpleNamespace(callback=AsyncMock())
+        search_cog = MagicMock()
+        cog = slash.Slash(
+            bot,
+            hub=MagicMock(),
+            ask=MagicMock(),
+            draw=MagicMock(),
+            tts=MagicMock(),
+            music=music_cog,
+            karaoke=MagicMock(),
+            gameshow=MagicMock(),
+            wordle=MagicMock(),
+            cryptic=cryptic_cog,
+            clips=None,
+            search=search_cog,
+        )
+
+        # 3. /cryptic with BOTH trick and answer refuses instead of dropping answer
+        inter_both = _make_interaction()
+        inter_both.command = SimpleNamespace(qualified_name="cryptic")
+        trick_choice = app_commands.Choice(name="Anagram", value="anagram")
+        cryptic_cb: Any = cog.slash_cryptic.callback
+        await cryptic_cb(cog, inter_both, trick=trick_choice, answer="CAPYBARA")
+        inter_both.response.send_message.assert_awaited_once()
+        assert inter_both.response.send_message.await_args is not None
+        assert inter_both.response.send_message.await_args.kwargs.get("ephemeral")
+        cryptic_cog.cryptic.callback.assert_not_awaited()
+
+        # 4. /clip save/list/info/stats say "Clips are not enabled on this bot."
+        clip_calls: tuple[tuple[Any, dict[str, Any]], ...] = (
+            (
+                cog.slash_clip_save.callback,
+                {"name": "hi", "message": "123456789012345678"},
+            ),
+            (cog.slash_clip_list.callback, {}),
+            (cog.slash_clip_info.callback, {"name": "hi"}),
+            (cog.slash_clip_stats.callback, {}),
+        )
+        with patch("friendbot.slash.can_post", return_value=True):
+            for cmd_fn, extra_kwargs in clip_calls:
+                inter = _make_interaction()
+                fn: Any = cmd_fn
+                await fn(cog, inter, **extra_kwargs)
+                inter.response.send_message.assert_awaited_once()
+                call = inter.response.send_message.await_args
+                assert call is not None
+                assert call.kwargs.get("ephemeral") is True
+                assert call.args == ("Clips are not enabled on this bot.",)
+
+        # 5. _run_slash_math oversize file is ephemeral + records ok=False
+        inter_math = _make_interaction()
+        inter_math.command = SimpleNamespace(qualified_name="tex")
+        inter_math.response.defer = AsyncMock()
+        big_file = MagicMock(spec=discord.Attachment)
+        big_file.size = 70_000
+        big_file.filename = "huge.tex"
+        with patch("friendbot.slash.can_post", return_value=True):
+            await cog._run_slash_math(
+                inter_math,
+                mode="tex",
+                formula="",
+                file=big_file,
+                theme=None,
+                math_font=None,
+                text_font=None,
+            )
+        inter_math.followup.send.assert_awaited_once()
+        assert inter_math.followup.send.await_args is not None
+        assert inter_math.followup.send.await_args.kwargs.get("ephemeral") is True
+        bot.store.record_command_usage.assert_called_with("tex", "slash", ok=False)
+
+        # 6. Slash._run does NOT lease plain discord.ui.View
+        ch = MagicMock(id=555, guild=MagicMock(id=1, me=MagicMock(id=999)))
+        ch.permissions_for.return_value = SimpleNamespace(manage_messages=True)
+        gov = ChannelGovernor(bot)
+        try:
+            gov.set_policy(
+                ChannelTidyPolicy(
+                    channel_id=555, guild_id=1, enabled=True, delete_bot_after_s=30
+                )
+            )
+            bot.governor = gov
+            inter_view = _make_interaction()
+            inter_view.channel = ch
+            inter_view.guild = ch.guild
+            inter_view.command = SimpleNamespace(qualified_name="play")
+            inter_view.response.defer = AsyncMock()
+            sent_msg = SimpleNamespace(id=987654321, channel=ch, pinned=False)
+            inter_view.followup.send = AsyncMock(return_value=sent_msg)
+
+            fake_ctx = SimpleNamespace(
+                send=AsyncMock(return_value=sent_msg),
+                channel=ch,
+                guild=ch.guild,
+                author=inter_view.user,
+            )
+
+            async def _send_plain(ctx: Any) -> None:
+                v = discord.ui.View(timeout=60.0)
+                await ctx.send("controls", view=v)
+                v.stop()
+
+            with (
+                patch("friendbot.slash.can_post", return_value=True),
+                patch.object(
+                    commands.Context,
+                    "from_interaction",
+                    AsyncMock(return_value=fake_ctx),
+                ),
+            ):
+                await cog._run(inter_view, _send_plain)
+            assert sent_msg.id not in gov._leased_ids
+        finally:
+            await gov.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

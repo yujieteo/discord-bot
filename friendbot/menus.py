@@ -1,6 +1,17 @@
+"""Reusable button/modal Action definitions for interactive cards.
+
+Partitioned into:
+- Active cog actions (used by cogs loaded in ``friendbot/app.py``).
+- Legacy cog actions (kept for retired cog modules and their unit tests).
+"""
+
 from collections.abc import Sequence
 
 from friendbot.ui import Action, Field
+
+# ---------------------------------------------------------------------------
+# Active cog actions (app, capy, hub)
+# ---------------------------------------------------------------------------
 
 GIVE = Action(
     "🎁 Give a gift",
@@ -16,6 +27,29 @@ REMIX = Action(
     "remix",
     (Field("Scene number", "1"), Field("New gift", "a tiny spoon", long=True)),
 )
+MENU = Action("🦫 Command Centre", "menu")
+FILTERS = Action("🎛️ Voice filters", "filters")
+SKIP_ALL = Action("⏭️ Skip all queued", "skip all")
+AUTOTTS = Action("🎙️ Toggle auto-TTS", "autotts")
+STAGE = Action("📺 Open VC stage", "stage")
+
+
+def remix_scene(scene_id: int) -> Action:
+    return Action(
+        "🎨 Remix this scene",
+        f"remix {scene_id}",
+        (Field("New gift", "a tiny spoon", long=True),),
+    )
+
+
+def help_for(command: str) -> Action:
+    return Action("❔ Help", f"help {command}")
+
+
+# ---------------------------------------------------------------------------
+# Legacy cog actions (kept for retired cog modules and unit tests)
+# ---------------------------------------------------------------------------
+
 AURA = Action(
     "✨ Give an aura title",
     "aura",
@@ -71,11 +105,6 @@ DEFEND = Action(
     (Field("Defence", "one sentence", long=True),),
     main=True,
 )
-MENU = Action("🦫 Command Centre", "menu")
-FILTERS = Action("🎛️ Voice filters", "filters")
-SKIP_ALL = Action("⏭️ Skip all queued", "skip all")
-AUTOTTS = Action("🎙️ Toggle auto-TTS", "autotts")
-STAGE = Action("📺 Open VC stage", "stage")
 
 
 def roll_again(dice: str) -> Action:
@@ -101,14 +130,6 @@ def four_moves(columns: int) -> list[Action]:
     return [Action(f"{n}", f"four {n}") for n in range(1, columns + 1)]
 
 
-def remix_scene(scene_id: int) -> Action:
-    return Action(
-        "🎨 Remix this scene",
-        f"remix {scene_id}",
-        (Field("New gift", "a tiny spoon", long=True),),
-    )
-
-
 def sue(user: int) -> Action:
     claim = Field("Claim", "what they did", long=True)
     return Action("⚖️ Sue", f"court <@{user}>", (claim,))
@@ -119,7 +140,3 @@ def jury(user: int) -> list[Action]:
         Action("🔨 Guilty", f"jury <@{user}> guilty"),
         Action("🕊️ Not guilty", f"jury <@{user}> not guilty"),
     ]
-
-
-def help_for(command: str) -> Action:
-    return Action("❔ Help", f"help {command}")

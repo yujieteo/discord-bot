@@ -714,29 +714,29 @@ class DifferentialOracleTests(unittest.TestCase):
         )
 
         # 4. Karaoke banded OSA Damerau-Levenshtein & POPCNT-pruned batch fuzzy search
-        idx = karaoke_search.KaraokeSearchIndex(":memory:")
-        for i in range(60):
-            idx.upsert_track(
-                karaoke_search.IndexedTrack(
-                    track_id=f"t{i}",
-                    title=f"Yoru ni Kakeru Track {i}"
-                    if i == 17
-                    else f"Melodic Song Number {i}",
-                    artist="YOASOBI" if i == 17 else f"Artist Group {i}",
-                    plain_lyrics="shizumu you ni tokete yuku you ni"
-                    if i == 17
-                    else f"sample lyric verse chorus {i}",
+        with karaoke_search.KaraokeSearchIndex(":memory:") as idx:
+            for i in range(60):
+                idx.upsert_track(
+                    karaoke_search.IndexedTrack(
+                        track_id=f"t{i}",
+                        title=f"Yoru ni Kakeru Track {i}"
+                        if i == 17
+                        else f"Melodic Song Number {i}",
+                        artist="YOASOBI" if i == 17 else f"Artist Group {i}",
+                        plain_lyrics="shizumu you ni tokete yuku you ni"
+                        if i == 17
+                        else f"sample lyric verse chorus {i}",
+                    )
                 )
-            )
-        for q in ("yoru kakeu", "shizmu tokte", "yoasbi"):
-            with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
-                h_py = idx.search(q, limit=5)
-            with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
-                h_c = idx.search(q, limit=5)
-            self.assertEqual(
-                [(h.track.track_id, h.score) for h in h_c],
-                [(h.track.track_id, h.score) for h in h_py],
-            )
+            for q in ("yoru kakeu", "shizmu tokte", "yoasbi"):
+                with patch.dict(os.environ, {"CAPYSLOP_FAST": "0"}):
+                    h_py = idx.search(q, limit=5)
+                with patch.dict(os.environ, {"CAPYSLOP_FAST": "1"}):
+                    h_c = idx.search(q, limit=5)
+                self.assertEqual(
+                    [(h.track.track_id, h.score) for h in h_c],
+                    [(h.track.track_id, h.score) for h in h_py],
+                )
         for a, b in (
             ("yorunikakeru", "yorunikakeu"),
             ("saranghaeyo", "saranghyeo"),

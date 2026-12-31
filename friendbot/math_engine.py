@@ -43,6 +43,7 @@ from friendbot.math_themes import (
     resolve_math_style,
 )
 from friendbot.speculate import (
+    communicate_cancel_safe,
     current_priority,
     default_governor,
     kill_process_group,
@@ -202,8 +203,9 @@ async def _probe_binary_version(binary: str | None) -> str:
             "--version",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True,
         )
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=3.0)
+        out, _ = await communicate_cancel_safe(proc, timeout_s=3.0)
         first = next(
             (
                 ln.strip()
@@ -271,8 +273,8 @@ async def resolve_render_toolchain(*, force: bool = False) -> RenderToolchain:
                             stderr=asyncio.subprocess.DEVNULL,
                             start_new_session=True,
                         )
-                        out, _ = await asyncio.wait_for(
-                            proc.communicate(), timeout=probe_timeout
+                        out, _ = await communicate_cancel_safe(
+                            proc, timeout_s=probe_timeout
                         )
                     except (OSError, TimeoutError):
                         if proc is not None:

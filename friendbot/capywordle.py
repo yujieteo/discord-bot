@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import logging
 import random
+from collections import OrderedDict
 from typing import Any, override
 
 import discord
@@ -137,7 +138,7 @@ class CapyGuessModal(discord.ui.Modal, title="🦫 Guess a 5-Letter Word"):
         if not await _safe_defer_update(interaction):
             return
         async with self.cog.lock_for(self.channel_id):
-            game = self.cog.games.get(self.channel_id)
+            game = self.cog._touch_game(self.channel_id)
             if game is None:
                 await _safe_ephemeral(
                     interaction,
@@ -161,9 +162,12 @@ class CapyGuessModal(discord.ui.Modal, title="🦫 Guess a 5-Letter Word"):
             view = CapyWordleView(self.cog, self.channel_id, game)
             if self.parent_view is not None:
                 self.parent_view.stop()
+            self.cog.track_board_view(self.channel_id, view)
             await _safe_edit_board(interaction, content=content, view=view)
             if view.message is not None:
-                self.cog.track_board_message(self.channel_id, game, view.message)
+                self.cog.track_board_message(
+                    self.channel_id, game, view.message, view=view
+                )
 
     @override
     async def on_error(
@@ -441,7 +445,7 @@ class CapyWordleView(discord.ui.View):
         async with self.cog.lock_for(self.channel_id):
             if not await _safe_defer_update(interaction):
                 return
-            game = self.cog.games.get(self.channel_id)
+            game = self.cog._touch_game(self.channel_id)
             who = name_of(interaction.user)
             if game is None or game.over:
                 new_hard = not game.hard if game is not None else True
@@ -469,9 +473,12 @@ class CapyWordleView(discord.ui.View):
             content = cw_text.render_board(game, notice=notice)
             view = CapyWordleView(self.cog, self.channel_id, game)
             self.stop()
+            self.cog.track_board_view(self.channel_id, view)
             await _safe_edit_board(interaction, content=content, view=view)
             if view.message is not None:
-                self.cog.track_board_message(self.channel_id, game, view.message)
+                self.cog.track_board_message(
+                    self.channel_id, game, view.message, view=view
+                )
 
     async def _on_toggle_adversarial(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
@@ -479,7 +486,7 @@ class CapyWordleView(discord.ui.View):
         async with self.cog.lock_for(self.channel_id):
             if not await _safe_defer_update(interaction):
                 return
-            old = self.cog.games.get(self.channel_id)
+            old = self.cog._touch_game(self.channel_id)
             new_adv = not old.adversarial if old is not None else False
             hard = old.hard if old is not None else False
             who = name_of(interaction.user)
@@ -491,9 +498,12 @@ class CapyWordleView(discord.ui.View):
             content = cw_text.render_board(game, notice=notice)
             view = CapyWordleView(self.cog, self.channel_id, game)
             self.stop()
+            self.cog.track_board_view(self.channel_id, view)
             await _safe_edit_board(interaction, content=content, view=view)
             if view.message is not None:
-                self.cog.track_board_message(self.channel_id, game, view.message)
+                self.cog.track_board_message(
+                    self.channel_id, game, view.message, view=view
+                )
 
     async def _on_new_game(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
@@ -501,7 +511,7 @@ class CapyWordleView(discord.ui.View):
         async with self.cog.lock_for(self.channel_id):
             if not await _safe_defer_update(interaction):
                 return
-            old = self.cog.games.get(self.channel_id)
+            old = self.cog._touch_game(self.channel_id)
             adv = old.adversarial if old is not None else True
             hard = old.hard if old is not None else False
             who = name_of(interaction.user)
@@ -513,9 +523,12 @@ class CapyWordleView(discord.ui.View):
             )
             view = CapyWordleView(self.cog, self.channel_id, game)
             self.stop()
+            self.cog.track_board_view(self.channel_id, view)
             await _safe_edit_board(interaction, content=content, view=view)
             if view.message is not None:
-                self.cog.track_board_message(self.channel_id, game, view.message)
+                self.cog.track_board_message(
+                    self.channel_id, game, view.message, view=view
+                )
 
     async def _on_give_up(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
@@ -523,7 +536,7 @@ class CapyWordleView(discord.ui.View):
         async with self.cog.lock_for(self.channel_id):
             if not await _safe_defer_update(interaction):
                 return
-            game = self.cog.games.get(self.channel_id)
+            game = self.cog._touch_game(self.channel_id)
             if game is None or game.over:
                 await _safe_ephemeral(interaction, "This round is already finished.")
                 return
@@ -534,9 +547,12 @@ class CapyWordleView(discord.ui.View):
             )
             view = CapyWordleView(self.cog, self.channel_id, game)
             self.stop()
+            self.cog.track_board_view(self.channel_id, view)
             await _safe_edit_board(interaction, content=content, view=view)
             if view.message is not None:
-                self.cog.track_board_message(self.channel_id, game, view.message)
+                self.cog.track_board_message(
+                    self.channel_id, game, view.message, view=view
+                )
 
     async def _on_share(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
@@ -566,6 +582,8 @@ class CapyWordleView(discord.ui.View):
 
     @override
     async def on_timeout(self) -> None:
+        if self.cog._board_views.get(self.channel_id) is self:
+            self.cog._board_views.pop(self.channel_id, None)
         await ui.expire_view(self)
 
 
@@ -640,9 +658,16 @@ class CapyWordle(commands.Cog):
         self.bank = bank or default_bank()
         self.rng = rng or random.Random()
         self.wordle_analyse: Any = None
-        self.games: dict[int, CapyWordleGame] = {}
+        self.games: OrderedDict[int, CapyWordleGame] = OrderedDict()
         self._locks: dict[int, asyncio.Lock] = {}
         self._board_messages: dict[int, discord.Message] = {}
+        self._board_views: dict[int, CapyWordleView] = {}
+
+    def _touch_game(self, channel_id: int) -> CapyWordleGame | None:
+        game = self.games.get(channel_id)
+        if game is not None:
+            self.games.move_to_end(channel_id)
+        return game
 
     def lock_for(self, channel_id: int) -> asyncio.Lock:
         lock = self._locks.get(channel_id)
@@ -668,18 +693,33 @@ class CapyWordle(commands.Cog):
             rng=self.rng,
         )
         self.games[channel_id] = game
-        if len(self.games) > MAX_GAMES:
-            oldest = next(iter(self.games))
-            del self.games[oldest]
+        self.games.move_to_end(channel_id)
+        while len(self.games) > MAX_GAMES:
+            oldest, _ = self.games.popitem(last=False)
             self._locks.pop(oldest, None)
             self._board_messages.pop(oldest, None)
+            old_view = self._board_views.pop(oldest, None)
+            if old_view is not None:
+                old_view.stop()
         return game
 
+    def track_board_view(self, channel_id: int, view: CapyWordleView) -> None:
+        old_view = self._board_views.get(channel_id)
+        if old_view is not None and old_view is not view:
+            old_view.stop()
+        self._board_views[channel_id] = view
+
     def track_board_message(
-        self, channel_id: int, game: CapyWordleGame, msg: discord.Message
+        self,
+        channel_id: int,
+        game: CapyWordleGame,
+        msg: discord.Message,
+        view: CapyWordleView | None = None,
     ) -> None:
         game.message_id = msg.id
         self._board_messages[channel_id] = msg
+        if view is not None:
+            self.track_board_view(channel_id, view)
 
     @commands.Cog.listener("on_message")
     async def on_reply_guess(self, message: discord.Message) -> None:
@@ -701,7 +741,7 @@ class CapyWordle(commands.Cog):
             return
 
         async with self.lock_for(channel_id):
-            game = self.games.get(channel_id)
+            game = self._touch_game(channel_id)
             if game is None or game.over or game.message_id != ref.message_id:
                 return
             prev_rem = len(game.candidates)
@@ -731,6 +771,7 @@ class CapyWordle(commands.Cog):
                         content=content, view=view, allowed_mentions=ui.NONE
                     )
                     view.message = board_msg
+                    self.track_board_view(channel_id, view)
                     with contextlib.suppress(discord.HTTPException):
                         await message.add_reaction("🍊" if game.won else "🦫")
                     return
@@ -741,7 +782,7 @@ class CapyWordle(commands.Cog):
                     content=content, view=view, allowed_mentions=ui.NONE
                 )
                 view.message = sent
-                self.track_board_message(channel_id, game, sent)
+                self.track_board_message(channel_id, game, sent, view=view)
 
     @commands.command(
         aliases=("cw", "playwordle", "absurdle", "cwordle"),
@@ -771,7 +812,7 @@ class CapyWordle(commands.Cog):
         who = name_of(ctx.author)
 
         async with self.lock_for(channel_id):
-            game = self.games.get(channel_id)
+            game = self._touch_game(channel_id)
 
             if action == "guide":
                 target = game or create_game(
@@ -844,7 +885,7 @@ class CapyWordle(commands.Cog):
                     content=content, view=view, allowed_mentions=ui.NONE
                 )
                 view.message = sent
-                self.track_board_message(channel_id, game, sent)
+                self.track_board_message(channel_id, game, sent, view=view)
                 return
 
             # "show" or "play"
@@ -916,4 +957,4 @@ class CapyWordle(commands.Cog):
             view = CapyWordleView(self, channel_id, game)
             sent = await ctx.reply(content=content, view=view, allowed_mentions=ui.NONE)
             view.message = sent
-            self.track_board_message(channel_id, game, sent)
+            self.track_board_message(channel_id, game, sent, view=view)

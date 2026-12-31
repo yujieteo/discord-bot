@@ -329,9 +329,16 @@ class MathStyleStudio(ui.Card):
         text_font: str | None = None,
     ) -> None:
         if not can_post(interaction.channel):
+            await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
             return
-        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+        try:
             await interaction.response.defer()
+        except discord.InteractionResponded:
+            pass
+        except (discord.NotFound, discord.HTTPException):
+            return
         uid = interaction.user.id
         if theme is not None and math_font is None and text_font is None:
             # Changing theme keeps explicit fonts if set, else uses theme defaults
@@ -439,6 +446,9 @@ class MathRenderCard(ui.Card):
     @override
     async def turn(self, interaction: discord.Interaction, page: int) -> None:
         if not can_post(interaction.channel):
+            await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
             return
         self.page = max(0, min(page, len(self.png_pages) - 1))
         self.image = "math.png"
@@ -453,9 +463,16 @@ class MathRenderCard(ui.Card):
 
     async def restyle(self, interaction: discord.Interaction, *, theme: str) -> None:
         if not can_post(interaction.channel):
+            await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
             return
-        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+        try:
             await interaction.response.defer()
+        except discord.InteractionResponded:
+            pass
+        except (discord.NotFound, discord.HTTPException):
+            return
         new_style = resolve_math_style(
             theme=theme,
             math_font=self.style.math_font.key,
@@ -605,6 +622,9 @@ class SearchCard(ui.Card):
     @override
     async def turn(self, interaction: discord.Interaction, page: int) -> None:
         if not can_post(interaction.channel):
+            await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
             return
         self.page = max(0, min(page, len(self.pages) - 1))
         cached_png = self._rendered_pages.get(self.page)
@@ -623,11 +643,18 @@ class SearchCard(ui.Card):
 
     async def render_current_math(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
+            await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
             return
         if self.page >= len(self.page_math) or not self.page_math[self.page]:
             return
-        with contextlib.suppress(discord.NotFound, discord.HTTPException):
+        try:
             await interaction.response.defer()
+        except discord.InteractionResponded:
+            pass
+        except (discord.NotFound, discord.HTTPException):
+            return
         active_style = self.style
         if self.search_store is not None:
             t_k, m_k, f_k = self.search_store.get_user_math_style(interaction.user.id)
@@ -827,6 +854,10 @@ class Search(commands.Cog):
         default_governor().cancel_scope("math:toolchain")
         await self.engine.close()
         self.search_store.close()
+
+    @override
+    async def cog_unload(self) -> None:
+        await self.shutdown()
 
     def prune_cache(self) -> int:
         return self.search_store.prune_http_cache()

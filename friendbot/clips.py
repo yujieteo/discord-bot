@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, override
 from urllib.parse import urlparse
+from weakref import WeakValueDictionary
 
 import discord
 from discord.ext import commands
@@ -339,12 +340,60 @@ def extract_message_payload(message: Any) -> ExtractedMessagePayload:
 class ClipRateLimiter:
     """Multi-tier in-memory window limiter for clip recall and save abuse control."""
 
+    _PRUNE_INTERVAL_S = 300.0
+    _MAX_KEYS_BEFORE_PRUNE = 256
+    _LAST_RECALL_TTL_S = 3600.0
+
     def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._user_last_recall: dict[tuple[int, int], float] = {}
         self._user_recalls: dict[tuple[int, int], list[float]] = {}
         self._channel_recalls: dict[int, list[float]] = {}
         self._user_saves: dict[tuple[int, int], list[float]] = {}
+        self._last_prune: float = self._clock()
+
+    def prune(self, now: float | None = None) -> None:
+        now_ts = self._clock() if now is None else now
+        self._last_prune = now_ts
+        recall_cutoff = now_ts - self._LAST_RECALL_TTL_S
+        for ukey in [
+            k for k, ts in self._user_last_recall.items() if ts < recall_cutoff
+        ]:
+            self._user_last_recall.pop(ukey, None)
+
+        user_burst_cutoff = now_ts - USER_RECALL_BURST_WINDOW_S
+        for ukey in list(self._user_recalls):
+            kept = [t for t in self._user_recalls[ukey] if t >= user_burst_cutoff]
+            if kept:
+                self._user_recalls[ukey] = kept
+            else:
+                self._user_recalls.pop(ukey, None)
+
+        ch_burst_cutoff = now_ts - CHANNEL_BURST_WINDOW_S
+        for cid in list(self._channel_recalls):
+            kept = [t for t in self._channel_recalls[cid] if t >= ch_burst_cutoff]
+            if kept:
+                self._channel_recalls[cid] = kept
+            else:
+                self._channel_recalls.pop(cid, None)
+
+        save_cutoff = now_ts - 86400.0
+        for ukey in list(self._user_saves):
+            kept = [t for t in self._user_saves[ukey] if t >= save_cutoff]
+            if kept:
+                self._user_saves[ukey] = kept
+            else:
+                self._user_saves.pop(ukey, None)
+
+    def _maybe_prune(self, now: float) -> None:
+        if (
+            now - self._last_prune >= self._PRUNE_INTERVAL_S
+            or len(self._user_last_recall) > self._MAX_KEYS_BEFORE_PRUNE
+            or len(self._user_recalls) > self._MAX_KEYS_BEFORE_PRUNE
+            or len(self._channel_recalls) > self._MAX_KEYS_BEFORE_PRUNE
+            or len(self._user_saves) > self._MAX_KEYS_BEFORE_PRUNE
+        ):
+            self.prune(now)
 
     def check_and_record_recall(
         self,
@@ -356,6 +405,7 @@ class ClipRateLimiter:
         channel_burst_limit: int,
     ) -> None:
         now = self._clock()
+        self._maybe_prune(now)
         ukey = (guild_id, user_id)
 
         last = self._user_last_recall.get(ukey)
@@ -399,6 +449,7 @@ class ClipRateLimiter:
 
     def check_and_record_save(self, *, guild_id: int, user_id: int) -> None:
         now = self._clock()
+        self._maybe_prune(now)
         ukey = (guild_id, user_id)
         day_recent = [t for t in self._user_saves.get(ukey, []) if t >= now - 86400.0]
         min_recent = [t for t in day_recent if t >= now - 60.0]
@@ -561,7 +612,9 @@ class Clips(commands.Cog):
         self.rate_limiter: ClipRateLimiter = (
             rate_limiter if rate_limiter is not None else ClipRateLimiter()
         )
-        self._save_locks: dict[tuple[int, str], asyncio.Lock] = {}
+        self._save_locks: WeakValueDictionary[tuple[int, str], asyncio.Lock] = (
+            WeakValueDictionary()
+        )
 
     def _lock_for(self, guild_id: int, normalized_name: str) -> asyncio.Lock:
         key = (guild_id, normalized_name)
@@ -574,6 +627,10 @@ class Clips(commands.Cog):
     async def shutdown(self) -> None:
         await self.downloader.close()
         await self.blob_store.close()
+
+    @override
+    async def cog_unload(self) -> None:
+        await self.shutdown()
 
     async def sweep_expired_blobs(self, now: int | None = None) -> int:
         """Prune expired soft-deleted clips and delete unreferenced blobs."""

@@ -464,3 +464,424 @@ class SurvivingCogUIRegressionTests(unittest.IsolatedAsyncioTestCase):
         await tts.cog_unload()
         assert task.cancelled()
         assert not tts._parody_tasks
+
+
+class Pass2UxAndSessionHygieneTests(unittest.IsolatedAsyncioTestCase):
+    async def test_capywordle_stops_old_view_on_replace_and_uses_lru(self) -> None:
+        from friendbot import capywordle as cw_mod
+        from friendbot.wordle_engine import WordleBank
+
+        cog = cw_mod.CapyWordle(bank=WordleBank())
+        board1 = MagicMock(spec=discord.Message)
+        board1.id = 9001
+        board1.edit = AsyncMock()
+        board2 = MagicMock(spec=discord.Message)
+        board2.id = 9002
+
+        ctx1 = make_ctx(guild_id=99999)
+        ctx1.channel.id = 501
+        ctx1.reply = AsyncMock(return_value=board1)
+        await cog.handle_command(cast(commands.Context[commands.Bot], ctx1), args="")
+        view1 = cog._board_views[501]
+        assert not view1.is_finished()
+
+        # Reply guess edits board in place and stops prior view
+        reply_msg = MagicMock(spec=discord.Message)
+        reply_msg.author = SimpleNamespace(id=77, bot=False, display_name="Ada")
+        reply_msg.channel = SimpleNamespace(id=501, guild=SimpleNamespace(id=99999))
+        reply_msg.reference = SimpleNamespace(message_id=board1.id)
+        reply_msg.content = "crane"
+        reply_msg.add_reaction = AsyncMock()
+        reply_msg.reply = AsyncMock(return_value=board2)
+        await cog.on_reply_guess(reply_msg)
+
+        view2 = cog._board_views[501]
+        assert view2 is not view1
+        assert view1.is_finished()
+        assert not view2.is_finished()
+
+        # Command repost also stops view2
+        ctx2 = make_ctx(guild_id=99999)
+        ctx2.channel.id = 501
+        ctx2.reply = AsyncMock(return_value=board2)
+        await cog.handle_command(cast(commands.Context[commands.Bot], ctx2), args="new")
+        view3 = cog._board_views[501]
+        assert view3 is not view2
+        assert view2.is_finished()
+
+        # LRU eviction preserves recently touched channel
+        with patch.object(cw_mod, "MAX_GAMES", 2):
+            cog.games.clear()
+            cog._board_views.clear()
+            cog.start_game(1)
+            cog.start_game(2)
+            assert cog._touch_game(1) is not None
+            cog.start_game(3)
+            assert list(cog.games.keys()) == [1, 3]
+
+    async def test_cryptic_stops_old_view_on_replace_and_uses_lru(self) -> None:
+        from friendbot import cryptic as cr_mod
+        from friendbot.cryptic_engine import load_corpus
+
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "bot.db")
+            try:
+                cog = cr_mod.Cryptic(store, corpus=load_corpus())
+                msg1 = MagicMock(spec=discord.Message)
+                msg1.id = 7001
+                msg1.edit = AsyncMock()
+                msg2 = MagicMock(spec=discord.Message)
+                msg2.id = 7002
+                msg2.edit = AsyncMock()
+
+                ctx1 = make_ctx(guild_id=99999)
+                ctx1.channel.id = 601
+                ctx1.send = AsyncMock(return_value=msg1)
+                await cog.handle_command(
+                    cast(commands.Context[commands.Bot], ctx1), args=""
+                )
+                view1 = cog._board_views[601]
+                assert not view1.is_finished()
+
+                ctx2 = make_ctx(guild_id=99999)
+                ctx2.channel.id = 601
+                ctx2.send = AsyncMock(return_value=msg2)
+                await cog.handle_command(
+                    cast(commands.Context[commands.Bot], ctx2), args="next"
+                )
+                view2 = cog._board_views[601]
+                assert view2 is not view1
+                assert view1.is_finished()
+                assert not view2.is_finished()
+
+                with patch.object(cr_mod, "MAX_ROUNDS", 2):
+                    cog.rounds.clear()
+                    cog._board_views.clear()
+                    cog.start_round(10, user_id=1, user_name="A")
+                    cog.start_round(20, user_id=1, user_name="A")
+                    assert cog._touch_round(10) is not None
+                    cog.start_round(30, user_id=1, user_name="A")
+                    assert list(cog.rounds.keys()) == [10, 30]
+            finally:
+                store.close()
+
+    async def test_wordle_modal_denies_disallowed_channel_and_uses_lru(self) -> None:
+        from friendbot import wordle as w_mod
+        from friendbot.wordle_engine import WordleBank
+
+        cog = w_mod.Wordle(bank=WordleBank())
+        modal = w_mod.WordleFeedbackModal(cog, (1, 2), "crane")
+        inter = MagicMock(spec=discord.Interaction)
+        inter.channel = SimpleNamespace(id=999, guild=SimpleNamespace(id=999))
+        inter.response = MagicMock()
+        inter.response.is_done.return_value = False
+        inter.response.send_message = AsyncMock()
+
+        with patch("friendbot.wordle.can_post", return_value=False):
+            await modal.on_submit(inter)
+
+        inter.response.send_message.assert_awaited_once()
+        assert inter.response.send_message.call_args.kwargs.get("ephemeral") is True
+
+        with patch.object(w_mod, "MAX_SESSIONS", 2):
+            cog.save_session((1, 1), cog.new_session())
+            cog.save_session((1, 2), cog.new_session())
+            assert cog.get_session((1, 1)) is not None
+            cog.save_session((1, 3), cog.new_session())
+            assert list(cog.sessions.keys()) == [(1, 1), (1, 3)]
+
+    async def test_music_player_playlists_row1_queue_manager_and_playlist_labels(
+        self,
+    ) -> None:
+        from friendbot.music import Music, MusicPlayerView, QueueManagerView, Track
+        from friendbot.music_playlists import PlaylistDetailView, PlaylistHubView
+        from friendbot.voice_mixer import GuildAudioHub
+
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "bot.db")
+            hub = GuildAudioHub()
+            tts = TTS(MagicMock(), hub=hub, store=store)
+            music = Music(tts, hub, store=store)
+            guild = cast(discord.Guild, SimpleNamespace(id=TEXACKERS))
+
+            # Row 1 always includes 📚 Playlists even on Super-enabled guilds
+            view = MusicPlayerView(music, guild)
+            row0_labels = [
+                c.label
+                for c in view.children
+                if isinstance(c, discord.ui.Button) and c.row == 0
+            ]
+            row1_labels = [
+                c.label
+                for c in view.children
+                if isinstance(c, discord.ui.Button) and c.row == 1
+            ]
+            assert "🔄 Refresh" in row0_labels
+            assert "📚 Playlists" in row1_labels
+            assert "✨ Toggle Super" not in row1_labels
+
+            # QueueManagerView excludes index 0 (#1) from bump_sel & checks can_post
+            st = music._state(guild.id)
+            st.queue.append(Track("First", "https://ex/1", "s1", 60, "A"))
+            st.queue.append(Track("Second", "https://ex/2", "s2", 60, "B"))
+            qm = QueueManagerView(music, guild)
+            bump_sel = next(
+                c
+                for c in qm.children
+                if isinstance(c, discord.ui.Select)
+                and str(c.custom_id or "").endswith(":bump")
+            )
+            assert [opt.value for opt in bump_sel.options] == ["1"]
+
+            denied = MagicMock(spec=discord.Interaction)
+            denied.channel = SimpleNamespace(id=1, guild=SimpleNamespace(id=1))
+            denied.response = MagicMock()
+            denied.response.is_done.return_value = False
+            denied.response.send_message = AsyncMock()
+            with patch("friendbot.music.can_post", return_value=False):
+                ok = await qm.interaction_check(denied)
+            assert ok is False
+            denied.response.send_message.assert_awaited_once()
+
+            # PlaylistHubView & PlaylistDetailView unified labels
+            pl = store.create_playlist(guild.id, "Mix", owner_id=1, owner_name="Ada")
+            hub_view = PlaylistHubView(music, guild)
+            hub_labels = [
+                c.label for c in hub_view.children if isinstance(c, discord.ui.Button)
+            ]
+            assert "📚 New Playlist" in hub_labels
+            detail_view = PlaylistDetailView(music, guild, pl.id)
+            detail_labels = [
+                c.label
+                for c in detail_view.children
+                if isinstance(c, discord.ui.Button)
+            ]
+            assert "➕ Add Current" in detail_labels  # noqa: RUF001
+            assert "🎵 Add Song/URL" in detail_labels
+
+            await music.cog_unload()
+            await tts.cog_unload()
+            store.close()
+
+    async def test_karaoke_text_timeout_cleans_temp_dir_and_shutdown_awaits_tasks(
+        self,
+    ) -> None:
+        import asyncio
+
+        from friendbot import karaoke
+        from friendbot.voice_mixer import GuildAudioHub
+
+        hub = GuildAudioHub()
+        tts = TTS(MagicMock(), hub=hub)
+        cog = karaoke.Karaoke(tts, hub)
+
+        temp_dir = Path(tempfile.mkdtemp(prefix="capy_kar_test_"))
+        (temp_dir / "clip.wav").write_bytes(b"RIFF")
+        msg = MagicMock(spec=discord.Message)
+        msg.channel = SimpleNamespace(id=1, guild=SimpleNamespace(id=TEXACKERS))
+        msg.edit = AsyncMock()
+
+        text_view = karaoke.KaraokeTextView(cog, session_key=TEXACKERS)
+        text_view.message = msg
+        labels = [
+            c.label for c in text_view.children if isinstance(c, discord.ui.Button)
+        ]
+        assert "🔽 Pitch -1" in labels
+        assert "🔼 Pitch +1" in labels
+
+        state = karaoke.GuildKaraokeState(
+            guild_id=TEXACKERS,
+            track_id="t1",
+            title="Test Song",
+            analysis=cast(Any, SimpleNamespace(duration_sec=10.0, lines=())),
+            done_event=asyncio.Event(),
+            mode="text",
+            temp_dir=temp_dir,
+            controller_msg=msg,
+            controller_view=text_view,
+        )
+        cog.sessions[TEXACKERS] = state
+        _ = cog._guild_lock(TEXACKERS)
+
+        await text_view.on_timeout()
+        assert TEXACKERS not in cog.sessions
+        assert not temp_dir.exists()
+        assert TEXACKERS not in cog._locks
+
+        # shutdown() awaits cancelled teleprompter + advance tasks before closing DB
+        events: list[str] = []
+        started = asyncio.Event()
+
+        async def _dummy_task(name: str) -> None:
+            started.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                events.append(f"cancelled:{name}")
+                raise
+
+        tp_task = asyncio.create_task(_dummy_task("tp"))
+        adv_task = asyncio.create_task(_dummy_task("adv"))
+        await started.wait()
+        await asyncio.sleep(0)
+
+        state2 = karaoke.GuildKaraokeState(
+            guild_id=TEXACKERS,
+            track_id="t2",
+            title="Live Song",
+            analysis=cast(Any, SimpleNamespace(duration_sec=10.0, lines=())),
+            done_event=asyncio.Event(),
+            mode="vc",
+            teleprompter_task=tp_task,
+        )
+        cog.sessions[TEXACKERS] = state2
+        cog._advance_tasks[TEXACKERS] = adv_task
+
+        orig_close = cog.search_index.close
+
+        def _record_close() -> None:
+            events.append("close_index")
+            orig_close()
+
+        cog.search_index.close = _record_close  # type: ignore[method-assign]
+        await cog.shutdown()
+        assert tp_task.done()
+        assert adv_task.done()
+        assert "close_index" in events
+        assert events.index("cancelled:tp") < events.index("close_index")
+        assert events.index("cancelled:adv") < events.index("close_index")
+        await tts.cog_unload()
+
+    async def test_priorities_cog_unload_awaits_task_and_host_leave_hint(self) -> None:
+        import asyncio
+        import random
+
+        from friendbot.priorities import Priorities, PrioritiesSession
+        from friendbot.priorities_engine import create_game
+        from friendbot.priorities_ui import PrioritiesLobbyView
+
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "bot.db")
+            try:
+                cog = Priorities(store)
+                cancelled_cleanly = False
+                started = asyncio.Event()
+
+                async def _runner() -> None:
+                    nonlocal cancelled_cleanly
+                    started.set()
+                    try:
+                        await asyncio.sleep(60)
+                    except asyncio.CancelledError:
+                        cancelled_cleanly = True
+                        raise
+
+                task = asyncio.create_task(_runner())
+                await started.wait()
+                sess = PrioritiesSession(
+                    channel_id=77,
+                    host_id=1,
+                    state=create_game([1, 2], human_ids=[1, 2], rng=random.Random(1)),
+                    names={1: "Host", 2: "Guest"},
+                    bots_by_id={},
+                    task=task,
+                )
+                cog.sessions[77] = sess
+                await cog.cog_unload()
+                assert task.done()
+                assert cancelled_cleanly is True
+
+                # Host leave hint names both ?priorities stop and ?gameshow stop
+                lobby = PrioritiesLobbyView(host_id=1, host_name="Host")
+                inter = MagicMock(spec=discord.Interaction)
+                inter.channel = SimpleNamespace(
+                    id=77, guild=SimpleNamespace(id=TEXACKERS)
+                )
+                inter.user = SimpleNamespace(id=1, display_name="Host")
+                inter.response = MagicMock()
+                inter.response.send_message = AsyncMock()
+                with patch("friendbot.priorities_ui.can_post", return_value=True):
+                    await lobby._leave_cb(inter)
+                sent_msg = str(inter.response.send_message.call_args.args[0])
+                assert "?priorities stop" in sent_msg
+                assert "?gameshow stop" in sent_msg
+            finally:
+                store.close()
+
+    async def test_clips_and_search_cog_unload_and_rate_limiter_pruning(self) -> None:
+        import gc
+
+        from friendbot.clips import ClipRateLimiter, Clips
+        from friendbot.math_engine import RenderResult, resolve_math_style
+        from friendbot.search import MathRenderCard, Search
+
+        # ClipRateLimiter prunes stale keys
+        now_box = [1000.0]
+        limiter = ClipRateLimiter(clock=lambda: now_box[0])
+        limiter.check_and_record_recall(
+            guild_id=1,
+            channel_id=10,
+            user_id=20,
+            user_cooldown_secs=1,
+            channel_burst_limit=5,
+        )
+        limiter.check_and_record_save(guild_id=1, user_id=20)
+        assert (1, 20) in limiter._user_last_recall
+        assert (1, 20) in limiter._user_saves
+        now_box[0] = 1000.0 + 90000.0
+        limiter.prune()
+        assert not limiter._user_last_recall
+        assert not limiter._user_recalls
+        assert not limiter._channel_recalls
+        assert not limiter._user_saves
+
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "bot.db")
+            bot = MagicMock(spec=commands.Bot)
+            clips = Clips(bot, store)
+            lock = clips._lock_for(1, "alpha")
+            assert (1, "alpha") in clips._save_locks
+            del lock
+            gc.collect()
+            assert (1, "alpha") not in clips._save_locks
+
+            clips.shutdown = AsyncMock(wraps=clips.shutdown)  # type: ignore[method-assign]
+            await clips.cog_unload()
+            clips.shutdown.assert_awaited_once()
+
+            search = Search(bot, store)
+            search.shutdown = AsyncMock(wraps=search.shutdown)  # type: ignore[method-assign]
+            await search.cog_unload()
+            search.shutdown.assert_awaited_once()
+
+            # MathRenderCard.restyle returns early if defer() fails
+            res = RenderResult(
+                pages=(TINY_PNG,),
+                engine="typst",
+                compile_ms=1,
+                cached=True,
+            )
+            card = MathRenderCard(
+                raw_input="x^2",
+                mode="latex",
+                style=resolve_math_style(),
+                macros={},
+                cache_dir=None,
+                result=res,
+            )
+            inter = MagicMock(spec=discord.Interaction)
+            inter.channel = SimpleNamespace(id=1, guild=SimpleNamespace(id=TEXACKERS))
+            inter.response = MagicMock()
+            inter.response.is_done.return_value = False
+            inter.response.defer = AsyncMock(
+                side_effect=discord.NotFound(MagicMock(), "unknown")
+            )
+            with (
+                patch("friendbot.search.can_post", return_value=True),
+                patch(
+                    "friendbot.search.render_math_pipeline", new_callable=AsyncMock
+                ) as mock_render,
+            ):
+                await card.restyle(inter, theme="paper")
+            mock_render.assert_not_awaited()
+            store.close()

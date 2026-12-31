@@ -279,6 +279,14 @@ class _DiscordStageSlot:
         if self.task is not None and not self.task.done():
             self.task.cancel()
 
+    async def aclose(self) -> None:
+        self.close()
+        task = self.task
+        if task is not None and not task.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        self.task = None
+
 
 class VCStageHub:
     """Central event-sourced live Discord stage hub for all VC activities."""
@@ -386,3 +394,19 @@ class VCStageHub:
             slot.close()
         self._discord_slots.clear()
         self._subscribers.clear()
+
+    async def aclose(self) -> None:
+        slots = list(self._discord_slots.values())
+        self._discord_slots.clear()
+        self._subscribers.clear()
+        for slot in slots:
+            slot.close()
+        tasks = [
+            slot.task
+            for slot in slots
+            if slot.task is not None and not slot.task.done()
+        ]
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for slot in slots:
+            slot.task = None

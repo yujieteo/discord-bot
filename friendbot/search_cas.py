@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import importlib.util
 import json
 import os
@@ -12,6 +11,8 @@ import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+from friendbot.speculate import communicate_cancel_safe
 
 MAX_CAS_INPUT_LEN = 256
 CAS_TIMEOUT_SECS = 1.5
@@ -359,14 +360,13 @@ async def _resolve_cas_python(*, force: bool = False) -> str:
                     "import sympy, sys; print(sys.executable)",
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    start_new_session=True,
                 )
                 try:
-                    out, _ = await asyncio.wait_for(
-                        proc.communicate(), timeout=probe_timeout
+                    out, _ = await communicate_cancel_safe(
+                        proc, timeout_s=probe_timeout
                     )
                 except TimeoutError:
-                    with contextlib.suppress(ProcessLookupError):
-                        proc.kill()
                     continue
                 if proc.returncode == 0:
                     lines = [
@@ -395,6 +395,7 @@ async def evaluate_cas(raw: str, *, timeout_s: float = CAS_TIMEOUT_SECS) -> CasR
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
         )
     except FileNotFoundError:
         py_exe = await _resolve_cas_python(force=True)
@@ -406,17 +407,15 @@ async def evaluate_cas(raw: str, *, timeout_s: float = CAS_TIMEOUT_SECS) -> CasR
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
         )
     try:
-        stdout, stderr = await asyncio.wait_for(
-            proc.communicate(expr.encode("utf-8")),
-            timeout=timeout_s,
+        stdout, stderr = await communicate_cancel_safe(
+            proc,
+            input_bytes=expr.encode("utf-8"),
+            timeout_s=timeout_s,
         )
     except TimeoutError as exc:
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        with contextlib.suppress(Exception):
-            await proc.wait()
         raise CasError("Calculation timed out (>1.5s limit).") from exc
 
     if proc.returncode != 0:

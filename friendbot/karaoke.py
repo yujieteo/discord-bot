@@ -1346,7 +1346,7 @@ class KaraokeTextView(discord.ui.View):
         self.add_item(join_btn)
 
         pitch_down_btn: discord.ui.Button[KaraokeTextView] = discord.ui.Button(
-            label="🔽 Lower Pitch",
+            label="🔽 Pitch -1",
             style=discord.ButtonStyle.secondary,
             row=0,
         )
@@ -1368,7 +1368,7 @@ class KaraokeTextView(discord.ui.View):
         self.add_item(pitch_down_btn)
 
         pitch_up_btn: discord.ui.Button[KaraokeTextView] = discord.ui.Button(
-            label="🔼 Higher Pitch",
+            label="🔼 Pitch +1",
             style=discord.ButtonStyle.secondary,
             row=0,
         )
@@ -1473,7 +1473,15 @@ class KaraokeTextView(discord.ui.View):
 
     @override
     async def on_timeout(self) -> None:
-        await ui.expire_view(self)
+        state = self.cog.sessions.get(self.session_key)
+        msg = self.message
+        if state is not None and state.controller_view is self and state.mode == "text":
+            if msg is None:
+                msg = state.controller_msg
+            state.controller_msg = None
+            state.controller_view = None
+            self.cog.stop_guild(self.session_key)
+        await ui.expire_view(self, msg)
 
 
 class Karaoke(commands.Cog):
@@ -1654,9 +1662,23 @@ class Karaoke(commands.Cog):
             await msg.edit(view=None)
 
     async def shutdown(self) -> None:
+        pending_tasks: list[asyncio.Task[Any]] = []
+        current = asyncio.current_task()
+        for state in self.sessions.values():
+            task = state.teleprompter_task
+            if task is not None and not task.done() and task is not current:
+                pending_tasks.append(task)
+        for task in self._advance_tasks.values():
+            if not task.done() and task is not current:
+                pending_tasks.append(task)
         all_gids = set(self.sessions) | set(self.queues) | set(self._advance_tasks)
         for gid in list(all_gids):
             self.stop_guild(gid)
+        if pending_tasks:
+            for task in pending_tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
         if self._cleanup_tasks:
             cleanup = list(self._cleanup_tasks)
             for task in cleanup:
@@ -2181,6 +2203,16 @@ class Karaoke(commands.Cog):
             shutil.rmtree(state.temp_dir, ignore_errors=True)
             state.temp_dir = None
 
+    def _prune_idle_lock(self, session_key: int) -> None:
+        lock = self._locks.get(session_key)
+        if (
+            lock is not None
+            and not lock.locked()
+            and session_key not in self.sessions
+            and not self.queues.get(session_key)
+        ):
+            self._locks.pop(session_key, None)
+
     def stop_guild(self, guild_id: int, *, clear_queue: bool = True) -> bool:
         was_owner = self.arbiter.owner_of(guild_id) == "karaoke"
         state = self.sessions.pop(guild_id, None)
@@ -2196,6 +2228,7 @@ class Karaoke(commands.Cog):
                 had_advance = True
                 adv.cancel()
         if state is None and not was_owner and not had_queue and not had_advance:
+            self._prune_idle_lock(guild_id)
             return False
         self.arbiter.apply(guild_id, ReleaseOwner("karaoke"))
         touch_mixer = was_owner or (state is not None and state.mode == "vc")
@@ -2208,9 +2241,11 @@ class Karaoke(commands.Cog):
         if self.beam_server is not None and (state is not None or was_owner):
             self.beam_server.clear_session(guild_id)
         if state is None:
+            self._prune_idle_lock(guild_id)
             return stopped or had_queue or had_advance or was_owner
         state.stop_requested = True
         self._cleanup_state_resources(state, clear_msg_view=True)
+        self._prune_idle_lock(guild_id)
         if self.stage is not None and touch_mixer:
             self.stage.publish(
                 guild_id,
@@ -2238,6 +2273,12 @@ class Karaoke(commands.Cog):
             self._advance_queue_loop(guild, prev_msg=prev_msg, expected_gen=gen)
         )
         self._advance_tasks[guild_id] = task
+
+        def _clear_adv(t: asyncio.Task[None], gid: int = guild_id) -> None:
+            if self._advance_tasks.get(gid) is t:
+                self._advance_tasks.pop(gid, None)
+
+        task.add_done_callback(_clear_adv)
 
     async def _advance_queue_loop(
         self,

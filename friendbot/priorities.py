@@ -164,8 +164,13 @@ class Priorities(commands.Cog):
             await asyncio.wait({timer, waiter}, return_when=asyncio.FIRST_COMPLETED)
             return event.is_set()
         finally:
-            timer.cancel()
-            waiter.cancel()
+            for t in (timer, waiter):
+                if not t.done():
+                    t.cancel()
+            for t in (timer, waiter):
+                if not t.done() or t.cancelled():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await t
 
     async def _capy_reaction(self, outcome: RoundOutcome, ranker_name: str) -> str:
         if self.ask is None:
@@ -621,8 +626,19 @@ class Priorities(commands.Cog):
 
     @override
     async def cog_unload(self) -> None:
+        current = asyncio.current_task()
+        session_tasks = [
+            s.task
+            for s in self.sessions.values()
+            if s.task is not None and not s.task.done() and s.task is not current
+        ]
         for cid in list(self.sessions):
             self.stop_channel(cid)
+        if session_tasks:
+            for t in session_tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*session_tasks, return_exceptions=True)
         if self._cleanup_tasks:
             cleanup = list(self._cleanup_tasks)
             for t in cleanup:

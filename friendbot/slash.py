@@ -503,14 +503,16 @@ class Slash(commands.Cog):
             msg = await orig_send(*args, **kwargs)
             if not ephemeral and isinstance(gov, ChannelGovernor) and msg is not None:
                 view = kwargs.get("view")
+                is_card = isinstance(view, ui.Card)
                 leased = bool(
-                    view is not None
+                    is_card
                     and getattr(view, "timeout", None) is not None
                     and not getattr(view, "closed", False)
                 )
-                if gov.track_bot_message(
-                    msg, leased=leased, slot_key=slot_key
-                ) and isinstance(view, ui.Card):
+                if (
+                    gov.track_bot_message(msg, leased=leased, slot_key=slot_key)
+                    and is_card
+                ):
                     view._governor = gov
             return msg
 
@@ -825,7 +827,15 @@ class Slash(commands.Cog):
         self,
         interaction: discord.Interaction,
         action: Literal[
-            "browse", "play", "shuffle", "save", "add", "show", "create", "delete"
+            "browse",
+            "play",
+            "shuffle",
+            "save",
+            "add",
+            "import",
+            "show",
+            "create",
+            "delete",
         ] = "browse",
         name: str = "",
         song_or_url: str = "",
@@ -996,6 +1006,14 @@ class Slash(commands.Cog):
             await _ephemeral(interaction, "Cryptic clues are not enabled on this bot.")
             return
         cleaned_answer = answer.strip()
+        if trick is not None and cleaned_answer:
+            self._record_usage(interaction, ok=False, fallback="cryptic")
+            await _ephemeral(
+                interaction,
+                "Choose either `trick` (to start a new clue) or `answer` "
+                "(to guess the active clue), not both.",
+            )
+            return
         if trick is not None:
             args = trick.value
         elif cleaned_answer:
@@ -1275,7 +1293,7 @@ class Slash(commands.Cog):
         clips = await self._require(
             interaction,
             self.clips,
-            "Use clips inside a server channel.",
+            "Clips are not enabled on this bot.",
             guild_msg="Use clips inside a server channel.",
             check_channel=True,
         )
@@ -1332,7 +1350,7 @@ class Slash(commands.Cog):
         clips = await self._require(
             interaction,
             self.clips,
-            "Use clips inside a server channel.",
+            "Clips are not enabled on this bot.",
             guild_msg="Use clips inside a server channel.",
             check_channel=True,
         )
@@ -1365,7 +1383,7 @@ class Slash(commands.Cog):
         clips = await self._require(
             interaction,
             self.clips,
-            "Use clips inside a server channel.",
+            "Clips are not enabled on this bot.",
             guild_msg="Use clips inside a server channel.",
             check_channel=True,
         )
@@ -1398,7 +1416,7 @@ class Slash(commands.Cog):
         clips = await self._require(
             interaction,
             self.clips,
-            "Use clips inside a server channel.",
+            "Clips are not enabled on this bot.",
             guild_msg="Use clips inside a server channel.",
             check_channel=True,
         )
@@ -1507,9 +1525,11 @@ class Slash(commands.Cog):
         attached_text = ""
         if file is not None:
             if file.size > 65_536:
+                self._record_usage(interaction, ok=False, fallback=mode)
                 with contextlib.suppress(discord.HTTPException):
                     await interaction.followup.send(
                         f"File `{file.filename}` is too large (max 64 KB).",
+                        ephemeral=True,
                         allowed_mentions=ui.NONE,
                     )
                 return

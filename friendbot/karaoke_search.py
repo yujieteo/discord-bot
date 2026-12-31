@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import sqlite3
 import time
 from array import array
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +34,10 @@ from friendbot.karaoke_phonetics import (
     strip_diacritics_nfkc,
 )
 from friendbot.speculate import SpeculativeGovernor, default_governor
+
+log = logging.getLogger(__name__)
+MAX_TRACKED_SCOPES = 512
+MAX_SEARCH_SCOPES = 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +216,7 @@ class KaraokeSearchIndex:
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
         self._db_path = str(db_path)
+        self._closed = False
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         if self._db_path != ":memory:":
@@ -508,7 +515,16 @@ class KaraokeSearchIndex:
             )
 
     def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         self._conn.close()
+
+    def __enter__(self) -> KaraokeSearchIndex:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     def __len__(self) -> int:
         return len(self._compact)
@@ -1092,7 +1108,7 @@ class SpeculativePrefetcher:
         self._trigger = trigger
         self._resource = resource
         self._ttl_s = ttl_s
-        self._scopes: set[str] = set()
+        self._scopes: OrderedDict[str, None] = OrderedDict()
 
     def _gov(self) -> SpeculativeGovernor:
         return self._governor if self._governor is not None else default_governor()
@@ -1108,7 +1124,11 @@ class SpeculativePrefetcher:
         ttl_s: float | None = None,
     ) -> None:
         sc = scope or self._default_scope
-        self._scopes.add(sc)
+        self._scopes[sc] = None
+        self._scopes.move_to_end(sc)
+        while len(self._scopes) > MAX_TRACKED_SCOPES:
+            old_sc, _ = self._scopes.popitem(last=False)
+            self._gov().cancel_scope(old_sc)
         res = self._resource if resource is ... else resource
         self._gov().submit(
             self._trigger,
@@ -1136,7 +1156,7 @@ class SpeculativePrefetcher:
     def cancel_scope(self, scope: str, *, keep: str | None = None) -> int:
         cancelled = self._gov().cancel_scope(scope, keep_key=keep)
         if keep is None:
-            self._scopes.discard(scope)
+            self._scopes.pop(scope, None)
         return cancelled
 
     def cancel_all(self, *, keep: str | None = None) -> int:
@@ -1144,7 +1164,7 @@ class SpeculativePrefetcher:
         for sc in list(self._scopes):
             cancelled += self._gov().cancel_scope(sc, keep_key=keep)
             if keep is None:
-                self._scopes.discard(sc)
+                self._scopes.pop(sc, None)
         return cancelled
 
 
@@ -1153,7 +1173,7 @@ class LatencyHidingSearchCoordinator:
 
     def __init__(self, index: KaraokeSearchIndex) -> None:
         self.index = index
-        self._seq_by_scope: dict[str, int] = {}
+        self._seq_by_scope: OrderedDict[str, int] = OrderedDict()
         self._inflight: dict[str, asyncio.Task[None]] = {}
         self.prefetcher = SpeculativePrefetcher()
         self.dropped_stale_responses: int = 0
@@ -1164,6 +1184,17 @@ class LatencyHidingSearchCoordinator:
     def _next_seq(self, scope: str) -> int:
         nxt = self._seq_by_scope.get(scope, 0) + 1
         self._seq_by_scope[scope] = nxt
+        self._seq_by_scope.move_to_end(scope)
+        while len(self._seq_by_scope) > MAX_SEARCH_SCOPES:
+            evicted = False
+            for old_scope in list(self._seq_by_scope):
+                if old_scope == scope or old_scope in self._inflight:
+                    continue
+                self._seq_by_scope.pop(old_scope, None)
+                evicted = True
+                break
+            if not evicted:
+                break
         return nxt
 
     def search_local_immediate(
@@ -1226,6 +1257,11 @@ class LatencyHidingSearchCoordinator:
                 self.dropped_stale_responses += 1
                 return None
             except Exception:
+                log.warning(
+                    "Remote karaoke search enrichment failed for query %r",
+                    query,
+                    exc_info=True,
+                )
                 remote_tracks = ()
 
             # Guard against out-of-order late arrival after a newer query superseded seq
@@ -1254,6 +1290,11 @@ class LatencyHidingSearchCoordinator:
 
         task = asyncio.create_task(_enrich())
         self._inflight[scope] = task  # type: ignore[assignment]
+        task.add_done_callback(
+            lambda t, sc=scope: (
+                self._inflight.pop(sc, None) if self._inflight.get(sc) is t else None
+            )
+        )
         return local_snap, task
 
     async def close(self) -> None:

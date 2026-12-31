@@ -1695,3 +1695,10 @@ class GuildAudioHub:
             mixer.set_unpause_callback(None)
             mixer.set_encode_primer(None)
             mixer.close()
+
+    def shutdown_all(self) -> None:
+        guild_ids = (
+            set(self._mixers) | set(self._speech_locks) | set(self._voice_clients)
+        )
+        for guild_id in list(guild_ids):
+            self.shutdown_guild(guild_id)

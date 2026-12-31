@@ -158,6 +158,7 @@ class FriendBot(commands.Bot):
         self._synced_commands = False
         self._restored_sessions = False
         self.vc_stage = VCStageHub()
+        self.audio_hub: GuildAudioHub | None = None
         self.music: Music | None = None
         self.karaoke: Karaoke | None = None
         self.clips: Clips | None = None
@@ -170,6 +171,7 @@ class FriendBot(commands.Bot):
         gemini_api = GeminiApi()
         gemini_live = GeminiLive()
         hub = GuildAudioHub()
+        self.audio_hub = hub
         ask = Ask(
             speech=Speech(kokoro),
             store=self.store,
@@ -320,8 +322,13 @@ class FriendBot(commands.Bot):
                 await coro
             except Exception:
                 log.warning("Failed to shut down %s on close", label, exc_info=True)
+        if self.audio_hub is not None:
+            try:
+                self.audio_hub.shutdown_all()
+            except Exception:
+                log.warning("Failed to shut down audio hub on close", exc_info=True)
         try:
-            self.vc_stage.close()
+            await self.vc_stage.aclose()
         except Exception:
             log.warning("Failed to close VC stage hub on close", exc_info=True)
         try:
@@ -350,14 +357,13 @@ class FriendBot(commands.Bot):
             if msg is None:
                 return
             view = kwargs.get("view")
+            is_card = isinstance(view, ui.Card)
             leased = bool(
-                view is not None
+                is_card
                 and getattr(view, "timeout", None) is not None
                 and not getattr(view, "closed", False)
             )
-            if gov.track_bot_message(
-                msg, leased=leased, slot_key=slot_key
-            ) and isinstance(view, ui.Card):
+            if gov.track_bot_message(msg, leased=leased, slot_key=slot_key) and is_card:
                 view._governor = gov
 
         async def tracked_send(*args: Any, **kwargs: Any) -> discord.Message:

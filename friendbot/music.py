@@ -2022,28 +2022,32 @@ class QueueManagerView(discord.ui.View):
                     value=str(start + i),
                 )
                 for i, t in enumerate(page_tracks[:25])
+                if start + i > 0
             ]
-            bump_sel: discord.ui.Select[QueueManagerView] = discord.ui.Select(
-                placeholder="⬆️ Bump a track to Play Next (#1)…",
-                options=bump_opts,
-                custom_id=f"qm:{self._cid}:bump",
-                row=0,
-            )
+            if bump_opts:
+                bump_sel: discord.ui.Select[QueueManagerView] = discord.ui.Select(
+                    placeholder="⬆️ Bump a track to Play Next (#1)…",
+                    options=bump_opts,
+                    custom_id=f"qm:{self._cid}:bump",
+                    row=0,
+                )
 
-            async def on_bump(interaction: discord.Interaction) -> None:
-                idx = int(bump_sel.values[0])
-                moved = self.music.bump_queued_track(self.guild, idx)
-                if moved is not None:
-                    self.notice = f"⬆️ Moved **{moved.title[:70]}** to Play Next (#1)."
-                    actor = interaction.user.display_name
-                    state.last_notice = (
-                        f"⬆️ **{actor}** moved **{moved.title[:70]}** to #1."
-                    )
-                await self.refresh_interaction(interaction)
-                await self.music.refresh_controller(self.guild)
+                async def on_bump(interaction: discord.Interaction) -> None:
+                    idx = int(bump_sel.values[0])
+                    moved = self.music.bump_queued_track(self.guild, idx)
+                    if moved is not None:
+                        self.notice = (
+                            f"⬆️ Moved **{moved.title[:70]}** to Play Next (#1)."
+                        )
+                        actor = interaction.user.display_name
+                        state.last_notice = (
+                            f"⬆️ **{actor}** moved **{moved.title[:70]}** to #1."
+                        )
+                    await self.refresh_interaction(interaction)
+                    await self.music.refresh_controller(self.guild)
 
-            bump_sel.callback = on_bump
-            self.add_item(bump_sel)
+                bump_sel.callback = on_bump
+                self.add_item(bump_sel)
 
         if page_tracks:
             rm_opts = [
@@ -2151,6 +2155,14 @@ class QueueManagerView(discord.ui.View):
             await interaction.response.edit_message(
                 content=self.render_text(), view=self
             )
+
+    @override
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if not can_post(interaction.channel):
+            return await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
+        return True
 
     @override
     async def on_error(
@@ -3107,7 +3119,7 @@ class MusicPlayerView(discord.ui.View):
         self.add_item(add_btn)
 
         refresh_btn: discord.ui.Button[MusicPlayerView] = discord.ui.Button(
-            label="🔄",
+            label="🔄 Refresh",
             style=discord.ButtonStyle.secondary,
             custom_id=f"mp:{self._cid}:refresh",
             row=0,
@@ -3198,49 +3210,22 @@ class MusicPlayerView(discord.ui.View):
         voice_btn.callback = on_voice_studio
         self.add_item(voice_btn)
 
-        if can_use_super(self.guild.id):
-            super_toggle_btn: discord.ui.Button[MusicPlayerView] = discord.ui.Button(
-                label="✨ Toggle Super",
-                style=discord.ButtonStyle.secondary,
-                custom_id=f"mp:{self._cid}:super",
-                row=1,
-            )
+        pl_btn: discord.ui.Button[MusicPlayerView] = discord.ui.Button(
+            label="📚 Playlists",
+            style=discord.ButtonStyle.secondary,
+            custom_id=f"mp:{self._cid}:playlists",
+            row=1,
+        )
 
-            async def on_toggle_super(interaction: discord.Interaction) -> None:
-                cur = self.music.tts.super_default_for(
-                    self.guild.id, interaction.user.id
+        async def on_playlists(interaction: discord.Interaction) -> None:
+            hub = PlaylistHubView(self.music, self.guild)
+            with contextlib.suppress(discord.NotFound, discord.HTTPException):
+                await interaction.response.send_message(
+                    hub.render_text(), view=hub, ephemeral=True
                 )
-                enabled = not cur
-                self.music.tts.set_super_pref(
-                    self.guild.id, interaction.user.id, enabled=enabled
-                )
-                label, _ = self.music.tts.voice_for(self.guild.id, interaction.user.id)
-                status = "**ON ✨ (Gemini 4 Live)**" if enabled else "**OFF (local)**"
-                with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                    await interaction.response.send_message(
-                        f"Your Super Mode is now {status} · Voice: **{label}**.",
-                        ephemeral=True,
-                    )
 
-            super_toggle_btn.callback = on_toggle_super
-            self.add_item(super_toggle_btn)
-        else:
-            pl_btn: discord.ui.Button[MusicPlayerView] = discord.ui.Button(
-                label="📚 Playlists",
-                style=discord.ButtonStyle.secondary,
-                custom_id=f"mp:{self._cid}:playlists",
-                row=1,
-            )
-
-            async def on_playlists(interaction: discord.Interaction) -> None:
-                hub = PlaylistHubView(self.music, self.guild)
-                with contextlib.suppress(discord.NotFound, discord.HTTPException):
-                    await interaction.response.send_message(
-                        hub.render_text(), view=hub, ephemeral=True
-                    )
-
-            pl_btn.callback = on_playlists
-            self.add_item(pl_btn)
+        pl_btn.callback = on_playlists
+        self.add_item(pl_btn)
 
         # Row 2: Always-available structured overflow menu
         self.add_item(

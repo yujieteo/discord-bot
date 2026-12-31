@@ -260,7 +260,8 @@ class PrioritiesLobbyView(discord.ui.View):
         if uid == self.host_id:
             with contextlib.suppress(discord.NotFound, discord.HTTPException):
                 await interaction.response.send_message(
-                    "You started the lobby — use `stop` to cancel instead.",
+                    "You started the lobby — use `?priorities stop` "
+                    "(or `?gameshow stop` in VC) to cancel instead.",
                     ephemeral=True,
                 )
             return

@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import logging
 import os
 import platform
@@ -18,6 +17,7 @@ from friendbot import messages, ui
 from friendbot.ask import llm_url
 from friendbot.caprules import DAY, HOUR
 from friendbot.message_text import plural
+from friendbot.speculate import communicate_cancel_safe
 
 START = time.monotonic()
 log = logging.getLogger(__name__)
@@ -44,16 +44,14 @@ async def repo_version(repo: Path) -> str:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
         )
     except OSError:
         log.exception("Could not start git to read the version")
         return UNKNOWN
     try:
-        out, err = await asyncio.wait_for(process.communicate(), GIT_TIMEOUT)
+        out, err = await communicate_cancel_safe(process, timeout_s=GIT_TIMEOUT)
     except TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
-        await process.wait()
         log.warning("git took longer than %s s to read the version", GIT_TIMEOUT)
         return UNKNOWN
     if process.returncode != 0:

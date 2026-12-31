@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import logging
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, override
 
@@ -621,6 +622,9 @@ class WordleFeedbackModal(discord.ui.Modal, title="Wordle Feedback"):
     @override
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if not can_post(interaction.channel):
+            await ui.deny_interaction(
+                interaction, "Capyslop isn't enabled in this channel."
+            )
             return
         pat = parse_pattern(self.pattern_input.value)
         if pat is None:
@@ -630,7 +634,7 @@ class WordleFeedbackModal(discord.ui.Modal, title="Wordle Feedback"):
             )
             return
         async with self.cog.lock_for(self.key):
-            session = self.cog.sessions.get(self.key)
+            session = self.cog.get_session(self.key)
             if session is None:
                 await _safe_ephemeral(
                     interaction,
@@ -774,7 +778,7 @@ class WordleView(discord.ui.View):
     ) -> None:
         if not await _require_board_owner(interaction, self.owner_id):
             return
-        session = self.cog.sessions.get(self.key)
+        session = self.cog.get_session(self.key)
         if session is None:
             await _safe_ephemeral(
                 interaction, "Session expired — start a new one with `?wordle`."
@@ -798,7 +802,7 @@ class WordleView(discord.ui.View):
         if not await _require_board_owner(interaction, self.owner_id):
             return
         async with self.cog.lock_for(self.key):
-            session = self.cog.sessions.get(self.key)
+            session = self.cog.get_session(self.key)
             if session is None or not session.history:
                 await _safe_ephemeral(interaction, "Nothing to undo yet.")
                 return
@@ -818,7 +822,7 @@ class WordleView(discord.ui.View):
         async with self.cog.lock_for(self.key):
             if not await _safe_defer_update(interaction):
                 return
-            old = self.cog.sessions.get(self.key)
+            old = self.cog.get_session(self.key)
             session = self.cog.reset_session(old)
             self.cog.save_session(self.key, session)
             await _edit_board_for_session(
@@ -836,8 +840,14 @@ class Wordle(commands.Cog):
         self.bank = bank or default_bank()
         self.capywordle: CapyWordle | None = None
         self.wordle_analyse: WordleAnalyse | None = None
-        self.sessions: dict[tuple[int, int], WordleSession] = {}
+        self.sessions: OrderedDict[tuple[int, int], WordleSession] = OrderedDict()
         self._locks: dict[tuple[int, int], asyncio.Lock] = {}
+
+    def get_session(self, key: tuple[int, int]) -> WordleSession | None:
+        session = self.sessions.get(key)
+        if session is not None:
+            self.sessions.move_to_end(key)
+        return session
 
     def lock_for(self, key: tuple[int, int]) -> asyncio.Lock:
         lock = self._locks.get(key)
@@ -889,9 +899,9 @@ class Wordle(commands.Cog):
 
     def save_session(self, key: tuple[int, int], session: WordleSession) -> None:
         self.sessions[key] = session
-        if len(self.sessions) > MAX_SESSIONS:
-            oldest = next(iter(self.sessions))
-            del self.sessions[oldest]
+        self.sessions.move_to_end(key)
+        while len(self.sessions) > MAX_SESSIONS:
+            oldest, _ = self.sessions.popitem(last=False)
             self._locks.pop(oldest, None)
 
     def _trees_summary(self, dict_id: str) -> str:
@@ -955,7 +965,7 @@ class Wordle(commands.Cog):
             await self.wordle_analyse.handle_command(ctx, args=rest)
             return
         key = (ctx.channel.id, ctx.author.id)
-        existing = self.sessions.get(key)
+        existing = self.get_session(key)
         action, data = parse_wordle_args(self.bank, args, existing)
         if action == "error":
             await ui.show(ctx, ui.card(str(data["message"]), ui.ART))
@@ -966,7 +976,7 @@ class Wordle(commands.Cog):
             return
         if action == "undo":
             async with self.lock_for(key):
-                existing = self.sessions.get(key)
+                existing = self.get_session(key)
                 if existing is None or not undo_step(self.bank, existing):
                     await ui.show(ctx, ui.card("No Wordle turns to undo yet.", ui.ART))
                     return

@@ -11,6 +11,7 @@ import hmac
 import ipaddress
 import os
 import re
+import shutil
 import socket
 import struct
 import tempfile
@@ -451,9 +452,10 @@ def _validate_storage_key(storage_key: str) -> str:
 class LocalBlobStore:
     """Content-addressed local filesystem blob store (beside writable bot.db)."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, cleanup_on_close: bool = False) -> None:
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+        self._cleanup_on_close = cleanup_on_close
 
     def path_for(self, storage_key: str) -> Path:
         key = _validate_storage_key(storage_key)
@@ -499,7 +501,8 @@ class LocalBlobStore:
             path.unlink()
 
     async def close(self) -> None:
-        return None
+        if self._cleanup_on_close:
+            shutil.rmtree(self.root, ignore_errors=True)
 
 
 def _hmac_sha256(key: bytes, msg: str) -> bytes:
@@ -733,7 +736,9 @@ def build_blob_store(db_path: Path | None) -> BlobStore:
         return LocalBlobStore(Path(override).expanduser())
     if db_path is not None:
         return LocalBlobStore(db_path.parent / "clips_blobs")
-    return LocalBlobStore(Path(tempfile.mkdtemp(prefix="capybot-clips-")))
+    return LocalBlobStore(
+        Path(tempfile.mkdtemp(prefix="capybot-clips-")), cleanup_on_close=True
+    )
 
 
 class MediaDownloader:

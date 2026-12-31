@@ -1118,7 +1118,7 @@ class KaraokeQueueTests(unittest.IsolatedAsyncioTestCase):
                     c
                     for c in text_view.children
                     if isinstance(c, discord.ui.Button)
-                    and "Lower Pitch" in (c.label or "")
+                    and "Pitch -1" in (c.label or "")
                 )
                 await lower_btn.callback(_make_interaction(bob))
                 assert state.pitch_semitones == -3

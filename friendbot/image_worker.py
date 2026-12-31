@@ -6,7 +6,11 @@ from typing import Any, Protocol
 
 import aiohttp
 
-from friendbot.speculate import current_priority, default_governor
+from friendbot.speculate import (
+    current_priority,
+    default_governor,
+    kill_process_group,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -108,6 +112,7 @@ class ImageWorker:
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.DEVNULL,
+                    start_new_session=True,
                 )
             loop = asyncio.get_running_loop()
             deadline = loop.time() + START_TIMEOUT
@@ -168,12 +173,15 @@ class ImageWorker:
     async def stop(self) -> None:
         process, self.process = self.process, None
         if process is not None and process.returncode is None:
-            process.terminate()
-            try:
-                await asyncio.wait_for(process.wait(), 30)
-            except TimeoutError:
-                process.kill()
-                await process.wait()
+            if isinstance(getattr(process, "pid", None), int):
+                await kill_process_group(process, grace_s=30.0)
+            else:
+                process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), 30)
+                except TimeoutError:
+                    process.kill()
+                    await process.wait()
 
     async def close(self) -> None:
         async with self.lock:

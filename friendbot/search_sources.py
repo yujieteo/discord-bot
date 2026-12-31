@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import gzip
 import hashlib
 import io
@@ -62,6 +61,7 @@ from friendbot.search_text import (
     clean_snippet,
     strip_html,
 )
+from friendbot.speculate import communicate_cancel_safe
 
 log = logging.getLogger(__name__)
 
@@ -255,14 +255,13 @@ async def _resolve_pdftotext(*, force: bool = False) -> str | None:
                     "command -v pdftotext",
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    start_new_session=True,
                 )
                 try:
-                    out, _ = await asyncio.wait_for(
-                        proc.communicate(), timeout=probe_timeout
+                    out, _ = await communicate_cancel_safe(
+                        proc, timeout_s=probe_timeout
                     )
                 except TimeoutError:
-                    with contextlib.suppress(ProcessLookupError):
-                        proc.kill()
                     continue
                 if proc.returncode == 0:
                     lines = [
@@ -2182,9 +2181,10 @@ class UniversalSearchEngine:
                             stdin=asyncio.subprocess.PIPE,
                             stdout=asyncio.subprocess.PIPE,
                             stderr=asyncio.subprocess.PIPE,
+                            start_new_session=True,
                         )
-                        out, _ = await asyncio.wait_for(
-                            proc.communicate(pdf_bytes), timeout=30.0
+                        out, _ = await communicate_cancel_safe(
+                            proc, input_bytes=pdf_bytes, timeout_s=30.0
                         )
                         if proc.returncode != 0:
                             continue
@@ -2275,9 +2275,10 @@ class UniversalSearchEngine:
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    start_new_session=True,
                 )
-                out, _ = await asyncio.wait_for(
-                    proc.communicate(pdf_bytes), timeout=45.0
+                out, _ = await communicate_cancel_safe(
+                    proc, input_bytes=pdf_bytes, timeout_s=45.0
                 )
                 if proc.returncode != 0:
                     raise SearchError(f"`pdftotext` failed for `{sid}`.")

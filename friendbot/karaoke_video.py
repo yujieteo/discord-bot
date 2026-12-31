@@ -13,6 +13,7 @@ from friendbot.karaoke_dsp import (
     LyricLine,
     extract_line_pitch_segments,
 )
+from friendbot.speculate import communicate_cancel_safe
 
 VIDEO_WIDTH = 1280
 VIDEO_HEIGHT = 720
@@ -350,14 +351,11 @@ async def render_karaoke_mp4(
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
         )
         try:
-            _, stderr = await asyncio.wait_for(
-                proc.communicate(), timeout=RENDER_TIMEOUT
-            )
+            _, stderr = await communicate_cancel_safe(proc, timeout_s=RENDER_TIMEOUT)
         except TimeoutError as exc:
-            proc.kill()
-            await proc.communicate()
             msg = "Karaoke MP4 rendering timed out."
             raise RuntimeError(msg) from exc
         if proc.returncode != 0 or not mp4_path.exists():

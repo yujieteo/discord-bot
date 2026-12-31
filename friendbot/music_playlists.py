@@ -317,7 +317,7 @@ class PlaylistDetailView(discord.ui.View):
         if not tracks:
             lines.append("")
             lines.append(
-                "*This playlist is empty — click **Add Now Playing** or "
+                "*This playlist is empty — click **Add Current** or "
                 "**🎵 Add Song/URL** below.*"
             )
         else:
@@ -414,8 +414,7 @@ class PlaylistDetailView(discord.ui.View):
         cur_state = self.music.guilds.get(self.guild.id)
         has_current = cur_state is not None and cur_state.current is not None
         add_cur_btn: discord.ui.Button[PlaylistDetailView] = discord.ui.Button(
-            label="Add Now Playing",
-            emoji="🎵",
+            label="➕ Add Current",  # noqa: RUF001
             style=discord.ButtonStyle.secondary,
             disabled=not has_current,
             custom_id=f"pld:{self._cid}:addcur",
@@ -751,8 +750,7 @@ class PlaylistHubView(discord.ui.View):
         self.add_item(save_btn)
 
         new_btn: discord.ui.Button[PlaylistHubView] = discord.ui.Button(
-            label="New Playlist",
-            emoji="📚",
+            label="📚 New Playlist",
             style=discord.ButtonStyle.secondary,
             custom_id=f"plh:{self._cid}:new",
             row=2,
