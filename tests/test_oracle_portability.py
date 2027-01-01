@@ -23,11 +23,13 @@ from friendbot import (
     math_engine,
     purge,
 )
+from friendbot.app import FriendBot
 from friendbot.ask import Ask
 from friendbot.ask_errors import LlmError
 from friendbot.gemini_api import DEFAULT_FALLBACK_IMAGE_MODEL, GeminiApi
 from friendbot.imagegen import Draw, ImageError, StableDiffusion
 from friendbot.messages import ASLEEP_REPLY
+from friendbot.storage import Store
 from speech import worker as speech_worker
 from tests.test_super import TINY_PNG, make_ctx
 
@@ -142,6 +144,15 @@ class ConfigAndLimitsPortabilityTests(unittest.TestCase):
             assert karaoke_dsp.ffmpeg_bin() == "/usr/local/bin/ffmpeg"
         with patch.dict(os.environ, {}, clear=True):
             assert karaoke_dsp.ffmpeg_bin() == "ffmpeg"
+
+    def test_bot_prefix_env_wires_into_friendbot(self) -> None:
+        with patch.dict(os.environ, {"BOT_PREFIX": "!"}, clear=True):
+            store = Store(":memory:")
+            try:
+                bot = FriendBot(store)
+                assert bot.command_prefix == "!"
+            finally:
+                store.close()
 
 
 class KokoroPortabilityTests(unittest.IsolatedAsyncioTestCase):

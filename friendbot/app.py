@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, override
 import discord
 from discord.ext import commands, tasks
 
-from friendbot import menus, messages, ui
+from friendbot import config, menus, messages, ui
 from friendbot.about import About
 from friendbot.ask import Ask
 from friendbot.capy import Capy
@@ -147,7 +147,7 @@ class FriendBot(commands.Bot):
         intents.message_content = True
         intents.members = True
         super().__init__(
-            command_prefix="?",
+            command_prefix=config.bot_prefix(),
             description=messages.BOT_DESCRIPTION,
             help_command=Help(),
             intents=intents,
@@ -413,10 +413,12 @@ class FriendBot(commands.Bot):
         ctx = await self.get_context(message)
         if ctx.command is None:
             raw = message.content.strip()
-            if raw.startswith("?"):
-                token = raw[1:].split(None, 1)[0].casefold() if len(raw) > 1 else ""
+            prefix = config.bot_prefix()
+            if raw.startswith(prefix):
+                rest = raw[len(prefix) :]
+                token = rest.split(None, 1)[0].casefold() if rest else ""
                 if token in RETIRED_COMMANDS:
-                    log.info("Retired command tombstone hit: ?%s", token)
+                    log.info("Retired command tombstone hit: %s%s", prefix, token)
                     self._record_usage(token, "tombstone", ok=True)
             return
         prefix_len = len(ctx.prefix or "") + len(ctx.invoked_with or "")

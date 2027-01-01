@@ -91,5 +91,5 @@ journalctl --user -u capyslop.service -f
 
 ## 7. Optional OCI Networking & Object Storage
 
-- **Karaoke Web Stage**: keep `KARAOKE_STAGE_HOST=127.0.0.1` and `KARAOKE_STAGE_PORT=18765`, put Caddy or Nginx with TLS in front of it, set `KARAOKE_STAGE_PUBLIC_URL=https://stage.example.com`, and allow TCP 443 in both your OCI VCN Security List and host firewall (`ufw`/`iptables`).
+- **Karaoke Web Stage**: keep `KARAOKE_STAGE_HOST=127.0.0.1` and `KARAOKE_STAGE_PORT=8765`, put Caddy or Nginx with TLS in front of it, set `KARAOKE_STAGE_PUBLIC_URL=https://stage.example.com`, and allow TCP 443 in both your OCI VCN Security List and host firewall (`ufw`/`iptables`).
 - **Clips Storage (OCI Object Storage S3-Compatible API)**: generate an OCI Customer Secret Key in the OCI Console and set `CLIPS_S3_ENDPOINT=https://<namespace>.compat.objectstorage.<region>.oraclecloud.com`, `CLIPS_S3_REGION`, `CLIPS_S3_BUCKET`, `CLIPS_S3_ACCESS_KEY`, and `CLIPS_S3_SECRET_KEY`.
