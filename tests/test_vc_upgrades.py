@@ -32,12 +32,12 @@ from friendbot.music import (
     sanitize_query,
 )
 from friendbot.storage import Store
-from friendbot.tts import (
+from friendbot.tts import TTS
+from friendbot.tts_presets import (
     CHARACTER_PRESETS,
     KOKORO_VOICES,
     PRESETS,
     PRESETS_BY_KEY,
-    TTS,
     preset_key_for,
     resolve_voice,
 )

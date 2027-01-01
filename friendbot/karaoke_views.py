@@ -278,9 +278,7 @@ class KaraokeControlView(discord.ui.View):
         async def on_pause(interaction: discord.Interaction) -> None:
             paused_now = mixer.toggle_music_pause()
             if paused_now is not None:
-                self.cog.arbiter.apply(
-                    self.guild.id, SetOwnerPaused("karaoke", paused_now)
-                )
+                self.cog.bus.apply(self.guild.id, SetOwnerPaused("karaoke", paused_now))
             self.sync_items()
             await self.cog.refresh_controller_interaction(interaction, self.guild)
 

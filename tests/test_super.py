@@ -41,14 +41,15 @@ from friendbot.limits import TEXACKERS
 from friendbot.personas import Voice
 from friendbot.speech import Clip, Speech
 from friendbot.storage import Store
-from friendbot.tts import (
+from friendbot.tts import TTS
+from friendbot.tts_presets import (
     KOKORO_VOICES,
     PRESETS_BY_KEY,
-    TTS,
+    SuperHandlers,
     parse_super_command,
-    parse_translate_input,
     resolve_voice,
 )
+from friendbot.tts_translate import parse_translate_input
 from tests.test_tts import FakeVoiceClient, make_sine_wav
 
 TINY_PNG = (
@@ -776,11 +777,16 @@ class SuperCommandsEndToEndTests(unittest.IsolatedAsyncioTestCase):
         gemini.available.return_value = True
         gemini.close = AsyncMock()
         tts = TTS(worker, gemini=gemini)
-        tts.super_ask = AsyncMock()
-        tts.super_review = AsyncMock()
-        tts.super_court = AsyncMock()
-        tts.super_draw = AsyncMock()
-        tts.super_givecapy = AsyncMock()
+        ask_mock = AsyncMock()
+        draw_mock = AsyncMock()
+        givecapy_mock = AsyncMock()
+        tts.set_super_handlers(
+            SuperHandlers(
+                ask=ask_mock,
+                draw=draw_mock,
+                givecapy=givecapy_mock,
+            )
+        )
 
         for text in (
             "?ask secret",
@@ -792,11 +798,9 @@ class SuperCommandsEndToEndTests(unittest.IsolatedAsyncioTestCase):
         ):
             ctx = make_ctx(guild_id=123456789, content=f"?super {text}")
             await tts.super_voice.callback(tts, ctx, text=text)
-        assert tts.super_ask.await_count == 0
-        assert tts.super_review.await_count == 0
-        assert tts.super_court.await_count == 0
-        assert tts.super_draw.await_count == 0
-        assert tts.super_givecapy.await_count == 0
+        assert ask_mock.await_count == 0
+        assert draw_mock.await_count == 0
+        assert givecapy_mock.await_count == 0
         await tts.cog_unload()
 
     async def test_super_translate_streams_and_falls_back_on_quota(self) -> None:

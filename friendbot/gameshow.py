@@ -1,3 +1,9 @@
+"""Live voice game show cog (Trivia, WYR, Quiplash, and Priorities).
+
+Claims exclusive VC ownership through ``VoiceControlBus`` and coordinates
+host speech, interactive voting views, and live VC Stage snapshots.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -73,7 +79,13 @@ from friendbot.limits import can_post
 from friendbot.personas import Voice
 from friendbot.quip_judge import Judge, clean_answer
 from friendbot.tts_presets import GAMESHOW_HOST_VOICE
-from friendbot.vc_arbiter import ClaimGameShow, GuildVoiceArbiter, ReleaseOwner
+from friendbot.vc_arbiter import (
+    ClaimGameShow,
+    GuildVoiceArbiter,
+    ReleaseOwner,
+    VoiceControlBus,
+    resolve_voice_bus,
+)
 from friendbot.vc_stage import StageActivity, VCStageHub, render_discord_stage
 
 log = logging.getLogger(__name__)
@@ -150,11 +162,9 @@ class GameShow(commands.Cog):
         self.recent_trivia: dict[int, deque[tuple[str, str]]] = {}
         self.recent_wyr: dict[int, deque[tuple[str, str]]] = {}
         self.recent_quip: dict[int, deque[str]] = {}
-        self.music_stop: Callable[[discord.Guild], None] | None = None
-        self.karaoke_stop: Callable[[int], bool] | None = None
-        self.arbiter: GuildVoiceArbiter = (
-            getattr(tts, "arbiter", None) or GuildVoiceArbiter()
-        )
+        self.bus: VoiceControlBus = resolve_voice_bus(tts)
+        self.arbiter: GuildVoiceArbiter = self.bus.arbiter
+        self.bus.register_gameshow(stop=self.stop_guild)
         register = getattr(tts, "register_activity_check", None)
         if callable(register):
             register(self._has_active_show)
@@ -484,16 +494,6 @@ class GameShow(commands.Cog):
                 ctx, guild, rounds, use_super=use_super, bot_count=bot_count
             )
 
-    def _stop_conflicting_audio(self, guild: discord.Guild) -> None:
-        music_stop = self.music_stop or getattr(self.tts, "music_stop", None)
-        if callable(music_stop):
-            with contextlib.suppress(Exception):
-                music_stop(guild)
-        karaoke_stop = self.karaoke_stop or getattr(self.tts, "karaoke_stop", None)
-        if callable(karaoke_stop):
-            with contextlib.suppress(Exception):
-                karaoke_stop(guild.id)
-
     def _launch_show_runner(
         self,
         ctx: commands.Context[commands.Bot],
@@ -536,7 +536,7 @@ class GameShow(commands.Cog):
                     self.active.pop(guild.id, None)
                     self.host_styles.pop(guild.id, None)
                     self._close_guild_views(guild.id)
-                    self.arbiter.apply(guild.id, ReleaseOwner("gameshow"))
+                    self.bus.apply(guild.id, ReleaseOwner("gameshow"))
                     self.publish_stage(
                         guild.id,
                         activity="idle",
@@ -589,8 +589,7 @@ class GameShow(commands.Cog):
             if vc is None:
                 return
             vch_id = int(getattr(getattr(vc, "channel", None), "id", 0) or 0)
-            self.arbiter.apply(guild.id, ClaimGameShow(vch_id, mode))
-            self._stop_conflicting_audio(guild)
+            self.bus.claim_owner(guild.id, ClaimGameShow(vch_id, mode))
             self.host_styles[guild.id] = host_style
             self.active[guild.id] = self._launch_show_runner(
                 ctx,
@@ -658,7 +657,7 @@ class GameShow(commands.Cog):
         task = self.active.pop(guild_id, None)
         self.host_styles.pop(guild_id, None)
         self._close_guild_views(guild_id)
-        self.arbiter.apply(guild_id, ReleaseOwner("gameshow"))
+        self.bus.apply(guild_id, ReleaseOwner("gameshow"))
         if task is not None and not task.done():
             task.cancel()
             self.publish_stage(

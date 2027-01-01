@@ -14,7 +14,8 @@ from friendbot.music import (
     QuickVoiceStudioView,
     Track,
 )
-from friendbot.tts import TTS, resolve_voice
+from friendbot.tts import TTS
+from friendbot.tts_presets import resolve_voice
 from friendbot.voice_mixer import GuildAudioHub
 
 
@@ -171,7 +172,6 @@ class VoiceLifecycleRegressionTests(unittest.IsolatedAsyncioTestCase):
         hub = GuildAudioHub()
         tts = TTS(MagicMock(), hub=hub)
         music = Music(tts, hub)
-        tts.music_skip = music.skip_track
 
         guild = _make_guild()
         # Simulate prior TTS usage: queue state exists, but nothing is speaking
@@ -210,8 +210,6 @@ class VoiceLifecycleRegressionTests(unittest.IsolatedAsyncioTestCase):
         karaoke_cog = karaoke.Karaoke(tts, hub)
         try:
             gs = gameshow.GameShow(tts, MagicMock(), MagicMock())
-            tts.karaoke_stop = karaoke_cog.stop_guild
-            tts.gameshow_stop = gs.stop_guild
 
             guild = _make_guild()
             tts.autotts_users[(guild.id, 101)] = True
@@ -256,9 +254,10 @@ class VoiceLifecycleRegressionTests(unittest.IsolatedAsyncioTestCase):
                     await bot.setup_hook()
                     tts_cog = cast(TTS, bot.get_cog("TTS"))
                     music_cog = cast(Music, bot.get_cog("Music"))
-                    assert tts_cog.karaoke_stop is not None
-                    assert tts_cog.gameshow_stop is not None
-                    assert music_cog.karaoke_stop is not None
+                    assert tts_cog.bus is music_cog.bus
+                    assert tts_cog.bus.handlers.stop_music is not None
+                    assert tts_cog.bus.handlers.stop_karaoke is not None
+                    assert tts_cog.bus.handlers.stop_gameshow is not None
                 finally:
                     await bot.close()
             finally:
@@ -369,7 +368,7 @@ class GeminiStreamLeakRegressionTests(unittest.IsolatedAsyncioTestCase):
 
         from friendbot.gemini_live import GeminiLiveError, StreamingPCMSource
         from friendbot.personas import Voice
-        from friendbot.tts import PCM_BYTES_PER_SEC, GuildQueue, Utterance
+        from friendbot.tts_presets import PCM_BYTES_PER_SEC, GuildQueue, Utterance
 
         hub = GuildAudioHub()
         gemini = MagicMock()
@@ -525,7 +524,7 @@ class StructuralParityTests(unittest.IsolatedAsyncioTestCase):
 
         from friendbot import app, slash
         from friendbot import help as help_mod
-        from friendbot.tts import PRESETS
+        from friendbot.tts_presets import PRESETS
         from friendbot.voice_filters import VOICE_FILTERS
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -634,7 +633,7 @@ class StructuralParityTests(unittest.IsolatedAsyncioTestCase):
         assert "capyslop singing" not in html.casefold()
 
     def test_super_help_card_lists_supported_commands(self) -> None:
-        from friendbot.tts import super_help_card
+        from friendbot.tts_cards import super_help_card
 
         card = super_help_card("Heart", "Kore", ready=True, sticky=True)
         toggle_line = card.pages[0].splitlines()[1]

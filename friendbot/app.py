@@ -1,8 +1,12 @@
+"""Top-level ``FriendBot`` composition root, lifecycle hooks, and command gating.
+
+Instantiates cogs, binds the shared ``VoiceControlBus`` and ``SuperHandlers``,
+and routes prefix commands through ``ChannelGovernor`` and error recovery.
+"""
+
 import logging
-import os
 import secrets
 import sys
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, override
 
 import discord
@@ -35,6 +39,8 @@ from friendbot.speech import Speech
 from friendbot.storage import Store
 from friendbot.tidy import Tidy
 from friendbot.tts import TTS
+from friendbot.tts_presets import SuperHandlers
+from friendbot.vc_arbiter import VoiceControlBus
 from friendbot.vc_stage import VCStageHub
 from friendbot.voice_mixer import GuildAudioHub
 from friendbot.wordle import Wordle
@@ -44,7 +50,6 @@ if TYPE_CHECKING:
     from discord.guild import GuildChannel
 
 log = logging.getLogger(__name__)
-DEFAULT_DB = "~/.local/share/discord-bot/bot.db"
 
 RETIRED_COMMANDS: frozenset[str] = frozenset(
     {
@@ -101,10 +106,6 @@ RETIRED_COMMANDS: frozenset[str] = frozenset(
 
 def _bind_attr(target: object, name: str, value: object) -> None:
     setattr(target, name, value)
-
-
-def db_path() -> Path:
-    return Path(os.environ.get("DISCORD_BOT_DB", DEFAULT_DB)).expanduser()
 
 
 def _usage_hint(command: commands.Command[Any, ..., Any] | None) -> str:
@@ -172,6 +173,7 @@ class FriendBot(commands.Bot):
         ask: Ask,
         hub: GuildAudioHub,
     ) -> tuple[TTS, Music, Karaoke, GameShow]:
+        bus = VoiceControlBus()
         tts = TTS(
             kokoro,
             gemini=gemini_live,
@@ -179,6 +181,7 @@ class FriendBot(commands.Bot):
             ask=ask,
             hub=hub,
             rng=rng,
+            bus=bus,
             stage=self.vc_stage,
         )
         await self.add_cog(tts)
@@ -190,19 +193,6 @@ class FriendBot(commands.Bot):
         await self.add_cog(karaoke)
         gameshow = GameShow(tts, ask, rng, stage=self.vc_stage)
         await self.add_cog(gameshow)
-        tts.music_skip = music.skip_track
-        tts.music_on_skip = music.notify_external_skip
-        tts.music_stop = music.stop_guild
-        tts.karaoke_skip = karaoke.skip_track
-        tts.karaoke_stop = karaoke.stop_guild
-        tts.gameshow_stop = gameshow.stop_guild
-        tts.super_gameshow = gameshow.super_gameshow
-        music.karaoke_stop = karaoke.stop_guild
-        music.karaoke_pause = karaoke.toggle_pause_live
-        music.karaoke_queue_text = karaoke.render_queue_text
-        music.gameshow_stop = gameshow.stop_guild
-        gameshow.music_stop = music.stop_guild
-        gameshow.karaoke_stop = karaoke.stop_guild
         return tts, music, karaoke, gameshow
 
     async def _setup_word_game_cogs(
@@ -259,10 +249,15 @@ class FriendBot(commands.Bot):
         capy.music_play = music.play_track
         capy.music_menu = music.open_controller
         await self.add_cog(capy)
-        tts.super_ask = ask.super_ask
-        tts.super_draw = draw.super_draw
-        tts.super_givecapy = capy.super_givecapy
-        tts.super_remix = capy.super_remix
+        tts.set_super_handlers(
+            SuperHandlers(
+                ask=ask.super_ask,
+                draw=draw.super_draw,
+                givecapy=capy.super_givecapy,
+                remix=capy.super_remix,
+                gameshow=gameshow.super_gameshow,
+            )
+        )
         hub_cog = Hub(tts)
         await self.add_cog(hub_cog)
         clips = Clips(self, self.store)
@@ -507,4 +502,4 @@ class FriendBot(commands.Bot):
 
 
 def build_bot() -> FriendBot:
-    return FriendBot(Store(db_path()))
+    return FriendBot(Store(config.db_path()))

@@ -22,7 +22,7 @@ from friendbot.karaoke_search import (
 )
 from friendbot.karaoke_stage import KaraokeBeamServer
 from friendbot.music_models import Track
-from friendbot.vc_arbiter import GuildVoiceArbiter
+from friendbot.vc_arbiter import GuildVoiceArbiter, VoiceControlBus
 from friendbot.vc_stage import VCStageHub
 from friendbot.voice_mixer import GuildAudioHub, VoiceMixer
 
@@ -30,6 +30,7 @@ from friendbot.voice_mixer import GuildAudioHub, VoiceMixer
 class KaraokeViewCogProtocol(Protocol):
     hub: GuildAudioHub
     arbiter: GuildVoiceArbiter
+    bus: VoiceControlBus
     sessions: dict[int, GuildKaraokeState]
     queues: dict[int, deque[QueuedKaraokeTrack]]
 
@@ -149,7 +150,7 @@ class KaraokeHostProtocol(KaraokeViewCogProtocol, Protocol):
     def render_queue_text(self, session_key: int) -> str: ...
 
     async def toggle_pause_live(
-        self, guild: discord.Guild, paused: bool | None = None
+        self, guild: discord.Guild | int, paused: bool | None = None
     ) -> str | None: ...
 
     async def replay_current_live(self, guild: discord.Guild) -> str | None: ...

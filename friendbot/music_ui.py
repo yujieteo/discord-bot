@@ -19,7 +19,7 @@ from friendbot.music_search import ScoredCandidate, SearchCandidate
 from friendbot.personas import Voice
 from friendbot.storage import Store
 from friendbot.tts_presets import VoiceTarget
-from friendbot.vc_arbiter import GuildVoiceArbiter
+from friendbot.vc_arbiter import GuildVoiceArbiter, VoiceControlBus
 from friendbot.voice_mixer import GuildAudioHub, VoiceMixer
 
 
@@ -29,6 +29,9 @@ class MusicTTSProtocol(Protocol):
 
     @property
     def arbiter(self) -> GuildVoiceArbiter: ...
+
+    @property
+    def bus(self) -> VoiceControlBus: ...
 
     @property
     def voices(self) -> MutableMapping[tuple[int, int], tuple[str, Voice]]: ...
@@ -90,6 +93,9 @@ class MusicCogProtocol(Protocol):
     def arbiter(self) -> GuildVoiceArbiter: ...
 
     @property
+    def bus(self) -> VoiceControlBus: ...
+
+    @property
     def guilds(self) -> Mapping[int, GuildMusic]: ...
 
     def can_post_in(self, channel: object) -> bool: ...
@@ -118,7 +124,7 @@ class MusicCogProtocol(Protocol):
 
     def skip_track(
         self,
-        guild: discord.Guild,
+        guild: discord.Guild | int,
         clear_all: bool = False,
         *,
         skipped_by: str = "",
@@ -129,7 +135,7 @@ class MusicCogProtocol(Protocol):
     def last_skip_event(self, guild_id: int) -> SkipEvent | None: ...
 
     def stop_guild(
-        self, guild: discord.Guild, *, retire_controller: bool = True
+        self, guild: discord.Guild | int, *, retire_controller: bool = True
     ) -> None: ...
 
     def save_current_queue_as_playlist(

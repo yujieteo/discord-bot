@@ -449,8 +449,6 @@ class OverflowMenusAndSkipAttributionTests(unittest.IsolatedAsyncioTestCase):
         worker.start = AsyncMock()
         tts = TTS(worker, hub=hub)
         music = Music(tts, hub)
-        tts.music_skip = music.skip_track
-        tts.music_on_skip = music.notify_external_skip
         ctx, guild, _vc = _make_ctx_and_vc()
         mixer = hub.mixer_for(guild.id)
 

@@ -87,6 +87,10 @@ class LiveRepositoryArchitectureTests(unittest.TestCase):
         self.assertEqual(sum(m.comments for m in snap.files.values()), 0)
         self.assertEqual(sum(m.type_ignores for m in snap.files.values()), 0)
         self.assertEqual(sum(m.long_functions for m in snap.files.values()), 0)
+        self.assertEqual(
+            sum(m.discarded_arbiter_effects for m in snap.files.values()), 0
+        )
+        self.assertEqual(sum(m.dynamic_hook_probes for m in snap.files.values()), 0)
         base_files, base_dag = arch.load_baseline(baseline)
         errors = arch.evaluate_regressions(snap, base_files, base_dag)
         self.assertEqual(errors, [])
@@ -324,6 +328,384 @@ class ArchitectureGuardrailEnforcementTests(unittest.TestCase):
             self.assertIn("non-directive comment(s) (zero-tolerance)", joined)
             self.assertIn("# type: ignore(s) (zero-tolerance)", joined)
             self.assertIn("function(s) > 80 LOC (zero-tolerance)", joined)
+
+    def test_rejects_reexport_shims(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline = _make_clean_repo(root)
+            _write_module(
+                root,
+                "friendbot/phases.py",
+                "from friendbot.config import VALUE as VALUE\n",
+            )
+            _write_module(
+                root,
+                "friendbot/storage.py",
+                "from friendbot.config import VALUE as VALUE\nSTORE_VALUE = VALUE\n",
+            )
+            _write_module(
+                root,
+                "friendbot/app.py",
+                "from friendbot.about import ABOUT_VALUE\n"
+                "from friendbot.phases import VALUE as RENAMED_VALUE\n"
+                "APP_VALUE = (ABOUT_VALUE, RENAMED_VALUE)\n",
+            )
+            snap = arch.scan_repository(root)
+            self.assertEqual(snap.files["friendbot/phases.py"].reexport_shims, 1)
+            self.assertEqual(snap.files["friendbot/storage.py"].reexport_shims, 1)
+            self.assertEqual(snap.files["friendbot/app.py"].reexport_shims, 0)
+            base_files, base_dag = arch.load_baseline(baseline)
+            errors = arch.evaluate_regressions(snap, base_files, base_dag)
+            joined = "\n".join(errors)
+            self.assertIn(
+                "New file friendbot/phases.py has 1 re-export shim(s)", joined
+            )
+            self.assertIn(
+                "friendbot/storage.py: reexport_shims increased (0 -> 1)", joined
+            )
+
+    def test_rejects_excess_nesting_and_allows_flat_elif(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline = _make_clean_repo(root)
+            _write_module(
+                root,
+                "friendbot/phases.py",
+                "def deep(items: list[int]) -> int:\n"
+                "    total = 0\n"
+                "    if items:\n"
+                "        for x in items:\n"
+                "            if x > 0:\n"
+                "                try:\n"
+                "                    while x > 1:\n"
+                "                        if x % 2 == 0:\n"
+                "                            total += x\n"
+                "                        x -= 1\n"
+                "                except ValueError:\n"
+                "                    return 0\n"
+                "    return total\n",
+            )
+            _write_module(
+                root,
+                "friendbot/config.py",
+                "VALUE = 1\n"
+                "def flat_dispatch(x: int) -> int:\n"
+                "    if x == 0:\n"
+                "        return 0\n"
+                "    elif x == 1:\n"
+                "        return 1\n"
+                "    elif x == 2:\n"
+                "        return 2\n"
+                "    elif x == 3:\n"
+                "        return 3\n"
+                "    elif x == 4:\n"
+                "        return 4\n"
+                "    elif x == 5:\n"
+                "        return 5\n"
+                "    elif x == 6:\n"
+                "        return 6\n"
+                "    return 7\n",
+            )
+            _write_module(
+                root,
+                "friendbot/app.py",
+                "from friendbot.about import ABOUT_VALUE\n"
+                "from friendbot.phases import deep\n"
+                "APP_VALUE = (ABOUT_VALUE, deep)\n",
+            )
+            snap = arch.scan_repository(root)
+            self.assertEqual(snap.files["friendbot/phases.py"].excess_nesting, 1)
+            self.assertEqual(snap.files["friendbot/config.py"].excess_nesting, 0)
+            base_files, base_dag = arch.load_baseline(baseline)
+            errors = arch.evaluate_regressions(snap, base_files, base_dag)
+            joined = "\n".join(errors)
+            self.assertIn(
+                "New file friendbot/phases.py has 1 function(s) "
+                "exceeding nesting depth 5",
+                joined,
+            )
+
+    def test_rejects_too_many_params(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline = _make_clean_repo(root)
+            _write_module(
+                root,
+                "friendbot/phases.py",
+                "def wide(a: int, b: int, c: int, d: int, e: int, f: int) -> int:\n"
+                "    return a + b + c + d + e + f\n",
+            )
+            _write_module(
+                root,
+                "friendbot/config.py",
+                "VALUE = 1\n"
+                "class Box:\n"
+                "    def ok(self, a: int, b: int, c: int, d: int, e: int) -> int:\n"
+                "        return a + b + c + d + e\n"
+                "    def bad(\n"
+                "        self, a: int, b: int, c: int, d: int, e: int, f: int\n"
+                "    ) -> int:\n"
+                "        return a + b + c + d + e + f\n",
+            )
+            _write_module(
+                root,
+                "friendbot/app.py",
+                "from friendbot.about import ABOUT_VALUE\n"
+                "from friendbot.phases import wide\n"
+                "APP_VALUE = (ABOUT_VALUE, wide)\n",
+            )
+            snap = arch.scan_repository(root)
+            self.assertEqual(snap.files["friendbot/phases.py"].too_many_params, 1)
+            self.assertEqual(snap.files["friendbot/config.py"].too_many_params, 1)
+            base_files, base_dag = arch.load_baseline(baseline)
+            errors = arch.evaluate_regressions(snap, base_files, base_dag)
+            joined = "\n".join(errors)
+            self.assertIn(
+                "New file friendbot/phases.py has 1 function(s) with >= 6 params",
+                joined,
+            )
+            self.assertIn(
+                "friendbot/config.py: too_many_params increased (0 -> 1)", joined
+            )
+
+    def test_rejects_positional_bool_args_and_allows_kwonly_bool(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline = _make_clean_repo(root)
+            _write_module(
+                root,
+                "friendbot/phases.py",
+                "def skip(guild_id: int, clear_all: bool = False) -> int:\n"
+                "    return guild_id if clear_all else 0\n"
+                "def untyped(guild_id: int, loud=True) -> int:\n"
+                "    return guild_id if loud else 0\n",
+            )
+            _write_module(
+                root,
+                "friendbot/config.py",
+                "VALUE = 1\n"
+                "def good(guild_id: int, *, clear_all: bool = False) -> int:\n"
+                "    return guild_id if clear_all else 0\n"
+                "def bad(guild_id: int, paused: bool | None = None) -> int:\n"
+                "    return guild_id if paused else 0\n",
+            )
+            _write_module(
+                root,
+                "friendbot/app.py",
+                "from friendbot.about import ABOUT_VALUE\n"
+                "from friendbot.phases import skip, untyped\n"
+                "APP_VALUE = (ABOUT_VALUE, skip, untyped)\n",
+            )
+            snap = arch.scan_repository(root)
+            self.assertEqual(snap.files["friendbot/phases.py"].positional_bool_args, 2)
+            self.assertEqual(snap.files["friendbot/config.py"].positional_bool_args, 1)
+            base_files, base_dag = arch.load_baseline(baseline)
+            errors = arch.evaluate_regressions(snap, base_files, base_dag)
+            joined = "\n".join(errors)
+            self.assertIn(
+                "New file friendbot/phases.py has 2 positional bool parameter(s)",
+                joined,
+            )
+            self.assertIn(
+                "friendbot/config.py: positional_bool_args increased (0 -> 1)",
+                joined,
+            )
+
+    def test_rejects_bloated_class_with_over_15_self_attrs(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline = _make_clean_repo(root)
+            sixteen = "\n".join(f"        self.f{i} = {i}" for i in range(16))
+            fifteen = "\n".join(f"        self.f{i} = {i}" for i in range(15))
+            _write_module(
+                root,
+                "friendbot/phases.py",
+                f"class Bloated:\n    def __init__(self) -> None:\n{sixteen}\n",
+            )
+            _write_module(
+                root,
+                "friendbot/config.py",
+                "VALUE = 1\n"
+                f"class Lean:\n    def __init__(self) -> None:\n{fifteen}\n"
+                "    def bump(self) -> None:\n"
+                "        self.f0 += 1\n",
+            )
+            _write_module(
+                root,
+                "friendbot/app.py",
+                "from friendbot.about import ABOUT_VALUE\n"
+                "from friendbot.phases import Bloated\n"
+                "APP_VALUE = (ABOUT_VALUE, Bloated)\n",
+            )
+            snap = arch.scan_repository(root)
+            self.assertEqual(snap.files["friendbot/phases.py"].bloated_classes, 1)
+            self.assertEqual(snap.files["friendbot/config.py"].bloated_classes, 0)
+            base_files, base_dag = arch.load_baseline(baseline)
+            errors = arch.evaluate_regressions(snap, base_files, base_dag)
+            joined = "\n".join(errors)
+            self.assertIn(
+                "New file friendbot/phases.py has 1 class(es) "
+                "with > 15 self attributes",
+                joined,
+            )
+
+    def test_rejects_discarded_arbiter_effects(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline = _make_clean_repo(root)
+            _write_module(
+                root,
+                "friendbot/phases.py",
+                "class Runner:\n"
+                "    def bad(self, guild_id: int, event: object) -> None:\n"
+                "        self.arbiter.apply(guild_id, event)\n"
+                "    def good(self, guild_id: int, event: object) -> object:\n"
+                "        effects = self.arbiter.apply(guild_id, event)\n"
+                "        return effects\n",
+            )
+            _write_module(
+                root,
+                "friendbot/config.py",
+                "VALUE = 1\n"
+                "def bare(cog: object, guild_id: int, event: object) -> None:\n"
+                "    cog.arbiter.apply(guild_id, event)\n",
+            )
+            _write_module(
+                root,
+                "friendbot/app.py",
+                "from friendbot.about import ABOUT_VALUE\n"
+                "from friendbot.phases import Runner\n"
+                "APP_VALUE = (ABOUT_VALUE, Runner)\n",
+            )
+            snap = arch.scan_repository(root)
+            self.assertEqual(
+                snap.files["friendbot/phases.py"].discarded_arbiter_effects, 1
+            )
+            self.assertEqual(
+                snap.files["friendbot/config.py"].discarded_arbiter_effects, 1
+            )
+            base_files, base_dag = arch.load_baseline(baseline)
+            errors = arch.evaluate_regressions(snap, base_files, base_dag)
+            joined = "\n".join(errors)
+            self.assertIn(
+                "friendbot/phases.py: has 1 discarded "
+                "arbiter.apply() effect(s) (zero-tolerance)",
+                joined,
+            )
+            self.assertIn(
+                "friendbot/config.py: has 1 discarded "
+                "arbiter.apply() effect(s) (zero-tolerance)",
+                joined,
+            )
+            rc_force = arch.main(
+                [
+                    "--root",
+                    str(root),
+                    "--baseline",
+                    str(baseline),
+                    "--update-baseline",
+                    "--force",
+                ]
+            )
+            self.assertEqual(rc_force, 1)
+
+    def test_rejects_dynamic_hook_probes(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline = _make_clean_repo(root)
+            _write_module(
+                root,
+                "friendbot/phases.py",
+                "def probe(tts: object) -> tuple[object, object, object, object]:\n"
+                "    return (\n"
+                '        getattr(tts, "music_stop", None),\n'
+                '        getattr(tts, "karaoke_skip", None),\n'
+                '        getattr(tts, "karaoke_pause", None),\n'
+                '        getattr(tts, "super_ask", None),\n'
+                "    )\n",
+            )
+            _write_module(
+                root,
+                "friendbot/config.py",
+                "VALUE = 1\n"
+                "def benign(vc: object, ask: object) -> tuple[object, object]:\n"
+                "    return (\n"
+                '        getattr(vc, "channel", None),\n'
+                '        getattr(ask, "use_super_default", None),\n'
+                "    )\n",
+            )
+            _write_module(
+                root,
+                "friendbot/app.py",
+                "from friendbot.about import ABOUT_VALUE\n"
+                "from friendbot.phases import probe\n"
+                "APP_VALUE = (ABOUT_VALUE, probe)\n",
+            )
+            snap = arch.scan_repository(root)
+            self.assertEqual(snap.files["friendbot/phases.py"].dynamic_hook_probes, 4)
+            self.assertEqual(snap.files["friendbot/config.py"].dynamic_hook_probes, 0)
+            base_files, base_dag = arch.load_baseline(baseline)
+            errors = arch.evaluate_regressions(snap, base_files, base_dag)
+            joined = "\n".join(errors)
+            self.assertIn(
+                "friendbot/phases.py: has 4 dynamic getattr "
+                "hook probe(s) (zero-tolerance)",
+                joined,
+            )
+            rc_force = arch.main(
+                [
+                    "--root",
+                    str(root),
+                    "--baseline",
+                    str(baseline),
+                    "--update-baseline",
+                    "--force",
+                ]
+            )
+            self.assertEqual(rc_force, 1)
+
+    def test_v1_baseline_backward_compatible_and_enforces_new_files(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            baseline = _make_clean_repo(root)
+            raw = json.loads(baseline.read_text(encoding="utf-8"))
+            raw["schema_version"] = 1
+            for entry in raw["files"].values():
+                for key in arch.V2_RATCHET_FIELDS:
+                    entry.pop(key, None)
+            baseline.write_text(json.dumps(raw), encoding="utf-8")
+
+            _write_module(
+                root,
+                "friendbot/config.py",
+                "VALUE = 1\n"
+                "def legacy(a: int, b: int, c: int, d: int, e: int, f: int) -> int:\n"
+                "    return a + b + c + d + e + f\n",
+            )
+            snap_existing = arch.scan_repository(root)
+            base_files, base_dag = arch.load_baseline(baseline)
+            self.assertEqual(base_files["friendbot/config.py"].too_many_params, 0)
+            self.assertEqual(
+                arch.evaluate_regressions(snap_existing, base_files, base_dag), []
+            )
+
+            _write_module(
+                root,
+                "friendbot/phases.py",
+                "def bad_new(a: int, b: int, c: int, d: int, e: int, f: int) -> int:\n"
+                "    return a + b + c + d + e + f\n",
+            )
+            _write_module(
+                root,
+                "friendbot/app.py",
+                "from friendbot.about import ABOUT_VALUE\n"
+                "from friendbot.phases import bad_new\n"
+                "APP_VALUE = (ABOUT_VALUE, bad_new)\n",
+            )
+            snap_new = arch.scan_repository(root)
+            errors = arch.evaluate_regressions(snap_new, base_files, base_dag)
+            expected = "New file friendbot/phases.py has 1 function(s) with >= 6 params"
+            self.assertTrue(any(expected in e for e in errors))
 
 
 def _extract_repo_paths(markdown: str) -> set[str]:

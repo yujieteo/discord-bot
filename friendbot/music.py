@@ -1,3 +1,5 @@
+"""Guild music playback, queue, playlist, and controller cog via ``VoiceControlBus``."""
+
 from __future__ import annotations
 
 import asyncio
@@ -5,7 +7,6 @@ import contextlib
 import logging
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import override
 
@@ -25,6 +26,7 @@ from friendbot.music_cog_ui import (
     edit_music_controller_interaction,
     enqueue_from_interaction,
     ensure_interaction_vc,
+    notify_music_external_skip,
     publish_music_stage,
     refresh_music_controller,
     replace_track_from_interaction,
@@ -168,7 +170,12 @@ from friendbot.music_views import (
 from friendbot.speculate import default_governor
 from friendbot.storage import MusicPlaylist, Store
 from friendbot.tts_presets import guild_voice_client
-from friendbot.vc_arbiter import ClaimMusic, GuildVoiceArbiter
+from friendbot.vc_arbiter import (
+    ClaimMusic,
+    GuildVoiceArbiter,
+    VoiceControlBus,
+    resolve_voice_bus,
+)
 from friendbot.vc_stage import VCStageHub
 from friendbot.voice_mixer import GuildAudioHub
 
@@ -325,14 +332,12 @@ class Music(commands.Cog):
         )
         self.guilds: dict[int, GuildMusic] = {}
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
-        self.karaoke_stop: Callable[[int], bool] | None = None
-        self.karaoke_pause: (
-            Callable[[discord.Guild, bool | None], Awaitable[str | None]] | None
-        ) = None
-        self.karaoke_queue_text: Callable[[int], str] | None = None
-        self.gameshow_stop: Callable[[int], bool] | None = None
-        self.arbiter: GuildVoiceArbiter = (
-            getattr(tts, "arbiter", None) or GuildVoiceArbiter()
+        self.bus: VoiceControlBus = resolve_voice_bus(tts)
+        self.arbiter: GuildVoiceArbiter = self.bus.arbiter
+        self.bus.register_music(
+            stop=self.stop_guild,
+            skip=self.skip_track,
+            on_skip=self.notify_external_skip,
         )
         register = getattr(tts, "register_activity_check", None)
         if callable(register):
@@ -369,14 +374,7 @@ class Music(commands.Cog):
         if not running:
             vc = guild_voice_client(guild)
             ch = getattr(vc, "channel", None) if vc is not None else None
-            self.arbiter.apply(guild.id, ClaimMusic(int(getattr(ch, "id", 0) or 0)))
-            for stop_cb in (
-                self.karaoke_stop or getattr(self.tts, "karaoke_stop", None),
-                self.gameshow_stop or getattr(self.tts, "gameshow_stop", None),
-            ):
-                if callable(stop_cb):
-                    with contextlib.suppress(Exception):
-                        stop_cb(guild.id)
+            self.bus.claim_owner(guild.id, ClaimMusic(int(getattr(ch, "id", 0) or 0)))
         if state.worker is None or state.worker.done():
             state.worker_gen += 1
             state.worker = asyncio.create_task(
@@ -768,16 +766,13 @@ class Music(commands.Cog):
             )
 
     async def notify_external_skip(
-        self, guild: discord.Guild, channel: discord.abc.Messageable | None = None
+        self, guild: discord.Guild | int, channel: object = None
     ) -> None:
-        await self.refresh_controller(guild)
-        ev = self.last_skip_event(guild.id)
-        if ev is not None:
-            await self._announce_skip(channel or self._state(guild.id).channel, ev)
+        await notify_music_external_skip(self, guild, channel)
 
     def skip_track(
         self,
-        guild: discord.Guild,
+        guild: discord.Guild | int,
         clear_all: bool = False,
         *,
         skipped_by: str = "",
@@ -794,7 +789,7 @@ class Music(commands.Cog):
         )
 
     def stop_guild(
-        self, guild: discord.Guild, *, retire_controller: bool = True
+        self, guild: discord.Guild | int, *, retire_controller: bool = True
     ) -> None:
         stop_music_guild(self, guild, retire_controller=retire_controller)
 
@@ -994,12 +989,11 @@ class Music(commands.Cog):
         guild = ctx.guild
         if guild is None:
             return
-        if (
-            self.arbiter.owner_of(guild.id) == "karaoke"
-            and self.karaoke_queue_text is not None
-        ):
-            await ctx.reply(self.karaoke_queue_text(guild.id), allowed_mentions=ui.NONE)
-            return
+        if self.arbiter.owner_of(guild.id) == "karaoke":
+            karaoke_text = self.bus.karaoke_queue_text(guild.id)
+            if karaoke_text is not None:
+                await ctx.reply(karaoke_text, allowed_mentions=ui.NONE)
+                return
         await self.post_controller(ctx, guild)
 
     @commands.command(

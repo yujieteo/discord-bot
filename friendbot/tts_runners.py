@@ -24,18 +24,6 @@ from friendbot.tts_cards import (
     super_help_card,
     voice_picker_card,
 )
-from friendbot.tts_extra import (
-    run_autotts as run_autotts,
-)
-from friendbot.tts_extra import (
-    run_intro as run_intro,
-)
-from friendbot.tts_extra import (
-    run_parody as run_parody,
-)
-from friendbot.tts_extra import (
-    run_skit as run_skit,
-)
 from friendbot.tts_playback import TTSHost
 from friendbot.tts_presets import (
     MAX_SING_CHARS,
@@ -547,40 +535,17 @@ async def _dispatch_super_callback(
     mode: str,
     body: str,
 ) -> bool:
-    if mode == "review":
-        if host.super_review is not None:
-            await host.super_review(ctx)
-        else:
-            await ui.show(
-                ctx,
-                ui.card(
-                    "`?super review` is no longer available — run `?help` "
-                    "to see current commands.",
-                    ui.CAPY,
-                ),
-            )
+    if mode in {"review", "court"}:
+        await ui.show(
+            ctx,
+            ui.card(
+                f"`?super {mode}` is no longer available — run `?help` "
+                "to see current commands.",
+                ui.CAPY,
+            ),
+        )
         return True
-    if mode == "court":
-        if host.super_court is not None:
-            await host.super_court(ctx, body)
-        else:
-            await ui.show(
-                ctx,
-                ui.card(
-                    "`?super court` is no longer available — run `?help` "
-                    "to see current commands.",
-                    ui.CAPY,
-                ),
-            )
-        return True
-    callbacks = {
-        "ask": host.super_ask,
-        "draw": host.super_draw,
-        "givecapy": host.super_givecapy,
-        "remix": host.super_remix,
-        "gameshow": host.super_gameshow,
-    }
-    handler = callbacks.get(mode)
+    handler = host.super_handlers.for_mode(mode)
     if handler is not None:
         await handler(ctx, body)
         return True

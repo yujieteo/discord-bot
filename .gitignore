@@ -13,3 +13,4 @@ friendbot/_capyfast_ext*.so
 friendbot/libcapywordle.so
 friendbot/libcapywordle.dylib
 wordle/.exact_cache/
+docs_site/

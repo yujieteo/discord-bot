@@ -9,10 +9,8 @@ import discord
 from friendbot import conlangs, gemini_live, kokoro, slash
 from friendbot.personas import Voice
 from friendbot.speech import Clip
-from friendbot.tts import (
-    TTS,
-    parse_translate_spec,
-)
+from friendbot.tts import TTS
+from friendbot.tts_translate import parse_translate_spec
 from speech import conlang_g2p
 from speech import worker as speech_worker
 

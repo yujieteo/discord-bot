@@ -185,13 +185,6 @@ class MusicInterruptAndLoopShuffleTests(unittest.IsolatedAsyncioTestCase):
         music = Music(tts, hub)
         kar = karaoke.Karaoke(tts, hub)
 
-        # Exact production wiring from friendbot/app.py
-        tts.music_skip = music.skip_track
-        tts.music_stop = music.stop_guild
-        tts.karaoke_skip = kar.skip_track
-        tts.karaoke_stop = kar.stop_guild
-        music.karaoke_stop = kar.stop_guild
-
         ctx, guild, _vc = _make_ctx_and_vc()
         mixer = hub.mixer_for(guild.id)
 
@@ -457,12 +450,6 @@ class KaraokeQueueTests(unittest.IsolatedAsyncioTestCase):
         tts = TTS(worker, hub=hub)
         music = Music(tts, hub)
         kar = karaoke.Karaoke(tts, hub)
-
-        tts.music_skip = music.skip_track
-        tts.music_stop = music.stop_guild
-        tts.karaoke_skip = kar.skip_track
-        tts.karaoke_stop = kar.stop_guild
-        music.karaoke_stop = kar.stop_guild
 
         ctx, guild, _vc = _make_ctx_and_vc()
         mixer = hub.mixer_for(guild.id)
@@ -825,14 +812,6 @@ class KaraokeQueueTests(unittest.IsolatedAsyncioTestCase):
         tts = TTS(worker, hub=hub)
         music = Music(tts, hub)
         kar = karaoke.Karaoke(tts, hub)
-
-        tts.music_skip = music.skip_track
-        tts.music_stop = music.stop_guild
-        tts.karaoke_skip = kar.skip_track
-        tts.karaoke_stop = kar.stop_guild
-        music.karaoke_stop = kar.stop_guild
-        music.karaoke_pause = kar.toggle_pause_live
-        music.karaoke_queue_text = kar.render_queue_text
 
         ctx, guild, _vc = _make_ctx_and_vc()
         mixer = hub.mixer_for(guild.id)

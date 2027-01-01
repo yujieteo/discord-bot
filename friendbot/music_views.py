@@ -102,7 +102,7 @@ class MusicPlayerView(discord.ui.View):
         now_paused = mixer_now.toggle_music_pause()
         st = self.music._state(self.guild.id)
         if now_paused is not None:
-            self.music.arbiter.apply(self.guild.id, SetOwnerPaused("music", now_paused))
+            self.music.bus.apply(self.guild.id, SetOwnerPaused("music", now_paused))
             actor = interaction.user.display_name
             st.last_notice = (
                 f"⏸️ **{actor}** paused playback."

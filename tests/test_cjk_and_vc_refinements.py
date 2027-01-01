@@ -16,6 +16,8 @@ from friendbot import (
     quip_engine,
     speech,
     tts,
+    tts_presets,
+    tts_translate,
     ui,
     voice_filters,
 )
@@ -210,47 +212,55 @@ class VoiceFilterAndTTSTests(unittest.IsolatedAsyncioTestCase):
 
     def test_cjk_clause_splitting(self) -> None:
         text = "今天天气真好。我们来玩游戏吧！你准备好了吗？"
-        clauses = tts.split_clauses(text, max_clause=12)
+        clauses = tts_presets.split_clauses(text, max_clause=12)
         self.assertGreaterEqual(len(clauses), 2)
 
     def test_trim_autotts_text(self) -> None:
         long_text = " ".join(["word"] * 150)
-        trimmed, was_trimmed = tts.trim_autotts_text(long_text, limit=50)
+        trimmed, was_trimmed = tts_presets.trim_autotts_text(long_text, limit=50)
         self.assertTrue(was_trimmed)
         self.assertLessEqual(len(trimmed), 50)
 
     def test_parse_translate_spec_all_way(self) -> None:
         # Auto-detect foreign text -> English
-        self.assertEqual(tts.parse_translate_spec("喉糖"), ("", "english", "喉糖"))
         self.assertEqual(
-            tts.parse_translate_spec("bonjour tout le monde"),
+            tts_translate.parse_translate_spec("喉糖"), ("", "english", "喉糖")
+        )
+        self.assertEqual(
+            tts_translate.parse_translate_spec("bonjour tout le monde"),
             ("", "english", "bonjour tout le monde"),
         )
         # Explicit source -> target pairs
-        self.assertEqual(tts.parse_translate_spec("zh->en 喉糖"), ("zh", "en", "喉糖"))
         self.assertEqual(
-            tts.parse_translate_spec("yue->ja 屌你老母"), ("yue", "ja", "屌你老母")
+            tts_translate.parse_translate_spec("zh->en 喉糖"), ("zh", "en", "喉糖")
         )
         self.assertEqual(
-            tts.parse_translate_spec("chinese to french 你好"),
+            tts_translate.parse_translate_spec("yue->ja 屌你老母"),
+            ("yue", "ja", "屌你老母"),
+        )
+        self.assertEqual(
+            tts_translate.parse_translate_spec("chinese to french 你好"),
             ("chinese", "french", "你好"),
         )
         self.assertEqual(
-            tts.parse_translate_spec("from cantonese to english 喉糖"),
+            tts_translate.parse_translate_spec("from cantonese to english 喉糖"),
             ("cantonese", "english", "喉糖"),
         )
         # Arbitrary target with "to <lang>"
         self.assertEqual(
-            tts.parse_translate_spec("to klingon hello"), ("", "klingon", "hello")
+            tts_translate.parse_translate_spec("to klingon hello"),
+            ("", "klingon", "hello"),
         )
         # Standard target language + text (backwards compatible)
         self.assertEqual(
-            tts.parse_translate_spec("japanese hello everyone"),
+            tts_translate.parse_translate_spec("japanese hello everyone"),
             ("", "japanese", "hello everyone"),
         )
         # Bare known language (for reply-to-message or help)
-        self.assertEqual(tts.parse_translate_spec("spanish"), ("", "spanish", ""))
-        self.assertEqual(tts.parse_translate_spec("zh->ja"), ("zh", "ja", ""))
+        self.assertEqual(
+            tts_translate.parse_translate_spec("spanish"), ("", "spanish", "")
+        )
+        self.assertEqual(tts_translate.parse_translate_spec("zh->ja"), ("zh", "ja", ""))
 
     async def test_translate_supports_auto_english_and_replied_message(self) -> None:
         worker = MagicMock()

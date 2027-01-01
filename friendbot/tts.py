@@ -1,3 +1,9 @@
+"""Voice TTS, singing, translation, skit, and `?super` command cog.
+
+Owns guild voice connections, utterance queueing, user voice/filter preferences,
+and TTS lifecycle registration on the shared ``VoiceControlBus``.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -34,229 +40,49 @@ from friendbot.speech import (
 )
 from friendbot.storage import Store
 from friendbot.tts_cards import (
-    choir_help_card as choir_help_card,
-)
-from friendbot.tts_cards import (
-    filter_picker_card as filter_picker_card,
-)
-from friendbot.tts_cards import (
-    parody_now_playing_card as parody_now_playing_card,
-)
-from friendbot.tts_cards import (
-    parody_picker_card as parody_picker_card,
-)
-from friendbot.tts_cards import (
-    sing_help_card as sing_help_card,
-)
-from friendbot.tts_cards import (
-    skit_help_card as skit_help_card,
-)
-from friendbot.tts_cards import (
-    super_help_card as super_help_card,
-)
-from friendbot.tts_cards import (
-    translate_help_card as translate_help_card,
-)
-from friendbot.tts_cards import (
-    voice_picker_card as voice_picker_card,
-)
-from friendbot.tts_cards import (
+    filter_picker_card,
+    voice_picker_card,
     voice_stats_text,
 )
+from friendbot.tts_extra import run_autotts, run_intro, run_parody, run_skit
 from friendbot.tts_playback import (
     send_voice_note,
     speak_super,
     speak_utterance,
 )
 from friendbot.tts_presets import (
-    BUSY_EMOJI as BUSY_EMOJI,
+    BUSY_EMOJI,
+    CHARACTER_PRESETS,
+    DEFAULT_PRESET,
+    GRANDPA_VOICE,
+    IDLE_SECONDS,
+    INTRO_COOLDOWN_SECONDS,
+    MAX_AUTOTTS_PER_USER,
+    MAX_QUEUE,
+    MAX_TTS_CHARS,
+    PRESETS,
+    PRESETS_BY_KEY,
+    SKIP_EMOJI,
+    TRIM_EMOJI,
+    VOICE_ALIASES,
+    AskLike,
+    GuildQueue,
+    PcmWorker,
+    SuperHandlers,
+    SuperWorker,
+    Utterance,
+    VoiceTarget,
+    can_speak_in,
+    dave_telemetry,
+    guild_voice_client,
+    pad_pcm,
+    preset_key_for,
+    resolve_voice,
+    split_clauses,
+    target_channel,
+    trim_autotts_text,
 )
-from friendbot.tts_presets import (
-    CHARACTER_PRESETS as CHARACTER_PRESETS,
-)
-from friendbot.tts_presets import (
-    CLAUSE_SPLIT as CLAUSE_SPLIT,
-)
-from friendbot.tts_presets import (
-    DEFAULT_PRESET as DEFAULT_PRESET,
-)
-from friendbot.tts_presets import (
-    FRAME_BYTES as FRAME_BYTES,
-)
-from friendbot.tts_presets import (
-    GAMESHOW_HOST_VOICE as GAMESHOW_HOST_VOICE,
-)
-from friendbot.tts_presets import (
-    GRANDPA_VOICE as GRANDPA_VOICE,
-)
-from friendbot.tts_presets import (
-    IDLE_SECONDS as IDLE_SECONDS,
-)
-from friendbot.tts_presets import (
-    INTRO_COOLDOWN_SECONDS as INTRO_COOLDOWN_SECONDS,
-)
-from friendbot.tts_presets import (
-    KOKORO_VOICES as KOKORO_VOICES,
-)
-from friendbot.tts_presets import (
-    MAX_AUTOTTS_PER_USER as MAX_AUTOTTS_PER_USER,
-)
-from friendbot.tts_presets import (
-    MAX_CLAUSE_CHARS as MAX_CLAUSE_CHARS,
-)
-from friendbot.tts_presets import (
-    MAX_INTRO_CHARS as MAX_INTRO_CHARS,
-)
-from friendbot.tts_presets import (
-    MAX_QUEUE as MAX_QUEUE,
-)
-from friendbot.tts_presets import (
-    MAX_SING_CHARS as MAX_SING_CHARS,
-)
-from friendbot.tts_presets import (
-    MAX_SKIT_TOPIC as MAX_SKIT_TOPIC,
-)
-from friendbot.tts_presets import (
-    MAX_TTS_CHARS as MAX_TTS_CHARS,
-)
-from friendbot.tts_presets import (
-    MIN_CLAUSE_CHARS as MIN_CLAUSE_CHARS,
-)
-from friendbot.tts_presets import (
-    NOTE_EMOJI as NOTE_EMOJI,
-)
-from friendbot.tts_presets import (
-    PCM_BYTES_PER_SEC as PCM_BYTES_PER_SEC,
-)
-from friendbot.tts_presets import (
-    PRESET_KEY_BY_VOICE as PRESET_KEY_BY_VOICE,
-)
-from friendbot.tts_presets import (
-    PRESETS as PRESETS,
-)
-from friendbot.tts_presets import (
-    PRESETS_BY_KEY as PRESETS_BY_KEY,
-)
-from friendbot.tts_presets import (
-    SENTENCE_SPLIT as SENTENCE_SPLIT,
-)
-from friendbot.tts_presets import (
-    SING_EMOJI as SING_EMOJI,
-)
-from friendbot.tts_presets import (
-    SKIP_EMOJI as SKIP_EMOJI,
-)
-from friendbot.tts_presets import (
-    SPEAK_EMOJI as SPEAK_EMOJI,
-)
-from friendbot.tts_presets import (
-    SUPER_COMMAND_PATTERN as SUPER_COMMAND_PATTERN,
-)
-from friendbot.tts_presets import (
-    SUPER_EMOJI as SUPER_EMOJI,
-)
-from friendbot.tts_presets import (
-    SUPER_SING_PREFIX as SUPER_SING_PREFIX,
-)
-from friendbot.tts_presets import (
-    SUPER_SPEAK_PREFIX as SUPER_SPEAK_PREFIX,
-)
-from friendbot.tts_presets import (
-    SUPER_SUBCOMMANDS as SUPER_SUBCOMMANDS,
-)
-from friendbot.tts_presets import (
-    THINK_TAG as THINK_TAG,
-)
-from friendbot.tts_presets import (
-    TRIM_EMOJI as TRIM_EMOJI,
-)
-from friendbot.tts_presets import (
-    VOICE_ALIASES as VOICE_ALIASES,
-)
-from friendbot.tts_presets import (
-    AskLike as AskLike,
-)
-from friendbot.tts_presets import (
-    GuildQueue as GuildQueue,
-)
-from friendbot.tts_presets import (
-    PcmWorker as PcmWorker,
-)
-from friendbot.tts_presets import (
-    Preset as Preset,
-)
-from friendbot.tts_presets import (
-    SuperWorker as SuperWorker,
-)
-from friendbot.tts_presets import (
-    Utterance as Utterance,
-)
-from friendbot.tts_presets import (
-    VoiceTarget as VoiceTarget,
-)
-from friendbot.tts_presets import (
-    can_speak_in as can_speak_in,
-)
-from friendbot.tts_presets import (
-    clean_say as clean_say,
-)
-from friendbot.tts_presets import (
-    dave_telemetry as dave_telemetry,
-)
-from friendbot.tts_presets import (
-    guild_voice_client as guild_voice_client,
-)
-from friendbot.tts_presets import (
-    in_voice_text_channel as in_voice_text_channel,
-)
-from friendbot.tts_presets import (
-    pad_pcm as pad_pcm,
-)
-from friendbot.tts_presets import (
-    parse_super_command as parse_super_command,
-)
-from friendbot.tts_presets import (
-    parse_super_input as parse_super_input,
-)
-from friendbot.tts_presets import (
-    persona_voice as persona_voice,
-)
-from friendbot.tts_presets import (
-    preset_key_for as preset_key_for,
-)
-from friendbot.tts_presets import (
-    resolve_targets as resolve_targets,
-)
-from friendbot.tts_presets import (
-    resolve_voice as resolve_voice,
-)
-from friendbot.tts_presets import (
-    split_clauses as split_clauses,
-)
-from friendbot.tts_presets import (
-    target_channel as target_channel,
-)
-from friendbot.tts_presets import (
-    trim_autotts_text as trim_autotts_text,
-)
-from friendbot.tts_runners import (
-    run_autotts,
-    run_intro,
-    run_parody,
-    run_sing,
-    run_skit,
-    run_super_voice,
-    run_tts,
-)
-from friendbot.tts_translate import (
-    TRANSLATE_LANGUAGES as TRANSLATE_LANGUAGES,
-)
-from friendbot.tts_translate import (
-    canonical_language_name as canonical_language_name,
-)
-from friendbot.tts_translate import (
-    is_known_language as is_known_language,
-)
+from friendbot.tts_runners import run_sing, run_super_voice, run_tts
 from friendbot.tts_translate import (
     llm_conlang_call,
     replied_message_text,
@@ -264,19 +90,15 @@ from friendbot.tts_translate import (
     translate_conlang,
     translate_local,
 )
-from friendbot.tts_translate import (
-    parse_translate_input as parse_translate_input,
-)
-from friendbot.tts_translate import (
-    parse_translate_spec as parse_translate_spec,
-)
 from friendbot.vc_arbiter import (
     BotDisconnected,
     BotMovedToEmpty,
     ConnectVC,
     GuildVoiceArbiter,
+    GuildVoiceEvent,
     TtsIdleTimeout,
     VoiceChannelEmpty,
+    VoiceControlBus,
 )
 from friendbot.vc_stage import VCStageHub
 from friendbot.voice_filters import (
@@ -301,6 +123,8 @@ class TTS(commands.Cog):
         hub: GuildAudioHub | None = None,
         rng: random.Random | None = None,
         arbiter: GuildVoiceArbiter | None = None,
+        bus: VoiceControlBus | None = None,
+        super_handlers: SuperHandlers | None = None,
         stage: VCStageHub | None = None,
     ) -> None:
         super().__init__()
@@ -311,8 +135,10 @@ class TTS(commands.Cog):
         self.ask = ask
         self.hub = hub or GuildAudioHub()
         self.rng = rng or secrets.SystemRandom()
-        self.arbiter = arbiter or GuildVoiceArbiter()
+        self.bus = bus or VoiceControlBus(arbiter)
+        self.arbiter = self.bus.arbiter
         self.stage = stage
+        self.super_handlers = super_handlers or SuperHandlers()
         self._activity_checks: list[Callable[[int], bool]] = []
         self.voices: OrderedDict[tuple[int, int], tuple[str, Voice]] = OrderedDict()
         self.user_filters: OrderedDict[tuple[int, int], str] = OrderedDict()
@@ -323,36 +149,15 @@ class TTS(commands.Cog):
         self.autotts_users: dict[tuple[int, int], bool] = {}
         self._intro_cooldown: OrderedDict[tuple[int, int], float] = OrderedDict()
         self._warmup: asyncio.Task[None] | None = None
-        self.super_ask: (
-            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
-        ) = None
-        self.super_review: (
-            Callable[[commands.Context[commands.Bot]], Awaitable[None]] | None
-        ) = None
-        self.super_court: (
-            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
-        ) = None
-        self.super_draw: (
-            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
-        ) = None
-        self.super_givecapy: (
-            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
-        ) = None
-        self.super_remix: (
-            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
-        ) = None
-        self.super_gameshow: (
-            Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
-        ) = None
-        self.music_skip: Callable[..., bool] | None = None
-        self.music_on_skip: (
-            Callable[[discord.Guild, discord.abc.Messageable | None], Awaitable[None]]
-            | None
-        ) = None
-        self.music_stop: Callable[[discord.Guild], None] | None = None
-        self.karaoke_skip: Callable[[int, bool], bool] | None = None
-        self.karaoke_stop: Callable[[int], bool] | None = None
-        self.gameshow_stop: Callable[[int], bool] | None = None
+        self.bus.register_tts(
+            stop_tts=self._stop_tts_guild,
+            shutdown_mixer=self.hub.shutdown_guild,
+            publish_stage_idle=self._publish_stage_idle,
+            ensure_audio_playing=self.hub._on_mixer_unpaused,
+        )
+
+    def set_super_handlers(self, handlers: SuperHandlers) -> None:
+        self.super_handlers = handlers
 
     def register_activity_check(self, check: Callable[[int], bool]) -> None:
         if check not in self._activity_checks:
@@ -561,7 +366,7 @@ class TTS(commands.Cog):
             except Exception:
                 log.exception("Failed to connect to voice channel %s", channel.id)
                 return None
-            self.arbiter.apply(guild.id, ConnectVC(channel.id))
+            self.bus.apply(guild.id, ConnectVC(channel.id))
             return vc
 
     async def _ensure_connected(
@@ -612,32 +417,44 @@ class TTS(commands.Cog):
         self.hub.mixer_for(guild_id).stop_speech()
         return True
 
-    def _stop_other_vc_owners(self, guild: discord.Guild) -> None:
-        if self.music_stop is not None:
-            with contextlib.suppress(Exception):
-                self.music_stop(guild)
-        if self.karaoke_stop is not None:
-            with contextlib.suppress(Exception):
-                self.karaoke_stop(guild.id)
-        if self.gameshow_stop is not None:
-            with contextlib.suppress(Exception):
-                self.gameshow_stop(guild.id)
+    def _stop_tts_guild(self, guild_id: int) -> None:
+        self._cancel_parody(guild_id)
+        self._clear_queue(guild_id)
+        for key in [k for k in self.autotts_users if k[0] == guild_id]:
+            self.autotts_users.pop(key, None)
+        state = self.queues.get(guild_id)
+        if state is not None:
+            state.skip_requested = True
+            if state.active_stream is not None:
+                state.active_stream.abort()
+
+    def _publish_stage_idle(self, guild_id: int) -> None:
+        if self.stage is None:
+            return
+        self.stage.publish(
+            guild_id,
+            activity="idle",
+            phase="idle",
+            title="Capyslop VC Stage",
+            subtitle="Idle in VC",
+            payload={},
+        )
 
     async def _shutdown_guild(
         self,
         guild: discord.Guild,
         *,
         disconnect: bool = True,
+        event: GuildVoiceEvent | None = None,
     ) -> bool:
-        self._cancel_parody(guild.id)
-        self._clear_queue(guild.id)
-        for key in [k for k in self.autotts_users if k[0] == guild.id]:
-            self.autotts_users.pop(key, None)
-        self.arbiter.apply(
-            guild.id,
-            VoiceChannelEmpty() if disconnect else BotDisconnected(),
+        ev = (
+            event
+            if event is not None
+            else (VoiceChannelEmpty() if disconnect else BotDisconnected())
         )
-        self._stop_other_vc_owners(guild)
+        _, effects = self.bus.apply(guild.id, ev)
+        if not effects:
+            self.bus.dispatch_teardown(guild.id, disconnect=disconnect)
         state = self.queues.pop(guild.id, None)
         current_task = asyncio.current_task()
         if state is not None:
@@ -652,7 +469,6 @@ class TTS(commands.Cog):
                 state.worker.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await state.worker
-        self.hub.shutdown_guild(guild.id)
         if self.stage is not None:
             self.stage.publish(
                 guild.id,
@@ -959,8 +775,9 @@ class TTS(commands.Cog):
                         guild.id
                     ):
                         continue
-                    self.arbiter.apply(guild.id, TtsIdleTimeout())
-                    await self._shutdown_guild(guild, disconnect=True)
+                    await self._shutdown_guild(
+                        guild, disconnect=True, event=TtsIdleTimeout()
+                    )
                     return
                 vc = guild_voice_client(guild)
                 if vc is None or not vc.is_connected():
@@ -1253,10 +1070,13 @@ class TTS(commands.Cog):
             and before.channel != after.channel
         ):
             if not any(not m.bot for m in after.channel.members):
-                self.arbiter.apply(guild.id, BotMovedToEmpty(after.channel.id))
-                await self._shutdown_guild(guild, disconnect=True)
+                await self._shutdown_guild(
+                    guild,
+                    disconnect=True,
+                    event=BotMovedToEmpty(after.channel.id),
+                )
                 return
-            self.arbiter.apply(guild.id, ConnectVC(after.channel.id))
+            self.bus.apply(guild.id, ConnectVC(after.channel.id))
         if before.channel is not None and after.channel != before.channel:
             self.autotts_users.pop((guild.id, member.id), None)
         vc = guild_voice_client(guild)
@@ -1495,23 +1315,16 @@ class TTS(commands.Cog):
         clear_all: bool,
         invoked: str,
     ) -> bool:
-        if self.music_skip is None:
-            return False
         actor_name = str(getattr(ctx.author, "display_name", "") or "")
         actor_id = int(getattr(ctx.author, "id", 0) or 0)
         via_label = f"?{invoked or 'skip'}"
-        try:
-            return bool(
-                self.music_skip(
-                    guild,
-                    clear_all,
-                    skipped_by=actor_name,
-                    skipped_by_id=actor_id,
-                    via=via_label,
-                )
-            )
-        except TypeError:
-            return bool(self.music_skip(guild, clear_all))
+        return self.bus.skip_music(
+            guild.id,
+            clear_all=clear_all,
+            skipped_by=actor_name,
+            skipped_by_id=actor_id,
+            via=via_label,
+        )
 
     def _stop_active_tts(
         self, guild_id: int, state: GuildQueue | None, clear_all: bool
@@ -1560,10 +1373,8 @@ class TTS(commands.Cog):
         )
         if music_skipped:
             active = True
-        if (
-            (clear_all or not active)
-            and self.karaoke_skip is not None
-            and self.karaoke_skip(guild.id, clear_all)
+        if (clear_all or not active) and self.bus.skip_karaoke(
+            guild.id, clear_all=clear_all
         ):
             active = True
         mixer = self.hub.mixer_for(guild.id)
@@ -1575,9 +1386,9 @@ class TTS(commands.Cog):
             vc.stop()
             active = True
         if active:
-            if music_skipped and self.music_on_skip is not None:
+            if music_skipped:
                 with contextlib.suppress(Exception):
-                    await self.music_on_skip(guild, ctx.channel)
+                    await self.bus.notify_music_skip(guild.id, ctx.channel)
             with contextlib.suppress(discord.HTTPException):
                 await ctx.message.add_reaction(SKIP_EMOJI)
             return

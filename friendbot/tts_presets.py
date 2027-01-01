@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -326,6 +326,31 @@ class AskLike(Protocol):
         max_tokens: int = ...,
         temperature: float | None = None,
     ) -> str | None: ...
+
+
+type SuperCommandHandler = Callable[
+    [commands.Context[commands.Bot], str], Awaitable[None]
+]
+
+
+@dataclass(frozen=True, slots=True)
+class SuperHandlers:
+    """Typed dispatch table for `?super` subcommands owned by peer cogs."""
+
+    ask: SuperCommandHandler | None = None
+    draw: SuperCommandHandler | None = None
+    givecapy: SuperCommandHandler | None = None
+    remix: SuperCommandHandler | None = None
+    gameshow: SuperCommandHandler | None = None
+
+    def for_mode(self, mode: str) -> SuperCommandHandler | None:
+        return {
+            "ask": self.ask,
+            "draw": self.draw,
+            "givecapy": self.givecapy,
+            "remix": self.remix,
+            "gameshow": self.gameshow,
+        }.get(mode)
 
 
 @dataclass(frozen=True, slots=True)

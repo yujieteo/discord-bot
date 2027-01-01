@@ -11,8 +11,21 @@ import tokenize
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+SCHEMA_VERSION = 2
 MAX_FILE_LOC = 700
 MAX_FUNC_LOC = 80
+MAX_NESTING_DEPTH = 5
+MAX_FUNC_PARAMS = 5
+MAX_CLASS_SELF_ATTRS = 15
+HOOK_PROBE_SUFFIXES = ("_stop", "_skip", "_pause")
+HOOK_PROBE_PREFIXES = ("super_",)
+V2_RATCHET_FIELDS: tuple[str, ...] = (
+    "reexport_shims",
+    "excess_nesting",
+    "too_many_params",
+    "positional_bool_args",
+    "bloated_classes",
+)
 COMPLEXITY_RULES = "C901,PLR0911,PLR0912,PLR0915"
 DIRECTIVE_PREFIXES = (
     "#!",
@@ -186,6 +199,38 @@ class FileMetrics:
     over_700_loc: int
     long_functions: int
     ruff_complexity: int
+    reexport_shims: int = 0
+    excess_nesting: int = 0
+    too_many_params: int = 0
+    positional_bool_args: int = 0
+    bloated_classes: int = 0
+    discarded_arbiter_effects: int = 0
+    dynamic_hook_probes: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class AstFileMetrics:
+    loc: int
+    any_refs: int
+    long_functions: int
+    reexport_shims: int
+    excess_nesting: int
+    too_many_params: int
+    positional_bool_args: int
+    bloated_classes: int
+    discarded_arbiter_effects: int
+    dynamic_hook_probes: int
+
+
+class BaselineFiles(dict[str, FileMetrics]):
+    def __init__(
+        self,
+        items: dict[str, FileMetrics],
+        *,
+        untracked: dict[str, frozenset[str]] | None = None,
+    ) -> None:
+        super().__init__(items)
+        self.untracked: dict[str, frozenset[str]] = untracked or {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,20 +398,228 @@ def _is_any_node(node: ast.AST) -> bool:
     )
 
 
-def analyze_ast_metrics(path: Path) -> tuple[int, int, int]:
+def _count_reexport_shims(node: ast.ImportFrom) -> int:
+    is_internal = node.level > 0 or (
+        node.module is not None
+        and (node.module == "friendbot" or node.module.startswith("friendbot."))
+    )
+    if not is_internal:
+        return 0
+    return sum(1 for alias in node.names if alias.asname == alias.name)
+
+
+def _walk_body_nesting(stmts: list[ast.stmt], depth: int) -> int:
+    best = depth
+    for stmt in stmts:
+        best = max(best, _stmt_nesting(stmt, depth))
+    return best
+
+
+def _if_nesting(stmt: ast.If, depth: int) -> int:
+    next_depth = depth + 1
+    best = _walk_body_nesting(stmt.body, next_depth)
+    orelse = stmt.orelse
+    while (
+        len(orelse) == 1
+        and isinstance(orelse[0], ast.If)
+        and orelse[0].col_offset == stmt.col_offset
+    ):
+        elif_node = orelse[0]
+        best = max(best, _walk_body_nesting(elif_node.body, next_depth))
+        orelse = elif_node.orelse
+    if orelse:
+        best = max(best, _walk_body_nesting(orelse, next_depth))
+    return best
+
+
+def _stmt_nesting(stmt: ast.stmt, depth: int) -> int:
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return depth
+    if isinstance(stmt, ast.If):
+        return _if_nesting(stmt, depth)
+    next_depth = depth + 1
+    if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+        return max(
+            _walk_body_nesting(stmt.body, next_depth),
+            _walk_body_nesting(stmt.orelse, next_depth),
+        )
+    if isinstance(stmt, (ast.Try, ast.TryStar)):
+        branches = [stmt.body, stmt.orelse, stmt.finalbody]
+        branches.extend(handler.body for handler in stmt.handlers)
+        return max(_walk_body_nesting(body, next_depth) for body in branches)
+    if isinstance(stmt, (ast.With, ast.AsyncWith)):
+        return _walk_body_nesting(stmt.body, next_depth)
+    if isinstance(stmt, ast.Match):
+        return max(
+            (_walk_body_nesting(case.body, next_depth) for case in stmt.cases),
+            default=next_depth,
+        )
+    return depth
+
+
+def _max_control_nesting(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    return _walk_body_nesting(fn.body, 0)
+
+
+def _count_non_self_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    all_params = [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]
+    return sum(1 for arg in all_params if arg.arg not in ("self", "cls"))
+
+
+def _is_none_expr(expr: ast.expr) -> bool:
+    return isinstance(expr, ast.Constant) and expr.value is None
+
+
+def _is_bool_annotation(ann: ast.expr | None) -> bool:
+    if ann is None:
+        return False
+    if isinstance(ann, ast.Name) and ann.id == "bool":
+        return True
+    if isinstance(ann, ast.Constant) and ann.value == "bool":
+        return True
+    if isinstance(ann, ast.BinOp) and isinstance(ann.op, ast.BitOr):
+        return (_is_bool_annotation(ann.left) and _is_none_expr(ann.right)) or (
+            _is_none_expr(ann.left) and _is_bool_annotation(ann.right)
+        )
+    if (
+        isinstance(ann, ast.Subscript)
+        and isinstance(ann.value, ast.Name)
+        and ann.value.id == "Optional"
+    ):
+        return _is_bool_annotation(ann.slice)
+    return False
+
+
+def _count_positional_bool_args(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    pos_args = [*fn.args.posonlyargs, *fn.args.args]
+    defaults = fn.args.defaults
+    offset = len(pos_args) - len(defaults)
+    count = 0
+    for idx, arg in enumerate(pos_args):
+        if arg.arg in ("self", "cls"):
+            continue
+        has_bool_default = False
+        if idx >= offset:
+            default_expr = defaults[idx - offset]
+            has_bool_default = isinstance(default_expr, ast.Constant) and isinstance(
+                default_expr.value, bool
+            )
+        if _is_bool_annotation(arg.annotation) or has_bool_default:
+            count += 1
+    return count
+
+
+def _record_self_attr_target(target: ast.AST, attrs: set[str]) -> None:
+    if (
+        isinstance(target, ast.Attribute)
+        and isinstance(target.value, ast.Name)
+        and target.value.id == "self"
+    ):
+        attrs.add(target.attr)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for elt in target.elts:
+            _record_self_attr_target(elt, attrs)
+    elif isinstance(target, ast.Starred):
+        _record_self_attr_target(target.value, attrs)
+
+
+def _count_class_self_attrs(cls: ast.ClassDef) -> int:
+    attrs: set[str] = set()
+    stack: list[ast.AST] = list(ast.iter_child_nodes(cls))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.ClassDef):
+            continue
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                _record_self_attr_target(target, attrs)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            _record_self_attr_target(node.target, attrs)
+        stack.extend(ast.iter_child_nodes(node))
+    return len(attrs)
+
+
+def _is_discarded_arbiter_apply(node: ast.Expr) -> bool:
+    val = node.value.value if isinstance(node.value, ast.Await) else node.value
+    if not isinstance(val, ast.Call):
+        return False
+    func = val.func
+    if not isinstance(func, ast.Attribute) or func.attr != "apply":
+        return False
+    target = func.value
+    return (isinstance(target, ast.Attribute) and target.attr == "arbiter") or (
+        isinstance(target, ast.Name) and target.id == "arbiter"
+    )
+
+
+def _is_dynamic_hook_probe(node: ast.Call) -> bool:
+    if not (isinstance(node.func, ast.Name) and node.func.id == "getattr"):
+        return False
+    if len(node.args) < 2:
+        return False
+    attr_arg = node.args[1]
+    if not (isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str)):
+        return False
+    hook = attr_arg.value
+    return hook.endswith(HOOK_PROBE_SUFFIXES) or hook.startswith(HOOK_PROBE_PREFIXES)
+
+
+def _analyze_function(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> tuple[int, int, int, int]:
+    end = node.end_lineno or node.lineno
+    is_long = int(end - node.lineno + 1 > MAX_FUNC_LOC)
+    is_nested = int(_max_control_nesting(node) > MAX_NESTING_DEPTH)
+    has_many_params = int(_count_non_self_params(node) > MAX_FUNC_PARAMS)
+    bool_args = _count_positional_bool_args(node)
+    return is_long, is_nested, has_many_params, bool_args
+
+
+def analyze_ast_metrics(path: Path) -> AstFileMetrics:
     source = path.read_text(encoding="utf-8")
     loc = len(source.splitlines())
     tree = ast.parse(source, filename=str(path))
     any_refs = 0
     long_functions = 0
+    reexport_shims = 0
+    excess_nesting = 0
+    too_many_params = 0
+    positional_bool_args = 0
+    bloated_classes = 0
+    discarded_arbiter_effects = 0
+    dynamic_hook_probes = 0
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            end = node.end_lineno or node.lineno
-            if end - node.lineno + 1 > MAX_FUNC_LOC:
-                long_functions += 1
-        elif _is_any_node(node):
+        if _is_any_node(node):
             any_refs += 1
-    return loc, any_refs, long_functions
+        if isinstance(node, ast.ImportFrom):
+            reexport_shims += _count_reexport_shims(node)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            is_long, is_nested, has_many, bool_args = _analyze_function(node)
+            long_functions += is_long
+            excess_nesting += is_nested
+            too_many_params += has_many
+            positional_bool_args += bool_args
+        elif (
+            isinstance(node, ast.ClassDef)
+            and _count_class_self_attrs(node) > MAX_CLASS_SELF_ATTRS
+        ):
+            bloated_classes += 1
+        elif isinstance(node, ast.Expr) and _is_discarded_arbiter_apply(node):
+            discarded_arbiter_effects += 1
+        elif isinstance(node, ast.Call) and _is_dynamic_hook_probe(node):
+            dynamic_hook_probes += 1
+    return AstFileMetrics(
+        loc=loc,
+        any_refs=any_refs,
+        long_functions=long_functions,
+        reexport_shims=reexport_shims,
+        excess_nesting=excess_nesting,
+        too_many_params=too_many_params,
+        positional_bool_args=positional_bool_args,
+        bloated_classes=bloated_classes,
+        discarded_arbiter_effects=discarded_arbiter_effects,
+        dynamic_hook_probes=dynamic_hook_probes,
+    )
 
 
 def collect_ruff_complexity(root: Path, targets: list[Path]) -> dict[str, int]:
@@ -437,15 +690,22 @@ def scan_repository(root: Path) -> Snapshot:
     for path in ordered_paths:
         rel = str(path.relative_to(root))
         comments, type_ignores = count_comments(path)
-        loc, any_refs, long_funcs = analyze_ast_metrics(path)
-        raw_loc[rel] = loc
+        ast_metrics = analyze_ast_metrics(path)
+        raw_loc[rel] = ast_metrics.loc
         files[rel] = FileMetrics(
             comments=comments,
             type_ignores=type_ignores,
-            any_refs=any_refs,
-            over_700_loc=max(0, loc - MAX_FILE_LOC),
-            long_functions=long_funcs,
+            any_refs=ast_metrics.any_refs,
+            over_700_loc=max(0, ast_metrics.loc - MAX_FILE_LOC),
+            long_functions=ast_metrics.long_functions,
             ruff_complexity=complexity_map.get(rel, 0),
+            reexport_shims=ast_metrics.reexport_shims,
+            excess_nesting=ast_metrics.excess_nesting,
+            too_many_params=ast_metrics.too_many_params,
+            positional_bool_args=ast_metrics.positional_bool_args,
+            bloated_classes=ast_metrics.bloated_classes,
+            discarded_arbiter_effects=ast_metrics.discarded_arbiter_effects,
+            dynamic_hook_probes=ast_metrics.dynamic_hook_probes,
         )
     return Snapshot(
         files=files,
@@ -459,25 +719,43 @@ def scan_repository(root: Path) -> Snapshot:
 
 def load_baseline(path: Path) -> tuple[dict[str, FileMetrics], list[str]]:
     raw = json.loads(path.read_text(encoding="utf-8"))
-    files = {
-        rel: FileMetrics(
+    schema_version = int(raw.get("schema_version", 1))
+    items: dict[str, FileMetrics] = {}
+    untracked: dict[str, frozenset[str]] = {}
+    for rel, vals in raw.get("files", {}).items():
+        items[rel] = FileMetrics(
             comments=int(vals["comments"]),
             type_ignores=int(vals["type_ignores"]),
             any_refs=int(vals["any_refs"]),
             over_700_loc=int(vals["over_700_loc"]),
             long_functions=int(vals["long_functions"]),
             ruff_complexity=int(vals["ruff_complexity"]),
+            reexport_shims=int(vals.get("reexport_shims", 0)),
+            excess_nesting=int(vals.get("excess_nesting", 0)),
+            too_many_params=int(vals.get("too_many_params", 0)),
+            positional_bool_args=int(vals.get("positional_bool_args", 0)),
+            bloated_classes=int(vals.get("bloated_classes", 0)),
+            discarded_arbiter_effects=int(vals.get("discarded_arbiter_effects", 0)),
+            dynamic_hook_probes=int(vals.get("dynamic_hook_probes", 0)),
         )
-        for rel, vals in raw.get("files", {}).items()
-    }
+        if schema_version < SCHEMA_VERSION:
+            missing = frozenset(k for k in V2_RATCHET_FIELDS if k not in vals)
+            if missing:
+                untracked[rel] = missing
     dag_violations = [str(x) for x in raw.get("dag_violations", [])]
-    return files, dag_violations
+    return BaselineFiles(items, untracked=untracked), dag_violations
 
 
 def serialize_baseline(snap: Snapshot) -> str:
     payload = {
-        "schema_version": 1,
-        "limits": {"max_file_loc": MAX_FILE_LOC, "max_func_loc": MAX_FUNC_LOC},
+        "schema_version": SCHEMA_VERSION,
+        "limits": {
+            "max_file_loc": MAX_FILE_LOC,
+            "max_func_loc": MAX_FUNC_LOC,
+            "max_nesting_depth": MAX_NESTING_DEPTH,
+            "max_func_params": MAX_FUNC_PARAMS,
+            "max_class_self_attrs": MAX_CLASS_SELF_ATTRS,
+        },
         "dag_violations": snap.dag_violations,
         "files": {rel: asdict(metrics) for rel, metrics in sorted(snap.files.items())},
     }
@@ -510,6 +788,16 @@ def evaluate_hard_invariants(snap: Snapshot) -> list[str]:
                 f"{rel}: has {cur.long_functions} function(s) > {MAX_FUNC_LOC} LOC "
                 "(zero-tolerance)"
             )
+        if cur.discarded_arbiter_effects > 0:
+            errors.append(
+                f"{rel}: has {cur.discarded_arbiter_effects} discarded "
+                "arbiter.apply() effect(s) (zero-tolerance)"
+            )
+        if cur.dynamic_hook_probes > 0:
+            errors.append(
+                f"{rel}: has {cur.dynamic_hook_probes} dynamic getattr "
+                "hook probe(s) (zero-tolerance)"
+            )
     return errors
 
 
@@ -520,60 +808,118 @@ def evaluate_regressions(
 ) -> list[str]:
     del base_dag
     errors = evaluate_hard_invariants(snap)
+    untracked = base_files.untracked if isinstance(base_files, BaselineFiles) else {}
     for rel, cur in sorted(snap.files.items()):
         prev = base_files.get(rel)
         if prev is None:
             errors.extend(_check_new_file(rel, cur))
             continue
-        errors.extend(_check_existing_file(rel, cur, prev))
+        errors.extend(
+            _check_existing_file(rel, cur, prev, untracked.get(rel, frozenset()))
+        )
     return errors
 
 
 def _check_new_file(rel: str, cur: FileMetrics) -> list[str]:
-    errs: list[str] = []
-    if cur.any_refs > 0:
-        errs.append(f"New file {rel} has {cur.any_refs} Any/cast(Any) ref(s)")
-    if cur.over_700_loc > 0:
-        errs.append(f"New file {rel} exceeds {MAX_FILE_LOC} LOC (+{cur.over_700_loc})")
-    if cur.ruff_complexity > 0:
-        errs.append(
-            f"New file {rel} has {cur.ruff_complexity} ruff complexity finding(s)"
-        )
-    return errs
+    checks = (
+        (cur.any_refs, f"New file {rel} has {cur.any_refs} Any/cast(Any) ref(s)"),
+        (
+            cur.over_700_loc,
+            f"New file {rel} exceeds {MAX_FILE_LOC} LOC (+{cur.over_700_loc})",
+        ),
+        (
+            cur.ruff_complexity,
+            f"New file {rel} has {cur.ruff_complexity} ruff complexity finding(s)",
+        ),
+        (
+            cur.reexport_shims,
+            f"New file {rel} has {cur.reexport_shims} re-export shim(s)",
+        ),
+        (
+            cur.excess_nesting,
+            f"New file {rel} has {cur.excess_nesting} function(s) exceeding "
+            f"nesting depth {MAX_NESTING_DEPTH}",
+        ),
+        (
+            cur.too_many_params,
+            f"New file {rel} has {cur.too_many_params} function(s) with "
+            f">= {MAX_FUNC_PARAMS + 1} params",
+        ),
+        (
+            cur.positional_bool_args,
+            f"New file {rel} has {cur.positional_bool_args} positional bool "
+            "parameter(s)",
+        ),
+        (
+            cur.bloated_classes,
+            f"New file {rel} has {cur.bloated_classes} class(es) with "
+            f"> {MAX_CLASS_SELF_ATTRS} self attributes",
+        ),
+    )
+    return [msg for val, msg in checks if val > 0]
 
 
-def _check_existing_file(rel: str, cur: FileMetrics, prev: FileMetrics) -> list[str]:
+def _check_existing_file(
+    rel: str,
+    cur: FileMetrics,
+    prev: FileMetrics,
+    skipped: frozenset[str] = frozenset(),
+) -> list[str]:
     checks = (
         ("any_refs", cur.any_refs, prev.any_refs),
         ("over_700_loc", cur.over_700_loc, prev.over_700_loc),
         ("ruff_complexity", cur.ruff_complexity, prev.ruff_complexity),
+        ("reexport_shims", cur.reexport_shims, prev.reexport_shims),
+        ("excess_nesting", cur.excess_nesting, prev.excess_nesting),
+        ("too_many_params", cur.too_many_params, prev.too_many_params),
+        (
+            "positional_bool_args",
+            cur.positional_bool_args,
+            prev.positional_bool_args,
+        ),
+        ("bloated_classes", cur.bloated_classes, prev.bloated_classes),
     )
     return [
         f"{rel}: {name} increased ({old} -> {new})"
         for name, new, old in checks
-        if new > old
+        if name not in skipped and new > old
     ]
 
 
 def print_report(snap: Snapshot) -> None:
-    total_comments = sum(m.comments for m in snap.files.values())
-    total_ignores = sum(m.type_ignores for m in snap.files.values())
-    total_any = sum(m.any_refs for m in snap.files.values())
-    files_over_700 = sum(1 for m in snap.files.values() if m.over_700_loc > 0)
-    total_long_funcs = sum(m.long_functions for m in snap.files.values())
-    total_complexity = sum(m.ruff_complexity for m in snap.files.values())
+    vals = list(snap.files.values())
+    total_comments = sum(m.comments for m in vals)
+    total_ignores = sum(m.type_ignores for m in vals)
+    total_any = sum(m.any_refs for m in vals)
+    files_over_700 = sum(1 for m in vals if m.over_700_loc > 0)
+    total_long_funcs = sum(m.long_functions for m in vals)
+    total_complexity = sum(m.ruff_complexity for m in vals)
+    total_reexports = sum(m.reexport_shims for m in vals)
+    total_nesting = sum(m.excess_nesting for m in vals)
+    total_params = sum(m.too_many_params for m in vals)
+    total_bool_args = sum(m.positional_bool_args for m in vals)
+    total_bloated = sum(m.bloated_classes for m in vals)
+    total_discarded_arbiter = sum(m.discarded_arbiter_effects for m in vals)
+    total_hook_probes = sum(m.dynamic_hook_probes for m in vals)
     print("=== Capyslop Architecture & Slop Guardrails Report ===")
-    print(f"  live_modules          : {len(snap.files)}")
-    print(f"  unreachable_modules   : {len(snap.unreachable)}")
-    print(f"  import_cycles         : {len(snap.cycles)}")
-    print(f"  unmapped_modules      : {len(snap.unmapped)}")
-    print(f"  dag_violations        : {len(snap.dag_violations)}")
-    print(f"  non_directive_comments: {total_comments}")
-    print(f"  type_ignores          : {total_ignores}")
-    print(f"  any_refs              : {total_any}")
-    print(f"  files_over_700_loc    : {files_over_700}")
-    print(f"  functions_over_80_loc : {total_long_funcs}")
-    print(f"  ruff_complexity       : {total_complexity}")
+    print(f"  live_modules              : {len(snap.files)}")
+    print(f"  unreachable_modules       : {len(snap.unreachable)}")
+    print(f"  import_cycles             : {len(snap.cycles)}")
+    print(f"  unmapped_modules          : {len(snap.unmapped)}")
+    print(f"  dag_violations            : {len(snap.dag_violations)}")
+    print(f"  non_directive_comments    : {total_comments}")
+    print(f"  type_ignores              : {total_ignores}")
+    print(f"  any_refs                  : {total_any}")
+    print(f"  files_over_700_loc        : {files_over_700}")
+    print(f"  functions_over_80_loc     : {total_long_funcs}")
+    print(f"  ruff_complexity           : {total_complexity}")
+    print(f"  reexport_shims            : {total_reexports}")
+    print(f"  excess_nesting            : {total_nesting}")
+    print(f"  too_many_params           : {total_params}")
+    print(f"  positional_bool_args      : {total_bool_args}")
+    print(f"  bloated_classes           : {total_bloated}")
+    print(f"  discarded_arbiter_effects : {total_discarded_arbiter}")
+    print(f"  dynamic_hook_probes       : {total_hook_probes}")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

@@ -4,6 +4,8 @@ A self-hosted Discord bot built around an interactive capybara companion, local 
 
 Built with `discord.py` (`>= 2.7.1`, Components V2 cards and slash commands), SQLite WAL/FTS5, and optional native C11/C++20 SIMD kernels (`AVX2`/`NEON`) with automatic pure-Python fallback.
 
+> **Interactive Docs & Architecture Explorer:** [yujieteo.github.io/discord-bot](https://yujieteo.github.io/discord-bot/) — compiled directly from live code (`scripts/build_docs.py`) with a 10-minute reading guide, L0–L5 dependency explorer, searchable `?prefix`/`/slash` command catalogue, interactive `vc_arbiter` state-machine simulator, `.env` builder, and live verification dashboard.
+
 ## Features
 
 All features are available through prefix commands (default `?`, configurable via `BOT_PREFIX`), slash commands (`/`), and the interactive `?menu` / `/menu` hub.
@@ -84,6 +86,8 @@ Copy [deploy/oracle/.env.example](deploy/oracle/.env.example) to `.env` or `~/.c
 
 ## Documentation
 
+Browse the compiled interactive documentation site at **[yujieteo.github.io/discord-bot](https://yujieteo.github.io/discord-bot/)**, or read the source guides directly:
+
 | Document | Contents |
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | Six-layer acyclic architecture (`L0`–`L5`), process topology, CI gates, and structural decisions. |
@@ -116,7 +120,7 @@ Run a single test module or class:
 nix develop --command python -m unittest tests.test_architecture
 ```
 
-Run all static, architecture, and linguistic gates enforced in CI (`.github/workflows/checks.yml`):
+Run all static, architecture, docs, doctest, and linguistic gates enforced in CI (`.github/workflows/checks.yml`):
 
 ```sh
 nix shell --inputs-from . nixpkgs#ruff nixpkgs#basedpyright --command bash -c '
@@ -125,12 +129,14 @@ nix shell --inputs-from . nixpkgs#ruff nixpkgs#basedpyright --command bash -c '
   basedpyright
 '
 nix develop --command python scripts/check_architecture.py --check --report
+nix develop --command python -m doctest friendbot/vc_arbiter.py
+nix develop --command python scripts/build_docs.py --check
 nix develop --command python scripts/bench_linguistics.py --check
 ```
 
 Important contributor invariants:
 
-- **Architecture & zero-slop rules** (`scripts/check_architecture.py`): imports must strictly obey the `L0`–`L5` DAG (no cycles, no cross-cog `L4 -> L4` imports); zero non-directive `#` comments in `friendbot/` (keep `# SAFETY:`, `# INVARIANT:`, `# noqa`, `# pyright:` directives only); zero `# type: ignore`; functions `<= 80` LOC; new modules `<= 700` LOC and `0` `Any`/`cast(Any)` refs. See [docs/architecture.md](docs/architecture.md).
+- **Architecture & zero-slop rules** (`scripts/check_architecture.py`): imports must strictly obey the `L0`–`L5` DAG (no cycles, no cross-cog `L4 -> L4` imports); zero non-directive `#` comments in `friendbot/` (keep `# SAFETY:`, `# INVARIANT:`, `# noqa`, `# pyright:` directives only); zero `# type: ignore`; functions `<= 80` LOC; zero discarded `arbiter.apply()` effects; zero dynamic `getattr` voice/super hook probes; new modules `<= 700` LOC, `0` `Any`/`cast(Any)` refs, `0` `as X` re-export shims, nesting depth `<= 5`, `< 6` params, no positional bool traps, and `<= 15` `self.*` attrs per class. See [docs/architecture.md](docs/architecture.md).
 - **Database safety**: `build_bot()` opens `~/.local/share/discord-bot/bot.db` unless `DISCORD_BOT_DB` is set. Always point `DISCORD_BOT_DB` to a scratch file in tests or scripts.
 - **State machines**: If you change the steps of a game or voice flow, update [docs/state-machines.md](docs/state-machines.md) in the same change.
 - **Native kernels**: Run `./scripts/build_fast.sh` (or `./scripts/build_fast.sh --pgo` for PGO+LTO) to rebuild `libcapyfast`, `_capyfast_ext`, and `libcapywordle` locally.

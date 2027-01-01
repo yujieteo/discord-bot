@@ -55,10 +55,10 @@ from friendbot.limits import (
     can_post,
 )
 from friendbot.personas import Voice
-from friendbot.tts import (
+from friendbot.tts import TTS
+from friendbot.tts_presets import (
     FRAME_BYTES,
     MAX_TTS_CHARS,
-    TTS,
     pad_pcm,
     parse_super_input,
     resolve_voice,

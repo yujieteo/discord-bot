@@ -1,3 +1,9 @@
+"""Synced karaoke cog for live VC singing, pitch shifting, and text-mode video.
+
+Registers karaoke teardown, skip, pause, and queue controls on the shared
+``VoiceControlBus`` and coordinates lyric search, prep, and teleprompter tasks.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -84,7 +90,12 @@ from friendbot.karaoke_views import (
 from friendbot.karaoke_worker import analyze_track
 from friendbot.music_models import STREAM_URL_TTL, Track
 from friendbot.speculate import default_governor
-from friendbot.vc_arbiter import GuildVoiceArbiter, ReleaseOwner
+from friendbot.vc_arbiter import (
+    GuildVoiceArbiter,
+    ReleaseOwner,
+    VoiceControlBus,
+    resolve_voice_bus,
+)
 from friendbot.vc_stage import VCStageHub
 from friendbot.voice_mixer import GuildAudioHub, VoiceMixer
 
@@ -170,11 +181,13 @@ class Karaoke(commands.Cog):
         self._queue_gen: dict[int, int] = {}
         self._locks: dict[int, asyncio.Lock] = {}
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
-        raw_arbiter: object = getattr(tts, "arbiter", None)
-        self.arbiter: GuildVoiceArbiter = (
-            raw_arbiter
-            if isinstance(raw_arbiter, GuildVoiceArbiter)
-            else GuildVoiceArbiter()
+        self.bus: VoiceControlBus = resolve_voice_bus(tts)
+        self.arbiter: GuildVoiceArbiter = self.bus.arbiter
+        self.bus.register_karaoke(
+            stop=self.stop_guild,
+            skip=self.skip_track,
+            pause=self.toggle_pause_live,
+            queue_text=self.render_queue_text,
         )
         register: object = getattr(tts, "register_activity_check", None)
         if callable(register):
@@ -451,7 +464,7 @@ class Karaoke(commands.Cog):
         if state is None and not was_owner and not had_queue and not had_advance:
             self._prune_idle_lock(guild_id)
             return False
-        self.arbiter.apply(guild_id, ReleaseOwner("karaoke"))
+        self.bus.apply(guild_id, ReleaseOwner("karaoke"))
         touch_mixer = was_owner or (state is not None and state.mode == "vc")
         stopped = False
         if touch_mixer:
@@ -502,7 +515,7 @@ class Karaoke(commands.Cog):
         task.add_done_callback(_clear_adv)
 
     async def toggle_pause_live(
-        self, guild: discord.Guild, paused: bool | None = None
+        self, guild: discord.Guild | int, paused: bool | None = None
     ) -> str | None:
         return await karaoke_session_ui.toggle_pause_live(self, guild, paused=paused)
 

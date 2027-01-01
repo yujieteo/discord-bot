@@ -35,7 +35,8 @@ from friendbot.music import (
 )
 from friendbot.speech import Clip
 from friendbot.storage import Store
-from friendbot.tts import TTS, parse_super_command, resolve_targets
+from friendbot.tts import TTS
+from friendbot.tts_presets import parse_super_command, resolve_targets
 from friendbot.voice_mixer import FRAME_BYTES, SILENCE_FRAME, GuildAudioHub, VoiceMixer
 from tests.test_super import make_ctx
 from tests.test_tts import FakeVoiceClient, make_sine_wav
@@ -421,8 +422,6 @@ class MusicParserAndCogTests(unittest.IsolatedAsyncioTestCase):
         worker.start = AsyncMock()
         tts = TTS(worker, hub=hub)
         music = Music(tts, hub)
-        tts.music_skip = music.skip_track
-        tts.music_stop = music.stop_guild
 
         channel = SimpleNamespace(
             id=GENERAL_VOICE,

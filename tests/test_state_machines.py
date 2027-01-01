@@ -458,7 +458,6 @@ class ConcreteStateMachineBugTests(unittest.IsolatedAsyncioTestCase):
         hub = GuildAudioHub()
         tts = TTS(MagicMock(), hub=hub, idle_seconds=0.04)
         gs = GameShow(tts, MagicMock())
-        tts.gameshow_stop = gs.stop_guild
         ch = SimpleNamespace(
             id=10, name="vc", members=[SimpleNamespace(id=1, bot=False)]
         )
@@ -480,8 +479,6 @@ class ConcreteStateMachineBugTests(unittest.IsolatedAsyncioTestCase):
         tts = TTS(MagicMock(), hub=hub)
         m = Music(tts, hub)
         gs = GameShow(tts, MagicMock())
-        tts.music_stop = m.stop_guild
-        gs.music_stop = m.stop_guild
         ch = SimpleNamespace(
             id=10, name="vc", members=[SimpleNamespace(id=1, bot=False)]
         )
@@ -585,6 +582,43 @@ class ConcreteStateMachineBugTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("cog_unload", Karaoke.__dict__)
         await kar.cog_unload()
+
+    async def test_claim_karaoke_dispatches_stop_music_and_protects_karaoke(
+        self,
+    ) -> None:
+        hub = GuildAudioHub()
+        tts = TTS(MagicMock(), hub=hub)
+        m = Music(tts, hub)
+        kar = Karaoke(tts, hub)
+        ch = SimpleNamespace(
+            id=10, name="vc", members=[SimpleNamespace(id=1, bot=False)]
+        )
+        vc = FakeVoiceClient(None, ch)
+        guild = _make_guild(vc)
+
+        st = m._state(guild.id)
+        st.current = Track(
+            "Bg", "https://example.com/bg", "https://example.com/bg.opus", 120, "a"
+        )
+        hub.play_music(guild.id, vc, DummyAudioSource())
+        tts.bus.apply(guild.id, ClaimMusic(ch.id))
+        self.assertEqual(tts.arbiter.owner_of(guild.id), "music")
+        self.assertTrue(hub.mixer_for(guild.id).has_music)
+
+        _, effects = kar.bus.claim_owner(guild.id, ClaimKaraoke(ch.id))
+        self.assertEqual(effects, (StopMusicEffect(),))
+        self.assertEqual(tts.arbiter.owner_of(guild.id), "karaoke")
+        self.assertNotIn(guild.id, m.guilds)
+        self.assertFalse(hub.mixer_for(guild.id).has_music)
+
+        hub.play_music(guild.id, vc, DummyAudioSource())
+        m.stop_guild(guild.id)
+        self.assertTrue(hub.mixer_for(guild.id).has_music)
+        self.assertEqual(tts.arbiter.owner_of(guild.id), "karaoke")
+
+        await kar.cog_unload()
+        await m.cog_unload()
+        await tts.cog_unload()
 
     async def test_bonus_pcm48_cleanup_safe_after_invalid_wav(self) -> None:
         with self.assertRaises((wave.Error, ValueError)):
@@ -745,15 +779,6 @@ class CoupledVCStatefulRandomizedTests(unittest.IsolatedAsyncioTestCase):
         karaoke = Karaoke(tts, hub, stage=stage)
         gameshow = GameShow(tts, MagicMock(), stage=stage)
 
-        tts.music_skip = music.skip_track
-        tts.music_stop = music.stop_guild
-        tts.karaoke_stop = karaoke.stop_guild
-        tts.gameshow_stop = gameshow.stop_guild
-        music.karaoke_stop = karaoke.stop_guild
-        music.gameshow_stop = gameshow.stop_guild
-        gameshow.music_stop = music.stop_guild
-        gameshow.karaoke_stop = karaoke.stop_guild
-
         ch1 = SimpleNamespace(
             id=10,
             name="vc1",
@@ -829,7 +854,7 @@ class CoupledVCStatefulRandomizedTests(unittest.IsolatedAsyncioTestCase):
                     vc.disconnected = False
                     vc.channel = ch1
                     guild.voice_client = vc
-                    tts.arbiter.apply(guild.id, ConnectVC(ch1.id))
+                    tts.bus.apply(guild.id, ConnectVC(ch1.id))
                 elif op == "play" and vc.is_connected():
                     st = music._state(guild.id)
                     if len(st.queue) < 3:

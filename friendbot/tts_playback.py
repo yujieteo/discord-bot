@@ -28,6 +28,7 @@ from friendbot.tts_presets import (
     AskLike,
     GuildQueue,
     PcmWorker,
+    SuperHandlers,
     SuperWorker,
     Utterance,
     VoiceTarget,
@@ -51,17 +52,7 @@ class TTSHost(Protocol):
     rng: random.Random
     autotts_users: dict[tuple[int, int], bool]
     _parody_tasks: dict[int, asyncio.Task[None]]
-    super_ask: Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
-    super_review: Callable[[commands.Context[commands.Bot]], Awaitable[None]] | None
-    super_court: Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
-    super_draw: Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
-    super_givecapy: (
-        Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
-    )
-    super_remix: Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
-    super_gameshow: (
-        Callable[[commands.Context[commands.Bot], str], Awaitable[None]] | None
-    )
+    super_handlers: SuperHandlers
 
     def voice_for(self, guild_id: int, user_id: int) -> tuple[str, Voice]: ...
     def super_default_for(self, guild_id: int, user_id: int) -> bool: ...

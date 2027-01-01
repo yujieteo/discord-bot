@@ -27,7 +27,8 @@ from friendbot.personas import DEFAULT_PERSONA, persona_of
 from friendbot.slash import build_flag_prefix, language_autocomplete
 from friendbot.speech import Clip
 from friendbot.storage import Store
-from friendbot.tts import TTS, parse_super_command
+from friendbot.tts import TTS
+from friendbot.tts_presets import parse_super_command
 from friendbot.voice_filters import parse_voice_flags
 from tests.test_super import TINY_PNG, make_ctx
 

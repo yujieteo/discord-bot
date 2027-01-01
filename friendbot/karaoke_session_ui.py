@@ -1,3 +1,9 @@
+"""Live VC karaoke playback controls, teleprompter loop, and queue advancement.
+
+Claims and updates exclusive karaoke VC ownership through ``VoiceControlBus``
+so competing voice activities tear down via typed ``ArbiterEffect`` dispatch.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -78,13 +84,14 @@ async def announce_pitch_change(
 
 async def toggle_pause_live(
     cog: KaraokeHostProtocol,
-    guild: discord.Guild,
+    guild: discord.Guild | int,
     paused: bool | None = None,
 ) -> str | None:
-    state = cog.sessions.get(guild.id)
+    guild_id = guild if isinstance(guild, int) else guild.id
+    state = cog.sessions.get(guild_id)
     if state is None or state.mode != "vc":
         return None
-    mixer = cog.hub.mixer_for(guild.id)
+    mixer = cog.hub.mixer_for(guild_id)
     if paused is None:
         result = mixer.toggle_music_pause()
         if result is None:
@@ -94,7 +101,7 @@ async def toggle_pause_live(
         if not mixer.set_music_paused(paused=paused):
             return None
         new_paused = paused
-    cog.arbiter.apply(guild.id, SetOwnerPaused("karaoke", new_paused))
+    cog.bus.apply(guild_id, SetOwnerPaused("karaoke", new_paused))
     if isinstance(state.controller_view, KaraokeControlView):
         state.controller_view.sync_items()
     state.teleprompter_wake.set()
@@ -129,7 +136,7 @@ async def replay_current_live(
             on_done=lambda: loop.call_soon_threadsafe(done_event.set),
         )
         mixer.set_music_paused(paused=False)
-        cog.arbiter.apply(guild.id, SetOwnerPaused("karaoke", False))
+        cog.bus.apply(guild.id, SetOwnerPaused("karaoke", False))
         if isinstance(state.controller_view, KaraokeControlView):
             state.controller_view.sync_items()
         state.teleprompter_wake.set()
@@ -393,15 +400,7 @@ async def refresh_controller_interaction(
 def claim_vc_for_karaoke(
     cog: KaraokeHostProtocol, guild: discord.Guild, channel_id: int
 ) -> VoiceMixer:
-    cog.arbiter.apply(guild.id, ClaimKaraoke(channel_id))
-    music_stop: object = getattr(cog.tts, "music_stop", None)
-    if callable(music_stop):
-        with contextlib.suppress(Exception):
-            music_stop(guild)
-    gameshow_stop: object = getattr(cog.tts, "gameshow_stop", None)
-    if callable(gameshow_stop):
-        with contextlib.suppress(Exception):
-            gameshow_stop(guild.id)
+    cog.bus.claim_owner(guild.id, ClaimKaraoke(channel_id))
     mixer = cog.hub.mixer_for(guild.id)
     mixer.set_karaoke_mode(True, backing_gain=1.0)
     mixer.set_karaoke_muted(True)

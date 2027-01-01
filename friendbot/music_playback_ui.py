@@ -31,7 +31,7 @@ from friendbot.music_ui import MusicTTSProtocol
 from friendbot.music_ytdlp import _INPROC_YTDLP
 from friendbot.speculate import default_governor
 from friendbot.tts_presets import guild_voice_client
-from friendbot.vc_arbiter import GuildVoiceArbiter, ReleaseOwner
+from friendbot.vc_arbiter import GuildVoiceArbiter, ReleaseOwner, VoiceControlBus
 from friendbot.voice_mixer import (
     GuildAudioHub,
     NonBlockingAudioSource,
@@ -74,6 +74,9 @@ class MusicPlaybackHost(Protocol):
 
     @property
     def arbiter(self) -> GuildVoiceArbiter: ...
+
+    @property
+    def bus(self) -> VoiceControlBus: ...
 
     @property
     def guilds(self) -> dict[int, GuildMusic]: ...
@@ -557,5 +560,5 @@ async def run_play_loop(
             state.last_track_ended_at = 0.0
             if state.worker is asyncio.current_task():
                 state.worker = None
-            host.arbiter.apply(guild.id, ReleaseOwner("music"))
+            host.bus.apply(guild.id, ReleaseOwner("music"))
             await host.refresh_controller(guild)

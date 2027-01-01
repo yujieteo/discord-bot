@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import logging
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable
 from dataclasses import replace
 from typing import Protocol, cast
 
@@ -69,14 +69,6 @@ class MusicLifecycleHost(MusicCogProtocol, Protocol):
 
     @property
     def _cleanup_tasks(self) -> set[asyncio.Task[None]]: ...
-
-    @property
-    def karaoke_stop(self) -> Callable[[int], bool] | None: ...
-
-    @property
-    def karaoke_pause(
-        self,
-    ) -> Callable[[discord.Guild, bool | None], Awaitable[str | None]] | None: ...
 
     def _ensure_worker(self, guild: discord.Guild) -> None: ...
 
@@ -448,19 +440,20 @@ async def replace_track_from_interaction(
 
 def skip_music_track(
     host: MusicLifecycleHost,
-    guild: discord.Guild,
+    guild: discord.Guild | int,
     clear_all: bool = False,
     *,
     skipped_by: str = "",
     skipped_by_id: int = 0,
     via: str = "",
 ) -> bool:
-    state = host.guilds.get(guild.id)
+    guild_id = guild if isinstance(guild, int) else guild.id
+    state = host.guilds.get(guild_id)
     if state is None:
         return False
     had_work = state.current is not None or bool(state.queue)
     current_track = state.current
-    mixer = host.hub.mixer_for(guild.id)
+    mixer = host.hub.mixer_for(guild_id)
     elapsed_s = (
         state.current_seek_offset + mixer.music_elapsed_seconds
         if current_track is not None
@@ -487,7 +480,7 @@ def skip_music_track(
         log.info(
             "Music skipped guild=%s by=%r(%s) title=%r elapsed=%.1f/%ds "
             "via=%s cleared=%d",
-            guild.id,
+            guild_id,
             ev.skipped_by or "-",
             ev.skipped_by_id,
             current_track.title,
@@ -508,12 +501,16 @@ def skip_music_track(
 
 def stop_music_guild(
     host: MusicLifecycleHost,
-    guild: discord.Guild,
+    guild: discord.Guild | int,
     *,
     retire_controller: bool = True,
 ) -> None:
-    owner_before = host.arbiter.owner_of(guild.id)
-    state = host.guilds.get(guild.id)
+    guild_id = guild if isinstance(guild, int) else guild.id
+    owner_before = host.arbiter.owner_of(guild_id)
+    state = host.guilds.get(guild_id)
+    had_music_state = state is not None and (
+        state.current is not None or state.worker is not None
+    )
     if state is not None:
         state.worker_gen += 1
         state.stop_requested = True
@@ -540,7 +537,7 @@ def stop_music_guild(
                 state.controller_view.stop()
             state.controller_view = None
             state.controller_msg = None
-            host.guilds.pop(guild.id, None)
+            host.guilds.pop(guild_id, None)
             if old_msg is not None:
                 with contextlib.suppress(RuntimeError):
                     task = asyncio.get_running_loop().create_task(
@@ -548,9 +545,9 @@ def stop_music_guild(
                     )
                     host._cleanup_tasks.add(task)
                     task.add_done_callback(host._cleanup_tasks.discard)
-    host.arbiter.apply(guild.id, ReleaseOwner("music"))
-    if owner_before != "karaoke":
-        host.hub.mixer_for(guild.id).stop_music()
+    host.bus.apply(guild_id, ReleaseOwner("music"))
+    if owner_before != "karaoke" or had_music_state:
+        host.hub.mixer_for(guild_id).stop_music()
 
 
 async def run_music_pause(
@@ -560,9 +557,9 @@ async def run_music_pause(
     if guild is None:
         return
     invoked = (ctx.invoked_with or "pause").casefold()
-    if host.arbiter.owner_of(guild.id) == "karaoke" and host.karaoke_pause is not None:
+    if host.arbiter.owner_of(guild.id) == "karaoke":
         target_paused: bool | None = False if invoked in {"resume", "unpause"} else None
-        notice = await host.karaoke_pause(guild, target_paused)
+        notice = await host.bus.pause_karaoke(guild.id, paused=target_paused)
         if notice:
             with contextlib.suppress(discord.HTTPException):
                 await ctx.message.add_reaction("⏸️" if "Paused" in notice else "▶️")
@@ -579,7 +576,7 @@ async def run_music_pause(
             await ui.show(ctx, ui.card("No song is playing right now.", ui.CAPY))
             return
     state = host._state(guild.id)
-    host.arbiter.apply(guild.id, SetOwnerPaused("music", paused))
+    host.bus.apply(guild.id, SetOwnerPaused("music", paused))
     title = state.current.title if state.current else "current track"
     state.last_notice = (
         f"⏸️ Paused **{title}**." if paused else f"▶️ Resumed **{title}**."
@@ -598,14 +595,12 @@ async def run_music_stop(
     guild = ctx.guild
     if guild is None:
         return
-    if host.arbiter.owner_of(guild.id) == "karaoke":
-        karaoke_stop = host.karaoke_stop or getattr(host.tts, "karaoke_stop", None)
-        if callable(karaoke_stop) and karaoke_stop(guild.id):
-            await ui.show(
-                ctx,
-                ui.card("⏹️ Stopped karaoke and cleared the karaoke queue.", ui.CAPY),
-            )
-            return
+    if host.arbiter.owner_of(guild.id) == "karaoke" and host.bus.stop_karaoke(guild.id):
+        await ui.show(
+            ctx,
+            ui.card("⏹️ Stopped karaoke and cleared the karaoke queue.", ui.CAPY),
+        )
+        return
     had_music = host.hub.mixer_for(guild.id).has_music or bool(
         host.guilds.get(guild.id) and host.guilds[guild.id].queue
     )
@@ -679,3 +674,24 @@ def apply_track_alternatives(track: Track, alternatives: tuple[object, ...]) -> 
     if not alternatives:
         return track
     return replace(track, alternatives=track.alternatives)
+
+
+async def notify_music_external_skip(
+    host: MusicLifecycleHost, guild: discord.Guild | int, channel: object = None
+) -> None:
+    guild_id = guild if isinstance(guild, int) else guild.id
+    state = host.guilds.get(guild_id)
+    view = state.controller_view if state is not None else None
+    view_guild = (
+        guild
+        if not isinstance(guild, int)
+        else (view.guild if isinstance(view, MusicPlayerView) else None)
+    )
+    if view_guild is not None:
+        await host.refresh_controller(view_guild)
+    else:
+        host._publish_stage(guild_id)
+    ev = host.last_skip_event(guild_id)
+    if ev is not None:
+        target = channel or (state.channel if state is not None else None)
+        await host._announce_skip(cast(discord.abc.Messageable | None, target), ev)
