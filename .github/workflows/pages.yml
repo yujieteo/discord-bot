@@ -39,10 +39,12 @@ jobs:
 
       - name: Build and verify deterministic docs site
         run: |
-          nix develop --command bash -c '
-            python scripts/build_docs.py --check
-            python scripts/build_docs.py --out docs_site
-          '
+          python_path="$(nix develop --command bash -c 'command -v python')"
+          nix shell --inputs-from . nixpkgs#ruff --command bash -c '
+            set -euo pipefail
+            "$1" scripts/build_docs.py --check
+            "$1" scripts/build_docs.py --out docs_site
+          ' _ "$python_path"
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
